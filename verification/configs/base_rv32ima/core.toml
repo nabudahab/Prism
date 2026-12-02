@@ -1,0 +1,3 @@
+# Base without C, where a taken jump or branch to a target that is not 4-byte aligned traps.
+extends = "../../../source/core_tiles/base/core.toml"
+isa = "rv32ima_zicsr_zifencei"

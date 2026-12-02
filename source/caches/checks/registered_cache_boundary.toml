@@ -1,0 +1,7 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+# Expected netlist properties checked by the synthesis audit.
+cache_boundary = true
+# Expected registered data-request payload width at the cache boundary.
+data_request_bits = 103
+# Hierarchical register selectors subject to the response-capture audit.
+response_capture_registers = []

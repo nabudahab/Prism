@@ -1,0 +1,47 @@
+source = "soc_peripherals_tb.sv"
+top = "soc_peripherals_tb"
+
+[runner]
+integration_suite = true
+
+[[cases]]
+name = "integration"
+covers = ["uart", "gpio_a", "timer", "irq", "peripheral_bus"]
+covers_interfaces = ["prism_uart_registers_v1", "prism_gpio_registers_v1", "prism_timer_registers_v1", "prism_irq_registers_v1"]
+
+[[cases]]
+name = "gpio_routes"
+covers = ["gpio_a", "irq"]
+[cases.when]
+devices = ["gpio_a", "irq"]
+device_interrupts = ["gpio_a"]
+
+[[cases]]
+name = "peripheral_irq"
+covers = ["uart", "spi", "timer", "irq", "gpio_a"]
+[cases.when]
+devices = ["gpio_a", "uart", "spi", "timer", "irq"]
+timer_irq = true
+device_interrupts = ["gpio_a", "uart", "spi"]
+
+[[cases]]
+name = "dma_reset_direct"
+case = "dma_reset"
+covers = ["dma", "watchdog"]
+[cases.parameters]
+ASYNC_MASTERS = 0
+[cases.when]
+devices = ["dma", "watchdog", "irq"]
+device_interrupts = ["dma"]
+reset_source = true
+
+[[cases]]
+name = "dma_reset_crossed"
+case = "dma_reset"
+covers = ["dma", "watchdog"]
+[cases.parameters]
+ASYNC_MASTERS = 1
+[cases.when]
+devices = ["dma", "watchdog", "irq"]
+device_interrupts = ["dma"]
+reset_source = true

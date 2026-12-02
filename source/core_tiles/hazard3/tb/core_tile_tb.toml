@@ -1,0 +1,15 @@
+source = "core_tile_tb.sv"
+
+[runner]
+finish_on_wfi = true
+gls_scope = "tile"
+
+[[cases]]
+name = "directed"
+case = ""
+plusargs = ["FINISH_ON_WFI"]
+
+[[cases]]
+name = "masked_wfi_ordinary"
+case = "masked_wfi"
+plusargs = []

@@ -1,0 +1,12 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+# LR/SC reservation for a core with the A extension; the core instantiates it.
+name = "reservation_set"
+dependencies = ["../../../contracts/component.toml"]
+include_dirs = ["rtl"]
+files = ["rtl/reservation_set.sv"]
+test_dirs = ["tb"]
+unit_tests = ["reservation_set_tb"]
+
+[entrypoints.component]
+top = "reservation_set"
+files = ["rtl/reservation_set.sv"]

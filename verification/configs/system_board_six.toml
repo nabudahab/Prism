@@ -1,0 +1,52 @@
+name = "system_board_six"
+[clocks]
+cpu0 = 125
+cpu1 = 111.1111111111111
+cpu2 = 25
+cpu3 = 20
+cpu4 = 7.874015748031496
+cpu5 = 7.8125
+peripheral = 100
+
+[socs.left]
+manifest = "system_singlecycle_gpio.toml"
+clock = "cpu0"
+peripheral_clock = "peripheral"
+
+[socs.right]
+manifest = "system_singlecycle_gpio.toml"
+clock = "cpu5"
+peripheral_clock = "peripheral"
+
+[nets.shared]
+direction = "input"
+width = 8
+sample_clock = "peripheral"
+to = ["left.gpio_in", "right.gpio_in"]
+
+[nets.left_out]
+direction = "output"
+width = 8
+from = "left.gpio_out"
+
+[nets.left_oe]
+direction = "output"
+width = 8
+from = "left.gpio_oe"
+
+[nets.right_out]
+direction = "output"
+width = 8
+from = "right.gpio_out"
+
+[nets.right_oe]
+direction = "output"
+width = 8
+from = "right.gpio_oe"
+
+[board]
+platform = "nexys_video"
+[board.pins]
+switches = { input = "shared" }
+ja = { output = "left_out", enable = "left_oe" }
+jb = { output = "right_out", enable = "right_oe" }

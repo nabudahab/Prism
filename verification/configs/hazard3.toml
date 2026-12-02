@@ -1,0 +1,4 @@
+# Key reference: docs/manifests.md.
+extends = "../../configs/base.toml"
+name = "hazard3"
+tile = "hazard3/tile.toml"

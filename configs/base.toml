@@ -1,0 +1,42 @@
+# One-tile RV32IMAC microcontroller: duo's Base tile and memory map on the
+# direct fabric. benchmark, gls, BOUNDARY=core, BOUNDARY=tile and the
+# single-hart Spike retirement comparison need its single tile port.
+# Edit it in place; copy it first to keep the original. Key reference: docs/manifests.md.
+name = "base" # Output name; lowercase letters, digits, _ or -.
+tile = "../source/core_tiles/base/tile.toml" # Base core with caches; its ISA comes from the tile's core manifest.
+fabric = "../source/memory_fabrics/direct/fabric.toml" # Arbitrates the tile's instruction and data channels onto one memory port.
+num_tiles = 1 # The direct fabric has one tile port.
+memory = "../source/soc/memory.toml" # Addresses, storage sizes and interrupt numbers, shared with duo.
+
+assembly = "../source/soc/component.toml" # Connects the tile, fabric, storage and devices.
+boot_service = "../boot/service.toml" # Boot service: receives applications over UART and handles their traps.
+target_clock_mhz = 100 # CPU clock for SoC-only synthesis, GLS and APP simulation.
+
+# Install one implementation for each assembly component slot.
+[components]
+ram = "../source/soc/memory/bram.toml" # Capacity comes from the memory map.
+rom = "../source/soc/memory/rom.toml" # Capacity comes from the memory map.
+system_bus = "../source/soc/buses/blocking.toml" # Routes accesses to RAM, ROM or peripherals.
+peripheral_bus = "../source/soc/buses/mmio.toml" # Routes register accesses to each device.
+
+# Each [peripherals.<name>] block installs one device, as in configs/duo.toml.
+
+[peripherals.uart] # Console and boot-service UART, 115200 baud.
+component = "../source/soc/peripherals/uart/component.toml"
+connections = { rx = "uart_rx", tx = "uart_tx" }
+
+[peripherals.spi] # SPI controller with quad-SPI data lanes.
+component = "../source/soc/peripherals/spi/component.toml"
+connections = { miso = "spi_miso", mosi = "spi_mosi", sck = "spi_sck", cs_n = "spi_cs_n", qspi_dq_in = "qspi_dq_in", qspi_dq_out = "qspi_dq_out", qspi_dq_oe = "qspi_dq_oe" }
+
+[peripherals.gpio_a] # GPIO A: eight inputs, outputs and output enables.
+component = "../source/soc/peripherals/gpio/component.toml"
+connections = { gpio_in = "gpio_in", gpio_out = "gpio_out", gpio_oe = "gpio_oe" }
+
+[peripherals.irq] # Interrupt controller: device interrupts and per-hart software interrupts.
+component = "../source/soc/peripherals/interrupt_controller/component.toml"
+connections = {}
+
+[peripherals.timer] # 64-bit machine timer and its timer interrupt.
+component = "../source/soc/peripherals/timer/component.toml"
+connections = {}

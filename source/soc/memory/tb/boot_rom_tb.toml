@@ -1,0 +1,10 @@
+source = "boot_rom_tb.sv"
+
+[[cases]]
+name = "default_capacity"
+case = ""
+
+[[cases]]
+name = "alternate_capacity"
+case = ""
+memory = "../../../../testbench/soc/capacity_memory.toml"

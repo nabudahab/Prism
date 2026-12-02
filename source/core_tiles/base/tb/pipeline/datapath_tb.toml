@@ -1,0 +1,13 @@
+source = "datapath_tb.sv"
+include = "../../../../../verification/program_cases.toml"
+
+[runner]
+finish_on_wfi = true
+program = "assembly"
+accepts_latency = true
+helpers = ["verification_env.sv"]
+gls_scope = "core"
+
+[[cases]]
+name = "directed"
+plusargs = ["FINISH_ON_WFI"]

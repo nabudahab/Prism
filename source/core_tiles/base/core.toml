@@ -1,0 +1,129 @@
+uarch = "rtl/packages/core_uarch_pkg.vh"
+isa = "rv32imac_zicsr_zifencei"
+name = "base"
+retirement_stream = true
+dependencies = ["../../contracts/coherence.toml", "../common/component.toml", "../common/register_file/component.toml", "../common/reservation_set/component.toml", "../common/compressed_control/component.toml"]
+test_tile = "tile.toml"
+unit_tests = ["control_tb", "branch_control_tb", "branch_pred_tb", "datapath_reporter_tb", "pipeline_register_tb", "forwarding_tb", "hazard_tb", "csr_file_tb", "multiplier_tb", "divider_tb", "amo_alu_tb", "datapath_tb", "core_tile_tb"]
+
+include_dirs = [
+  "rtl",
+  "rtl/frontend",
+  "rtl/interfaces",
+  "rtl/observation",
+  "rtl/packages",
+  "rtl/pipeline",
+  "rtl/pipeline/units",
+]
+
+files = [
+  "rtl/core_tile.sv",
+  "rtl/frontend/branch_pred.sv",
+  "rtl/interfaces/branch_pred_if.vh",
+  "rtl/interfaces/csr_file_if.vh",
+  "rtl/interfaces/forward_if.vh",
+  "rtl/interfaces/hazard_if.vh",
+  "rtl/interfaces/multiplier_if.vh",
+  "rtl/interfaces/divider_if.vh",
+  "rtl/observation/datapath_reporter.sv",
+  "rtl/packages/core_uarch_pkg.vh",
+  "rtl/packages/datapath_packets_pkg.vh",
+  "rtl/pipeline/datapath.sv",
+  "rtl/pipeline/units/control.sv",
+  "rtl/pipeline/units/csr_file.sv",
+  "rtl/pipeline/units/forwarding.sv",
+  "rtl/pipeline/units/hazard.sv",
+  "rtl/pipeline/units/multiplier.sv",
+  "rtl/pipeline/units/divider.sv",
+  "rtl/pipeline/units/amo_alu.sv",
+]
+
+test_dirs = [
+  "tb/units",
+  "tb/pipeline",
+]
+
+# The SoC program bench reads the tile's fetch and data channels and this
+# datapath's pipeline signals for its stall, redirect and profile counters.
+[integration]
+defines = ["PRISM_PROBE_TILE_CHANNELS", "PRISM_PROBE_BASE_PIPELINE"]
+
+[microarchitecture]
+DIV_BITS = 3
+AMO_ALU_CYCLES = 1
+RESERVATION_BYTES = 4
+
+[interfaces]
+instruction = "prism_core_instruction_v1"
+data = "prism_core_data_v1"
+cache = "prism_cache_fabric_v1"
+report = "prism_retirement_v1"
+coherent = "prism_coherent_bus_v1"
+
+[entrypoints.tile]
+top = "core_tile"
+files = ["../common/rtl/pipeline/units/branch_control.sv", "rtl/pipeline/datapath.sv", "rtl/core_tile.sv"]
+
+# Reviewed integrated-tile capabilities; not an ISA compliance certification.
+[capabilities]
+# Verified RAM code-visibility contract, independent of UART implementation.
+validated_execution_contracts = ["prism_ram_upload_v1"]
+status = "partial"
+xlen = 32
+benchmark_counters = true
+boot_hart_probe = true
+trap_state_probe = true
+validated_trap_programs = true
+validated_instruction_fault_isolation = true
+validated_timer_wfi_resume = true
+private_unit_sources = ["rtl/pipeline/datapath.sv"]
+privilege_modes = ["m"]
+interrupt_inputs = ["software", "timer", "external"]
+instruction_access_faults = true
+data_access_faults = true
+mmio = "implemented"
+evidence = [
+  "rtl/pipeline/units/control.sv",
+  "rtl/pipeline/units/csr_file.sv",
+  "rtl/pipeline/datapath.sv",
+  "tb/pipeline/datapath_tb.sv",
+  "tb/pipeline/core_tile_tb.sv",
+  "../../caches/probed_data/tb/dcache_tb.sv",
+  "rtl/pipeline/units/multiplier.sv",
+  "rtl/pipeline/units/divider.sv",
+  "tb/units/multiplier_tb.sv",
+  "tb/units/divider_tb.sv",
+  "rtl/pipeline/units/amo_alu.sv",
+  "tb/units/amo_alu_tb.sv",
+  "../common/reservation_set/rtl/reservation_set.sv",
+  "../../memory_fabrics/atomic_snoop/rtl/atomic_snoop_bus.sv",
+  "../common/compressed_control/rtl/compressed_control.sv",
+  "../common/compressed_control/tb/compressed_control_tb.sv",
+]
+# LR/SC and AMOs hold the line through dcache_if.vh's lock and the bus lock.
+shared_memory_atomics = true
+limitations = [
+  "With the probed_data store queue, a failed refill for a queued store is reported through MWBERR and interrupt 16, not as a precise store access fault.",
+  # Uncached addresses lie outside the RAM window (memory_map_pkg::is_cacheable),
+  # such as ROM and MMIO. Other requesters' RAM writes clear the reservation
+  # through snoops.
+  "Other requesters' writes to uncached addresses do not clear an LR reservation.",
+]
+
+# Native core boundary; ports remain private to the owning tile/adapter.
+[entrypoints.core]
+top = "datapath"
+interface = "component_private"
+files = ["../common/rtl/pipeline/units/branch_control.sv", "rtl/pipeline/datapath.sv"]
+
+# Flat synthesis adapter for this component's native private boundary.
+[entrypoints.core_synthesis]
+top = "core_synthesis_top"
+files = ["../common/rtl/pipeline/units/branch_control.sv", "rtl/pipeline/datapath.sv", "checks/core_synthesis_top.sv"]
+
+# Core-scope gate-level bench (scripts/gate_level.py): core_synthesis_top
+# between this tile's RTL caches and the shared registered memory model.
+[entrypoints.core_gate_level]
+top = "core_synthesis_top_tb"
+boundary = "same_cycle"
+files = ["checks/core_synthesis_top_tb.sv"]

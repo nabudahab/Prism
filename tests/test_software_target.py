@@ -1,0 +1,262 @@
+"""Validate standalone ISA/map/runtime exports, the Make example that uses them, and uploader bounds.
+
+Run: PYTHONPATH=.:verification python3 -m unittest tests.test_software_target"""
+import contextlib
+import io
+import json
+import os
+import shutil
+import struct
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from unittest.mock import patch
+
+from tests.soc_inputs import fixture_input, fixture_path
+from scripts.build.manifests import write_changed
+from scripts.software_target import export, read_target
+from scripts.build.registers import copy_map
+from scripts import uart_upload
+from tests.test_uart_upload import elf
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class SoftwareTargetTests(unittest.TestCase):
+    """Export standalone firmware inputs and validate uploads against their RAM allocation."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+        self.map = self.directory / 'memory.toml'
+        copy_map(fixture_input('scalar', 'memory'), self.map)
+        self.output = self.directory / 'generated'
+
+    def test_changed_file_is_published_whole(self):
+        path = self.output / 'header.h'
+        write_changed(path, 'first')
+        with path.open('rb') as reader:
+            write_changed(path, b'second')
+            self.assertEqual(reader.read(), b'first')
+        published = path.stat()
+        write_changed(path, 'second')
+        self.assertEqual(path.stat().st_ino, published.st_ino)
+        self.assertEqual(path.stat().st_mtime_ns, published.st_mtime_ns)
+        self.assertEqual(path.read_bytes(), b'second')
+
+    def test_exports_without_rtl_or_cpu_configuration(self):
+        target = export(self.map, 'rv32i_zicsr', self.output)
+        self.assertEqual(target['compiler'], {'march': 'rv32i_zicsr', 'abi': 'ilp32'})
+        self.assertEqual(target['memory_map']['storage']['ram']['base'], 0x80000000)
+        self.assertFalse((self.output / 'memory_layout.vh').exists())
+        self.assertNotIn('soc', target)
+        self.assertNotIn('board', target)
+        for path in target['artifacts'].values():
+            self.assertTrue(Path(path).is_file())
+        subprocess.run([sys.executable, '-c',
+            'import sys; from scripts.software_target import export; '
+            f'export({str(self.map)!r}, "rv32i_zicsr", {str(self.output)!r}); '
+            'assert "scripts.build.layout" not in sys.modules'], cwd=ROOT, check=True)
+
+    def test_map_only_hart_count_controls_linker_and_header(self):
+        script = ROOT / 'scripts/software_target.py'
+        command = [sys.executable, script, '--march', 'rv32i', '--memory-map', self.map,
+                   '--output', self.output]
+        subprocess.run([*command, '--hart-count', '2'], check=True, capture_output=True)
+        target = read_target(self.output / 'software-target.json')
+        self.assertEqual(target['hart_count'], 2)
+        self.assertEqual(target['memory_map']['hart_count'], 2)
+        self.assertIn('#define PRISM_HART_COUNT 0x00000002',
+                      (self.output / 'prism_memory_map.h').read_text())
+        self.assertIn('NUM_HARTS = 2;', (self.output / 'memory.ld').read_text())
+        values = tomllib.loads(self.map.read_text())
+        stack = tomllib.loads((ROOT / 'boot/runtime.toml').read_text())['stack_bytes']
+        capacity = values['ram_bytes'] - 2 * stack
+        self.assertEqual(target['runtime']['stack_bytes'], stack)
+        gcc = shutil.which(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc')
+        if gcc:
+            source = self.directory / 'app.c'
+            source.write_text('int main(void) { return 0; }\n')
+            elf_path = self.directory / 'app.elf'
+            subprocess.run([gcc, '-march=rv32i', '-mabi=ilp32', '-mno-relax', '-nostdlib',
+                            '-I' + str(self.output), '-L' + str(self.output),
+                            '-T', str(self.output / 'linker.ld'), str(source),
+                            *target['runtime']['sources'], '-o', str(elf_path)],
+                           check=True, capture_output=True)
+            image = uart_upload.load_image(elf_path, values['ram_base'], capacity)
+            self.assertEqual(struct.unpack_from('<I', image, 16)[0],
+                             values['ram_base'] + capacity)
+        rejected = subprocess.run([sys.executable, script, '--soc', fixture_path('coherent_pair'),
+                                   '--hart-count', '2', '--output', self.output],
+                                  capture_output=True, text=True)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn('remove --hart-count', rejected.stderr)
+        for count in (0, -1, True, 1.5, '2'):
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, 'hart_count'):
+                export(self.map, 'rv32i', self.output, hart_count=count)
+        with self.assertRaisesRegex(ValueError, 'stack_bytes'):
+            export(self.map, 'rv32i', self.output, hart_count=values['ram_bytes'] // stack)
+        anchor = f'ram_bytes = {values["ram_bytes"]}'
+        text = self.map.read_text()
+        self.assertEqual(text.count(anchor), 1)
+        self.map.write_text(text.replace(anchor, f'ram_bytes = {64 * stack}'))
+        # Map-only inputs describe software allocation, not a controller's capacity.
+        target = export(self.map, 'rv32i', self.output, hart_count=33)
+        self.assertEqual(target['hart_count'], 33)
+
+    def test_map_and_isa_changes_are_explicit_and_export_is_incremental(self):
+        export(self.map, 'rv32i_zicsr', self.output)
+        paths = list(self.output.iterdir())
+        previous = {p.name: p.stat().st_mtime_ns for p in paths}
+        export(self.map, 'rv32i_zicsr', self.output)
+        self.assertEqual(previous, {p.name: p.stat().st_mtime_ns for p in paths})
+        self.map.write_text(self.map.read_text().replace('ram_base = 0x80000000', 'ram_base = 0xa0000000'))
+        target = export(self.map, 'rv32im_zicsr', self.output)
+        self.assertEqual(target['compiler']['march'], 'rv32im_zicsr')
+        self.assertEqual(target['memory_map']['storage']['ram']['base'], 0xa0000000)
+        self.assertIn('0xa0000000', (self.output / 'memory.ld').read_text())
+
+    @unittest.skipUnless(shutil.which(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'),
+                         'RISC-V GCC unavailable')
+    def test_exported_startup_and_linker_separate_data_load_and_run_copies(self):
+        target = export(self.map, 'rv32i', self.output)
+        source = self.directory / 'app.c'
+        source.write_text('volatile unsigned value = 0x12345678;\n'
+                          'volatile unsigned cleared;\nint main(void) { return value + cleared; }\n')
+        elf_path = self.directory / 'app.elf'
+        gcc = os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'
+        command = [gcc, '-march=rv32i', '-mabi=ilp32', '-msmall-data-limit=0', '-mno-relax',
+                   '-nostdlib', '-I' + str(self.output), '-L' + str(self.output),
+                   '-T', str(self.output / 'linker.ld'), str(source),
+                   *target['runtime']['sources'], '-o', str(elf_path)]
+        subprocess.run(command, check=True, capture_output=True)
+        image = uart_upload.load_image(elf_path, 0x80000000, 65536 - 2048)
+        header = struct.unpack_from('<9I', image)
+        self.assertEqual(header[5], struct.unpack_from('<I', elf_path.read_bytes(), 24)[0])
+        self.assertGreaterEqual(header[2], header[1] + 4)
+        self.assertEqual(image[-4:], bytes.fromhex('78563412'))
+        source.write_text('volatile char large[36000] = {1};\nint main(void) { return large[0]; }\n')
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('exceeds available memory', result.stderr)
+
+    @unittest.skipUnless(shutil.which('make') and
+                         shutil.which(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'),
+                         'make or RISC-V GCC unavailable')
+    def test_make_example_links_libgcc_and_rebuilds_when_its_inputs_change(self):
+        project = self.directory / 'project'
+        project.mkdir()
+        # The project passes a define into the shared Makefile, as examples/gpio_leds does.
+        (project / 'Makefile').write_text('DIVISOR ?= 12345\nCPPFLAGS += -DDIVISOR=$(DIVISOR)u\n'
+                                          'include $(PRISM_ROOT)/examples/standalone/Makefile\n')
+        # A run-time 64-bit division calls libgcc's __udivdi3 on RV32.
+        (project / 'main.c').write_text('#include <stdint.h>\nvolatile uint64_t value = 0x123456789ull;\n'
+                                        'int main(void) { value /= DIVISOR; for (;;) {} }\n')
+        (project / 'helper.c').write_text('int helper(void) { return 17; }\n')
+        environment = {key: value for key, value in os.environ.items()
+                       if key not in ('MAKEFLAGS', 'MAKELEVEL', 'MFLAGS')}
+        prefix = os.environ.get('CROSS_COMPILE', 'riscv-none-elf-')
+        object_path = project / 'build/main.c.o'
+        elf_path = project / 'build/program.elf'
+
+        def make(*options):
+            return subprocess.run(['make', '-C', project, f'PRISM_ROOT={ROOT}', f'MEMORY_MAP={self.map}',
+                                   *options], env=environment, capture_output=True, text=True)
+
+        def build(*options):
+            result = make(*options)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return object_path.stat().st_mtime_ns, elf_path.stat().st_mtime_ns, elf_path.read_bytes()
+
+        def symbols():
+            return subprocess.run([prefix + 'nm', elf_path], check=True, capture_output=True, text=True).stdout.split()
+
+        first = build()
+        self.assertEqual(build(), first, 'unchanged inputs rebuilt')
+        defined = build('DIVISOR=777')
+        self.assertTrue(all(new != old for new, old in zip(defined, first)), 'define change did not rebuild')
+        changed = build('DIVISOR=777', 'MARCH=rv32im_zicsr_zifencei')
+        self.assertTrue(all(new != old for new, old in zip(changed, defined)), 'ISA change did not rebuild')
+        self.assertIn('helper', symbols())
+        (project / 'helper.c').unlink()
+        build('DIVISOR=777', 'MARCH=rv32im_zicsr_zifencei')
+        self.assertNotIn('helper', symbols())
+        # clean deletes generated files that other goals read during parsing.
+        result = make('clean', 'all')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Run make clean separately, then make all', result.stderr)
+        self.assertTrue(elf_path.exists())
+        self.assertEqual(make('clean').returncode, 0)
+        self.assertFalse((project / 'build').exists())
+
+    @unittest.skipUnless(shutil.which('verilator'), 'Verilator unavailable')
+    def test_soc_option_exports_that_soc_isa_and_harts(self):
+        script = ROOT / 'scripts/software_target.py'
+        subprocess.run([sys.executable, script, '--soc', fixture_path('populated_pair'), '--output', self.output],
+                       check=True, capture_output=True)
+        target = json.loads((self.output / 'software-target.json').read_text())
+        self.assertEqual(target['compiler'], {'march': 'rv32imac_zicsr_zifencei', 'abi': 'ilp32'})
+        self.assertEqual(target['hart_count'], 2)
+        result = subprocess.run([sys.executable, script, '--soc', fixture_path('populated_pair'), '--march',
+                                 'rv32i', '--output', self.output], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('remove --march', result.stderr)
+
+    def test_export_checks_runtime_requirements_against_implied_extensions(self):
+        linker = self.directory / 'runtime.ld'
+        linker.write_text('')
+        runtime = self.directory / 'runtime.toml'
+        runtime.write_text('name = "runtime_fixture"\nstack_bytes = 512\nlinker = "runtime.ld"\n'
+                           'required_native_extensions = ["zmmul"]\napplication_abi = "prism_ram_app_v4"\n')
+        target = export(self.map, 'rv32im', self.output, runtime=runtime)
+        self.assertEqual(target['runtime']['required_native_extensions'], ['zmmul'])
+        with self.assertRaisesRegex(ValueError, 'Runtime requires ISA extensions: zmmul'):
+            export(self.map, 'rv32i', self.output, runtime=runtime)
+
+    def test_rejects_old_runtime_and_exported_abi(self):
+        target = export(self.map, 'rv32i_zicsr', self.output)
+        target['runtime']['application_abi'] = 'prism_ram_app_v3'
+        descriptor = self.output / 'software-target.json'
+        descriptor.write_text(json.dumps(target))
+        with self.assertRaisesRegex(ValueError, 'requires prism_ram_app_v4'):
+            read_target(descriptor)
+        runtime = self.directory / 'runtime.toml'
+        runtime.write_text('name = "old"\nstack_bytes = 2048\nlinker = "linker.ld"\n'
+                           'required_native_extensions = []\napplication_abi = "prism_ram_app_v3"\n')
+        with self.assertRaisesRegex(ValueError, 'must use prism_ram_app_v4'):
+            export(self.map, 'rv32i_zicsr', self.output, runtime=runtime)
+
+    def test_read_target_rejects_invalid_ram_bounds(self):
+        export(self.map, 'rv32i_zicsr', self.output)
+        descriptor = self.output / 'software-target.json'
+        target = json.loads(descriptor.read_text())
+        target['runtime']['stack_bytes'] = target['memory_map']['storage']['ram']['bytes']
+        descriptor.write_text(json.dumps(target))
+        with self.assertRaisesRegex(ValueError, 'RAM bounds'):
+            read_target(descriptor)
+
+    def test_uploader_reserves_every_harts_stack_before_opening_serial(self):
+        target = export(self.map, 'rv32i_zicsr', self.output)
+        target['hart_count'] = 2
+        descriptor = self.output / 'software-target.json'
+        descriptor.write_text(json.dumps(target))
+        image = self.directory / 'single-hart.elf'
+        storage = target['memory_map']['storage']['ram']
+        single_hart_capacity = storage['bytes'] - target['runtime']['stack_bytes']
+        image.write_bytes(elf(address=storage['base'], capacity=single_hart_capacity))
+        with patch('sys.argv', ['uart_upload.py', '--software-target', str(descriptor),
+                               '--image', str(image), '--port', 'unused']), \
+                patch('scripts.uart_upload.SerialPort') as serial, \
+                patch('scripts.uart_upload.upload'), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as result:
+                uart_upload.main()
+        self.assertEqual(result.exception.code, 1)
+        serial.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()

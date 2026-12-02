@@ -1,0 +1,500 @@
+# Build system
+
+Look up how Prism turns your [manifests](glossary.md) into simulations,
+netlists and bitstreams, which file decides each part of a build, and where to change the build itself.
+
+## How a build works
+
+Every action is one `make` command that names a verb and a manifest:
+
+1. `make` passes the verb, manifest and variables to `scripts/workflow.py`. It
+   rejects a verb that does not take that kind of manifest and any variable the
+   verb does not accept.
+2. Prism reads the manifest, every file it `extends`, the tile, each component
+   and its dependencies, and the memory map. It checks that the parts connect,
+   then writes generated inputs into the SoC's build directory: ISA and
+   microarchitecture package settings, the peripheral assembly, memory-map RTL,
+   C headers, the linker script and the software target.
+3. The verb runs its tools on those inputs. `lint` and `sim` use Verilator by
+   default, and `sim` compares programs with Spike. The RISC-V GCC that
+   `CROSS_COMPILE` selects builds test programs and the
+   [boot service](glossary.md); `make sdk` prepares an application, which
+   builds with the same compiler through PlatformIO. Vivado runs `synth`,
+   `route`, `gls`, `bitstream` and `program`.
+
+An FPGA build runs in stages. `synth` produces a netlist, the design as connected
+FPGA primitives. `route` places and routes it, `bitstream` also writes the FPGA
+image, and `program` loads that image. [FPGA build stages](#fpga-build-stages)
+describes what each stage reuses.
+
+## Manifests
+
+A manifest is a TOML file that states one layer's decisions. Every manifest path
+resolves relative to the file containing it, and a SoC, system, component or
+platform manifest can inherit from another with `extends`.
+[Manifest keys](manifests.md) lists every key.
+
+| Manifest | Supplied file | What it decides |
+| --- | --- | --- |
+| SoC | `configs/duo.toml`, your SoC manifest; `configs/base.toml` for one-tile commands | Tile, fabric, tile count, memory map, storage and bus components, peripherals, boot service and `target_clock_mhz` |
+| System | `configs/system.toml`, your system manifest | SoC instances, clocks, routes between SoCs, UART bridges and board pins |
+| Tile | `source/core_tiles/<core>/tile.toml` | The core and its instruction and data caches |
+| Memory map | `source/soc/memory.toml` | Addresses, sizes, interrupt sources, DMA request numbers and watchdog EXEMPT bits |
+| Component | `core.toml`, `fabric.toml` or `component.toml` at the component's root, and storage and bus manifests such as `source/soc/memory/bram.toml` | Sources, entry points, interfaces, configurable values, capabilities and benches |
+| Platform | `source/platform/<board>/platform.toml` | FPGA part, clock generator, pin resources and constraint files |
+| Boot service and runtime | `boot/service.toml`, `boot/runtime.toml` | Boot service program and application runtime |
+| Bench description and case table | Beside the bench | A bench's top, parameters and [cases](verification.md#change-a-case) |
+
+Each decision belongs to one of these files. A core's ISA and configurable
+microarchitecture values live in its `core.toml`, and its packages implement
+them. A cache's geometry, store-queue capacity and coherence protocol live in the
+`[microarchitecture]` table of its `component.toml`, and its RTL package derives
+its types from them. Variables choose workloads, limits, tools, effort and host
+devices, never hardware.
+
+## Command format
+
+Run from the repository root:
+
+```sh
+make lint configs/duo.toml
+```
+
+Use `make <verb> [<manifest>] [VARIABLE=value]`. Supply the manifest for each
+verb that takes one. `make` alone prints help, and `make clean` takes no manifest.
+Use paths without whitespace for the repository, `PRISM_VERIFY_ROOT` and the manifest.
+Variable names and values are case-sensitive.
+Keep each assignment in one argument, with no spaces around `=`. For example,
+`make route configs/system.toml EFFORT=max` runs the `max` strategies.
+`make help` lists the variables each verb accepts.
+
+## Verbs
+
+| Verb | Manifest | Required variables | Result |
+| --- | --- | --- | --- |
+| `check` | [SoC](glossary.md) or system | — | Validate and prepare build inputs |
+| `lint` | SoC or system | — | Elaborate connected RTL with Verilator |
+| `sim` | Component, SoC or system | — | Run a suite, bench, case, program or boot-service application |
+| `benchmark` | One-tile SoC | — | Measure C workloads |
+| `synth` | SoC or system | `PLATFORM` for a SoC | Netlist, utilization and timing estimate |
+| `route` | SoC or system | `PLATFORM` for a SoC | Place, route and report timing |
+| `gls` | One-tile SoC | `PLATFORM` | Compare the suite, a bench, case or program with gate-level netlists |
+| `bitstream` | System | — | Build a timing-checked FPGA image and `bitstream.json` |
+| `program` | System | — | Program the matching image through JTAG |
+| `upload` | SoC or system | `PORT` plus either `APP` or `RESTART=1` | Upload or restart an application |
+| `sdk` | SoC | `OUTPUT_DIR` | Create or refresh a firmware application |
+| `editor-sv` | SoC | — | Generate headers and [slang-server settings](development.md#1-prepare-systemverilog-editing) |
+| `help` | None | — | Show command help |
+| `clean` | None | — | Remove generated framework output |
+
+Where the required-variables column shows a dash, the verb and manifest suffice.
+For example, `make route configs/system.toml` builds the board top at the clocks
+in your system manifest with `GOAL=fmax`, `EFFORT=medium` and `THREADS=4`.
+SoC-level `synth`, `route` and `gls` take `PLATFORM=nexys_video`, the directory
+under `source/platform/` that supplies the FPGA part. A system manifest's `[board]`
+table selects its platform, so system builds reject `PLATFORM`.
+
+One-tile rule: `benchmark`, `gls`, `BOUNDARY=core` and `BOUNDARY=tile` need one
+tile on a fabric whose manifest omits `integration.tile_array`, such as `direct`.
+A SoC on a tile-array fabric such as `atomic_snoop` is a [tile array](glossary.md)
+even with `num_tiles = 1`, so these commands reject `configs/duo.toml`. Run them on
+`configs/base.toml`, which holds one Base tile on the direct fabric. A program comparison checks every retirement
+record against Spike only on one [hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts), so it also uses `configs/base.toml`.
+
+`check` checks whether the parts in your configuration can be connected. For
+example, it rejects a core and fabric with different bus interfaces, a peripheral
+outside its region, or a system route with the wrong width or clock domain. It
+checks source paths and prepares the generated RTL and software headers used by
+builds. Expect `PASS check:` and the generated-input directory. Build actions
+perform these checks automatically; `check` stops after this preparation. Use
+`lint` to elaborate RTL, `sim` to exercise behavior, and the FPGA actions for
+synthesis and timing checks.
+
+`RESTART=1` restarts retained applications behind a UART bridge. A system with
+several independent upload destinations also needs `INSTANCE`.
+Verilator evaluates the core's ISA constants during preparation, and preparing a
+system builds each SoC's boot service with the RISC-V toolchain.
+
+## Simulation modes
+
+Without `BENCH`, `CASE`, `COVERS`, `PROGRAM`, `IMAGE` or `APP`, `sim` runs the manifest's
+[suite](#what-the-suite-runs). The variables select a smaller run:
+
+| To run | Command variables | What runs |
+| --- | --- | --- |
+| One bench | `BENCH` | Every applicable case, or the default run for a bench without a case table |
+| One case | `CASE`, optionally with `BENCH` | The named case, including expanded names such as `assembly_lat7/test_alu_fwd` |
+| One part of a SoC | `COVERS` | The part's benches, C examples and runners, then every applicable SoC case whose `covers` lists the tag |
+| One program source | `PROGRAM`, optionally with `BENCH` | RAM-linked C on `system_tb`, or RAM-linked assembly on the tile's program bench, compared with Spike by default |
+| One prepared image | `IMAGE` and `BENCH` | The image on a program bench |
+| One application ELF | `APP`, optionally with `EXPECT` or `TIMEOUT_MS` | The SoC's boot service runs the ELF at `target_clock_mhz` |
+
+`CASE` searches the manifest's suite. When more than one bench has a case with
+that name, supply `BENCH` to choose one. A [bench description](manifests.md#bench)
+can also select a single case with its `case` key.
+
+`COVERS` takes a [`covers` tag](manifests.md#bench), uses your SoC manifest and
+replaces the other selectors. It runs the part's benches, C examples and runners
+as the SoC suite does, in the same output directory and with the same models, and
+leaves out the coverage inventory:
+
+| Tag | Part |
+| --- | --- |
+| `tile` | Each distinct tile, with its core and caches |
+| `fabric` | The fabric |
+| `coherent` | The fabric, when it has a coherent interface |
+| `fabric_masters` | The fabric, when your SoC installs a bus master such as DMA |
+| A `[components]` slot, such as `ram` | That slot's component |
+| A bench role, such as `uart` | The component of the device bound to that role |
+
+An unknown tag, or a tag whose part your SoC does not install, stops the command
+and lists the tags of the parts your SoC installs. A tag that selects no bench,
+example, runner or applicable case also stops the command. `COVERS` selects a case by its
+`covers` tags. `covers_interfaces` counts in the coverage inventory but does not
+select the case.
+
+`PROGRAM`, `IMAGE` and `APP` use your SoC manifest. Use `BENCH=datapath_tb`
+to run assembly on the datapath bench. Native program benches start at the
+RAM base in your SoC memory map. They accept `.S`, `.s` and `.asm` files and
+use a memory latency of two cycles by default. Set `memory_latency` in a
+bench description or case to change the latency for that run.
+A RAM-linked C program uses `system_tb`'s `RAM_LAT` parameter, which defaults
+to one cycle. An explicit bench description with `CASE = '"coherent_program"'`
+in its `[parameters]` runs C through the coherent application fixture.
+Prism compares every retirement record with Spike when the program runs on one
+hart; on a SoC with several harts, `system_tb` compares final RAM only.
+[Run one bench or case](verification.md#4-run-one-bench-or-case) shows a
+`BENCH` and `CASE` run.
+
+### What the suite runs
+
+| Manifest | What `make sim <manifest>` runs |
+| --- | --- |
+| Component | Its `unit_tests` benches, its C `examples`, then its `[[test_runners]]` |
+| Core or cache | The same. [Benches with their own entry point](manifests.md#shared-component-keys) run on their own, and the others run in the tile that its `test_tile` key names |
+| SoC | Each distinct tile's benches, then the benches that its cores and caches run on their own, then the installed components' benches, C examples and runners, dependencies first, then the SoC cases whose conditions match, then a coverage inventory |
+| System | The UART bridge's suite and a module inventory, then the applicable `prism_system_tb` cases. Run each SoC's suite with its SoC manifest |
+| Platform | Its C `examples`, then its `[[test_runners]]` |
+
+The suite ends with `Summary: N skipped, M coverage warnings`, each `SKIP` line,
+then `PASS sim` and the manifest's path. Inventory warnings are advisory. A
+missing optional tool, such as Vivado or the Spike libraries, produces a `SKIP`
+line for each affected runner or case; a missing required tool stops the suite
+([runner prerequisites](manifests.md#shared-component-keys)).
+
+## FPGA build stages
+
+`synth`, `route`, `bitstream`, `program` and `upload` are separate steps.
+`route`, `gls` and `bitstream` synthesize first and reuse the netlist of an
+earlier run whose inputs, `GOAL` and, for a SoC, `THREADS` are unchanged; the
+output says `Reusing synthesis` when they do. `route` and `bitstream` then reuse
+the place-and-route attempt of each strategy from an earlier run at any `EFFORT`
+when its inputs are unchanged and its Vivado run ended in a timing pass or a
+timing miss. The inputs are the netlist and the synthesis inputs behind it,
+including constraints, the implementation scripts, the strategy, Vivado and,
+for a system, `THREADS`. The output says `Reusing strategy <name>`. An attempt
+whose Vivado run failed or stopped for any other reason runs again. A system
+`bitstream` after a `route` that met timing at the same `EFFORT` writes the image
+from that routed design without routing again; if Vivado cannot write that
+image, `bitstream` tries the next strategy of the level.
+
+`bitstream` writes `bitstream.json` in its output directory. `program` and system
+`upload` read that file for the same manifest and rehash every recorded input, so
+they reject a missing, stale or foreign build. The recorded inputs are the sources,
+manifests and generated files that the build read; an edit to Prism's Python leaves
+the bitstream current until it changes one of those files. A system `route` or `bitstream`,
+or a `synth` that rebuilds the netlist, deletes `bitstream.json`.
+
+## Hardware boundaries
+
+`BOUNDARY` chooses how much of a SoC a verb builds or compares. For `synth`
+and `route`, the default is `soc`. With a system manifest, `synth`
+and `route` take their top from `[board]`. Omit `BOUNDARY` for those builds.
+
+| `BOUNDARY` | `synth`, `route` | `gls` |
+| --- | --- | --- |
+| `core` | Native core | Core gate-level bench |
+| `tile` | [Tile](glossary.md) | Tile gate-level bench |
+| `cpu` | Tiles and [fabric](glossary.md) | — |
+| `soc` | Complete SoC | SoC gate-level bench |
+
+On a tile array such as `configs/duo.toml`, `synth` and `route` accept `cpu` and
+`soc`; the [one-tile rule](#verbs) covers `core`, `tile` and `gls`.
+
+`gls` uses the simulation suite's cases. Each supported program bench
+selects its hardware boundary. Use `NETLIST=routed` to run a suite that
+includes a core bench with same-cycle responses. The default `NETLIST=timing`
+requires the entire same-cycle path inside the netlist.
+Use `BOUNDARY` on its own to run that boundary's supplied workload, or pair
+it with `PROGRAM` to run a specific workload at that boundary.
+Use [verification](verification.md) for tests and gate-level simulation, and
+[FPGA](fpga.md) for board builds.
+
+## Synthesis goal and effort
+
+`GOAL` chooses what synthesis optimizes. `fmax`, the default, passes no
+`synth_design` directive and constrains the target clock. `area` passes
+`-directive AreaOptimized_high`. Compare routed utilization and slack to see the
+effect on your design.
+
+`EFFORT` chooses how many place-and-route strategies Prism may try to meet the
+target clock. Each level tries its strategies from left to right. The first
+strategy whose Vivado run succeeds with nonnegative setup and hold slack wins; for
+`bitstream`, Vivado must also write its image. A failed Vivado run or image
+moves on to the next strategy. If none wins, Prism keeps the best attempt whose
+run ended in a timing result, preferring nonnegative hold slack, then the
+largest setup slack; it never keeps an attempt whose Vivado run failed.
+
+| `EFFORT` | Strategies tried | Use it to |
+| --- | --- | --- |
+| `low` | `quick` | Check that a design builds |
+| `medium` (default) | `default` | Build normally |
+| `high` | `default`, `explore` | Close a small timing miss |
+| `max` | `default`, `explore`, `extratiming`, `netdelay` | Close a design at its limit |
+
+Each strategy passes these `place_design` and `route_design` directives; the
+[AMD implementation strategies](https://docs.amd.com/r/2025.2-English/ug904-vivado-implementation/Implementation-Categories-Strategy-Descriptions-and-Directive-Mapping)
+describe them:
+
+| Strategy | `place_design` | `route_design` |
+| --- | --- | --- |
+| `quick` | `RuntimeOptimized` | `RuntimeOptimized` |
+| `default` | None | None |
+| `explore` | `Explore` | `AggressiveExplore` |
+| `extratiming` | `ExtraTimingOpt` | `Explore` |
+| `netdelay` | `ExtraNetDelay_high` | `Explore` |
+
+`low` tries only `quick`. The other levels start with `default`, so a design
+that meets timing on that first attempt finishes after one strategy at any of
+those levels; for `bitstream`, Vivado must also write that attempt's image. Each
+attempt prints `Strategy <name>: meets timing`, `Strategy <name>: misses timing`
+or `Strategy <name>: meets timing, but its export failed`, or says how its
+Vivado run failed. When at least one attempt's run ends in a timing result, the
+routed summary names the strategy it kept, and `effort.json` in the
+implementation directory lists every attempt, its status and its slack.
+
+A SoC `route` judges register-to-register paths, because its boundary I/O delays
+are placeholders, and reports timing without failing. `gls` and a system's
+`route` and `bitstream` judge every constrained path; `gls` with
+`NETLIST=timing`, `route` on a system and `bitstream` fail when the kept attempt
+misses timing. When every attempt's Vivado run fails, each of these builds
+reports a Vivado failure naming each attempt's `run.log` instead, and writes no
+`effort.json`. A system timing failure also names the attempts whose
+Vivado run failed. A `bitstream` that could not write the image of any design
+that met timing stops with
+`bitstream: Vivado could not write the bitstream of any routed design that meets timing`
+and names each attempt's `bitstream.log`. These messages name logs in the
+attempt's directory, `implementation/attempts/<strategy>/`; `effort.json` and
+the kept attempt's reports are in `implementation/`.
+[Where to edit the build](#where-to-edit-the-build) shows where each strategy is
+defined.
+
+## Variables
+
+| Variable | Applies to | Meaning |
+| --- | --- | --- |
+| `BENCH` | `sim`, `gls`, SoC `lint` | Bench name, SV file or bench TOML. SoC lint defaults to its synthesis top |
+| `CASE` | `sim`, `gls` | One applicable case by name |
+| `COVERS` | SoC `sim` | [Tag](#simulation-modes) of one part to check. Use it without another selector |
+| `PROGRAM` | `sim`, `benchmark`, `gls` | Workload source |
+| `IMAGE` | `sim` | Prepared image instead of source |
+| `APP` | `sim`, `upload` | Built application ELF. Upload also accepts a binary |
+| `BOUNDARY` | `synth`, `route`, `gls` | [Hardware boundary](#hardware-boundaries) |
+| `PLATFORM` | SoC `synth`, `route`, `gls` | Directory under `source/platform/` that supplies the FPGA part, such as `nexys_video`. Required |
+| `NETLIST` | `gls` | `functional`, `routed` or `timing` (default) |
+| `CYCLES` | `gls` | Fixed comparison window. Default uses the RTL reference halt cycle |
+| `MAX_CYCLES` | SoC bench runs, `benchmark`, `gls` | Failure limit in CPU cycles. Default 5,000,000, or 2,000,000 with GLS `BOUNDARY`. Case tables can set their own limit |
+| `MAX_INSTRUCTIONS` | `sim` Spike comparisons, `benchmark` | Reference instruction limit. Default 5,000,000 for `PROGRAM` runs and benchmarks, or the case's limit |
+| `EXPECT` | `sim APP=...` | UART text that completes the test. Omit it to finish on WFI with interrupts masked |
+| `TIMEOUT_MS` | `sim APP=...` | Simulated timeout. Default 100 ms |
+| `SIMULATOR`, `GUI` | Directed SoC runs | Default is Verilator in batch mode. Use `SIMULATOR=xsim GUI=1` for the Xsim viewer |
+| `THREADS` | `synth`, `route`, `gls`, `bitstream` | Vivado threads, 1–8, default 4. SoC place and route uses a fixed limit of four |
+| `JOBS` | `sim`, `benchmark` | Parallel C++ compile jobs for each Verilator model. Default is the number of CPUs the command may use. A model built with another value is reused |
+| `GOAL` | `synth`, `route`, `gls`, `bitstream` | [Synthesis goal](#synthesis-goal-and-effort): `fmax` (default) or `area` |
+| `EFFORT` | `route`, `gls`, `bitstream` | [Place-and-route effort](#synthesis-goal-and-effort): `low`, `medium` (default), `high` or `max` |
+| `INSTANCE` | `upload` | System SoC instance or UART bridge |
+| `PORT` | `upload` | Serial device; required |
+| `MONITOR`, `RESTART` | `upload` | Both default to `0`. Set `MONITOR=1` to read UART output or `RESTART=1` to restart a retained bridge application |
+| `HW_TARGET`, `HW_SERVER` | `program` | Cable-name filter (default `*`) and hardware server (default `localhost:3121`) |
+| `BITSTREAM` | `program` | Explicit image; bypasses manifest matching |
+| `OUTPUT_DIR` | `sdk` | Application directory; required |
+| `ARGS` | Directed SoC runs, `benchmark` | Extra script options |
+| `OUTPUT` | `check`, `sim`, `benchmark`, `synth`, `route`, `gls`, `bitstream`, `program`, `upload` | [Output directory](#output-locations). Repeat on consuming actions |
+
+`PROGRAM` is source, `IMAGE` is prepared test data, and `APP` is a built application.
+`lint` and `sim` elaborate a [bench description](manifests.md#bench)'s `top` with its `parameters`.
+Keep `CYCLES` for a chosen GLS window and `MAX_CYCLES` for a timeout.
+`ARGS` cannot set an option that a manifest, bench description or variable owns.
+A directed SoC bench run takes `ARGS=--finish-on-wfi` for [completion](verification.md#write-a-test-program).
+`benchmark` takes `--counters`.
+Clocks come from manifests. A SoC's `target_clock_mhz` sets the CPU clock for
+SoC synthesis, GLS and `sim APP=...`. A system's `[clocks]` supplies board clocks.
+
+## Environment
+
+| Variable | Meaning |
+| --- | --- |
+| `CROSS_COMPILE` | RISC-V GNU tool prefix. Repository commands and the examples under `examples/` default to `riscv-none-elf-`; Prism's PlatformIO platform uses it when set, and its pinned xPack package otherwise |
+| `CXX`, `VERILATOR` | Host C++ compiler that builds Verilator models and the Spike adapter, and Verilator executable |
+| `VIVADO`, `XVLOG`, `XELAB`, `XSIM` | Vendor tool executable overrides |
+| `SPIKE_ROOT`, `SPIKE_LIB` | Spike headers and libraries |
+| `PIO` | PlatformIO executable for SDK preparation and application Makefiles |
+| `PRISM_VERIFY_ROOT` | Test artifact store. Defaults to `build/verification`. After you change it, each output link moves to the new store on its next run unless a session using the old store holds it |
+| `PRISM_VERIFY_KEEP_MODELS` | `1` retains model compilation intermediates for debugging generated C++ and compiler output |
+| `PRISM_VERIFY_BUDGET_MIB` | Test artifact store size limit; default 2048 |
+
+[Set CROSS_COMPILE](getting-started.md#3-set-cross_compile) shows the toolchain setup.
+Without the Spike headers and libraries, `sim` skips reference-backed cases and programs.
+When a build resolves a SoC, the core manifest's `isa` sets the compiler `-march`
+and the ISA that Prism's Spike adapter uses, and the elaborated core package must
+declare it in its native ISA. Verilator must be available when resolving a hardware manifest,
+including for SDK preparation. `SPIKE_ROOT` and `SPIKE_LIB` locate the Spike
+headers and libraries; without both, Prism treats Spike as missing.
+
+When the store exceeds `PRISM_VERIFY_BUDGET_MIB` or 16,384 files, Prism removes
+the least recently used entries that no running session holds. When that is not
+enough, the run stops with a message naming the limit it hit. Raise
+`PRISM_VERIFY_BUDGET_MIB` for the size limit. For the file limit, run fewer
+benches per command or leave `PRISM_VERIFY_KEEP_MODELS` at `0`.
+
+## Output locations
+
+Actions print their output location. A SoC action writes under the SoC's
+build directory, `build/objects/<name>-<hash>/<isa>/`, or
+`build/objects/<name>-<hash>/tile-array/` for a tile array such as
+`configs/duo.toml`. A system action writes to `build/systems/<name>-<hash>`. Each
+hash identifies the manifest path, so two manifests with the same name keep
+separate output.
+
+| Verb | SoC output | System output |
+| --- | --- | --- |
+| `synth` | `synth/<boundary>/` | `generated/synth/board/` |
+| `route` | `route/<boundary>/implementation/`, with the netlist in `synth/<boundary>/` | `generated/synth/board/implementation/` |
+| `gls` | `gls/<bench>/<case>/` for case results and `gls/<boundary>/` for each netlist | Not used |
+| `bitstream` | Not used | `generated/synth/board/implementation/prism_system.bit`; `bitstream.json` in the output directory |
+
+For a SoC, `synth` and `route` with `OUTPUT` write the netlist directly into
+that directory. `route` writes its result under `OUTPUT/implementation/`.
+For a system, the netlist goes under `OUTPUT/generated/synth/board/` and
+the routed result under `OUTPUT/generated/synth/board/implementation/`.
+Each strategy's attempt stays in `implementation/attempts/<strategy>/` for reuse,
+and the kept attempt is copied into `implementation/`, replacing the copies of
+the previous run. Builds, simulations, tests, `lint`, `program` and `upload`
+record the command, variables, child commands and status in `run.json`. These
+runs lock their output directory. A system `check`, or a SoC `check` with
+`OUTPUT`, takes the same lock while it writes generated inputs. `program` and system `upload` find the matching
+bitstream descriptor through the same manifest.
+`OUTPUT` relocates that output; repeat its value when programming or consuming the build.
+`sim` and `benchmark` use the test artifact store for simulation results.
+Component suites in one checkout share that store and run one at a time.
+Their `OUTPUT` may lie under `build/` or under `outputs/`, `cache/` or `tmp/`
+inside the configured `PRISM_VERIFY_ROOT`. Use a path under `build/` for GLS.
+For a system's `sim`, `OUTPUT` relocates the results and the system's own fixture,
+including its copy of each SoC. `sim` also generates each SoC's inputs in that
+SoC's build directory, which `OUTPUT` does not relocate. The directed, program and
+tile unit models of a SoC bench or case selected through the system manifest stay
+there too.
+`sim APP=...` compiles its model into `OUTPUT`. Use a path under `build/` or
+outside the checkout.
+`sdk` writes the whole application to `OUTPUT_DIR`; [firmware](firmware.md) describes
+its files. Applications under `local/` or outside the checkout survive repository cleanup.
+Applications keep their own build directories and clean rules.
+`make clean` removes framework output; copy results you want to keep before cleaning.
+
+Verification keeps reusable simulation executables and removes their compilation
+intermediates after a successful build. A later run reuses a model while its
+Verilator command, apart from `JOBS`, the host tools, the names of the HDL files
+(`.v`, `.sv`, `.vh`, `.svh`) directly in its include and library directories
+and every file Verilator read for it are unchanged. Otherwise it rebuilds the
+model from scratch, without compiler output from an earlier build. Names in
+subdirectories of those directories do not count, so a new file that an
+`` `include "<subdirectory>/<name>" `` would find first leaves the model in
+use. `make benchmark` models are reused while the sources and parameters
+that the benchmark runner lists are unchanged. Directed bench cases
+and tile unit benches that elaborate alike share one model, kept with its
+`compile.log` in a `verify/models/` directory under the SoC's build directory.
+Program cases keep their models in the same `verify/models/` directory, each
+with a sibling `<model>.compile.log`. A standalone component bench keeps its
+model in `models/<bench>/` under its output directory, beside
+`models/<bench>.compile.log`. Set `PRISM_VERIFY_KEEP_MODELS=1` before building
+when debugging generated C++ or compiler output. The artifact store owns model
+output directories. A relocated model output must be a fresh path, reused only
+with the same store; Prism rejects a directory that the store did not create.
+
+## Where to edit the build
+
+| Change | Edit | Framework tests in `tests/` |
+| --- | --- | --- |
+| Add a verb or variable, or change what a verb runs | `scripts/workflow.py`: `VERBS`, `VARIABLES` and the verb's handler | `test_workflow.py` |
+| Change how a manifest kind is read or checked | `scripts/build/manifests.py`, then `layout.py` (SoC), `components.py` (component), `system.py` (system), `memory.py` (memory map) or `platforms.py` (platform) | `test_manifest_keys.py`, `test_manifest_inheritance.py`, `test_system_manifest.py`, `test_memory_config.py` |
+| Change a generated input | The generator in `scripts/build/` for that part: `isa.py`, `microarchitecture.py`, `fabric.py`, `dcache.py`, `tiles.py`, `multitile.py`, `soc.py`, `registers.py`, `memory.py`, `software.py` | `test_isa_config.py`, `test_fabric_config.py`, `test_dcache_config.py`, `test_tiles.py`, `test_multitile.py`, `test_soc_composition.py`, `test_registers.py`, `test_software_target.py` |
+| Change which benches `make sim` runs | `scripts/build/component_tests.py`, `bench_cases.py`, `system_tests.py`, `test_inventory.py` | `test_component_tests.py`, `test_system_tests.py`, `test_test_inventory.py` |
+| Change synthesis or its reports | `scripts/vivado/synthesize.tcl`, `synthesis_reports.tcl` | `test_workflow.py`, `test_tcl_audits.py` |
+| Change what `GOAL` or `EFFORT` runs | `scripts/vivado/strategies.toml` | `test_implementation.py` |
+| Change synthesis or attempt reuse, or how the kept attempt is chosen | `scripts/build/implementation.py` | `test_implementation.py`, `test_gate_level.py` |
+| Change place and route of a SoC | `scripts/vivado/implement_checkpoint.tcl`, `strategy_steps.tcl` | `test_workflow.py` |
+| Change board builds | `scripts/build/system_platform.py` and `source/platform/<board>/` | `test_system_platform.py`, `test_system_operations.py` |
+| Change gate-level simulation | `scripts/gate_level.py`, `scripts/vivado/gate_level.tcl` | `test_gate_level.py` |
+| Change firmware, SDK or upload | `scripts/firmware.py`, `scripts/sdk.py`, `scripts/build/software.py`, `scripts/uart_upload.py` | `test_sdk.py`, `test_software_target.py`, `test_uart_upload.py` |
+
+Run the framework tests after a change:
+
+```sh
+PYTHONPATH=.:verification python3 -m unittest discover -s tests -p 'test_*.py'
+```
+
+Expect `OK`; tests whose tools are missing report as skipped.
+
+In `scripts/vivado/strategies.toml`, `[goal.<name>]` lists the `synth_design`
+options for that `GOAL`. Each `[strategy.<name>]` lists the Vivado commands of one
+attempt: `place` runs before `post_place.dcp` is written and `route` after it.
+`[effort]` lists the strategies each `EFFORT` level tries, in order. Keep
+`medium`'s strategies at the start of `high` and `high`'s at the start of `max` so
+each level can stop at the same passing strategy. `low` has its own short run.
+For example, to let `max` also try spreading logic for a congested design, add a
+strategy and name it last:
+
+```toml
+[strategy.spread]
+place = [
+    ["opt_design", "-directive", "Explore"],
+    ["place_design", "-directive", "AltSpreadLogic_high"],
+    ["phys_opt_design", "-directive", "AggressiveExplore"],
+]
+route = [["route_design", "-directive", "Explore"]]
+
+[effort]
+max = ["default", "explore", "extratiming", "netdelay", "spread"]
+```
+
+Change the `max` line in place; a second `[effort]` table is a TOML error.
+Expect `make route configs/duo.toml EFFORT=max PLATFORM=nexys_video` to try
+`spread` only when the four earlier strategies miss timing.
+
+## Use another FPGA toolchain
+
+Prism's FPGA steps use Vivado, and gate-level simulation uses its Xsim simulator.
+Another toolchain replaces the files below, and the tool commands that
+`scripts/build/implementation.py`, `scripts/workflow.py` and `scripts/gate_level.py`
+build to run them. It keeps the same `GOAL` and `EFFORT` values, so Make
+commands, manifests and guides stay the same:
+
+| Step | Vivado file | What a replacement provides |
+| --- | --- | --- |
+| Synthesis | `scripts/vivado/synthesize.tcl` | A netlist checkpoint, `summary.txt` and utilization reports for one boundary |
+| Place and route | `scripts/vivado/implement_checkpoint.tcl` | One attempt per strategy, writing `post_route.dcp` and `timing.json` with setup and hold slack |
+| `GOAL` and `EFFORT` | `scripts/vivado/strategies.toml` | That tool's settings for each value |
+| Board build | `scripts/build/system_platform.py` | Synthesis and implementation scripts for the board top |
+| Gate-level netlist | `scripts/vivado/gate_level.tcl` | A routed netlist with SDF delays |
+| Gate-level simulation | `scripts/gate_level.py`, through `XVLOG`, `XELAB` and `XSIM` | A simulator that runs that netlist with its delays |
+| Programming | `scripts/vivado/program_board.tcl` | Loading the bitstream through the board's cable |
+
+`scripts/build/implementation.py` runs synthesis, reuses an unchanged netlist
+and unchanged attempts, and chooses between attempts from each attempt's exit
+status, its `post_route.dcp` and its `timing.json`: worst `setup` and `hold` slack
+over every constrained path, and `internal_setup` and `internal_hold` over
+register-to-register paths, in ns. Each slack is a number, or `null` where no
+path exists. A board script that fails because timing missed writes
+`timing_miss.txt` and exits with status 1, with a negative slack in
+`timing.json`; any other nonzero exit is a Vivado failure. A replacement that
+writes the same files and fields keeps the same choice of attempt.

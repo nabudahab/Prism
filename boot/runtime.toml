@@ -1,0 +1,13 @@
+# Key reference: docs/manifests.md.
+name = "ram_app"
+# Per-hart stack bytes, aligned to 16. ROM diagnostics occupy the bottom of
+# the combined reservation.
+stack_bytes = 2048
+linker = "linker.ld"
+# The compiler profile supplies the I/E base.
+required_native_extensions = []
+emulated_extensions = []
+# RAM header and handler-slot layout consumed by the ROM startup path.
+application_abi = "prism_ram_app_v4"
+sources = ["image.S", "irq.c"]
+headers = ["image.h", "trap.h", "../firmware/include/trap_causes.h"]

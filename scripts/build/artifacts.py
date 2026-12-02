@@ -1,0 +1,728 @@
+"""Serialize verification runners and bound their logs and disk use.
+
+Imported by verification runners as scripts.build.artifacts; any other module
+path loads a second copy whose BudgetExceeded and patch targets differ.
+session() takes the store lock, binds output directories under build/ to
+entries in PRISM_VERIFY_ROOT (default build/verification) and writes
+usage.json when the owning session ends.
+bind(..., generated=True) also accepts a fresh external model directory; the
+budget covers its managed model while the caller retains result files separately.
+execute() runs one command with a deadline, keeps the last LOG_LIMIT bytes of
+its output and stops it when the store exceeds PRISM_VERIFY_BUDGET_MIB
+(default 2048) or FILE_COUNT_LIMIT. Unsafe bindings, tool failures and an
+exhausted budget raise."""
+from contextlib import contextmanager
+from collections import deque
+import fcntl
+from functools import lru_cache
+import hashlib
+import json
+import os
+from pathlib import Path
+import resource
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import uuid
+
+ROOT = Path(__file__).resolve().parents[2]
+LOG_LIMIT = 256 * 1024  # bytes of each command's output tail written to its log
+FILE_LIMIT = 256 * 1024 * 1024  # RLIMIT_FSIZE for every process in a session
+FILE_COUNT_LIMIT = 16384  # files and directories the store may hold
+HDL_SUFFIXES = ('.v', '.sv', '.vh', '.svh')
+# Make macros that set a Verilator model's compiler, its flags or its libraries.
+COMPILER_MACROS = {'CXX', 'CFLAGS', 'CXXFLAGS', 'CPPFLAGS', 'LDFLAGS', 'LDLIBS', 'OPT_FAST', 'OPT_SLOW',
+                   'OPT_GLOBAL', 'USER_CPPFLAGS', 'USER_LDFLAGS', 'USER_LDLIBS'}
+
+
+class BudgetExceeded(RuntimeError):
+    pass
+
+
+def measure(path):
+    total = 0
+    count = 0
+    for directory, _, files in os.walk(path, followlinks=False):
+        count += 1 + len(files)
+        try:
+            total += Path(directory).stat().st_blocks * 512
+        except FileNotFoundError:
+            pass
+        for name in files:
+            try:
+                p = Path(directory) / name
+                if not p.is_symlink():
+                    total += p.stat().st_blocks * 512
+            except FileNotFoundError:
+                pass
+    return total, count
+
+
+def size(path):
+    return measure(path)[0]
+
+
+def descendants(pid):
+    result = []
+    try:
+        tasks = list(Path(f'/proc/{pid}/task').iterdir())
+    except OSError:
+        return result
+    children = set()
+    for task in tasks:
+        try:
+            children.update((task / 'children').read_text().split())
+        except OSError:
+            pass
+    for child in children:
+        result += descendants(int(child))
+        result.append(int(child))
+    return result
+
+
+def stop_descendants(pid):
+    targets = descendants(pid)
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for child in targets:
+            try:
+                os.kill(child, sig)
+            except ProcessLookupError:
+                pass
+        if targets and sig == signal.SIGTERM:
+            time.sleep(.05)
+
+
+def terminate(process):
+    """Stop and reap the producer and its compiler/simulator descendants."""
+    if process is None:
+        return
+    targets = descendants(process.pid) + [process.pid]
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            pass
+        for pid in targets:
+            if pid == process.pid and process.poll() is not None:
+                continue
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        if sig == signal.SIGTERM:
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
+    process.wait()
+
+
+class TailLog:
+    """Drain a process continuously while retaining a bounded diagnostic tail."""
+
+    def __init__(self, pipe, path, *, live=False):
+        self.path = Path(path)
+        self.parts = deque()
+        self.length = 0
+        self.pipe = pipe
+        self.live = live
+        self.error_seen = False
+        self.thread = threading.Thread(target=self._drain, daemon=True)
+        self.thread.start()
+
+    def _drain(self):
+        previous = b''
+        read = getattr(self.pipe, 'read1', self.pipe.read)
+        while data := read(8192):
+            if self.live:
+                destination = getattr(sys.stdout, 'buffer', None)
+                if destination is None:
+                    sys.stdout.write(data.decode(errors='replace'))
+                    sys.stdout.flush()
+                else:
+                    destination.write(data)
+                    destination.flush()
+            self.error_seen |= bool(re.search(rb'\b(?:FAIL|FAILED)\b|CSR_CHECK\|FAIL\||^(?:Fatal:|Error:|ERROR:)', previous + data, re.M))
+            previous = data[-64:]
+            self.parts.append(data)
+            self.length += len(data)
+            while self.length > LOG_LIMIT:
+                excess = self.length - LOG_LIMIT
+                first = self.parts.popleft()
+                if len(first) > excess:
+                    self.parts.appendleft(first[excess:])
+                    self.length -= excess
+                else:
+                    self.length -= len(first)
+        self.pipe.close()
+
+    def finish(self):
+        self.thread.join(timeout=5)
+        if self.thread.is_alive():
+            raise RuntimeError('Process output pipe did not close')
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_bytes(b''.join(self.parts))
+
+
+def verification_root():
+    root = Path(os.environ.get('PRISM_VERIFY_ROOT', ROOT / 'build/verification')).resolve()
+    if any(character.isspace() for path in (ROOT, root) for character in str(path)):
+        raise ValueError('Repository and verification store paths must not contain whitespace')
+    return root
+
+
+class ArtifactStore:
+    """Bounded generated-output store with active-entry protection and LRU eviction."""
+
+    def __init__(self):
+        self.root = verification_root()
+        if ROOT.is_relative_to(self.root) or (self.root.is_relative_to(ROOT) and not self.root.is_relative_to(ROOT / 'build')):
+            raise ValueError('A verification store inside the project must be below build/')
+        self.limit = int(os.environ.get('PRISM_VERIFY_BUDGET_MIB', '2048')) * 1024**2
+        if self.limit < 16 * 1024**2:
+            raise ValueError('Verification budget must be at least 16 MiB')
+        self.last_check = 0.
+        self.target = self.limit - 64 * 1024  # Leave room for final diagnostics/accounting.
+        self.root.mkdir(parents=True, exist_ok=True)
+        for name in ('outputs', 'cache', 'tmp', 'active'):
+            (self.root / name).mkdir(exist_ok=True)
+
+    def protected(self, root=None):
+        active = (root or self.root) / 'active'
+        return {p.read_text().strip() for p in active.iterdir() if p.is_file()} if active.is_dir() else set()
+
+    def check(self, *, interval=0):
+        if time.monotonic() - self.last_check < interval:
+            return
+        self.last_check = time.monotonic()
+        with (self.root / '.metadata.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self._check()
+
+    def _check(self):
+        """Evict unprotected entries, least recently used first, until the store
+        is within its byte target and FILE_COUNT_LIMIT; raise naming the limit it
+        cannot meet. Every entry counts toward FILE_COUNT_LIMIT, which therefore
+        also bounds the number of entries."""
+        protected = self.protected()
+        entries = [p for kind in ('outputs', 'cache') for p in (self.root / kind).iterdir() if p.is_dir()]
+        used, files = measure(self.root)
+        for p in sorted(entries, key=lambda p: p.stat().st_mtime_ns):
+            if used <= self.target and files <= FILE_COUNT_LIMIT:
+                break
+            if str(p) in protected:
+                continue
+            removed_size, removed_files = measure(p)
+            used -= removed_size
+            files -= removed_files
+            self.remove(p)
+        if used > self.target:
+            raise BudgetExceeded(f'Verification exceeded its {self.limit // 1024**2} MiB disk budget; '
+                                 'active work stopped. Increase PRISM_VERIFY_BUDGET_MIB to retry.')
+        if files > FILE_COUNT_LIMIT:
+            raise BudgetExceeded(f'Verification exceeded its {FILE_COUNT_LIMIT}-file store limit; active work '
+                                 'stopped. Run fewer benches per command, or without '
+                                 'PRISM_VERIFY_KEEP_MODELS=1, to retry.')
+
+    def remove(self, path):
+        marker = path / '.binding.json'
+        if marker.exists():
+            alias = Path(json.loads(marker.read_text())['alias'])
+            if alias.is_symlink() and alias.resolve() == path:
+                alias.unlink()
+                parent = alias.parent
+                while parent.is_relative_to(ROOT / 'build') and parent != ROOT / 'build':
+                    try:
+                        parent.rmdir()
+                    except OSError:
+                        break
+                    parent = parent.parent
+        shutil.rmtree(path)
+
+    def bind(self, path, *, generated=False):
+        """Bind an output alias and protect its active entry.
+
+        generated also permits a fresh model directory outside the checkout.
+        An unmanaged ordinary directory at that path is preserved and rejected; the
+        caller must choose a fresh path rather than adopt unrelated files.
+        """
+        alias = Path(os.path.abspath(path))
+        if generated:
+            location = alias.parent.resolve() / alias.name
+            if ROOT.is_relative_to(location) or (
+                    location.is_relative_to(ROOT) and not location.is_relative_to(ROOT / 'build')):
+                raise ValueError('Generated model output must stay outside maintained sources')
+        if alias.is_relative_to(self.root):
+            if not any(alias.is_relative_to(self.root / k) for k in ('outputs', 'cache', 'tmp')):
+                raise ValueError('Managed output must be inside outputs/, cache/ or tmp/, not the store root')
+            alias.mkdir(parents=True, exist_ok=True)
+            for target in (alias, *alias.parents):
+                if target.parent in (self.root / 'outputs', self.root / 'cache'):
+                    key = hashlib.sha256(str(target).encode()).hexdigest()[:24]
+                    (self.root / 'active' / key).write_text(str(target))
+                    os.utime(target, None)
+                    break
+            return alias
+        if not generated and not alias.is_relative_to(ROOT / 'build'):
+            raise ValueError(f'Verification output must be under {ROOT / "build"} or {self.root}')
+        if self.root.is_relative_to(alias):
+            raise ValueError('An output directory cannot contain the verification store')
+        # Derive the store entry from the alias so repeat runs resolve to one target.
+        key = hashlib.sha256(str(alias).encode()).hexdigest()[:24]
+        target = self.root / 'outputs' / key
+        if alias.is_symlink() and alias.resolve() != target:
+            # Another store's link for this alias moves here once that store releases it.
+            previous = alias.readlink()
+            if not previous.is_absolute() or previous.parts[-2:] != ('outputs', key):
+                raise ValueError(f'Output alias points outside its managed location: {alias}')
+            if str(previous) in self.protected(previous.parent.parent):
+                raise ValueError(f'Output alias {alias} is active in verification store {previous.parent.parent}')
+            alias.unlink()
+        if not alias.is_symlink():
+            if alias.exists():
+                if generated:
+                    raise ValueError(f'Generated model directory already exists; choose a fresh output: {alias}')
+                if target.exists():
+                    raise ValueError(f'Two verification outputs collide: {alias}')
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(alias), str(target))
+            alias.parent.mkdir(parents=True, exist_ok=True)
+            alias.symlink_to(target, target_is_directory=True)
+        target.mkdir(parents=True, exist_ok=True)
+        (target / '.binding.json').write_text(json.dumps({'alias': str(alias)}))
+        os.utime(target, None)
+        (self.root / 'active' / key).write_text(str(target))
+        return alias
+
+    def cache(self, key):
+        name = hashlib.sha256(key.encode()).hexdigest()[:24]
+        path = self.root / 'cache' / name
+        path.mkdir(parents=True, exist_ok=True)
+        os.utime(path, None)
+        (self.root / 'active' / ('cache-' + name)).write_text(str(path))
+        return path
+
+    def emergency_cleanup(self):
+        # Called only after children have stopped. A budget error must not leave
+        # the oversized partial build behind to break every subsequent run.
+        for name in ('tmp',):
+            shutil.rmtree(self.root / name, ignore_errors=True)
+            (self.root / name).mkdir()
+        entries = sorted([p for kind in ('outputs', 'cache') for p in (self.root / kind).iterdir()],
+                       key=lambda p: p.stat().st_mtime_ns)
+        for p in entries:
+            used, files = measure(self.root)
+            if used <= self.target and files <= FILE_COUNT_LIMIT:
+                break
+            if p.is_dir():
+                self.remove(p)
+
+
+def store():
+    return ArtifactStore()
+
+
+def _nested(root):
+    """Only descendants of the live lock owner can reuse its session."""
+    try:
+        state = json.loads((root / 'session.json').read_text())
+        if state['token'] != os.environ.get('PRISM_VERIFY_SESSION'):
+            return False
+        pid = os.getpid()
+        while pid > 1:
+            if pid == state['pid']:
+                return True
+            pid = int(Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[1])
+    except (OSError, ValueError, KeyError):
+        pass
+    return False
+
+
+@contextmanager
+def session(outputs=()):
+    """Serialize runners; nested descendants reuse the owner lock and protected outputs."""
+    budget = store()
+    nested = _nested(budget.root)
+    lock = None
+    owner = False
+    handlers = {}
+    previous = {k: os.environ.get(k) for k in ('PRISM_VERIFY_SESSION', 'TMPDIR')}
+    old_core = resource.getrlimit(resource.RLIMIT_CORE)
+    old_file = resource.getrlimit(resource.RLIMIT_FSIZE)
+    try:
+        # The owner holds the filesystem lock. Descendant runners inherit its
+        # session and can reach the same outputs without reacquiring it.
+        if not nested:
+            lock = (budget.root / '.lock').open('a')
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            owner = True
+            if threading.current_thread() is threading.main_thread():
+                def interrupted(signum, frame):
+                    stop_descendants(os.getpid())
+                    if signum == signal.SIGINT:
+                        raise KeyboardInterrupt
+                    raise SystemExit(128 + signum)
+                for sig in (signal.SIGINT, signal.SIGTERM):
+                    handlers[sig] = signal.signal(sig, interrupted)
+            for p in (budget.root / 'active').iterdir():
+                p.unlink()
+            token = uuid.uuid4().hex
+            (budget.root / 'session.json').write_text(json.dumps({'pid': os.getpid(), 'token': token}))
+            os.environ['PRISM_VERIFY_SESSION'] = token
+        os.environ['TMPDIR'] = str(budget.root / 'tmp')
+        resource.setrlimit(resource.RLIMIT_CORE, (0, old_core[1]))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (min(FILE_LIMIT, old_file[1]) if old_file[1] >= 0 else FILE_LIMIT, old_file[1]))
+        for p in outputs:
+            budget.bind(p)
+        yield budget
+        budget.check()
+    finally:
+        if owner:
+            for sig, handler in handlers.items():
+                signal.signal(sig, handler)
+            stop_descendants(os.getpid())
+            for p in (budget.root / 'active').iterdir():
+                p.unlink()
+            budget.emergency_cleanup()
+            (budget.root / 'usage.json').write_text(json.dumps({'budget_bytes': budget.limit,
+                'retained_bytes': size(budget.root), 'log_limit_bytes': LOG_LIMIT,
+                'per_file_limit_bytes': FILE_LIMIT}, indent=2) + '\n')
+        resource.setrlimit(resource.RLIMIT_CORE, old_core)
+        resource.setrlimit(resource.RLIMIT_FSIZE, old_file)
+        for k, v in previous.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        if lock:
+            lock.close()
+
+
+def execute(command, log, *, cwd=ROOT, timeout=180, env=None, live=False, check_output=True):
+    """Enforce deadline/budget, drain logs and reap the producer tree on every exit path.
+
+    A Verilator --binary build into --Mdir starts from a directory without the
+    files an earlier build generated there (clear_model) and ends compacted."""
+    budget = store()
+    keep_models()
+    model = Path(command[command.index('--Mdir') + 1]) if '--binary' in command and '--Mdir' in command else None
+    if model is not None:
+        clear_model(model, command)
+    budget.check()
+    process = subprocess.Popen(list(map(str, command)), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    tail = TailLog(process.stdout, log, live=live)
+    try:
+        deadline = time.monotonic() + timeout
+        while process.poll() is None:
+            budget.check(interval=.1)
+            if time.monotonic() > deadline:
+                raise subprocess.TimeoutExpired(command, timeout)
+            time.sleep(.1)
+    finally:
+        terminate(process)
+        tail.finish()
+    if process.returncode:
+        gcc = os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'
+        if Path(command[0]).name == Path(gcc).name:
+            from scripts.firmware import compiler_diagnostic
+            message = compiler_diagnostic(command[0], Path(log).read_text(errors='replace'), log)
+            if message:
+                raise ValueError(message)
+        raise RuntimeError(f'Command failed ({process.returncode}); see {log}')
+    budget.check()
+    if check_output and Path(command[0]).name == 'simulate' and tail.error_seen:
+        raise RuntimeError(f'Simulator reported a failure; see {log}')
+    if model is not None:
+        compact_model(model)
+    return tail
+
+
+def keep_models():
+    """Select retained Verilator compile inputs for debugging generated C++ and compiler output."""
+    keep = os.environ.get('PRISM_VERIFY_KEEP_MODELS', '0')
+    if keep not in ('0', '1'):
+        raise ValueError('PRISM_VERIFY_KEEP_MODELS must be 0 or 1')
+    return keep == '1'
+
+
+def clear_model(directory, command):
+    """Remove what an earlier Verilator build generated in directory: V* and
+    verilated* files other than logs, .deps, obj_dir and the -o executable.
+
+    make would otherwise keep objects compiled with earlier compiler flags.
+    Logs, the store's marker files and a caller's other files stay."""
+    if not directory.is_dir():
+        return
+    words = list(map(str, command))
+    executable = words[words.index('-o') + 1] if '-o' in words else None
+    for p in directory.iterdir():
+        if p.is_symlink():
+            continue
+        if p.is_dir():
+            if p.name in ('.deps', 'obj_dir'):
+                shutil.rmtree(p)
+        elif p.name == executable or (p.name.startswith(('V', 'verilated')) and p.suffix != '.log'):
+            p.unlink()
+
+
+def compact_model(directory):
+    """Keep linked executables and the V<top>__ver.d dependency list; retain
+    compile inputs when PRISM_VERIFY_KEEP_MODELS selects them."""
+    if keep_models():
+        return
+    for p in directory.iterdir():
+        if p.is_symlink():
+            continue
+        if p.is_dir():
+            if p.name in ('.deps', 'obj_dir'):
+                shutil.rmtree(p)
+        elif (p.name.startswith(('V', 'verilated')) and p.suffix != '.log' and not p.name.endswith('__ver.d')
+              and not p.stat().st_mode & 0o111):
+            p.unlink()
+
+
+def verilator_jobs():
+    """Parallel C++ compile jobs for one Verilator model build (--build-jobs).
+
+    JOBS sets the count; the default is the number of CPUs this process may
+    run on. Verilation keeps Verilator's default single job: -j would also
+    start --verilate-jobs threads, and Verilator 5.020 can abort after a
+    successful link while tearing down that thread pool. compile_model leaves
+    the count out of the model fingerprint."""
+    value = os.environ.get('JOBS')
+    if value is None:
+        return len(os.sched_getaffinity(0))
+    if not value.isdigit() or int(value) < 1:
+        raise ValueError(f'JOBS must be a positive integer, got {value!r}')
+    return int(value)
+
+
+def model_command(command):
+    """The words of a Verilator command that decide the model: all but --build-jobs and its count."""
+    words = list(map(str, command))
+    if '--build-jobs' in words:
+        index = words.index('--build-jobs')
+        del words[index:index + 2]
+    return words
+
+
+def model_directory(root, top, command):
+    """root/models/<top>-<hash>: one directory per Verilator command without --Mdir.
+
+    Cases whose commands differ only in the job count share the model."""
+    key = hashlib.sha256('\0'.join(model_command(command)).encode()).hexdigest()[:16]
+    return Path(root) / 'models' / f'{top}-{key}'
+
+
+def search_listing(words):
+    """Names of the HDL files directly in each include and library directory
+    (-I, +incdir+, -y) of a Verilator command, in command order.
+
+    A file added to an earlier directory can take the place of one the last
+    build read, so the names belong to the model fingerprint. Contents count
+    through V<top>__ver.d; other files there, such as a case's logs, do not count."""
+    directories = []
+    for previous, word in zip(['', *words], words):
+        if previous == '-y':
+            directories.append(word)
+        elif word.startswith('-I') and len(word) > 2:
+            directories.append(word[2:])
+        elif word.startswith('+incdir+'):
+            directories.extend(name for name in word.split('+')[2:] if name)
+    listing = []
+    for directory in dict.fromkeys(directories):
+        try:
+            names = sorted(entry.name for entry in os.scandir(ROOT / directory) if entry.name.endswith(HDL_SUFFIXES))
+        except OSError:
+            names = None
+        listing.append([directory, names])
+    return json.dumps(listing).encode()
+
+
+@lru_cache(maxsize=None)
+def _file_digest(path, device, inode, size, modified, changed):
+    # Every write or utime call sets the ctime to the current time and a
+    # replacement by rename changes the inode, so a rewrite that keeps the size
+    # and restores the mtime misses this per-process cache.
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def dependency_digest(directory, *, unchanged_since=None):
+    """Digest of every file Verilator read for the model in directory.
+
+    V<top>__ver.d lists those files after ' : ', including includes found
+    through search paths and generated headers; relative names resolve from
+    ROOT, the build's working directory. Returns None, so the model is not
+    reused, when the list is missing or a listed file is gone, when a file
+    changes while its digest is taken, or when unchanged_since (a filesystem
+    timestamp) is given and the ctime of a file, or of a symbolic link naming
+    it, is at or after it."""
+    lists = list(directory.glob('*__ver.d'))
+    if len(lists) != 1:
+        return None
+    _, separator, prerequisites = lists[0].read_text().partition(' : ')
+    if not separator:
+        return None
+    digest = hashlib.sha256()
+    for name in sorted(set(prerequisites.split())):
+        path = ROOT / name
+        try:
+            status = path.stat()
+            key = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
+            contents = _file_digest(str(path), *key)
+            after = path.stat()
+            link = path.lstat()
+        except OSError:
+            return None
+        if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) != key:
+            return None
+        if unchanged_since is not None and max(status.st_ctime_ns, link.st_ctime_ns) >= unchanged_since:
+            return None
+        digest.update(name.encode() + b'\0')
+        digest.update(contents.encode())
+    return digest.hexdigest()
+
+
+def build_stamp(directory):
+    """Touch directory/build.stamp until the filesystem clock passes its first
+    time; return its mtime, the build start for dependency_digest.
+
+    A file changed before the call has an earlier ctime, even within one
+    timestamp tick, and one changed during the build has a ctime at or after
+    the result. utime cannot set a ctime."""
+    stamp = directory / 'build.stamp'
+    stamp.touch()
+    first = stamp.stat().st_mtime_ns
+    started = first
+    while started == first:
+        time.sleep(.001)
+        stamp.touch()
+        started = stamp.stat().st_mtime_ns
+    return started
+
+
+def compile_model(command, log, *, inputs=(), timeout=900):
+    """Build the model unless an earlier build in its --Mdir has the same inputs.
+
+    inputs.sha256 holds two digests. The first covers the command without its
+    --build-jobs count, the tools, the HDL file names in the command's search
+    directories (search_listing), this file and the caller's extra inputs.
+    The second covers every file the build read, from its V<top>__ver.d
+    (dependency_digest), so an edit rebuilds only the models that read the
+    edited file. A build starts from a cleared directory (execute) and
+    publishes the digests only when no file it read changed while it ran.
+    Compacted models reuse the linked binary; with PRISM_VERIFY_KEEP_MODELS=1
+    a compacted model rebuilds once to retain its compile inputs. Returns
+    True when it built the model and False when it reused it.
+    """
+    directory = Path(command[command.index('--Mdir') + 1])
+    identity = directory / 'inputs.sha256'
+    words = model_command(command)
+    digest = hashlib.sha256('\0'.join(words).encode())
+    digest.update(tool_identity())
+    digest.update(search_listing(words))
+    digest.update(Path(__file__).read_bytes())
+    for path in sorted(set(map(Path, inputs))):
+        digest.update(str(path).encode())
+        digest.update(path.read_bytes())
+    fingerprint = digest.hexdigest()
+    recorded = identity.read_text().split() if identity.exists() else []
+    if ((directory / 'simulate').exists() and recorded[:1] == [fingerprint]
+            and (not keep_models() or any(directory.glob('*.mk')))
+            and recorded[1:] == [dependency_digest(directory)]):
+        return False
+    identity.unlink(missing_ok=True)
+    print(f'Building model {directory}', flush=True)
+    directory.mkdir(parents=True, exist_ok=True)
+    started = build_stamp(directory)
+    try:
+        execute(command, log, timeout=timeout, env=verilator_environment())
+        dependencies = dependency_digest(directory, unchanged_since=started)
+    finally:
+        (directory / 'build.stamp').unlink(missing_ok=True)
+    if dependencies is not None:
+        identity.write_text(f'{fingerprint}\n{dependencies}\n')
+    return True
+
+
+def compiler_flags():
+    """Verilator build options that compile and link the model with CXX.
+
+    Verilator's generated makefile assigns its own compiler, so an exported CXX
+    reaches the model build only through these make arguments.
+    """
+    compiler = os.environ.get('CXX', 'g++')
+    return ['-MAKEFLAGS', f'CXX={compiler}', '-MAKEFLAGS', f'LINK={compiler}']
+
+
+def make_flag_words(flags):
+    """Split GNU Make flags without treating literal quotes as shell syntax."""
+    return re.findall(r'(?:\\[\s\S]|[^\s\\])+', flags)
+
+
+def compiler_assignments():
+    """The COMPILER_MACROS assignments among the words of MAKEFLAGS, as Make escaped them.
+
+    GNU Make also puts flags, jobserver descriptors and the command's other
+    assignments, such as PROGRAM or CONFIG, in MAKEFLAGS."""
+    words = make_flag_words(os.environ.get('MAKEFLAGS', ''))
+    return [word for word in words if word.split('=', 1)[0] in COMPILER_MACROS]
+
+
+def verilator_environment():
+    """Environment for a Verilator model build.
+
+    MAKEFLAGS keeps only compiler_assignments, so an outer make's -j or
+    jobserver cannot replace the --build-jobs count (JOBS)."""
+    environment = {key: value for key, value in os.environ.items() if key not in ('MAKEFLAGS', 'MFLAGS')}
+    assignments = compiler_assignments()
+    if assignments:
+        environment['MAKEFLAGS'] = '-- ' + ' '.join(assignments)
+    return environment
+
+
+def tool_identity():
+    """Compiler replacement or environment flags must invalidate model caches."""
+    keys = ('VERILATOR', 'VERILATOR_ROOT', 'CXX', 'CFLAGS', 'CXXFLAGS', 'CPPFLAGS', 'LDFLAGS',
+            'USER_CPPFLAGS', 'USER_LDFLAGS', 'USER_LDLIBS')
+    data = {'environment': {k: os.environ.get(k) for k in keys}, 'tools': []}
+    data['environment']['MAKEFLAGS'] = '\0'.join(compiler_assignments()) or None
+    for key in ('OPT_FAST', 'OPT_SLOW', 'OPT_GLOBAL', 'LDLIBS'):
+        if key in os.environ:
+            data['environment'][key] = os.environ[key]
+    for tool in (os.environ.get('VERILATOR', 'verilator'), 'verilator_bin', os.environ.get('CXX', 'g++'), 'make'):
+        resolved = shutil.which(tool)
+        if resolved:
+            path = Path(resolved).resolve()
+            stat = path.stat()
+            data['tools'].append((str(path), stat.st_size, stat.st_mtime_ns))
+        else:
+            data['tools'].append((tool, None))
+    return json.dumps(data, sort_keys=True).encode()
+
+
+def finish_case(work, *, passed, keep=16):
+    """Discard successful trace/dump artifacts and retain the most recent case directories."""
+    if passed:
+        for pattern in ('*.hex', 'spike.mask', '*.csv', '*.mem', '*.o'):
+            for p in work.glob(pattern):
+                p.unlink()
+    os.utime(work, None)
+    siblings = sorted([p for p in work.parent.iterdir() if p.is_dir() and not p.is_symlink()],
+                      key=lambda p: p.stat().st_mtime_ns, reverse=True)
+    for old in siblings[keep:]:
+        if old != work:
+            shutil.rmtree(old)
+    store().check()
+
+
+def reset_case(work):
+    """Invalidate saved comparison and metric outputs before a new attempt."""
+    for name in ('rtl.csv', 'rtl.hex', 'spike.csv', 'spike.hex', 'spike.mask', 'caches.csv',
+                 'comparison.txt', 'stream.json', 'failure.json', 'metrics.json'):
+        (work / name).unlink(missing_ok=True)

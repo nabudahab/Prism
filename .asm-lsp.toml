@@ -1,0 +1,9 @@
+# Instruction documentation for the supplied RISC-V assembly sources.
+[default_config]
+assembler = "gas"
+instruction_set = "riscv"
+
+[default_config.opts]
+# Only diagnose files with explicit build commands. The host gcc/clang fallback
+# lacks the target ISA, generated headers and preprocessing flags used by builds.
+default_diagnostics = false

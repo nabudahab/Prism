@@ -1,0 +1,259 @@
+"""Measure IPC for the benchmarks/*.c RAM programs with firmware counters.
+
+For make benchmark, benchmark.py calls run_suite when the core manifest sets
+retirement_stream = false or the caller passes ARGS=--counters. Firmware reads
+mcycle and minstret at each region boundary and stores the deltas in RAM. The
+counts include snapshot overhead. The runner executes each workload once and
+fails when its status word is not BENCHMARK_OK, a count is zero, or a tile
+profile's cycle count differs from the mcycle delta. The measurement has no
+Spike check.
+
+Writes results.json with the counters, IPC and build identity, and keeps each
+workload's simulator log and final RAM dump.
+"""
+
+import hashlib
+import json
+import os
+import re
+from pathlib import Path
+import struct
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from scripts.build import isa
+from scripts.build.artifacts import compiler_flags, execute, store, verilator_environment, verilator_jobs
+from program_io import build_fingerprint, benchmark_programs
+
+# A local header imports the shared workload ABI and replaces its marker
+# macros. MEASURE_START clears mcountinhibit first, because a core may reset
+# with its counters inhibited. The labels sit on the mcycle reads so a bench
+# can profile the same window. Unsigned 32-bit subtraction accounts for
+# counter wraparound.
+HEADER = r'''#include "@COMMON@"
+volatile uint32_t benchmark_cycles,benchmark_instructions,benchmark_cycle_start,benchmark_instruction_start;
+#undef MEASURE_START
+#undef MEASURE_END
+#define MEASURE_START() do { uint32_t c,i; __asm__ volatile("csrwi mcountinhibit,0\n.global benchmark_counter_start\nbenchmark_counter_start:\ncsrr %0,mcycle\ncsrr %1,minstret" : "=r"(c),"=r"(i) :: "memory"); benchmark_cycle_start=c;benchmark_instruction_start=i; } while(0)
+#define MEASURE_END() do { uint32_t c,i; __asm__ volatile(".global benchmark_counter_end\nbenchmark_counter_end:\ncsrr %0,mcycle\ncsrr %1,minstret" : "=r"(c),"=r"(i) :: "memory"); benchmark_cycles=c-benchmark_cycle_start;benchmark_instructions=i-benchmark_instruction_start; } while(0)
+'''
+# Link the same startup code as benchmark.py. A different startup length
+# shifts every workload address, and instruction-cache conflicts depend on
+# those addresses.
+STARTUP = ROOT / 'benchmarks/start.S'
+
+
+def symbols(path):
+    result = subprocess.check_output(
+        [(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'nm'), '-n', str(path)], text=True
+    )
+    return {p[2]: int(p[0], 16) for line in result.splitlines() if len(p := line.split()) == 3}
+
+
+def build_program(layout, program, work):
+    """Build a RAM image with counter snapshots using the SoC's ISA and ABI."""
+    work.mkdir(parents=True, exist_ok=True)
+    (work / 'common.h').write_text(HEADER.replace('@COMMON@', str(ROOT / 'benchmarks/common.h')))
+    # Compile a copy so a quoted common.h include finds the counter macros first.
+    (work / program.name).write_text(program.read_text())
+    gcc = os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'
+    compiler = layout.software_target['compiler']
+    execute(
+        [
+            gcc,
+            '-march=' + compiler['march'],
+            '-mabi=' + compiler['abi'],
+            '-O2',
+            '-ffreestanding',
+            '-fno-builtin',
+            '-fno-pic',
+            '-fno-stack-protector',
+            '-msmall-data-limit=0',
+            '-fno-unwind-tables',
+            '-fno-asynchronous-unwind-tables',
+            '-mno-relax',
+            '-nostdlib',
+            '-nostartfiles',
+            '-I',
+            program.parent,
+            '-I',
+            layout.generated,
+            '-Wl,--no-relax',
+            '-L',
+            layout.generated,
+            '-T',
+            ROOT / 'benchmarks/link.ld',
+            STARTUP,
+            work / program.name,
+            '-o',
+            work / 'program.elf',
+        ],
+        work / 'assemble.log',
+    )
+    execute(
+        [
+            (os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'objcopy'),
+            '-O',
+            'binary',
+            '--gap-fill=0',
+            work / 'program.elf',
+            work / 'program.bin',
+        ],
+        work / 'objcopy.log',
+    )
+    # Extend the binary across RAM to initialize BSS and emit one little-endian
+    # 32-bit word per line for the bench loader.
+    image = (work / 'program.bin').read_bytes().ljust(layout.memory['ram_bytes'], b'\0')
+    if len(image) != layout.memory['ram_bytes']:
+        raise RuntimeError('Image exceeds SRAM')
+    (work / 'image.hex').write_text(
+        ''.join(f'{w[0]:08x}\n' for w in struct.iter_unpack('<I', image))
+    )
+    return symbols(work / 'program.elf'), hashlib.sha256(image).hexdigest()
+
+
+def benchmark_capabilities(layout):
+    if getattr(layout, 'multitile', False):
+        return {}
+    return getattr(layout, 'tile', {}).get('capabilities', {})
+
+
+def build_model(layout, out, ram_latency=1):
+    """Build the RAM program case for one RAM latency in clock cycles."""
+    model = out / f'model-lat{ram_latency}'
+    model.mkdir(parents=True, exist_ok=True)
+    bench = ROOT / 'testbench/soc/system_tb.sv'
+    sources = [
+        *layout.files,
+        *layout.manifests,
+        bench,
+        Path(__file__),
+        *sorted(bench.parent.glob("system_tb_*.svh")),
+    ]
+    # RAM_LAT is the requested RAM read latency after capture. The synchronous
+    # RAM supports 1 through 16 cycles and uses one cycle for the suite.
+    parameters = {
+        **benchmark_capabilities(layout).get('benchmark_parameters', {}),
+        'RAM_LAT': ram_latency,
+    }
+    overrides = [f'-G{name}={value}' for name, value in parameters.items()]
+    # Overrides also affect elaboration, even when the source files match.
+    fingerprint = build_fingerprint(sources) + json.dumps(parameters, sort_keys=True)
+    identity = model / 'inputs.sha256'
+    binary = model / 'simulate'
+    if not binary.exists() or not identity.exists() or identity.read_text().strip() != fingerprint:
+        identity.unlink(missing_ok=True)
+        execute(
+            [
+                os.environ.get('VERILATOR', 'verilator'),
+                '--binary',
+                '--timing',
+                '--assert',
+                '-Wno-fatal',
+                '-Wno-WIDTH',
+                '--timescale-override',  # 1 ns units and 1 ps precision
+                '1ns/1ps',
+                '--build-jobs',  # parallel C++ compile jobs (JOBS)
+                str(verilator_jobs()),
+                *compiler_flags(),
+                *layout.verilator_flags(),
+                '--top-module',
+                'system_tb',
+                '-GPROGRAM=1',  # elaborate the RAM program case
+                '-I' + str(bench.parent),
+                *[f'-G{k}={v}' for k, v in layout.bench_parameters(bench).items()],
+                *overrides,
+                '--Mdir',
+                model,
+                '-o',
+                'simulate',
+                *[p for p in layout.files if p.suffix in ('.v', '.sv')],
+                bench,
+            ],
+            model / 'build.log',
+            timeout=900,  # wall-clock seconds for model compilation
+            env=verilator_environment(),
+        )
+        if build_fingerprint(sources) + json.dumps(parameters, sort_keys=True) != fingerprint:
+            raise RuntimeError('Inputs changed during build')
+        identity.write_text(fingerprint + '\n')
+    return binary
+
+
+def run_suite(layout, args):
+    if layout.core['capabilities'].get('benchmark_counters') is not True:
+        raise ValueError(
+            f'{layout.core_path}: counter benchmarks require capabilities.benchmark_counters = true'
+        )
+    march = layout.software_target['compiler']['march']
+    if 'zicsr' not in isa.implied_extensions(isa.parse(march)):
+        raise ValueError(f'Counter benchmarks require Zicsr in the compiler ISA, got {march!r}')
+    programs = benchmark_programs(args.program)
+    out = args.output.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    store().bind(out)
+    binary = build_model(layout, out)
+    digest = layout.digest()
+    profile_prefix = benchmark_capabilities(layout).get('benchmark_profile_prefix')
+    rows = []
+    for program in programs:
+        program = program.resolve()
+        work = out / 'runs' / program.stem
+        labels, image_hash = build_program(layout, program, work)
+
+        dump = work / 'sample.hex'
+        log = work / 'sample.log'
+        execute(
+            [
+                binary,
+                '+FINISH_ON_WFI',
+                f'+IMAGE={work / "image.hex"}',
+                f'+DUMP={dump}',
+                f'+MAX_CYCLES={args.max_cycles}',
+                f'+REGION_START={labels["benchmark_counter_start"]:x}',
+                f'+REGION_END={labels["benchmark_counter_end"]:x}',
+            ],
+            log,
+            timeout=180,  # wall-clock guard in addition to +MAX_CYCLES
+        )
+        memory = b''.join(struct.pack('<I', int(x, 16)) for x in dump.read_text().splitlines())
+
+        def word(name):
+            # ELF symbols are byte addresses and the dump starts at RAM base.
+            return struct.unpack_from('<I', memory, labels[name] - layout.memory['ram_base'])[0]
+
+        sample = {
+            k: word('benchmark_' + k) for k in ['status', 'checksum', 'cycles', 'instructions']
+        }
+        # BENCHMARK_OK is written only after the workload checks its result.
+        if sample['status'] != 0x600D600D or not sample['cycles'] or not sample['instructions']:
+            raise RuntimeError(f'{program.stem} failed: {sample}')
+        # The tile may declare a simulator log prefix for extra counters.
+        # When present, its cycle count must agree with the firmware delta.
+        profile = None
+        if profile_prefix:
+            profile = re.search(rf'^{re.escape(profile_prefix)} (.+)$', log.read_text(), re.MULTILINE)
+        if profile:
+            sample['profile'] = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', profile[1])}
+            if sample['profile']['cycles'] != sample['cycles']:
+                raise RuntimeError('Profile window disagrees with native mcycle')
+        ipc = sample['instructions'] / sample['cycles']
+        rows.append({'name': program.stem, 'image_sha256': image_hash, **sample, 'ipc': ipc})
+        print(
+            f"PASS {layout.name} {program.stem}: {sample['instructions']} instructions, {sample['cycles']} cycles, {ipc:.6f} IPC",
+            flush=True,
+        )
+
+    if layout.digest() != digest:
+        raise RuntimeError('RTL changed during measurement')
+    result = {
+        'configuration': layout.name,
+        'rtl_sha256': digest,
+        'measurement': 'firmware mcycle/minstret deltas; includes CSR/snapshot overhead; no retirement-trace comparison',
+        'benchmarks': rows,
+        'compiler': layout.software_target['compiler'],
+    }
+    (out / 'results.json').write_text(json.dumps(result, indent=2) + '\n')
+    return result

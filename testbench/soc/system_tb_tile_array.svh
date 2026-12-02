@@ -1,0 +1,115 @@
+// A coherent CPU with a fetch model and a ROM-backed synthesis top run for 3000 clocks.
+// Check fetch and retirement progress on each hart.
+// Run: make sim configs/duo.toml BENCH=system_tb CASE=directed_array
+
+            bit case_done = 0;
+            assign done[7] = case_done;
+            import memory_bus_pkg::*;
+            logic clk = 0;
+            logic n_rst = 0;
+            logic cpu_halt;
+            logic soc_halt;
+            memory_port_if target();
+            mmio_if masters[1]();
+            assign masters[0].clk = clk;
+            assign masters[0].n_rst = n_rst;
+            assign masters[0].valid = 1'b0;
+            assign masters[0].write = 1'b0;
+            assign masters[0].address = '0;
+            assign masters[0].write_data = '0;
+            assign masters[0].byte_enable = '0;
+
+            cpu #(.NUM_HARTS(NUM_HARTS), .NUM_MASTERS(0)) cpu_dut (
+                .clk(clk), .n_rst(n_rst), .fabric_n_rst(n_rst),
+                .halt(cpu_halt), .ramif(target), .masters(masters),
+                .soft_irq({NUM_HARTS{1'b0}}), .timer_irq(1'b0), .external_irq(1'b0)
+            );
+            synthesis_top soc_dut (
+                .clk(clk), .n_rst(n_rst), .peripheral_clk(clk), .peripheral_n_rst(n_rst),
+                .dbg_addr('0), .dbg_write(1'b0), .dbg_data_in('0), .dbg_data_out(), .halted(soc_halt),
+                .soft_irq(1'b0), .timer_irq(1'b0), .external_irq(1'b0)
+            );
+            always #5 begin
+                clk = !clk;
+            end
+
+            // Both halves encode jal x0, 0, so either word parks at its own address.
+            assign system_tb.directed.tile_array.target.read_data = 64'h0000006f0000006f;
+            assign system_tb.directed.tile_array.target.complete = n_rst && system_tb.directed.tile_array.target.valid;
+            assign system_tb.directed.tile_array.target.error = 1'b0;
+            int cpu_retired[NUM_HARTS];
+            int soc_retired[NUM_HARTS];
+            int cpu_fetches[NUM_HARTS];
+            int soc_fetches[NUM_HARTS];
+
+            for (genvar hart = 0; hart < NUM_HARTS; hart++) begin : monitor
+                always @(negedge clk) begin
+                    #1;
+                    if (n_rst && !case_done) begin
+                        if (system_tb.directed.tile_array.cpu_dut.reports[hart].retired[0].valid &&
+                            !system_tb.directed.tile_array.cpu_dut.reports[hart].retired[0].trap) begin
+                            cpu_retired[hart]++;
+                        end
+                        if (system_tb.directed.tile_array.soc_dut.soc.CPU.reports[hart].retired[0].valid &&
+                            !system_tb.directed.tile_array.soc_dut.soc.CPU.reports[hart].retired[0].trap) begin
+                            soc_retired[hart]++;
+                        end
+                    end
+                end
+                always @(posedge clk) begin
+                    if (n_rst && !case_done) begin
+                        if (system_tb.directed.tile_array.cpu_dut.cache_bus[hart].instruction_read && !system_tb.directed.tile_array.cpu_dut.cache_bus[hart].instruction_wait) begin
+                            assert (!system_tb.directed.tile_array.cpu_dut.cache_bus[hart].instruction_error)
+                            else begin
+                                $fatal(1, "cpu hart %0d fetch error", hart);
+                            end
+                            cpu_fetches[hart]++;
+                        end
+                        if (system_tb.directed.tile_array.soc_dut.soc.CPU.cache_bus[hart].instruction_read && !system_tb.directed.tile_array.soc_dut.soc.CPU.cache_bus[hart].instruction_wait) begin
+                            assert (!system_tb.directed.tile_array.soc_dut.soc.CPU.cache_bus[hart].instruction_error)
+                            else begin
+                                $fatal(1, "system hart %0d fetch error", hart);
+                            end
+                            soc_fetches[hart]++;
+                        end
+                    end
+                end
+            end
+
+            initial begin
+                assert (`PRISM_NUM_HARTS == NUM_HARTS)
+                else begin
+                    $fatal(1, "tile_array hart count must match the generated cluster");
+                end
+                for (int hart = 0; hart < NUM_HARTS; hart++) begin
+                    cpu_retired[hart] = 0;
+                    soc_retired[hart] = 0;
+                    cpu_fetches[hart] = 0;
+                    soc_fetches[hart] = 0;
+                end
+                repeat (4) begin
+                    @(negedge clk);
+                end
+                n_rst = 1;
+                repeat (3000) begin
+                    @(negedge clk);
+                end
+                #2;
+                for (int hart = 0; hart < NUM_HARTS; hart++) begin
+                    $display("COVER tile_array hart=%0d cpu_retired=%0d system_retired=%0d cpu_fetches=%0d system_fetches=%0d",
+                        hart, cpu_retired[hart], soc_retired[hart], cpu_fetches[hart], soc_fetches[hart]);
+                    assert (cpu_retired[hart] > 100 && soc_retired[hart] > 100 &&
+                        cpu_fetches[hart] > 0 && soc_fetches[hart] > 0)
+                    else begin
+                        $fatal(1, "hart %0d progress: cpu=%0d system=%0d fetches=%0d/%0d",
+                            hart, cpu_retired[hart], soc_retired[hart], cpu_fetches[hart], soc_fetches[hart]);
+                    end
+                end
+                assert (!cpu_halt && !soc_halt && (!system_tb.directed.tile_array.target.valid ||
+                    system_tb.directed.tile_array.target.operation != MEMORY_WRITE))
+                else begin
+                    $fatal(1, "parking loops stopped or wrote memory");
+                end
+                $display("CASE tile_array: %0d cpu/system harts fetch and retire for 3000 clocks", NUM_HARTS);
+                case_done = 1;
+            end

@@ -1,0 +1,31 @@
+# Key reference: docs/manifests.md.
+extends = "../../configs/base.toml"
+name = "base_peripherals"
+fabric = "../../source/memory_fabrics/atomic_snoop/fabric.toml"
+
+[peripherals.i2c]
+component = "../../source/soc/peripherals/i2c/component.toml"
+connections = { scl_in = "i2c_scl_in", sda_in = "i2c_sda_in", scl_low = "i2c_scl_low", sda_low = "i2c_sda_low" }
+
+[peripherals.watchdog]
+component = "../../source/soc/peripherals/watchdog/component.toml"
+connections = { reset_request = "watchdog_reset_request" }
+
+[peripherals.adc]
+component = "../../source/soc/peripherals/adc/component.toml"
+connections = { adc_sample = "adc_sample", adc_sample_channel = "adc_sample_channel", adc_sample_valid = "adc_sample_valid", adc_enable = "adc_enable", adc_channel_select = "adc_channel_select" }
+
+[peripherals.gpio_b]
+component = "../../source/soc/peripherals/gpio/component.toml"
+connections = { gpio_in = "gpio_b_in", gpio_out = "gpio_b_out", gpio_oe = "gpio_b_oe" }
+
+[peripherals.pwm]
+component = "../../source/soc/peripherals/pwm/component.toml"
+connections = { pwm_out = "pwm_out", pwm_oe = "pwm_oe" }
+
+[peripherals.uart]
+dma_requests = { tx = "uart_tx", rx = "uart_rx" }
+
+[peripherals.dma]
+component = "../../source/soc/peripherals/dma/component.toml"
+connections = {}

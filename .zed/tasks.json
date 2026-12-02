@@ -1,0 +1,12 @@
+[
+  {
+    "label": "Prism: prepare C/C++ editor headers and compile commands",
+    "command": "make sdk configs/duo.toml OUTPUT_DIR=local/blink",
+    "cwd": "$ZED_WORKTREE_ROOT"
+  },
+  {
+    "label": "Prism: prepare SystemVerilog editor",
+    "command": "make editor-sv configs/duo.toml",
+    "cwd": "$ZED_WORKTREE_ROOT"
+  }
+]

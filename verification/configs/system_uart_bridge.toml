@@ -1,0 +1,31 @@
+# Two CPU domains share one buffered UART bridge for firmware upload.
+# Key reference: docs/manifests.md.
+name = "uart_bridge"
+comparative = false # The two SoCs install different devices.
+
+[clocks]
+control_cpu = 25
+experiment_cpu = 20
+peripheral = 100
+
+[socs.control]
+manifest = "singlecycle.toml"
+clock = "control_cpu"
+peripheral_clock = "peripheral"
+
+[socs.experiment]
+manifest = "hazard3.toml"
+clock = "experiment_cpu"
+peripheral_clock = "peripheral"
+
+# Target order sets the bridge mask bits (control = bit 0).
+[uart_bridges.serial]
+component = "../../source/system/uart_bridge/component.toml"
+targets = ["control", "experiment"]
+
+[board]
+platform = "nexys_video"
+
+[board.pins]
+uart_rx = { input = "serial.rx" }
+uart_tx = { output = "serial.tx" }

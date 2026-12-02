@@ -1,0 +1,21 @@
+name = "system_uart"
+comparative = false
+[clocks]
+control_cpu = 25
+experiment_cpu = 20
+peripheral = 100
+[socs.control]
+manifest = "singlecycle.toml"
+clock = "control_cpu"
+peripheral_clock = "peripheral"
+[socs.experiment]
+manifest = "hazard3.toml"
+clock = "experiment_cpu"
+peripheral_clock = "peripheral"
+[board]
+platform = "nexys_video"
+[board.pins]
+uart_rx = { input = "control.uart_rx" }
+uart_tx = { output = "control.uart_tx" }
+experiment_rx = { resource = "ja", bit = 0, input = "experiment.uart_rx" }
+experiment_tx = { resource = "ja", bit = 1, output = "experiment.uart_tx" }

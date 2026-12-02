@@ -1,0 +1,1899 @@
+`ifndef DCACHE
+`define DCACHE
+
+`include "riscv_pkg.vh"
+`include "memory_map_pkg.vh"
+`include "memory_bus_pkg.vh"
+`include "dcache_uarch_pkg.vh"
+`include "coherence_pkg.vh"
+`include "coherent_bus_if.vh"
+`include "cache_fabric_if.vh"
+`include "dcache_if.vh"
+
+// Blocking write-back cache: 2**DIDX_W sets, two ways and 16-byte lines.
+// One outstanding line transaction transfers two 64-bit beats through
+// cache_fabric_if.vh; coherent_bus_if.vh qualifies it and delivers snoops.
+// Tie the coherence inputs to zero for a private cache. Hart requests/probes
+// follow dcache_if.vh. State updates on rising clk; asynchronous active-low
+// n_rst discards resident lines and queued stores.
+// EX initiates synchronous reads of both ways' tags and data; the accepted
+// probe also captures the store-queue comparison and the address class for
+// MEM. MEM matches tags and bypasses writes into the held snapshot.
+// Each BRAM row packs a tag with a data word. Probes take read-port priority;
+// MEM keeps its snapshot while background reads reuse the port. A MODIFIED
+// victim's two beats are saved before its write-back starts, so they reach the
+// bus back to back. Reset clears line states while packed bank contents remain.
+// COHERENCE_PROTOCOL selects MSI or MESI line states. Loads use any resident
+// line; stores modify only an EXCLUSIVE or MODIFIED line. The cache registers
+// each snoop command before looking it up and answers from registers. A
+// snooped resident line is read through the BRAM read port into snoop_line
+// before the answer leaves SNOOP_PENDING.
+// STORE_QUEUE_SIZE (default dcache_uarch_pkg::STORE_QUEUE_SIZE) entries of
+// store_queue.sv hold completed stores. A cacheable store completes only
+// while the queue has space: it writes its owned resident line, or completes
+// into the queue on a miss, a SHARED line or an overlap with a queued store.
+// The queue drains in order while no hart access is served: an owned line
+// merges the head, a SHARED line first acquires ownership with an upgrade,
+// and a missing line refills exclusively with the head merged.
+// Loads forward from the youngest overlapping entry when it covers them and
+// otherwise wait for drains. Uncached accesses, clean and halt wait for an
+// empty queue. A store that would enter the queue but whose line is outside
+// installed RAM completes with access_fault instead. A drain whose refill
+// fails reports its line through writeback_failed. With 0, the queue and its
+// logic are absent: a store miss refills exclusively and a store to a SHARED
+// line upgrades before completing.
+module dcache #(
+    parameter int STORE_QUEUE_SIZE = dcache_uarch_pkg::STORE_QUEUE_SIZE,
+    parameter coherence_pkg::coherence_protocol_t COHERENCE_PROTOCOL = dcache_uarch_pkg::COHERENCE_PROTOCOL
+) (
+    input logic clk,
+    input logic n_rst,
+    dcache_if.cache dcache,
+    cache_fabric_if.dcache cache_bus,
+    coherent_bus_if.cache coherence
+);
+    import riscv_pkg::*;
+    import dcache_uarch_pkg::*;
+    import core_memory_pkg::*;
+    import memory_bus_pkg::*;
+    import coherence_pkg::*;
+
+    // MSI clean lines are SHARED; a depth-zero store's grant marks them MODIFIED.
+    localparam cache_state_t CLEAN_STATE = COHERENCE_PROTOCOL == MESI ? EXCLUSIVE : SHARED;
+    localparam cache_state_t OWNED_STATE = COHERENCE_PROTOCOL == MESI ? EXCLUSIVE : MODIFIED;
+
+    if (DIDX_W < 1 || DIDX_W > 27) begin : invalid_geometry
+        $error("D-cache DIDX_W must be 1..27");
+    end
+    if ((memory_map_pkg::RAM_BASE % 16) != 0) begin : unaligned_base
+        $error("%s: ram_base=%0d: must be a multiple of sixteen bytes with this D-cache",
+            `PRISM_MEMORY_MAP_SOURCE, memory_map_pkg::RAM_BASE);
+    end
+
+    if ((`PRISM_RAM_BYTES % 16) != 0) begin : partial_line
+        $error("%s: ram_bytes=%0d: must be a multiple of sixteen bytes with this D-cache",
+            `PRISM_MEMORY_MAP_SOURCE, `PRISM_RAM_BYTES);
+    end
+
+    if ((1 << (DBLK_W + DBYT_W)) != LINE_BEATS * BEAT_BYTES) begin : line_size
+        $error("D-cache lines must match the coherent bus line of %0d bytes", LINE_BEATS * BEAT_BYTES);
+    end
+
+    // State and a flip-flop copy of the packed BRAM tag. Snoops compare the
+    // copy, so they never compete with EX probes for the tag read.
+    typedef struct packed {
+        cache_state_t state;
+        logic [DTAG_W-1:0] tag; // Meaningful while state != INVALID.
+    } cache_metadata_frame_t;
+    typedef struct packed {
+        cache_metadata_frame_t [DWAYS-1:0] frames;
+        logic lru;
+    } cache_metadata_set_t;
+    cache_metadata_set_t [NUM_SETS-1:0] metadata;
+
+    localparam int DATA_INDEX_W = DIDX_W + 1; // Set and 64-bit half-line; both ways read in parallel.
+    typedef logic [DATA_INDEX_W-1:0] data_index_t;
+    data_index_t probe_data_index;
+    data_index_t service_index;
+    data_index_t service_index_r;
+    data_index_t bank_read_index;
+    logic probe_taken; // The probe prepares MEM's next access this edge (dcache_if.vh).
+    data_index_t bank_write_index;
+    logic service_valid;
+    logic read_was_probe;
+    word_t [1:0][1:0] bank_words;
+    logic [1:0][1:0][DTAG_W-1:0] bank_tags;
+    word_t saved_probe_word;
+    logic [1:0] saved_probe_match; // Held snapshot's tag equals the MEM tag, after write-event corrections.
+    logic [DTAG_W-1:0] bank_write_tag;
+    logic service_write_matches;
+    word_t [1:0][1:0] victim_words; // Both beats of the MODIFIED line to write back, low beat first.
+    logic [1:0] victim_held; // victim_words beat belongs to the pending write-back.
+    logic [1:0] victim_arriving; // The read port presents that beat of the pending victim this cycle.
+    logic victim_ready; // WB_READ holds the low beat and holds or receives the high beat.
+    word_t [1:0][1:0] service_words;
+    logic [1:0][1:0] data_write_enable;
+    logic tag_event_matches;
+    logic head_tags_ready;
+    word_t [1:0][1:0] data_write_words; // Per way and bank; only enabled banks use theirs.
+    logic head_data_ready;
+    logic miss_writeback_ready; // The read port presents the low row of the demand or drain victim's set.
+    logic flush_writeback_ready; // The read port presents the low row of the scanned set.
+    logic start_dirty; // The replacement way of the starting line is MODIFIED.
+    logic start_demand; // A line operation starting this edge is MEM's demand miss, not a drain.
+    logic demand_victim_way; // Replacement way of MEM's set.
+    logic drain_victim_way; // Replacement way of the queue head's set.
+    logic demand_dirty; // demand_victim_way of MEM's set is MODIFIED.
+    logic drain_dirty; // drain_victim_way of the head's set is MODIFIED.
+    logic demand_writeback_ready; // The read port presents the low row of MEM's set.
+    logic drain_writeback_ready; // The read port presents the low row of the head's set.
+    word_t held_probe_address;
+    daddr_t held_probe_addr;
+    daddr_t store_addr;
+    logic write_event_valid; // The preceding edge updates a word or refill beat.
+    logic write_event_refill;
+    logic write_event_high; // A final refill event supplies all four line words.
+    logic write_event_way;
+    daddr_t write_event_addr;
+    logic write_event_tag_hit; // write_event_addr.tag equals the tag of the access resident after the event edge.
+    word_t [1:0] write_event_words;
+    logic forward_write;
+    word_t forward_write_word;
+    word_t [1:0] fill_low_words;
+    // Controller phase; LOW/HIGH name the two beats of one 16-byte line. The
+    // declared encoding keeps the capture select below at the last gate.
+    (* fsm_encoding = "none" *) dcache_state_t state;
+    dcache_state_t next_state;
+    (* keep = "true" *) dcache_state_t state_without_capture; // next_state unless a line operation starts.
+    dcache_state_t miss_start_state; // First state of a line operation that starts this edge.
+    daddr_t addr;
+    daddr_t probe_addr;
+    daddr_t miss_addr; // Captured miss address, retained through victim writeback and refill.
+    logic victim_way; // Replacement way; loads on IDLE edges and holds through the line operation.
+    logic next_victim_way;
+    logic flushing; // Writebacks belong to the maintenance scan instead of a demand miss.
+    logic next_flushing;
+    logic [DIDX_W-1:0] flush_idx; // Set under maintenance; both MODIFIED ways drain before advancing.
+    logic [DIDX_W-1:0] next_flush_idx;
+    logic flush_way; // Way selected for the current maintenance writeback.
+    logic next_flush_way;
+    logic next_flushed;
+    logic next_clean_done;
+    logic [1:0] hit; // MEM access can use the way: resident for a load, EXCLUSIVE or MODIFIED for a store.
+    logic [1:0] resident; // MEM line is resident in the way in any valid state.
+    logic active;
+    logic hit_way;
+    logic beat_high; // Current transfer carries words 2/3 rather than words 0/1.
+    logic is_fill;
+    logic is_writeback;
+    logic [DIDX_W-1:0] wb_set; // Selects the scan set or the captured miss set for writeback.
+    logic wb_way; // Selects the scan way or demand-miss victim for writeback.
+    word_t selected_word; // Held word of the resident way.
+    word_t miss_write_data; // Original low-packed store payload used by write allocation.
+    access_size_t miss_size;
+    logic miss_write; // Marks a store miss; the line refills exclusively and installs MODIFIED.
+    logic demand_candidate; // The MEM access owns a possible demand refill.
+    logic capture_flush; // A MODIFIED scan victim starts its write-back preparation.
+    logic cache_error; // One-cycle refill error pulse for the held MEM access.
+    logic failed_fill; // A refill beat completes with an error.
+    logic failed_writeback; // A write-back beat completes with an error.
+    logic uncached; // Address falls outside the cacheable regions in memory_map_pkg.
+    logic io_pending; // One registered uncached beat is awaiting fabric completion.
+    logic io_complete; // One-cycle hart completion after the uncached response is captured.
+    logic io_error; // The captured uncached response was an error.
+    logic capture_io;
+    logic accept_io;
+
+    // Store queue (STORE_QUEUE_SIZE > 0). Without a queue these tie off to an
+    // empty queue and every term gated by QUEUED folds away.
+    localparam bit QUEUED = STORE_QUEUE_SIZE > 0;
+    logic queue_empty;
+    logic queue_full;
+    logic queue_overlap; // A queued store writes a byte of the MEM access.
+    logic queue_covered; // The youngest overlapping store writes every byte of the MEM access.
+    word_t queue_forward_word; // That store's bytes in their lanes of the aligned word.
+    daddr_t head_addr; // Oldest queued store, the next to drain.
+    access_size_t head_size;
+    word_t head_data;
+    logic queue_push;
+    logic queue_pop;
+    logic store_can_queue;
+    logic queue_store; // MEM store completes into the queue instead of the cache.
+    logic line_absent; // MEM line is outside installed RAM.
+    logic absent_store; // MEM store would enter the queue but its line is outside installed RAM: it faults.
+    logic forward_load; // MEM load completes with queue data.
+    logic cache_access; // MEM completion uses the matching synchronous snapshot.
+    logic draining; // The miss in progress belongs to the queue head, not to MEM.
+    logic drain_request; // Cache is idle and no hart access can use it this cycle.
+    logic [1:0] head_hit; // Head store's line is resident and owned, one bit per way.
+    logic [1:0] head_tag_match; // Service-read BRAM tag equals the head tag; meaningful with head_decides.
+    logic [1:0] head_decides; // Owned way whose head hit is the raw service comparison.
+    logic [1:0] head_hit_without_service; // Owned way hit through a write event.
+    logic [1:0] head_resident; // Head store's line is resident in any valid state.
+    logic [1:0] head_resident_decides; // Valid way whose residency is the raw service comparison.
+    logic [1:0] head_resident_without_service; // Valid way resident through a write event.
+    logic drain_hit; // Merge the head into its resident line and pop it this edge.
+    logic mem_store_candidate; // MEM store would merge if its line is resident.
+    logic drain_store_candidate; // Head store would merge if its line is resident.
+    logic capture_drain; // Start a write-allocate miss for the head.
+    logic drain_done; // The head's refill completes or fails this edge.
+    logic capture_line; // A demand or drain miss captures its line this edge.
+    daddr_t start_addr; // Address of the miss that starts this edge.
+    logic capture_upgrade; // IDLE starts ownership acquisition for a resident SHARED line.
+    logic head_store; // The store port serves the queue head: a drain merge or an upgrade.
+    logic upgrade_issued; // The registered request carries COHERENT_UPGRADE.
+    logic upgrade_grant; // The bus grants ownership this edge; only the request bank uses it.
+    logic upgrade_complete; // Ownership was granted on the preceding edge; the line is acquired this edge.
+    logic upgrade_merge; // Queue head merges on the rising edge after the upgrade grant.
+    logic upgrade_way; // Resident way of the line being upgraded; loads on IDLE edges.
+
+    if (QUEUED) begin : queue
+        store_queue #(.SIZE(STORE_QUEUE_SIZE)) pending_stores (
+            .clk(clk),
+            .n_rst(n_rst),
+            .push(queue_push),
+            .push_address(dcache.address),
+            .push_size(dcache.size),
+            .push_data(dcache.write_data),
+            .pop(queue_pop),
+            .empty(queue_empty),
+            .full(queue_full),
+            .head_address(head_addr),
+            .head_size(head_size),
+            .head_data(head_data),
+            .lookup_capture(probe_taken),
+            .lookup_address(dcache.probe_address),
+            .lookup_size(dcache.probe_size),
+            .overlap(queue_overlap),
+            .covered(queue_covered),
+            .forward_word(queue_forward_word)
+        );
+    end
+    else begin : no_queue
+        assign queue_empty = 1'b1;
+        assign queue_full = 1'b0;
+        assign queue_overlap = 1'b0;
+        assign queue_covered = 1'b0;
+        assign queue_forward_word = '0;
+        assign head_addr = '0;
+        assign head_size = ACCESS_WORD;
+        assign head_data = '0;
+    end
+
+    // The complete outbound beat is the cache-to-fabric implementation timing boundary.
+    // Preserve this bank so synthesis cannot fold fields back into cache/FSM
+    // selectors. Only these Q outputs (or constants) may drive the data bus.
+    typedef struct packed {
+        logic read;
+        logic write;
+        coherent_request_t request;
+        cache_beat_address_t address;
+        beat_t write_data;
+        byte_mask_t mask;
+    } data_request_t;
+    (* DONT_TOUCH = "true" *) data_request_t memory_request_r;
+    data_request_t memory_request_n;
+
+    // Address classes of the resident access come from its probe, which
+    // dcache_if.vh requires to carry the same address, so MEM decisions
+    // start from registers. Installed RAM is line-aligned, so checking a
+    // line's first byte excludes stores that would otherwise complete into a
+    // queue before a bus fault.
+    localparam word_t LINE_BYTES = word_t'(1 << (DBLK_W + DBYT_W));
+    word_t probe_line_offset;
+    logic held_uncached;
+    logic held_line_absent;
+    assign probe_line_offset = (dcache.probe_address & ~(LINE_BYTES - 1)) - memory_map_pkg::RAM_BASE;
+
+    always_ff @(posedge clk or negedge n_rst) begin : probe_address_classes
+        if (!n_rst) begin
+            held_uncached <= 1'b0;
+            held_line_absent <= 1'b0;
+        end
+        else if (probe_taken) begin
+            held_uncached <= !memory_map_pkg::is_cacheable(dcache.probe_address);
+            held_line_absent <= QUEUED && probe_line_offset >= word_t'(`PRISM_RAM_BYTES);
+        end
+    end
+    assign line_absent = held_line_absent;
+
+    // Snoops arrive only while another requester's transaction holds the bus,
+    // never between the beats of this cache's own transaction. The command
+    // and address are registered first, so the lookup, the metadata update and
+    // the hart-side suppression below all start from local flip-flops.
+    // A lookup command is handled on its first registered edge and then only
+    // answered, however long the bus holds it. The bus separates commands with
+    // a SNOOP_NONE cycle, so a registered lookup command always belongs to the
+    // transaction the bus is snooping now.
+    snoop_command_t snoop_command_r;
+    word_t snoop_address_r; // Any byte of the snooped line; held by the bus through the lookup.
+    daddr_t snoop_addr;
+    logic [1:0] snoop_hit; // One bit per way; resident tags are unique within a set.
+    logic snoop_request; // The registered command asks for a lookup.
+    logic snoop_answered; // The current lookup command was looked up on an earlier edge.
+    logic snoop_lookup; // This edge looks the line up and applies the command.
+    logic snoop_write_failed; // The line this cache supplied did not reach memory.
+    logic snoop_event; // A lookup or failure notice changes line state this edge.
+    logic snoop_share; // A resident line becomes SHARED this edge.
+    logic snoop_drop; // A resident line becomes INVALID this edge.
+    logic snoop_supply; // The lookup hits a resident line, which the bus may take as its source.
+    logic snoop_abort; // A request that has completed no beat is withdrawn this edge.
+    logic snoop_way; // Way of the supplied line; loads on the lookup edge.
+    snoop_response_t snoop_report; // Answer held while the bus holds the command.
+    logic supply_low_needed; // The supplied line's low row still needs a read-port slot.
+    logic supply_high_needed; // The supplied line's high row still needs a read-port slot.
+    logic supply_low_returning; // The read port presents the supplied line's low row.
+    logic supply_high_returning; // The read port presents the supplied line's high row.
+    logic supply_pending; // snoop_line is incomplete; the answer stays SNOOP_PENDING.
+    logic snoop_read; // The snoop wants the read port this cycle.
+    logic snoop_read_high; // That read is the line's high row.
+    logic snoop_read_issue; // The read port serves the snoop at this edge.
+    logic snoop_busy; // Hart completions wait: a lookup edge, or supply reads still need the port.
+
+    // snoop_lookup is registered directly so that hart completions gate on a
+    // flip-flop: a lookup command arriving after a cycle without one.
+    always_ff @(posedge clk or negedge n_rst) begin : snoop_command_registers
+        if (!n_rst) begin
+            snoop_command_r <= SNOOP_NONE;
+            snoop_address_r <= '0;
+            snoop_lookup <= 1'b0;
+        end
+        else begin
+            snoop_command_r <= coherence.snoop_command;
+            snoop_address_r <= coherence.snoop_address;
+            snoop_lookup <= (coherence.snoop_command == SNOOP_READ || coherence.snoop_command == SNOOP_INVALIDATE) &&
+                !snoop_request;
+        end
+    end
+
+    assign snoop_addr = daddr_t'(snoop_address_r);
+    for (genvar way = 0; way < 2; way++) begin : snoop_lookup_ways
+        assign snoop_hit[way] = metadata[snoop_addr.idx].frames[way].state != INVALID &&
+            metadata[snoop_addr.idx].frames[way].tag == snoop_addr.tag;
+    end
+    assign snoop_request = snoop_command_r == SNOOP_READ || snoop_command_r == SNOOP_INVALIDATE;
+    assign snoop_write_failed = snoop_command_r == SNOOP_WRITE_FAILED;
+    assign snoop_event = snoop_lookup || snoop_write_failed;
+    assign snoop_share = snoop_lookup && snoop_command_r == SNOOP_READ && (|snoop_hit);
+    assign snoop_supply = snoop_lookup && (|snoop_hit);
+
+    // After SNOOP_READ the supplied line stays resident as SHARED; a failed
+    // memory write leaves no current copy anywhere else, so it is dropped.
+    assign snoop_drop = (|snoop_hit) &&
+        ((snoop_lookup && snoop_command_r == SNOOP_INVALIDATE) || snoop_write_failed);
+
+    // These states hold a request that has completed no beat whenever a snoop
+    // arrives: the bus is serving another requester. WB_READ has not issued
+    // its request yet. Withdrawing restarts the decision from current state.
+    assign snoop_abort = snoop_event && (|snoop_hit) &&
+        (state == DCACHE_WB_READ || state == DCACHE_WB_LOW || state == DCACHE_FILL_LOW ||
+        state == DCACHE_UPGRADE);
+
+    // A resident line is read row by row through the BRAM read port for
+    // snoop_line: the low row from the lookup edge, then the high row. The bus
+    // takes a MODIFIED line, and a clean one when it sources clean lines from
+    // peers. EX probes keep priority, and hart completions wait while a row
+    // still needs the port, so the hart accepts no further probe for a held
+    // access (dcache_if.vh). Line state changes on the lookup edge; the line
+    // is then SHARED or INVALID, so no local store writes it before both rows
+    // are read.
+    assign snoop_read = snoop_lookup || supply_low_needed || supply_high_needed;
+    assign snoop_read_high = !snoop_lookup && !supply_low_needed;
+    assign snoop_read_issue = snoop_read && !probe_taken;
+    assign supply_pending = supply_low_needed || supply_high_needed || supply_low_returning ||
+        supply_high_returning;
+    assign snoop_busy = snoop_event || supply_low_needed || supply_high_needed;
+
+    always_ff @(posedge clk or negedge n_rst) begin : snoop_registers
+        if (!n_rst) begin
+            snoop_answered <= 1'b0;
+            snoop_report <= SNOOP_MISS;
+            snoop_way <= 1'b0;
+            supply_low_needed <= 1'b0;
+            supply_high_needed <= 1'b0;
+            supply_low_returning <= 1'b0;
+            supply_high_returning <= 1'b0;
+            coherence.snoop_line <= '0;
+        end
+        else begin
+            snoop_answered <= snoop_request;
+            if (snoop_lookup) begin
+                snoop_way <= snoop_hit[1];
+                supply_low_needed <= snoop_supply && !snoop_read_issue;
+                supply_high_needed <= snoop_supply;
+                if (!(|snoop_hit)) begin
+                    snoop_report <= SNOOP_MISS;
+                end
+                else if (metadata[snoop_addr.idx].frames[snoop_hit[1]].state == MODIFIED) begin
+                    snoop_report <= SNOOP_DIRTY;
+                end
+                else begin
+                    snoop_report <= SNOOP_CLEAN;
+                end
+            end
+            else if (snoop_read_issue && !snoop_read_high) begin
+                supply_low_needed <= 1'b0;
+            end
+            else if (snoop_read_issue) begin
+                supply_high_needed <= 1'b0;
+            end
+
+            // A lookup edge's read serves only a resident line.
+            supply_low_returning <= snoop_read_issue && !snoop_read_high && (!snoop_lookup || snoop_supply);
+            supply_high_returning <= snoop_read_issue && snoop_read_high;
+            if (supply_low_returning) begin
+                coherence.snoop_line[0] <= {bank_words[snoop_way][1], bank_words[snoop_way][0]};
+            end
+            if (supply_high_returning) begin
+                coherence.snoop_line[1] <= {bank_words[snoop_way][1], bank_words[snoop_way][0]};
+            end
+        end
+    end
+
+    // A stale answer from the previous command clears with the SNOOP_NONE
+    // cycle that separates commands.
+    assign coherence.snoop_response = snoop_answered && snoop_request && !supply_pending
+        ? snoop_report : SNOOP_PENDING;
+
+    // The registered lookup command tells the hart which line another
+    // requester may be about to write (dcache_if.vh).
+    assign dcache.snooped = snoop_request;
+    assign dcache.snooped_address = snoop_address_r;
+
+    // Line lock (dcache_if.vh, coherent_bus_if.vh). A lock starts only with
+    // an empty store queue and after a cycle with no lock, so the bus sees
+    // lock fall between two locks and a holder never waits for another
+    // holder's line. A locked store that completes into the queue is the
+    // queue's only entry, because the queue was empty and the hart's MEM
+    // stage holds the atomic. lock_wait rises again once the locked write has
+    // reached the line: on the next edge for a direct merge, or after its
+    // queue entry drains. The lock then ends, as it does when the hart drops lock.
+    logic lock_active; // coherence.lock
+    logic lock_granted; // The bus holds the line for this lock.
+    logic locked_written; // This lock's write has completed to the hart.
+    logic locked_store_queued; // That write waits in the queue; cleared by its drain.
+    logic locked_write_done; // A locked write completes on this edge.
+    logic lock_ending; // The lock ends on this edge.
+    word_t lock_address_r;
+    assign locked_write_done = dcache.lock && dcache.write_enable && dcache.hit;
+    assign lock_ending = lock_active && !locked_store_queued && (!dcache.lock || locked_written);
+
+    always_ff @(posedge clk or negedge n_rst) begin : line_lock
+        if (!n_rst) begin
+            lock_active <= 1'b0;
+            lock_granted <= 1'b0;
+            locked_written <= 1'b0;
+            locked_store_queued <= 1'b0;
+            lock_address_r <= '0;
+        end
+        else begin
+            if (!lock_active) begin
+                if (dcache.lock && queue_empty) begin
+                    lock_active <= 1'b1;
+                    lock_address_r <= dcache.address;
+                end
+            end
+            else if (lock_ending) begin
+                lock_active <= 1'b0;
+            end
+            lock_granted <= lock_active && !lock_ending && !coherence.lock_wait;
+
+            if (!lock_active || lock_ending) begin
+                locked_written <= 1'b0;
+            end
+            else if (locked_write_done) begin
+                locked_written <= 1'b1;
+            end
+
+            if (locked_write_done && queue_push) begin
+                locked_store_queued <= 1'b1;
+            end
+            else if (queue_pop) begin
+                locked_store_queued <= 1'b0;
+            end
+        end
+    end
+    assign coherence.lock = lock_active;
+    assign coherence.lock_address = lock_address_r;
+    assign dcache.lock_wait = !lock_granted || (locked_written && !locked_store_queued);
+
+    // With a queue, demand refills serve only loads: stores complete into the
+    // queue, and a load that overlaps the queue forwards or waits for drains.
+    assign demand_candidate = !dcache.halt && !dcache.clean && active && !uncached &&
+        !(QUEUED && (dcache.write_enable || queue_overlap));
+
+    // The miss context is meaningful from capture_line until the line
+    // operation returns to IDLE. It loads on every IDLE edge from the access
+    // that would start, so the late capture decision only selects next_state.
+    always_ff @(posedge clk or negedge n_rst) begin : miss_context
+        if (!n_rst) begin
+            miss_addr <= '0;
+            miss_write_data <= '0;
+            miss_size <= ACCESS_WORD;
+            miss_write <= 0;
+        end
+        else if (state == DCACHE_IDLE) begin
+            if (!QUEUED || demand_candidate) begin
+                miss_addr <= addr;
+                miss_write_data <= dcache.write_data;
+                miss_size <= dcache.size;
+                miss_write <= dcache.write_enable;
+            end
+            else begin
+                miss_addr <= head_addr;
+                miss_write_data <= head_data;
+                miss_size <= head_size;
+                miss_write <= 1'b1;
+            end
+        end
+    end
+    logic flush_pending; // The scanned set still holds a MODIFIED way.
+    assign flush_pending = metadata[flush_idx].frames[0].state == MODIFIED ||
+        metadata[flush_idx].frames[1].state == MODIFIED;
+    assign capture_flush = state == DCACHE_FLUSH && !snoop_event && flush_pending;
+    // UPGRADE issues its request on its first edge, after the late capture
+    // decision has chosen the state. That request stays until the grant or a
+    // snoop withdraws it. The grant clears the request at once; the line
+    // changes on the following edge, which keeps the bus's grant timing out of
+    // the queue and storage enables. The bus leaves an idle cycle after the
+    // grant and this cache registers snoops, so no snoop arrives in between.
+    assign upgrade_issued = memory_request_r.request == COHERENT_UPGRADE;
+    assign upgrade_grant = state == DCACHE_UPGRADE && upgrade_issued && !coherence.upgrade_wait;
+
+    always_ff @(posedge clk or negedge n_rst) begin : upgrade_grant_register
+        if (!n_rst) begin
+            upgrade_complete <= 1'b0;
+        end
+        else begin
+            upgrade_complete <= upgrade_grant;
+        end
+    end
+
+    logic upgrade_issue; // UPGRADE presents its request this edge.
+    assign upgrade_issue = state == DCACHE_UPGRADE && !upgrade_issued && !upgrade_complete;
+    logic request_update_without_capture; // Outbound bank update at launch or beat completion, except capture_line.
+    assign request_update_without_capture =
+        (state == DCACHE_WB_READ && victim_ready) ||
+        ((is_fill || is_writeback) && !cache_bus.data_wait) || capture_io || accept_io ||
+        upgrade_issue || upgrade_grant || snoop_abort;
+
+    // Uncached/MMIO accesses bypass line allocation and use the outbound
+    // request bank above. With a store queue they start only once it is
+    // empty, so device accesses follow every older store into the cache.
+    // Keep the hart address/size/data stable until hit: response lane
+    // extraction still uses that held request. Capture a beat
+    // once, clear io_pending on completion, then pulse io_complete so a held
+    // MEM request cannot issue the same device side effect twice.
+    word_t io_read_data; // Registered, low-packed uncached result returned to MEM.
+    beat_t io_shifted;
+    byte_mask_t io_mask; // Enabled bytes within the aligned 64-bit uncached beat.
+    assign uncached = held_uncached;
+    assign capture_io = state == DCACHE_IDLE && !dcache.halt && !dcache.clean && active && !snoop_event &&
+        uncached && !io_pending && !io_complete && (!QUEUED || queue_empty);
+    assign accept_io = io_pending && !cache_bus.data_wait;
+
+    always_comb case (dcache.size)
+        ACCESS_BYTE: begin
+            io_mask = 8'h01 << dcache.address[2:0];
+        end
+
+        ACCESS_HALF: begin
+            io_mask = 8'h03 << dcache.address[2:0];
+        end
+
+        default: begin
+            io_mask = 8'h0f << dcache.address[2:0];
+        end
+    endcase
+
+    assign io_shifted = cache_bus.data_read_data >> (8 * dcache.address[2:0]);
+
+    always_ff @(posedge clk or negedge n_rst) begin
+        if (!n_rst) begin
+            io_pending <= 0;
+            io_complete <= 0;
+            io_read_data <= 0;
+            io_error <= 0;
+        end
+        else begin
+            io_complete <= accept_io;
+            if (accept_io) begin
+                io_error <= cache_bus.data_error;
+            end
+
+            if (capture_io) begin
+                io_pending <= 1;
+            end
+            else if (accept_io) begin
+                io_pending <= 0;
+            end
+            if (accept_io) begin
+                case (dcache.size)
+                    ACCESS_BYTE: begin
+                        io_read_data <= {24'b0, io_shifted[7:0]};
+                    end
+
+                    ACCESS_HALF: begin
+                        io_read_data <= {16'b0, io_shifted[15:0]};
+                    end
+
+                    default: begin
+                        io_read_data <= io_shifted[31:0];
+                    end
+                endcase
+            end
+        end
+    end
+    assign cache_bus.data_read = memory_request_r.read;
+    assign cache_bus.data_write = memory_request_r.write;
+    assign cache_bus.data_address = {memory_request_r.address, 3'b0};
+    assign cache_bus.data_write_data = memory_request_r.write_data;
+    assign cache_bus.data_mask = memory_request_r.mask;
+    assign coherence.request = memory_request_r.request;
+
+    always_comb begin : build_memory_request
+        daddr_t refill_address;
+        dcache_state_t request_state;
+        logic next_beat_high;
+        logic refill_store; // The refill serves a store and needs sole ownership.
+
+        // Prepare the next beat while memory is busy. Completion gates the
+        // output registers, rather than selecting their wide address/data mux.
+        case (state)
+            DCACHE_IDLE: begin
+                request_state = start_dirty ? DCACHE_WB_READ : DCACHE_FILL_LOW;
+            end
+
+            DCACHE_FLUSH: begin
+                request_state = DCACHE_WB_READ;
+            end
+
+            DCACHE_WB_READ: begin
+                request_state = victim_ready ? DCACHE_WB_LOW : DCACHE_WB_READ;
+            end
+
+            // A failed low beat abandons the line's upper beat. The upper
+            // beat follows without a gap: the bus holds a line write-back
+            // through both beats.
+            DCACHE_WB_LOW: begin
+                if (failed_writeback) begin
+                    request_state = flushing ? DCACHE_FLUSH : DCACHE_FILL_LOW;
+                end
+                else begin
+                    request_state = DCACHE_WB_HIGH;
+                end
+            end
+
+            DCACHE_WB_HIGH: begin
+                request_state = flushing ? DCACHE_FLUSH : DCACHE_FILL_LOW;
+            end
+
+            DCACHE_FILL_LOW: begin
+                request_state = DCACHE_FILL_HIGH;
+            end
+
+            DCACHE_FILL_HIGH: begin
+                request_state = DCACHE_IDLE;
+            end
+
+            DCACHE_UPGRADE: begin
+                request_state = upgrade_grant || upgrade_complete ? DCACHE_IDLE : DCACHE_UPGRADE;
+            end
+
+            default: begin
+                request_state = DCACHE_IDLE;
+            end
+        endcase
+        // State selects the payload before tag matching qualifies its capture.
+        // IDLE launches misses; FLUSH launches scan victims. Other phases use
+        // the captured miss or writeback context. With a queue, an IDLE
+        // capture is a demand load or a drain of a completed store.
+        refill_address = state == DCACHE_IDLE ? start_addr : miss_addr;
+        if (state == DCACHE_IDLE) begin
+            refill_store = QUEUED ? !demand_candidate : dcache.write_enable;
+        end
+        else begin
+            refill_store = miss_write;
+        end
+        next_beat_high = request_state == DCACHE_WB_HIGH || request_state == DCACHE_FILL_HIGH;
+        memory_request_n = memory_request_r;
+        memory_request_n.read = 1'b0;
+        memory_request_n.write = 1'b0;
+        memory_request_n.request = COHERENT_NONE;
+        memory_request_n.mask = '1;
+
+        // Completion captures refill data and launches the next registered
+        // beat at the same edge. Write-back beats come from victim_words, which
+        // WB_READ fills before the low beat launches.
+        case (request_state)
+            DCACHE_FILL_LOW, DCACHE_FILL_HIGH: begin
+                memory_request_n.read = 1'b1;
+                memory_request_n.request = refill_store ? COHERENT_READ_EXCLUSIVE : COHERENT_READ;
+                memory_request_n.address = {
+                    refill_address.tag, refill_address.idx, next_beat_high};
+            end
+
+            DCACHE_WB_LOW: begin
+                memory_request_n.write = 1'b1;
+                memory_request_n.request = COHERENT_WRITEBACK;
+                memory_request_n.address = {metadata[wb_set].frames[wb_way].tag, wb_set, 1'b0};
+                memory_request_n.write_data = victim_words[0];
+            end
+
+            // Only a completed low beat leads here; its address names the line.
+            DCACHE_WB_HIGH: begin
+                memory_request_n.write = 1'b1;
+                memory_request_n.request = COHERENT_WRITEBACK;
+                memory_request_n.address = memory_request_r.address | cache_beat_address_t'(1);
+                memory_request_n.write_data = victim_words[1];
+            end
+
+            DCACHE_UPGRADE: begin
+                memory_request_n.request = COHERENT_UPGRADE;
+                memory_request_n.address = {refill_address.tag, refill_address.idx, 1'b0};
+            end
+
+            // Idle, scan and terminal states issue no fabric beat.
+            default: begin
+            end
+        endcase
+
+        // A snoop withdraws a request that has completed no beat.
+        if (io_pending || failed_fill || snoop_abort) begin
+            memory_request_n.read = 1'b0;
+            memory_request_n.write = 1'b0;
+            memory_request_n.request = COHERENT_NONE;
+        end
+        if (capture_io) begin
+            memory_request_n.read = dcache.read_enable;
+            memory_request_n.write = dcache.write_enable;
+            memory_request_n.request = COHERENT_NONE;
+            memory_request_n.address = dcache.address[31:3];
+            memory_request_n.write_data = {32'b0, dcache.write_data} << (8 * dcache.address[2:0]);
+            memory_request_n.mask = io_mask;
+        end
+    end
+
+    // IDLE without a pending uncached beat has no active request, so the
+    // payload fields load on every such edge, covering capture_line and
+    // capture_io. The read/write/request fields load every edge:
+    // capture_line, which arrives last and occurs only in that IDLE case,
+    // selects the launch value at the final gate. capture_upgrade leaves the
+    // request idle; UPGRADE loads its own payload on its first edge.
+    logic request_payload_update;
+    (* keep = "true" *) logic request_read_without_capture;
+    (* keep = "true" *) logic request_write_without_capture;
+    (* keep = "true" *) coherent_request_t request_kind_without_capture;
+    assign request_payload_update = (state == DCACHE_IDLE && !io_pending) ||
+        (state == DCACHE_WB_READ && victim_ready) ||
+        ((is_fill || is_writeback) && !cache_bus.data_wait) || accept_io ||
+        upgrade_issue;
+    assign request_read_without_capture = request_update_without_capture ?
+        memory_request_n.read : memory_request_r.read;
+    assign request_write_without_capture = request_update_without_capture ?
+        memory_request_n.write : memory_request_r.write;
+    assign request_kind_without_capture = request_update_without_capture ?
+        memory_request_n.request : memory_request_r.request;
+
+    always_ff @(posedge clk or negedge n_rst) begin : memory_request_registers
+        if (!n_rst) begin
+            memory_request_r <= '{read: 1'b0, write: 1'b0, request: COHERENT_NONE, address: '0,
+                write_data: '0, mask: '1};
+        end
+        else begin
+            memory_request_r.read <= capture_line ? memory_request_n.read : request_read_without_capture;
+            memory_request_r.write <= capture_line ? memory_request_n.write : request_write_without_capture;
+            memory_request_r.request <= capture_line ? memory_request_n.request : request_kind_without_capture;
+            if (request_payload_update) begin
+                memory_request_r.address <= memory_request_n.address;
+                memory_request_r.write_data <= memory_request_n.write_data;
+                memory_request_r.mask <= memory_request_n.mask;
+            end
+        end
+    end
+    assign addr = daddr_t'(dcache.address);
+    assign probe_addr = daddr_t'(dcache.probe_address);
+    assign active = dcache.read_enable || dcache.write_enable;
+    // A packed-row write can collide with a probe, and a final refill changes
+    // the tag for every word of its line. MEM bypasses the registered event
+    // and retains that correction until another probe replaces the snapshot.
+    assign tag_event_matches = write_event_valid && write_event_addr.idx == held_probe_addr.idx &&
+        (write_event_refill ? write_event_high || !held_probe_addr.woff[1] :
+        write_event_addr.woff[1] == held_probe_addr.woff[1]);
+    // Selects one of four cases prepared for each raw two-way tag comparison
+    // result. Conditional operators keep a 4-state result defined when the
+    // cases agree, as they do while an unwritten BRAM row returns unknown
+    // tags; an index by that comparison would return unknown.
+    function automatic logic select_case(input logic [3:0] cases, input logic [1:0] match);
+        return match[1] ? (match[0] ? cases[3] : cases[2]) : (match[0] ? cases[1] : cases[0]);
+    endfunction
+
+    // The raw comparison of a probed BRAM tag arrives last. Each way's hit is
+    // hit_without_probe, or probe_decides with that comparison, so consumers
+    // can apply the comparison at their final gate.
+    // Line state is read live from the metadata, so a snoop that downgrades
+    // or drops a line corrects the held snapshot without a write event.
+    // The resident_* vectors use the same comparison with any valid state;
+    // the hit_* vectors require ownership for a store.
+    logic [1:0] probe_tag_match; // Probed BRAM tag equals the MEM tag; meaningful with probe_decides.
+    logic [1:0] probe_decides; // Usable way whose hit is the raw probe comparison.
+    logic [1:0] hit_without_probe; // Usable way hit through the saved snapshot or a write event.
+    logic [1:0] resident_decides; // Valid way whose residency is the raw probe comparison.
+    logic [1:0] resident_without_probe; // Valid way resident through the saved snapshot or a write event.
+    for (genvar way = 0; way < 2; way++) begin : lookup
+        cache_state_t way_state;
+        logic valid_way;
+        logic usable_way;
+        logic event_override;
+        logic snapshot_match; // The way's tag matches, before the line state qualifies it.
+        assign way_state = metadata[addr.idx].frames[way].state;
+        assign valid_way = way_state != INVALID;
+        assign usable_way = dcache.write_enable ? way_state == EXCLUSIVE || way_state == MODIFIED : valid_way;
+        // A write event on the probe edge replaces this way's raw tag.
+        assign event_override = tag_event_matches && write_event_way == 1'(way);
+        assign snapshot_match = event_override ? write_event_tag_hit : !read_was_probe && saved_probe_match[way];
+        assign probe_tag_match[way] = bank_tags[way][0] == addr.tag;
+        assign probe_decides[way] = usable_way && read_was_probe && !event_override;
+        assign hit_without_probe[way] = usable_way && snapshot_match;
+        assign hit[way] = hit_without_probe[way] || (probe_decides[way] && probe_tag_match[way]);
+        assign resident_decides[way] = valid_way && read_was_probe && !event_override;
+        assign resident_without_probe[way] = valid_way && snapshot_match;
+        assign resident[way] = resident_without_probe[way] || (resident_decides[way] && probe_tag_match[way]);
+    end
+    assign hit_way = hit[1];
+
+    // Each way's candidate word is formatted and merged before hit_way
+    // selects one, keeping the tag comparison off the byte lanes. A write
+    // event to the held word replaces the snapshot; after the probe cycle the
+    // saved word already belongs to the way that hits.
+    word_t [1:0] way_word;
+    word_t [1:0] way_load_data; // Low-packed, zero-extended load result for that way.
+    for (genvar way = 0; way < 2; way++) begin : way_data
+        word_t candidate;
+        word_t shifted;
+        assign way_word[way] = forward_write ? forward_write_word :
+            (read_was_probe ? bank_words[way][held_probe_addr.woff[0]] : saved_probe_word);
+        assign candidate = QUEUED && forward_load ? queue_forward_word : way_word[way];
+        assign shifted = candidate >> (8 * addr.boff);
+
+        always_comb begin
+            case (dcache.size)
+                ACCESS_BYTE: begin
+                    way_load_data[way] = {24'b0, shifted[7:0]};
+                end
+
+                ACCESS_HALF: begin
+                    way_load_data[way] = {16'b0, shifted[15:0]};
+                end
+
+                default: begin
+                    way_load_data[way] = candidate;
+                end
+            endcase
+        end
+    end
+    // The snapshot follows the resident way, which a store to a SHARED line
+    // uses after its upgrade even though it cannot hit before.
+    assign selected_word = way_word[resident[1]];
+    assign is_fill = state == DCACHE_FILL_LOW || state == DCACHE_FILL_HIGH;
+    assign is_writeback = state == DCACHE_WB_LOW || state == DCACHE_WB_HIGH;
+    assign failed_fill = is_fill && !cache_bus.data_wait && cache_bus.data_error;
+    assign failed_writeback = is_writeback && !cache_bus.data_wait && cache_bus.data_error;
+    assign beat_high = state == DCACHE_FILL_HIGH || state == DCACHE_WB_HIGH;
+    assign wb_set = flushing ? flush_idx : miss_addr.idx;
+    assign wb_way = flushing ? flush_way : victim_way;
+
+    function automatic word_t merge_store(
+            input word_t old_word,
+            input word_t write_data,
+            input access_size_t size,
+            input logic [1:0] boff
+    );
+        word_t mask;
+        case (size)
+            ACCESS_BYTE: begin
+                mask = 32'hff << (8 * boff);
+            end
+
+            ACCESS_HALF: begin
+                mask = 32'hffff << (8 * boff);
+            end
+
+            default: begin
+                mask = 32'hffffffff;
+            end
+        endcase
+        return (old_word & ~mask) | ((write_data << (8 * boff)) & mask);
+    endfunction
+
+    // A cached hit selects the way matched in MEM; subword data
+    // is low-packed and zero-extended for the datapath's signed-load formatter.
+    // A covered load returns queue data instead, and an uncached completion
+    // returns the saved fabric response.
+    // access_fault completes the held access instead of hit: a failed refill
+    // (cache_error), an uncached error response, or a store that would enter
+    // the queue but whose line is outside installed RAM (absent_store; never queued).
+    assign dcache.access_fault = !dcache.halt && !dcache.clean && active &&
+        (uncached ? io_complete && io_error : cache_error || absent_store);
+
+    // A queued cache completes a cacheable load in IDLE when it can use the
+    // probed way without passing a queued store to the same bytes, or when
+    // the queue covers it. A cacheable store completes in IDLE whenever the
+    // queue has space: it merges into its owned resident line, or enters the
+    // queue on a miss, a SHARED line or behind an overlapping queued store. A
+    // full queue holds every store, so store completion never waits for the
+    // tag comparison. Cacheable completions wait while snoop_busy.
+    assign forward_load = dcache.read_enable && queue_covered;
+    assign store_can_queue = dcache.write_enable && !queue_full && !line_absent;
+    assign queue_store = store_can_queue && (!(|hit) || queue_overlap);
+    // A store to a line outside installed RAM can neither hit nor overlap a
+    // queued store (neither can exist), so it faults as soon as the cache is
+    // IDLE, even with a full queue.
+    assign absent_store = QUEUED && state == DCACHE_IDLE && !snoop_busy && dcache.write_enable && line_absent;
+    assign queue_push = QUEUED && state == DCACHE_IDLE && !dcache.halt && !dcache.clean && !snoop_busy &&
+        !uncached && queue_store;
+
+    // Completion is evaluated for all four raw probe comparison results, and
+    // those results select one case at the last gate. Each case is a
+    // completion without a resident way, or one that needs either way to
+    // hit. keep stops synthesis from refactoring the cases back behind a
+    // shared hit summary.
+    (* keep = "true" *) logic hit_without_way; // Uncached response, covered load or store with queue space.
+    (* keep = "true" *) logic hit_on_way; // Cached load that completes when a way hits.
+    (* keep = "true" *) logic [3:0] hit_cases;
+    assign hit_without_way = !dcache.halt && !dcache.clean && active && (uncached
+        ? io_complete && !io_error
+        : state == DCACHE_IDLE && !snoop_busy && QUEUED &&
+            (dcache.write_enable ? store_can_queue : forward_load));
+    assign hit_on_way = !dcache.halt && !dcache.clean && active && !uncached && state == DCACHE_IDLE &&
+        !snoop_busy && (!QUEUED || (!dcache.write_enable && !queue_overlap));
+    for (genvar match = 0; match < 4; match++) begin : completion_cases
+        logic [1:0] case_hit;
+        assign case_hit = hit_without_probe | (probe_decides & 2'(match));
+        logic [1:0] case_resident;
+        assign case_resident = resident_without_probe | (resident_decides & 2'(match));
+        // With a queue, only loads complete on a way, and a resident way serves them.
+        assign hit_cases[match] = hit_without_way || (hit_on_way && (QUEUED ? |case_resident : |case_hit));
+    end
+    assign dcache.hit = select_case(hit_cases, probe_tag_match);
+    assign dcache.read_data = uncached ? io_read_data : way_load_data[resident[1]];
+
+    // State ownership, by concern, with the owning blocks in brackets:
+    // - Probe and snapshot [probe_cases, probe_address_register,
+    //   probe_address_classes, hold_probe_read]: an accepted probe takes the
+    //   BRAM read port ahead of snoop and service reads, and its edge
+    //   registers MEM's held address and address class. The banks present
+    //   both ways' words and tags after that edge; word selection and tag
+    //   comparison are combinational, and hold_probe_read saves them on the
+    //   following edge. Live metadata qualifies the saved matches. Each bank
+    //   write is recorded [write_event_registers, write_event_fields] so MEM
+    //   corrects that snapshot until the next probe. completion_cases forms
+    //   dcache.hit.
+    // - Snoop [snoop_command_registers, snoop_registers]: registers the
+    //   command, looks the line up, reads it into snoop_line and holds the
+    //   answer; snoop_busy holds cacheable hart completions.
+    //   metadata_registers applies its line-state change. A snoop that hits
+    //   a resident line in WB_READ, WB_LOW, FILL_LOW or UPGRADE raises
+    //   snoop_abort, which abandons that line operation before any beat
+    //   completes and returns the controller to IDLE, or FLUSH while
+    //   flushing.
+    // - Drain [drain_path, capture_cases]: drain_request holds only on IDLE
+    //   edges where MEM completes nothing. drain_hit merges the head;
+    //   capture_drain starts its refill through capture_line and sets
+    //   draining; capture_upgrade moves IDLE to UPGRADE. The head pops once:
+    //   on its direct merge, on its merge after an upgrade, or when its
+    //   refill completes or fails.
+    // - Miss and refill [miss_context, capture_cases, select_victim,
+    //   victim_beats, build_memory_request, memory_request_registers,
+    //   format_refill]: capture_line moves IDLE to WB_READ for a MODIFIED
+    //   victim or to FILL_LOW; these blocks hold the miss, save the victim
+    //   and drive each outbound beat. A failed demand refill raises
+    //   cache_error.
+    // - Bank write [prepare_data_write]: one source per edge, a refill beat,
+    //   a MEM store hit, a drain hit or an upgrade's head merge.
+    // - Line state [cache_sets]: write-back and refill results, store
+    //   merges, depth-zero upgrade grants and snoops.
+    // - LRU [cache_sets.replacement_bit]: a hart access, a drain hit, an
+    //   upgrade's head merge and a completed drain refill.
+    // Controller: IDLE serves probe hits or selects a miss victim. WB_READ
+    // collects the victim rows IDLE or FLUSH did not save and launches WB_LOW
+    // on the edge where the low row is saved and the high row is saved or
+    // arriving; a probe or snoop read that displaces a needed row lengthens
+    // it. WB_LOW / WB_HIGH drain the line; demand misses then FILL_LOW /
+    // FILL_HIGH.
+    // A store miss merges its saved bytes into the matching refill word below
+    // before installing the line. FLUSH scans MODIFIED ways using the same WB
+    // states. CLEAN holds the completion handshake. The hart holds halt until
+    // reset for terminal completion; releasing clean resumes IDLE. Both paths
+    // preserve valid lines. A failed write-back drops its line and continues
+    // as if it had succeeded; failed_fill returns to IDLE from either beat.
+    // A head store that misses uses the same WB/FILL states with draining set.
+    // UPGRADE acquires ownership of a resident SHARED line. A snoop that hits
+    // this cache withdraws WB_READ, WB_LOW, FILL_LOW or UPGRADE before any
+    // beat completes; the cache returns to IDLE, or FLUSH during maintenance.
+    always_comb begin : controller
+        state_without_capture = state;
+        next_victim_way = victim_way;
+        next_flushing = flushing;
+        next_flush_idx = flush_idx;
+        next_flush_way = flush_way;
+        next_flushed = dcache.flushed;
+        next_clean_done = dcache.clean_done;
+        case (state)
+            // A drain miss starts only when no hart access can be served.
+            // Maintenance waits for uncached I/O and for an empty queue, so it
+            // never coincides with a drain capture, and a demand miss never
+            // coincides with clean or halt. capture_line selects
+            // miss_start_state below; the victim depends only on start_addr.
+            DCACHE_IDLE: begin
+                next_victim_way = start_demand ? demand_victim_way : drain_victim_way;
+                if ((dcache.halt || dcache.clean) && !io_pending && (!QUEUED || queue_empty)) begin
+                    // Restart the scan for every maintenance operation. Halt
+                    // has priority and retains the terminal completion state.
+                    next_flushing = 1;
+                    next_flush_idx = '0;
+                    next_clean_done = 0;
+                    state_without_capture = DCACHE_FLUSH;
+                end
+            end
+
+            // Launch only once both victim beats are saved, so the bus sees
+            // the line write-back without a gap even while probes hold the
+            // read port.
+            DCACHE_WB_READ: begin
+                if (victim_ready) begin
+                    state_without_capture = DCACHE_WB_LOW;
+                end
+            end
+
+            // Keep the first MODIFIED-victim beat stable until the fabric completes
+            // it. A failed low beat skips the upper one: the line is dropped.
+            DCACHE_WB_LOW: begin
+                if (!cache_bus.data_wait) begin
+                    if (cache_bus.data_error) begin
+                        state_without_capture = flushing ? DCACHE_FLUSH : DCACHE_FILL_LOW;
+                    end
+                    else begin
+                        state_without_capture = DCACHE_WB_HIGH;
+                    end
+                end
+            end
+
+            // Completing the second beat cleans or drops the line; resume the
+            // scan or start refill.
+            DCACHE_WB_HIGH: begin
+                if (!cache_bus.data_wait) begin
+                    state_without_capture = flushing ? DCACHE_FLUSH : DCACHE_FILL_LOW;
+                end
+            end
+
+            // Capture words 0/1, merging saved store bytes if they target this beat.
+            DCACHE_FILL_LOW: begin
+                if (!cache_bus.data_wait) begin
+                    state_without_capture = DCACHE_FILL_HIGH;
+                end
+            end
+
+            // Capture words 2/3 and install the tag and line state; the held MEM access then hits.
+            DCACHE_FILL_HIGH: begin
+                if (!cache_bus.data_wait) begin
+                    state_without_capture = DCACHE_IDLE;
+                end
+            end
+
+            // Drain way 0 before way 1; revisit the set until neither is
+            // MODIFIED. A snoop edge postpones a capture and rescans the set.
+            DCACHE_FLUSH: begin
+                if (capture_flush) begin
+                    next_flush_way = metadata[flush_idx].frames[0].state != MODIFIED;
+                    state_without_capture = DCACHE_WB_READ;
+                end
+                else if (flush_pending) begin
+                    state_without_capture = DCACHE_FLUSH;
+                end
+                else if (flush_idx == DIDX_W'(NUM_SETS-1)) begin
+                    if (dcache.halt) begin
+                        next_flushed = 1;
+                    end
+                    else begin
+                        next_clean_done = 1;
+                    end
+                    state_without_capture = DCACHE_CLEAN;
+                end
+                else begin
+                    next_flush_idx = flush_idx + 1'b1;
+                end
+            end
+
+            // Hold clean_done until clean drops; halt keeps flushed asserted until reset.
+            DCACHE_CLEAN: begin
+                if (dcache.halt) begin
+                    next_flushed = 1;
+                end
+                else if (!dcache.clean) begin
+                    next_clean_done = 0;
+                    next_flushing = 0;
+                    state_without_capture = DCACHE_IDLE;
+                end
+            end
+
+            // Issue the request on the first edge; the edge after the grant
+            // acquires the line and returns to IDLE.
+            DCACHE_UPGRADE: begin
+                if (upgrade_complete) begin
+                    state_without_capture = DCACHE_IDLE;
+                end
+            end
+
+            default: begin
+                state_without_capture = DCACHE_IDLE;
+            end
+        endcase
+        if (failed_fill) begin
+            state_without_capture = DCACHE_IDLE;
+        end
+        if (snoop_abort) begin
+            state_without_capture = flushing ? DCACHE_FLUSH : DCACHE_IDLE;
+        end
+    end
+
+    // capture_line and capture_upgrade occur only in IDLE without
+    // maintenance and exclude each other, so they select between prepared
+    // states at the last gate.
+    assign miss_start_state = start_dirty ? DCACHE_WB_READ : DCACHE_FILL_LOW;
+    assign next_state = capture_line ? miss_start_state :
+        (capture_upgrade ? DCACHE_UPGRADE : state_without_capture);
+
+    // Format the live store and each refill word once. Fixed register
+    // destinations below avoid a wide variable-index next-cache write mux.
+    // Stores merge into each way's candidate word; the way that hits only
+    // enables its banks, so the tag comparison stays off the write data.
+    word_t [1:0] hit_store_words; // MEM store merged into each way's held word.
+    word_t [1:0] fill_words;
+    logic fill_complete;
+    logic writeback_complete;
+    logic store_hit;
+    logic drain_way; // Resident way of the head store's line.
+    word_t [1:0] drain_store_words; // Head store merged into each way's service word.
+    logic store_write; // One store merges into a resident word this edge: MEM's or the head's.
+    logic [DIDX_W-1:0] store_set;
+    logic store_way;
+    logic [DBLK_W-1:0] store_word_idx;
+    word_t [1:0] store_words; // A hart or drain store's merged word for each way.
+    word_t [1:0] merge_words; // The merging store's word for each way, including an upgrade's head.
+    for (genvar way = 0; way < 2; way++) begin : merge_hit_store
+        assign hit_store_words[way] = merge_store(way_word[way], dcache.write_data, dcache.size, addr.boff);
+    end
+    assign fill_complete = is_fill && !cache_bus.data_wait && !cache_bus.data_error;
+    assign writeback_complete = is_writeback && !cache_bus.data_wait && !cache_bus.data_error && beat_high;
+    // Prepare or drain the head while the cache is idle and MEM completes
+    // nothing. A resident head waits for its shared-port snapshot before merging.
+    // A waiting MEM access (queue full, uncovered overlap, uncached behind the
+    // queue) and clean/halt therefore make the queue progress.
+    // A demand load miss or uncached capture starts first. Each head store
+    // pops exactly once: on its hit merge, or when its refill completes or
+    // fails. MEM store hits and drain hits never share an edge: a drain starts
+    // only on an edge where MEM completes nothing. Without a queue, the shared
+    // store port and miss start are the MEM access's own signals, so depth 0
+    // elaborates the queue-less cache.
+    if (QUEUED) begin : drain_path
+        logic request_waits_for_queue;
+        word_t [1:0] upgrade_words; // Head store merged into each way's word; loads on IDLE edges.
+        // Split like the MEM lookup: the raw service-tag comparison is late.
+        // A head merges only into an owned line; a resident SHARED line
+        // upgrades first and a missing line refills.
+        for (genvar way = 0; way < 2; way++) begin : head_lookup
+            cache_state_t way_state;
+            logic valid_way;
+            logic owned_way;
+            logic event_override;
+            logic event_tag_hit;
+            assign way_state = metadata[head_addr.idx].frames[way].state;
+            assign valid_way = way_state != INVALID;
+            assign owned_way = way_state == EXCLUSIVE || way_state == MODIFIED;
+            assign event_override = service_write_matches && write_event_way == 1'(way);
+            assign event_tag_hit = write_event_addr.tag == head_addr.tag;
+            assign head_tag_match[way] = bank_tags[way][0] == head_addr.tag;
+            assign head_decides[way] = owned_way && !event_override;
+            assign head_hit_without_service[way] = owned_way && event_override && event_tag_hit;
+            assign head_hit[way] = head_hit_without_service[way] || (head_decides[way] && head_tag_match[way]);
+            assign head_resident_decides[way] = valid_way && !event_override;
+            assign head_resident_without_service[way] = valid_way && event_override && event_tag_hit;
+            assign head_resident[way] = head_resident_without_service[way] ||
+                (head_resident_decides[way] && head_tag_match[way]);
+        end
+        assign cache_access = state == DCACHE_IDLE && !dcache.halt && !dcache.clean && active && !snoop_busy &&
+            !uncached && (|hit) && !queue_overlap && !forward_load &&
+            !(dcache.write_enable && queue_full);
+        assign store_hit = cache_access && dcache.write_enable;
+        // A load without overlap either hits or starts its refill, and a
+        // store waits exactly while the queue is full, so drain eligibility
+        // never depends on the tag comparison.
+        assign request_waits_for_queue = uncached ? !io_complete :
+            !cache_error && !(dcache.write_enable && line_absent) &&
+            (dcache.write_enable ? queue_full : queue_overlap && !queue_covered);
+        assign drain_request = !queue_empty && state == DCACHE_IDLE && !io_pending && !snoop_event &&
+            (dcache.halt || dcache.clean || !active || request_waits_for_queue);
+        assign drain_hit = drain_request && (|head_hit) && head_data_ready;
+        assign capture_drain = drain_request && head_tags_ready && !(|head_resident);
+        // A demand refill and a queue drain are mutually exclusive before
+        // their tag results arrive. Capture enables qualify this context.
+        assign start_addr = demand_candidate ? addr : head_addr;
+        assign drain_done = draining && ((fill_complete && beat_high) || failed_fill);
+        // The head merges on the edge after the grant, before any snoop can
+        // take the line back.
+        assign upgrade_merge = upgrade_complete;
+        // The pop is evaluated for all four raw head comparison results,
+        // which select one case at the last gate.
+        (* keep = "true" *) logic [3:0] pop_cases;
+        for (genvar match = 0; match < 4; match++) begin : pop_on_match
+            assign pop_cases[match] = drain_done || upgrade_merge || (drain_store_candidate &&
+                |(head_hit_without_service | (head_decides & 2'(match))));
+        end
+        assign queue_pop = select_case(pop_cases, head_tag_match);
+        assign drain_way = head_hit[1];
+        for (genvar way = 0; way < 2; way++) begin : merge_drain_store
+            assign drain_store_words[way] = merge_store(service_words[way][head_addr.woff[0]],
+                head_data, head_size, head_addr.boff);
+        end
+
+        // capture_upgrade requires head_data_ready, so the IDLE edge that
+        // starts UPGRADE saves the merged head word. No local write reaches
+        // a SHARED line, and a snoop that drops it withdraws the upgrade.
+        always_ff @(posedge clk) begin : upgrade_data
+            if (state == DCACHE_IDLE) begin
+                upgrade_words <= drain_store_words;
+            end
+        end
+        assign head_store = drain_request || state == DCACHE_UPGRADE;
+        assign store_write = store_hit || drain_hit || upgrade_merge;
+        assign store_set = head_store ? head_addr.idx : addr.idx;
+        assign store_word_idx = head_store ? head_addr.woff : addr.woff;
+        assign store_way = drain_request ? drain_way : (state == DCACHE_UPGRADE ? upgrade_way : hit_way);
+        // The upgrade's saved word joins the write data beside the refill
+        // select, keeping this late select two-way.
+        assign store_words = drain_request ? drain_store_words : hit_store_words;
+        assign merge_words = state == DCACHE_UPGRADE ? upgrade_words : store_words;
+    end
+    else begin : no_drain_path
+        assign head_hit = '0;
+        assign head_tag_match = '0;
+        assign head_decides = '0;
+        assign head_hit_without_service = '0;
+        assign head_resident = '0;
+        assign head_resident_decides = '0;
+        assign head_resident_without_service = '0;
+        assign cache_access = dcache.hit && !uncached;
+        assign store_hit = dcache.hit && !uncached && dcache.write_enable;
+        assign drain_request = 1'b0;
+        assign drain_hit = 1'b0;
+        assign capture_drain = 1'b0;
+        assign start_addr = addr;
+        assign drain_done = 1'b0;
+        assign upgrade_merge = 1'b0;
+        assign queue_pop = 1'b0;
+        assign drain_way = 1'b0;
+        assign drain_store_words = '0;
+        assign head_store = 1'b0;
+        assign store_write = store_hit;
+        assign store_set = addr.idx;
+        assign store_way = hit_way;
+        assign store_word_idx = addr.woff;
+        assign store_words = hit_store_words;
+        assign merge_words = hit_store_words;
+    end
+    // Demand, drain and upgrade captures are evaluated for all four raw
+    // results of their own tag comparison, which select one case at the last
+    // gate; keep holds that structure. A store needs ownership: without a
+    // queue, a held store to a SHARED line upgrades instead of refilling.
+    (* keep = "true" *) logic [3:0] capture_miss_cases;
+    (* keep = "true" *) logic [3:0] capture_drain_cases;
+    (* keep = "true" *) logic [3:0] capture_upgrade_cases;
+    for (genvar match = 0; match < 4; match++) begin : capture_cases
+        logic [1:0] case_hit;
+        logic [1:0] case_resident;
+        logic [1:0] case_head_hit;
+        logic [1:0] case_head_resident;
+        assign case_hit = hit_without_probe | (probe_decides & 2'(match));
+        assign case_resident = resident_without_probe | (resident_decides & 2'(match));
+        assign case_head_hit = head_hit_without_service | (head_decides & 2'(match));
+        assign case_head_resident = head_resident_without_service | (head_resident_decides & 2'(match));
+        assign capture_miss_cases[match] = state == DCACHE_IDLE && demand_candidate && !cache_error &&
+            !snoop_event && !(|case_resident);
+        assign capture_drain_cases[match] = QUEUED && drain_request && head_tags_ready && !(|case_head_resident);
+        if (QUEUED) begin : queued_upgrade
+            assign capture_upgrade_cases[match] = drain_request && head_data_ready &&
+                (|case_head_resident) && !(|case_head_hit);
+        end
+        else begin : held_upgrade
+            assign capture_upgrade_cases[match] = state == DCACHE_IDLE && !dcache.halt && !dcache.clean &&
+                dcache.write_enable && !uncached && !snoop_busy && (|case_resident) && !(|case_hit);
+        end
+    end
+    logic capture_miss; // A demand miss captures its line this edge.
+    assign capture_miss = select_case(capture_miss_cases, probe_tag_match);
+    assign capture_line = capture_miss || select_case(capture_drain_cases, head_tag_match);
+    assign capture_upgrade = select_case(capture_upgrade_cases, QUEUED ? head_tag_match : probe_tag_match);
+
+    // The upgrading way: the queue head's resident way, or the held store's.
+    always_ff @(posedge clk) begin : upgrade_context
+        if (state == DCACHE_IDLE) begin
+            upgrade_way <= QUEUED ? head_resident[1] : resident[1];
+        end
+    end
+
+    // Write allocation changes only the addressed word/byte lanes of the
+    // returning line. The remaining refill bytes retain the fabric's values.
+    for (genvar half = 0; half < 2; half++) begin : format_refill
+        assign fill_words[half] = miss_write && miss_addr.woff[1] == beat_high && miss_addr.woff[0] == 1'(half)
+            ? merge_store(cache_bus.data_read_data[32*half +: 32],
+            miss_write_data, miss_size, miss_addr.boff)
+            : cache_bus.data_read_data[32*half +: 32];
+    end
+
+    // Each way has two packed-word banks, retaining one 64-bit write per edge.
+    // EX probes read both candidates with priority over background reads.
+    // The actual read index qualifies service data, including a probe that
+    // happens to fetch a needed victim beat. Write events bypass collisions.
+    assign probe_data_index = {probe_addr.idx, probe_addr.woff[1]};
+    // The miss-start lookups run for both candidates from registered
+    // addresses, so the late demand_candidate selects finished results.
+    assign start_demand = !QUEUED || demand_candidate;
+    assign demand_victim_way = metadata[addr.idx].lru;
+    assign drain_victim_way = metadata[head_addr.idx].lru;
+    assign demand_dirty = metadata[addr.idx].frames[demand_victim_way].state == MODIFIED;
+    assign drain_dirty = metadata[head_addr.idx].frames[drain_victim_way].state == MODIFIED;
+    assign start_dirty = start_demand ? demand_dirty : drain_dirty;
+    assign head_tags_ready = service_valid && service_index_r[DIDX_W:1] == head_addr.idx;
+    assign head_data_ready = service_valid && service_index_r ==
+        data_index_t'({head_addr.idx, head_addr.woff[1]});
+    assign demand_writeback_ready = service_valid && service_index_r == data_index_t'({addr.idx, 1'b0});
+    assign drain_writeback_ready = service_valid && service_index_r == data_index_t'({head_addr.idx, 1'b0});
+    assign miss_writeback_ready = start_demand ? demand_writeback_ready : drain_writeback_ready;
+    assign flush_writeback_ready = service_valid && service_index_r ==
+        data_index_t'({flush_idx, 1'b0});
+
+    // A probe takes effect with MEM's completion, which the raw probe
+    // comparison decides last. probe_taken and the read index are evaluated
+    // for each comparison result, like hit_cases, and the result selects one
+    // at the last gate; keep holds that structure.
+    data_index_t background_read_index; // Snoop row, else the scheduled service read.
+    (* keep = "true" *) logic [3:0] probe_taken_cases;
+    (* keep = "true" *) data_index_t [3:0] read_index_cases;
+    assign background_read_index = snoop_read ? data_index_t'({snoop_addr.idx, snoop_read_high}) : service_index;
+    for (genvar match = 0; match < 4; match++) begin : probe_cases
+        assign probe_taken_cases[match] = dcache.probe_accept && (!active || hit_cases[match]);
+        assign read_index_cases[match] = probe_taken_cases[match] ? probe_data_index : background_read_index;
+    end
+    assign probe_taken = select_case(probe_taken_cases, probe_tag_match);
+    assign bank_read_index = probe_tag_match[1]
+        ? (probe_tag_match[0] ? read_index_cases[3] : read_index_cases[2])
+        : (probe_tag_match[0] ? read_index_cases[1] : read_index_cases[0]);
+    // Commit qualifiers enable the write port after its address and tag settle.
+    assign bank_write_index = is_fill ? {miss_addr.idx, beat_high} :
+        {store_set, store_word_idx[1]};
+    assign bank_write_tag = is_fill ? miss_addr.tag : store_addr.tag;
+    assign service_write_matches = write_event_valid && service_index_r ==
+        data_index_t'({write_event_addr.idx,
+        write_event_refill ? write_event_high : write_event_addr.woff[1]});
+
+    // Victim buffer. IDLE and FLUSH save whichever row of the next possible
+    // victim the read port presents, so a capture keeps the row already read;
+    // WB_READ then collects the other row. The beats hold through WB_LOW and
+    // WB_HIGH. Service data includes write-event bypasses.
+    logic [DIDX_W-1:0] victim_set;
+    logic victim_line_way;
+    logic victim_search; // IDLE and FLUSH replace the buffer each edge.
+    always_comb begin : select_victim
+        case (state)
+            DCACHE_IDLE: begin
+                victim_set = start_addr.idx;
+                victim_line_way = start_demand ? demand_victim_way : drain_victim_way;
+            end
+
+            DCACHE_FLUSH: begin
+                victim_set = flush_idx;
+                victim_line_way = metadata[flush_idx].frames[0].state != MODIFIED;
+            end
+
+            default: begin
+                victim_set = wb_set;
+                victim_line_way = wb_way;
+            end
+        endcase
+    end
+    assign victim_search = state == DCACHE_IDLE || state == DCACHE_FLUSH;
+    for (genvar half = 0; half < 2; half++) begin : victim_beats
+        assign victim_arriving[half] = service_valid && service_index_r == data_index_t'({victim_set, 1'(half)});
+
+        always_ff @(posedge clk or negedge n_rst) begin : held_flag
+            if (!n_rst) begin
+                victim_held[half] <= 1'b0;
+            end
+            else if (victim_search) begin
+                victim_held[half] <= victim_arriving[half];
+            end
+            else if (state == DCACHE_WB_READ) begin
+                victim_held[half] <= victim_held[half] || victim_arriving[half];
+            end
+        end
+
+        always_ff @(posedge clk) begin : saved_beat
+            if (victim_arriving[half] && (victim_search || (state == DCACHE_WB_READ && !victim_held[half]))) begin
+                victim_words[half] <= service_words[victim_line_way];
+            end
+        end
+    end
+    assign victim_ready = victim_held[0] && (victim_held[1] || victim_arriving[1]);
+
+    // A bank write is a refill beat, a MEM store hit, a drain hit or an
+    // upgrade's head merge; the store sources never share an edge and never
+    // coincide with a refill.
+    // Each store enable is its way's hit: an early part, or an early
+    // qualifier with the raw tag comparison, which keep holds at the last
+    // gate.
+    (* keep = "true" *) logic [1:0][1:0] write_without_match;
+    (* keep = "true" *) logic [1:0][1:0] write_on_probe_match;
+    (* keep = "true" *) logic [1:0][1:0] write_on_head_match;
+    assign mem_store_candidate = state == DCACHE_IDLE && !dcache.halt && !dcache.clean && !snoop_busy &&
+        dcache.write_enable && !uncached && !queue_overlap && !queue_full;
+    assign drain_store_candidate = drain_request && head_data_ready;
+
+    always_comb begin : prepare_data_write
+        // Data is prepared independently of the hit-qualified write enable.
+        for (int way = 0; way < 2; way++) begin
+            if (is_fill) begin
+                data_write_words[way] = fill_words;
+            end
+            else if (QUEUED && state == DCACHE_UPGRADE) begin
+                data_write_words[way] = {merge_words[way], merge_words[way]};
+            end
+            else begin
+                data_write_words[way] = {store_words[way], store_words[way]};
+            end
+            for (int bank = 0; bank < 2; bank++) begin
+                write_without_match[way][bank] = (fill_complete && victim_way == 1'(way)) ||
+                    (upgrade_merge && head_addr.woff[0] == 1'(bank) && upgrade_way == 1'(way)) ||
+                    (mem_store_candidate && addr.woff[0] == 1'(bank) && hit_without_probe[way]) ||
+                    (drain_store_candidate && head_addr.woff[0] == 1'(bank) && head_hit_without_service[way]);
+                write_on_probe_match[way][bank] = mem_store_candidate && addr.woff[0] == 1'(bank) &&
+                    probe_decides[way];
+                write_on_head_match[way][bank] = drain_store_candidate && head_addr.woff[0] == 1'(bank) &&
+                    head_decides[way];
+                data_write_enable[way][bank] = write_without_match[way][bank] ||
+                    (write_on_probe_match[way][bank] && probe_tag_match[way]) ||
+                    (write_on_head_match[way][bank] && head_tag_match[way]);
+            end
+        end
+    end
+
+    // Background reads prepare the next snapshot while writes commit through
+    // their independent port. EX probes keep priority over these reads.
+    always_comb begin : schedule_data_read
+        service_index = service_index_r;
+        if (state == DCACHE_WB_READ) begin
+            service_index = {wb_set, victim_held[0] || victim_arriving[0]};
+        end
+        else if (state == DCACHE_IDLE && demand_dirty && demand_candidate && !cache_error) begin
+            // A line operation may start this edge with a MODIFIED victim, and
+            // IDLE saves the victim row the port presents. Read the other row
+            // whether or not the late capture decision starts the operation.
+            // A demand miss and a drain never compete on one edge, so each
+            // reads its own candidate's lookup.
+            service_index = {addr.idx, demand_writeback_ready};
+        end
+        else if (QUEUED && state == DCACHE_IDLE && drain_dirty && drain_request) begin
+            service_index = {head_addr.idx, drain_writeback_ready};
+        end
+        else if (state == DCACHE_FLUSH) begin
+            service_index = {flush_idx, capture_flush && flush_writeback_ready};
+        end
+        else if (QUEUED && !queue_empty) begin
+            service_index = {head_addr.idx, head_addr.woff[1]};
+        end
+    end
+
+    always_ff @(posedge clk or negedge n_rst) begin : service_context
+        if (!n_rst) begin
+            service_index_r <= '0;
+            service_valid <= 1'b0;
+            read_was_probe <= 1'b0;
+        end
+        else begin
+            service_index_r <= bank_read_index;
+            service_valid <= 1'b1;
+            read_was_probe <= probe_taken;
+        end
+    end
+
+    // MEM consumes the RAM output on the probe cycle. Save its selected word
+    // and each way's tag comparison before a background read replaces the
+    // output, then apply later writes to that same snapshot. The held access
+    // keeps its address until completion, so the saved comparison stays
+    // current. Tag corrections have priority over the raw read when a packed
+    // row changes on the probe edge.
+    always_ff @(posedge clk) begin : hold_probe_read
+        if (read_was_probe || forward_write) begin
+            saved_probe_word <= selected_word;
+        end
+        for (int way = 0; way < 2; way++) begin
+            if (read_was_probe) begin
+                saved_probe_match[way] <= probe_tag_match[way];
+            end
+            if (tag_event_matches && write_event_way == 1'(way)) begin
+                saved_probe_match[way] <= write_event_tag_hit;
+            end
+        end
+    end
+
+    for (genvar way = 0; way < 2; way++) begin : storage_ways
+        for (genvar bank = 0; bank < 2; bank++) begin : data_banks
+            assign service_words[way][bank] = service_write_matches && write_event_way == 1'(way) &&
+                (write_event_refill || write_event_addr.woff[0] == 1'(bank))
+                ? (write_event_refill ? write_event_words[bank] : write_event_words[0])
+                : bank_words[way][bank];
+            // Each packed record fits one 72-bit simple-dual-port block RAM.
+            (* keep_hierarchy = "yes" *) dcache_word_bank #(.INDEX_W(DATA_INDEX_W), .TAG_W(DTAG_W)) storage (
+                .clk(clk),
+                .read_index(bank_read_index),
+                .write_index(bank_write_index),
+                .write_enable(data_write_enable[way][bank]),
+                .write_tag(bank_write_tag),
+                .write_data(data_write_words[way][bank]),
+                .read_tag(bank_tags[way][bank]),
+                .read_word(bank_words[way][bank])
+            );
+        end
+    end
+
+    // Writes are recorded independently of EX. MEM compares this event with
+    // its held address, bypasses same-edge RAM collisions and remembers a
+    // correction while a queue drain stalls that access. A final refill event
+    // covers both beats, using the saved low beat for a newly accepted probe.
+    assign held_probe_addr = daddr_t'(held_probe_address);
+    assign store_addr = head_store ? head_addr : addr;
+    assign forward_write = write_event_valid && write_event_tag_hit &&
+        held_probe_addr.idx == write_event_addr.idx &&
+        (write_event_refill ? write_event_high || !held_probe_addr.woff[1] :
+        held_probe_addr.woff == write_event_addr.woff);
+    assign forward_write_word = write_event_refill
+        ? (write_event_high && !held_probe_addr.woff[1]
+            ? fill_low_words[held_probe_addr.woff[0]] : write_event_words[held_probe_addr.woff[0]])
+        : write_event_words[0];
+
+    always_ff @(posedge clk) begin : refill_snapshot
+        if (fill_complete && !beat_high) begin
+            fill_low_words <= fill_words;
+        end
+    end
+
+    always_ff @(posedge clk or negedge n_rst) begin : write_event_registers
+        if (!n_rst) begin
+            write_event_valid <= 1'b0;
+        end
+        else begin
+            write_event_valid <= store_write || fill_complete;
+        end
+    end
+
+    // Every consumer qualifies these fields with write_event_valid, so they
+    // load on every edge and the late store_write gates only the valid bit.
+    // The tag comparison with the next resident access (a newly accepted
+    // probe, otherwise the held one) is registered with the event, so MEM
+    // reads it as a flip-flop.
+    daddr_t event_source_addr;
+    logic event_probe_tag_hit;
+    logic event_held_tag_hit;
+    // The event way is the refill victim or the merging store's way, which
+    // follows a raw tag comparison; keep holds that comparison at the last
+    // gate instead of sharing the metadata update logic.
+    logic event_way;
+    (* keep = "true" *) logic event_way_without_match;
+    (* keep = "true" *) logic event_way_on_probe_match;
+    (* keep = "true" *) logic event_way_on_head_match;
+    assign event_way_without_match = fill_complete ? victim_way :
+        (drain_request ? head_hit_without_service[1] :
+        (QUEUED && state == DCACHE_UPGRADE ? upgrade_way : hit_without_probe[1]));
+    assign event_way_on_probe_match = !fill_complete && !head_store && probe_decides[1];
+    assign event_way_on_head_match = !fill_complete && drain_request && head_decides[1];
+    assign event_way = event_way_without_match || (event_way_on_probe_match && probe_tag_match[1]) ||
+        (event_way_on_head_match && head_tag_match[1]);
+    assign event_source_addr = fill_complete ? miss_addr : store_addr;
+    assign event_probe_tag_hit = event_source_addr.tag == probe_addr.tag;
+    assign event_held_tag_hit = event_source_addr.tag == held_probe_addr.tag;
+
+    always_ff @(posedge clk) begin : write_event_fields
+        write_event_refill <= fill_complete;
+        write_event_high <= beat_high;
+        write_event_way <= event_way;
+        write_event_addr <= event_source_addr;
+        write_event_tag_hit <= probe_taken ? event_probe_tag_hit : event_held_tag_hit;
+        write_event_words <= fill_complete ? fill_words : {32'b0, merge_words[event_way]};
+    end
+
+    always_ff @(posedge clk or negedge n_rst) begin : probe_address_register
+        if (!n_rst) begin
+            held_probe_address <= '0;
+        end
+        else if (probe_taken) begin
+            held_probe_address <= dcache.probe_address;
+        end
+    end
+
+`ifndef SYNTHESIS
+    // Benches inspect lines and the held tag comparisons. Each frame pairs its
+    // state with the register tag copy, which changes with the state when a
+    // line installs; the data words are the packed BRAM words, which a refill
+    // replaces beat by beat.
+    logic [1:0] probe_matches;
+    dcache_set_t [NUM_SETS-1:0] cache;
+    for (genvar way = 0; way < 2; way++) begin : inspection_probe_matches
+        assign probe_matches[way] = read_was_probe ? probe_tag_match[way] : saved_probe_match[way];
+    end
+    for (genvar set_idx = 0; set_idx < NUM_SETS; set_idx++) begin : inspection_sets
+        assign cache[set_idx].lru = metadata[set_idx].lru;
+        for (genvar way = 0; way < 2; way++) begin : ways
+            assign cache[set_idx].frames[way].state = metadata[set_idx].frames[way].state;
+            assign cache[set_idx].frames[way].tag = metadata[set_idx].frames[way].tag;
+            for (genvar word_idx = 0; word_idx < 4; word_idx++) begin : words
+                assign cache[set_idx].frames[way].data[word_idx] =
+                    storage_ways[way].data_banks[word_idx % 2].storage.records[set_idx * 2 + word_idx / 2][31:0];
+                // Every installed word carries the register tag copy; partial
+                // refills remain controller-owned until installation or invalidation.
+                always @(posedge clk) begin
+                    if (n_rst && state == DCACHE_IDLE && metadata[set_idx].frames[way].state != INVALID) begin
+                        assert (storage_ways[way].data_banks[word_idx % 2].storage.records[set_idx * 2 + word_idx / 2][32 +: DTAG_W] ==
+                            cache[set_idx].frames[way].tag)
+                        else begin
+                            $fatal(1, "Packed line tags disagree");
+                        end
+                    end
+                end
+            end
+        end
+    end
+`endif
+
+    for (genvar set_idx = 0; set_idx < NUM_SETS; set_idx++) begin : cache_sets
+        // A hart access to a probed way, a drain hit, an upgrade's head merge
+        // and a completed drain refill each make the way they used most recent.
+        always_ff @(posedge clk or negedge n_rst) begin : replacement_bit
+            if (!n_rst) begin
+                metadata[set_idx].lru <= '0;
+            end
+            else if (cache_access && addr.idx == DIDX_W'(set_idx)) begin
+                metadata[set_idx].lru <= !hit_way;
+            end
+            else if (drain_hit && head_addr.idx == DIDX_W'(set_idx)) begin
+                metadata[set_idx].lru <= !drain_way;
+            end
+            else if (upgrade_merge && head_addr.idx == DIDX_W'(set_idx)) begin
+                metadata[set_idx].lru <= !upgrade_way;
+            end
+            else if (QUEUED && draining && fill_complete && beat_high && miss_addr.idx == DIDX_W'(set_idx)) begin
+                metadata[set_idx].lru <= !victim_way;
+            end
+        end
+        for (genvar way = 0; way < 2; way++) begin : ways
+            wire selected_fill = fill_complete && miss_addr.idx == DIDX_W'(set_idx) && victim_way == 1'(way);
+            wire selected_store = store_write && store_set == DIDX_W'(set_idx) && store_way == 1'(way);
+            wire selected_upgrade = upgrade_complete && miss_addr.idx == DIDX_W'(set_idx) &&
+                upgrade_way == 1'(way);
+            wire selected_snoop = snoop_addr.idx == DIDX_W'(set_idx) && snoop_hit[way];
+            // Snoops never share an edge with this cache's beat completions,
+            // merges or grants, so their updates take effect last.
+            always_ff @(posedge clk or negedge n_rst) begin : metadata_registers
+                if (!n_rst) begin
+                    metadata[set_idx].frames[way].state <= INVALID;
+                    metadata[set_idx].frames[way].tag <= '0;
+                end
+                else begin
+                    // Memory now holds the line, and no other cache does.
+                    if (writeback_complete && wb_set == DIDX_W'(set_idx) && wb_way == 1'(way)) begin
+                        metadata[set_idx].frames[way].state <= CLEAN_STATE;
+                    end
+
+                    // A failed write-back drops the line. Memory keeps whichever
+                    // beats it accepted; the next access to the line refills it.
+                    if (failed_writeback && wb_set == DIDX_W'(set_idx) && wb_way == 1'(way)) begin
+                        metadata[set_idx].frames[way].state <= INVALID;
+                    end
+
+                    // A failed refill may already have replaced the low words.
+                    if (failed_fill && miss_addr.idx == DIDX_W'(set_idx) && victim_way == 1'(way)) begin
+                        metadata[set_idx].frames[way].state <= INVALID;
+                    end
+
+                    // Every merge requires sole ownership, including head drains.
+                    if (selected_store) begin
+                        metadata[set_idx].frames[way].state <= MODIFIED;
+                    end
+
+                    // A store's line has been dropped everywhere else; a
+                    // load's line is clean-exclusive only if no other cache
+                    // reported it.
+                    if (selected_fill && beat_high) begin
+                        metadata[set_idx].frames[way].tag <= miss_addr.tag;
+                        if (miss_write) begin
+                            metadata[set_idx].frames[way].state <= MODIFIED;
+                        end
+                        else if (coherence.shared) begin
+                            metadata[set_idx].frames[way].state <= SHARED;
+                        end
+                        else begin
+                            metadata[set_idx].frames[way].state <= CLEAN_STATE;
+                        end
+                    end
+
+                    // On the edge after the grant, selected_store merges a queued head.
+                    // At depth zero this edge acquires the line for the held store to write in IDLE.
+                    if (selected_upgrade && !QUEUED) begin
+                        metadata[set_idx].frames[way].state <= OWNED_STATE;
+                    end
+
+                    if (selected_snoop && snoop_share) begin
+                        metadata[set_idx].frames[way].state <= SHARED;
+                    end
+
+                    if (selected_snoop && snoop_drop) begin
+                        metadata[set_idx].frames[way].state <= INVALID;
+                    end
+                end
+            end
+        end
+    end
+
+    always_ff @(posedge clk or negedge n_rst) begin
+        if (!n_rst) begin
+            state <= DCACHE_IDLE;
+            victim_way <= 0;
+            flushing <= 0;
+            flush_idx <= '0;
+            flush_way <= 0;
+            dcache.flushed <= 0;
+            dcache.clean_done <= 0;
+        end
+        else begin
+            state <= next_state;
+            victim_way <= next_victim_way;
+            flushing <= next_flushing;
+            flush_idx <= next_flush_idx;
+            flush_way <= next_flush_way;
+            dcache.flushed <= next_flushed;
+            dcache.clean_done <= next_clean_done;
+        end
+    end
+
+    // A failed demand refill raises cache_error for one cycle; active
+    // qualifies it onto the held MEM access as access_fault above. A failed
+    // drain refill belongs to an already completed store and is reported
+    // below instead.
+    always_ff @(posedge clk or negedge n_rst) begin
+        if (!n_rst) begin
+            cache_error <= 0;
+        end
+        else begin
+            cache_error <= failed_fill && !draining;
+        end
+    end
+
+    // Set when a head store starts its refill; cleared when that refill
+    // completes or fails, the same edge that pops the head.
+    always_ff @(posedge clk or negedge n_rst) begin
+        if (!n_rst) begin
+            draining <= 1'b0;
+        end
+        else if (QUEUED && capture_drain) begin
+            draining <= 1'b1;
+        end
+        else if (drain_done || snoop_abort) begin
+            draining <= 1'b0;
+        end
+    end
+
+    // A failed write-back belongs to no instruction: the store that dirtied
+    // the line retired earlier. Report it to the hart's error record instead.
+    // A failed drain refill likewise loses a completed store and reports its
+    // line. Capture the pulse and line together at completion, before the
+    // outbound request advances; that request still names the failed beat.
+    // The report stays high through the following rising edge for the hart
+    // to sample once. Keep the address until another loss. A supplied
+    // MODIFIED line that memory rejected reports the snooped line.
+    logic line_lost; // A write-back, a queued store's refill or a supplied line's memory write fails this edge.
+    assign line_lost = failed_writeback || (QUEUED && draining && failed_fill) || snoop_write_failed;
+
+    always_ff @(posedge clk or negedge n_rst) begin : writeback_error_report
+        if (!n_rst) begin
+            dcache.writeback_failed <= 1'b0;
+            dcache.writeback_failed_line <= '0;
+        end
+        else begin
+            dcache.writeback_failed <= line_lost;
+            if (snoop_write_failed) begin
+                dcache.writeback_failed_line <= snoop_address_r & ~word_t'((1 << (DBLK_W + DBYT_W)) - 1);
+            end
+            else if (line_lost) begin
+                dcache.writeback_failed_line <= {memory_request_r.address, 3'b0} &
+                    ~word_t'((1 << (DBLK_W + DBYT_W)) - 1);
+            end
+        end
+    end
+`ifndef SYNTHESIS
+
+    always @(posedge clk) if (n_rst && dcache.probe_accept) begin
+        assert (!dcache.halt && !dcache.clean)
+        else begin
+            $fatal(1, "EX probe raised during maintenance");
+        end
+    end
+
+    always @(posedge clk) if (n_rst && probe_taken) begin
+        assert (state == DCACHE_IDLE || QUEUED)
+        else begin
+            $fatal(1, "Accepted EX probe while cache cannot advance");
+        end
+    end
+
+    // The bypassed snapshot must agree with the installed line on a hit.
+    always @(posedge clk) if (n_rst && cache_access) begin
+        assert (metadata[addr.idx].frames[hit_way].state != INVALID &&
+            cache[addr.idx].frames[hit_way].tag == addr.tag)
+        else begin
+            $fatal(1, "Synchronous tag snapshot lost alignment with MEM request");
+        end
+    end
+
+    // A store writes only a line this cache owns alone.
+    always @(posedge clk) if (n_rst && store_write) begin
+        assert (metadata[store_set].frames[store_way].state == EXCLUSIVE ||
+            metadata[store_set].frames[store_way].state == MODIFIED ||
+            (upgrade_merge && metadata[store_set].frames[store_way].state == SHARED))
+        else begin
+            $fatal(1, "Store or drain merge into a line without ownership");
+        end
+    end
+
+    // The bus snoops this cache only while another requester's transaction
+    // owns it: never between this cache's beats, on a completion or grant
+    // edge, or while a completion pulse is due to the hart.
+    always @(posedge clk) if (n_rst && snoop_event) begin
+        assert (state != DCACHE_WB_HIGH && state != DCACHE_FILL_HIGH && cache_bus.data_wait &&
+            !upgrade_grant && !upgrade_complete && !io_complete && !cache_error && !accept_io)
+        else begin
+            $fatal(1, "Snoop during this cache's own bus transaction");
+        end
+    end
+
+    // Both write-back beats are saved before the line write-back starts.
+    always @(posedge clk) if (n_rst && (state == DCACHE_WB_LOW || state == DCACHE_WB_HIGH)) begin
+        assert (victim_held == 2'b11)
+        else begin
+            $fatal(1, "Write-back started without both victim beats");
+        end
+    end
+
+    // An MSI cache never holds EXCLUSIVE.
+    for (genvar set_idx = 0; set_idx < NUM_SETS; set_idx++) begin : protocol_checks
+        for (genvar way = 0; way < 2; way++) begin : ways
+            always @(posedge clk) begin
+                if (n_rst && COHERENCE_PROTOCOL == MSI) begin
+                    assert (metadata[set_idx].frames[way].state != EXCLUSIVE)
+                    else begin
+                        $fatal(1, "MSI cache holds an EXCLUSIVE line in set %0d way %0d", set_idx, way);
+                    end
+                end
+            end
+        end
+    end
+`endif
+
+    // Enforce dcache_if.vh: requests are naturally aligned.
+    always @(posedge clk) if (n_rst && active && !dcache.halt) begin
+        assert ((dcache.size != ACCESS_HALF || !dcache.address[0]) &&
+            (dcache.size != ACCESS_WORD || dcache.address[1:0] == 0))
+        else begin
+            $fatal(1, "Misaligned D-cache access at %08x", dcache.address);
+        end
+    end
+endmodule
+`endif

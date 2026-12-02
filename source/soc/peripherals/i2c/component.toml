@@ -1,0 +1,141 @@
+name = "i2c"
+dependencies = ["../../contracts.toml"]
+include_dirs = ["rtl"]
+files = ["rtl/i2c.sv"]
+test_dirs = ["tb"]
+unit_tests = ["i2c_tb"]
+examples = ["examples/register_read.c"]
+register_bytes = 32
+address_alignment = 8
+base_parameter = "BASE_ADDRESS"
+
+[[bench_roles]]
+name = "i2c"
+pins = { scl_in = "i2c_scl_in", sda_in = "i2c_sda_in", scl_low = "i2c_scl_low", sda_low = "i2c_sda_low" }
+
+[interfaces]
+mmio = "prism_mmio64_v1"
+software = "prism_i2c32_registers_v1"
+
+[entrypoints.peripheral]
+top = "i2c"
+files = ["rtl/i2c.sv"]
+
+[ports.scl_in]
+direction = "input"
+width = 1
+idle = 1
+asynchronous_input = true
+
+
+[ports.sda_in]
+direction = "input"
+width = 1
+idle = 1
+asynchronous_input = true
+
+
+[ports.scl_low]
+direction = "output"
+width = 1
+idle = 0
+
+
+[ports.sda_low]
+direction = "output"
+width = 1
+idle = 0
+
+
+[interrupt]
+interface = "prism_level_irq_v1"
+port = "irq"
+kind = "external"
+
+[capabilities]
+role = "controller"
+address_bits = 7
+transaction_control = "software_byte_commands"
+repeated_start = true
+clock_stretching = true
+open_drain = true
+programmable_low_high_cycles = true
+finite_timeout = true
+bus_recovery = "nine_clocks_then_stop"
+multi_controller = false
+
+[[registers]]
+name = "tx_data"
+offset = 0
+access = "rw"
+[registers.fields]
+value = { lsb = 0, width = 8 }
+
+[[registers]]
+name = "rx_data"
+offset = 4
+access = "ro"
+[registers.fields]
+value = { lsb = 0, width = 8 }
+
+[[registers]]
+name = "command"
+offset = 8
+access = "wo"
+[registers.fields]
+start = { lsb = 0, width = 1 }
+stop = { lsb = 1, width = 1 }
+write = { lsb = 2, width = 1 }
+read = { lsb = 3, width = 1 }
+nack = { lsb = 4, width = 1 }
+recover = { lsb = 5, width = 1 }
+abort = { lsb = 6, width = 1 }
+
+[[registers]]
+name = "status"
+offset = 12
+access = "ro"
+[registers.fields]
+busy = { lsb = 0, width = 1 }
+active = { lsb = 1, width = 1 }
+rx_valid = { lsb = 2, width = 1 }
+last_nack = { lsb = 3, width = 1 }
+scl = { lsb = 4, width = 1 }
+sda = { lsb = 5, width = 1 }
+
+[[registers]]
+name = "divider"
+offset = 16
+access = "rw"
+[registers.fields]
+low_cycles = { lsb = 0, width = 16 }
+high_cycles = { lsb = 16, width = 16 }
+
+[[registers]]
+name = "timeout"
+offset = 20
+access = "rw"
+[registers.fields]
+cycles = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "irq_enable"
+offset = 24
+access = "rw"
+[registers.fields]
+done = { lsb = 0, width = 1 }
+nack = { lsb = 1, width = 1 }
+timeout = { lsb = 2, width = 1 }
+bus_error = { lsb = 3, width = 1 }
+aborted = { lsb = 4, width = 1 }
+
+[[registers]]
+name = "irq_pending"
+offset = 28
+access = "rw"
+[registers.fields]
+done = { lsb = 0, width = 1 }
+nack = { lsb = 1, width = 1 }
+timeout = { lsb = 2, width = 1 }
+bus_error = { lsb = 3, width = 1 }
+aborted = { lsb = 4, width = 1 }

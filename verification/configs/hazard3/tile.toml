@@ -1,0 +1,5 @@
+# Hazard3 with caches on both its instruction and data channels.
+name = "cached_hazard3"
+core = "../../../source/core_tiles/hazard3/core.toml"
+instruction_cache = "../../../source/caches/instruction/component.toml"
+data_cache = "../../../source/caches/probed_data/component.toml"

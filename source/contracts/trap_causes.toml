@@ -1,0 +1,28 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+# RV32 mcause encodings. Regenerate C/SV outputs with:
+# python3 scripts/build/trap_defs.py
+# Reference: https://docs.riscv.org/reference/isa/priv/machine.html
+
+[exceptions]
+INSTRUCTION_MISALIGNED = 0
+ILLEGAL_INSTRUCTION = 2
+BREAKPOINT = 3
+LOAD_MISALIGNED = 4
+STORE_MISALIGNED = 6
+ENVIRONMENT_CALL = 11
+
+[access_faults]
+INSTRUCTION_ACCESS_FAULT = 1
+LOAD_ACCESS_FAULT = 5
+STORE_ACCESS_FAULT = 7
+
+# mcause is INTERRUPT_BIT | code when one of these machine interrupts is taken.
+[interrupts]
+IRQ_SOFTWARE = 3
+IRQ_TIMER = 7
+IRQ_EXTERNAL = 11
+
+# Platform-local machine interrupt (mip/mie bit 16): a D-cache write-back
+# failed and its line was dropped. The core's MWBERR CSR (0x7c0) holds the
+# line address; docs/memory.md describes the recovery sequence.
+IRQ_WRITEBACK_ERROR = 16

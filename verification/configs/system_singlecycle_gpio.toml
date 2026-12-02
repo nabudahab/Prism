@@ -1,0 +1,10 @@
+# ROM/RAM images are supplied by prism_system_tb CASE=composition.
+extends = "../../configs/base.toml"
+name = "system_singlecycle_gpio"
+tile = "../../source/core_tiles/singlecycle/tile.toml"
+boot_service = false
+
+[peripherals]
+uart = false
+spi = false
+timer = false

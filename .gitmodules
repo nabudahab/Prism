@@ -1,0 +1,3 @@
+[submodule "hazard3"]
+	path = source/core_tiles/hazard3/upstream
+	url = https://github.com/Wren6991/Hazard3.git

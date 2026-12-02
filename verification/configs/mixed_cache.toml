@@ -1,0 +1,41 @@
+# configs/duo.toml with an uncached Base tile in slot 0 and the cached Base tile
+# in slot 1, so the coherent cases run on a tile array that mixes both data paths.
+# A tiles list excludes an inherited tile or num_tiles, so this manifest repeats
+# the other keys of configs/duo.toml instead of extending it.
+name = "mixed_cache"
+tiles = ["mixed_cache/tile.toml", "../../source/core_tiles/base/tile.toml"]
+fabric = "../../source/memory_fabrics/atomic_snoop/fabric.toml"
+memory = "../../source/soc/memory.toml"
+assembly = "../../source/soc/component.toml"
+boot_service = "../../boot/service.toml"
+target_clock_mhz = 100
+
+[components]
+ram = "../../source/soc/memory/bram.toml"
+rom = "../../source/soc/memory/rom.toml"
+system_bus = "../../source/soc/buses/blocking.toml"
+peripheral_bus = "../../source/soc/buses/mmio.toml"
+
+[peripherals.uart]
+component = "../../source/soc/peripherals/uart/component.toml"
+connections = { rx = "uart_rx", tx = "uart_tx" }
+
+[peripherals.gpio_a]
+component = "../../source/soc/peripherals/gpio/component.toml"
+connections = { gpio_in = "gpio_in", gpio_out = "gpio_out", gpio_oe = "gpio_oe" }
+
+[peripherals.pwm]
+component = "../../source/soc/peripherals/pwm/component.toml"
+connections = { pwm_out = "pwm_out", pwm_oe = "pwm_oe" }
+
+[peripherals.spi]
+component = "../../source/soc/peripherals/spi/component.toml"
+connections = { miso = "spi_miso", mosi = "spi_mosi", sck = "spi_sck", cs_n = "spi_cs_n", qspi_dq_in = "qspi_dq_in", qspi_dq_out = "qspi_dq_out", qspi_dq_oe = "qspi_dq_oe" }
+
+[peripherals.irq]
+component = "../../source/soc/peripherals/interrupt_controller/component.toml"
+connections = {}
+
+[peripherals.timer]
+component = "../../source/soc/peripherals/timer/component.toml"
+connections = {}

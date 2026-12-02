@@ -1,0 +1,3 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+# Expected netlist properties checked by the synthesis audit.
+cache_boundary = false

@@ -1,0 +1,883 @@
+# Manifest keys
+
+Look up a key in a [manifest](glossary.md). The files you compose come first, then
+the component files that describe each part; [configuration](configuration.md)
+gives complete hardware examples.
+
+Unknown keys in framework-defined tables fail with the manifest path, full key and
+allowed keys for that table.
+
+## Manifest kinds
+
+| Kind | Supplied example | Keys |
+| --- | --- | --- |
+| SoC | `configs/duo.toml`, `configs/base.toml` | [SoC](#soc) |
+| System | `configs/system.toml` | [System](#system) |
+| Tile | `source/core_tiles/base/tile.toml` | [Tile](#tile) |
+| Memory map | `source/soc/memory.toml` | [Memory map](#memory-map) |
+| Core | `source/core_tiles/base/core.toml` | [Core components](#core-components), [core capabilities](#core-capabilities) |
+| Cache | `source/caches/probed_data/component.toml` | [Cache components](#cache-components) |
+| Fabric | `source/memory_fabrics/atomic_snoop/fabric.toml` | [Fabric and synthesis checks](#fabric-and-synthesis-checks) |
+| Peripheral | `source/soc/peripherals/uart/component.toml` | [Peripheral components and registers](#peripheral-components-and-registers) |
+| Assembly, storage and bus | `source/soc/component.toml`, `source/soc/memory/bram.toml`, `source/soc/buses/mmio.toml` | [Assembly, storage and buses](#assembly-storage-and-buses) |
+| Platform | `source/platform/nexys_video/platform.toml` | [Platforms](#platforms) |
+| Boot service, runtime and UART bridge | `boot/service.toml`, `boot/runtime.toml`, `source/system/uart_bridge/component.toml` | [Runtime, boot service and UART bridge](#runtime-boot-service-and-uart-bridge) |
+| Bench description and case table | `testbench/soc/system_tb.toml` | [Bench](#bench) |
+| Trap constants | `source/contracts/trap_causes.toml` | [Trap constants](#trap-constants) |
+
+Every component kind also takes the [shared component keys](#shared-component-keys).
+
+## Paths and inheritance
+
+Every manifest path resolves relative to the file containing it, including SoC,
+tile, component, memory-map register, platform, runtime and bench paths.
+
+A SoC, system, component or platform manifest can name one parent with
+`extends = "<path>"`. Prism checks each file's keys on its own, then merges the
+chain from the first parent down:
+
+- A child table merges into the parent's table of the same name, key by key.
+- A child value or array replaces the parent's value.
+- A path keeps the folder of the file that declares it, so an inherited path still
+  points where its parent meant.
+- `<entry> = false` removes an inherited entry from SoC `[peripherals]` or from
+  system `[socs]`, `[nets]`, `[uart_bridges]`, `[board.pins]` and `[board.spi]`. Removing an entry
+  the parents do not declare is an error.
+
+A cycle, a missing parent, or a required key missing after the merge fails with
+the file path and key. A child has its own build directory even when it changes nothing.
+
+## Files you compose
+
+### SoC
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `name` | Yes | Output name; lowercase letters, digits, `_` or `-` |
+| `tile` | Unless `tiles` | Tile manifest connecting a core and caches |
+| `tiles` | No | Nonempty list of tile manifests, one per slot on a tile-array fabric |
+| `fabric` | Yes | Memory [fabric](glossary.md) manifest |
+| `memory` | Yes | [Memory map](glossary.md) manifest |
+| `assembly` | Yes | [SoC assembly](glossary.md) component |
+| `boot_service` | Yes | [Boot service](glossary.md) manifest, or `false` for a SoC without one |
+| `target_clock_mhz` | Yes | CPU clock for SoC synthesis, GLS and `sim APP=...`; positive MHz |
+| `extends` | No | Parent SoC manifest |
+| `num_tiles` | No | Copies of `tile`; above 1 needs a tile-array fabric |
+| `files`, `include_dirs`, `test_dirs` | No | Extra sources, includes and [bench](glossary.md) search paths |
+| `components.ram`, `.rom` | Yes | Storage components sized by the map |
+| `components.system_bus`, `.peripheral_bus` | Yes | Bus components matching assembly interfaces |
+| `peripherals.<device>` | Per device | One installed device; the key is its device name, an unreserved SystemVerilog identifier such as `gpio_a` |
+| `peripherals.<device>.component` | Per device | Device component manifest |
+| `peripherals.<device>.region` | No | Memory-map [region](glossary.md); default the device name |
+| `peripherals.<device>.offset` | No | Byte offset inside the region; default 0 |
+| `peripherals.<device>.connections` | For ports | Device port → SoC port names |
+| `peripherals.<device>.interrupt` | No | Map interrupt source name; default the device name for an external interrupt and `"timer"` for the timer. `false` leaves the output unconnected |
+| `peripherals.<device>.dma_requests` | No | Component request name → memory-map request name |
+
+Install exactly the component roles required by the assembly.
+Connect every device port once. The build generates each SoC port from the component's direction and width.
+Inputs may share a name when their width, idle value and synchronization metadata match; outputs require distinct names.
+Keep register banks disjoint and inside their regions.
+Set `region` or `interrupt` only when they differ from the device name, such as
+two devices that share one region at different offsets.
+`"timer"` routes a timer component to the CPU timer input; an external interrupt
+names a source in the map's `[interrupts]` table and needs an installed interrupt
+controller.
+
+The application SDK names each installed device by its device name in uppercase:
+`PRISM_<NAME>` points at a bank with register descriptions, `PRISM_<NAME>_BASE`
+is the region base plus `offset`, and a routed interrupt adds
+`PRISM_IRQ_<NAME>_BIT`, `_MASK` and `_CLAIM_ID`. The unfiltered memory-map header
+describes regions and uses each region's base.
+
+The boot service manifest names the UART region and port roles it requires.
+A SoC with `boot_service = false` has no boot service, so `make upload`,
+`make sim APP=...` and UART bridges reject it.
+A system's `[clocks]` sets the board clocks; `target_clock_mhz` does not change them.
+A tile array uses one core and ISA across its slots. Slot order assigns [hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts) IDs.
+With `tiles`, omit both `tile` and `num_tiles` throughout the inheritance chain.
+The [multi-tile recipe](configuration.md#3-change-the-tile-count-or-fabric) gives its hardware choices.
+
+DMA request bindings name outputs from the component's `[dma_requests.<name>]`
+tables. Each bound line needs a unique driver, a name in the memory map's
+`[dma_requests]` and an installed DMA controller. Unbound outputs stay internal;
+unbound lines are low and absent from the controller's connected-line mask.
+Device and request-output names must produce unique `<device>_<output>_request`
+signal names, including unbound outputs.
+A bus-master peripheral requires a matching fabric `interfaces.master` and
+`integration.master_count_parameter = "NUM_MASTERS"`. Select a coherent tile-array
+fabric even for one tile, because that assembly path connects the master ports.
+The [DMA recipe](dma.md#add-it-to-your-soc-manifest)
+uses `atomic_snoop` with one or more coherent Base tiles.
+
+### System
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `name` | Yes | Output name; lowercase letters, digits, `_` or `-` |
+| `extends` | No | Parent [system](glossary.md) manifest |
+| `comparative` | No | Require matching maps/devices; default true |
+| `clocks.<domain>` | Yes | Requested MHz; integer or decimal. The board must realize it ([supported rates](configuration.md#6-change-the-cpu-clock)). |
+| `socs.<instance>.manifest` | Per SoC | SoC manifest |
+| `socs.<instance>.clock` | Per SoC | CPU domain name |
+| `socs.<instance>.peripheral_clock` | Per SoC | Peripheral domain name. Its rate must satisfy the components using it. |
+| `nets.<name>.direction` | Per net | `"input"` or `"output"` |
+| `nets.<name>.width` | No | Signal width; default 1 |
+| `nets.<name>.to` | Input net | Receiving `<instance>.<port>` endpoints |
+| `nets.<name>.from` | Output net | Driving endpoint |
+| `nets.<name>.sample_clock` | No | Shared input level-sampling domain |
+| `uart_bridges.<name>.component` | Per bridge | Bridge component manifest |
+| `uart_bridges.<name>.targets` | Per bridge | 1–32 unique SoC instances in packet-mask order; each SoC joins at most one bridge |
+| `board.platform` | Yes | Platform directory name under `source/platform/` |
+| `board.pins.<name>.resource` | No | Physical resource; default the entry name |
+| `board.pins.<name>.input` | One of input, output, drive_low | Input endpoint or net |
+| `board.pins.<name>.output` | One of input, output, drive_low | Output endpoint or net |
+| `board.pins.<name>.enable` | No | Output-enable endpoint; requires `output` |
+| `board.pins.<name>.drive_low` | No | Open-drain drive request; requires `input` |
+| `board.pins.<name>.bit` | No | First physical signal; default 0 |
+| `board.pins.<name>.source_bit` | No | First logical bit; default 0 |
+| `board.pins.<name>.width` | No | Slice width; default remaining logical bits |
+| `board.spi."<soc>.<device>".min_divider` | No | Minimum firmware DIVIDER, 1–4294967295; default 1 |
+| `board.spi."<soc>.<device>".input_delay_ns` | For SPI inputs on pins | Maximum device and clock/data trace return delay; nonnegative and below the shortest SCK half-period |
+| `board.adc.resource` | For ADC | Analog resource, `"jxadc"` on Nexys Video |
+| `board.adc.peripheral` | For ADC | Installed consumer, such as `"mcu.adc"` |
+
+A system names its board even for one SoC. Endpoint names are `<instance>.<port>` or `<bridge>.rx`/`.tx`.
+A pin routed directly to an endpoint takes the width of that SoC port.
+Direct SoC endpoints generate logical signal names by joining the instance and port with `_`.
+If two endpoints generate the same name, define a distinct net name in `[nets]`
+for one endpoint and use it in `[board.pins]`.
+A UART bridge runs in the peripheral domain its targets share; targets in
+different peripheral domains, or a target with `boot_service = false`, fail the check.
+An output net names one output in `from`. An input net lists one or more inputs
+of the net's width in `to`. To share one sampled input level, set `sample_clock`
+to the peripheral domain common to its receivers. Each peripheral input routed
+to a pin needs `asynchronous_input = true` or the SPI return timing contract.
+
+`drive_low` uses a bidirectional resource with `input` and replaces
+`output`/`enable`; fit external pull-ups. SPI returning inputs require a
+`[board.spi]` entry for their controller and a physically driven SCK. QSPI input,
+output and enable bind to the same pads. Firmware keeps DIVIDER at or above
+`min_divider`, including live writes during transfers. The return budget is
+shorter than the minimum SCK half-period, the peripheral clock period times
+`min_divider`. ADC binds the complete sample/control bundle to one installed
+consumer; its analog resource is reserved from digital pin bindings.
+[Connect signals to board pins](fpga.md#4-connect-signals-to-board-pins) gives the
+rules for sharing a connector, and [UART bridge rules](uart_upload.md#3-upload-to-several-socs)
+cover bridge targets.
+
+### Tile
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `name` | Yes | Tile name in software metadata |
+| `core` | Yes | Core component manifest |
+| `instruction_cache` | Yes | Instruction-cache component path or `false` for a direct fabric adapter |
+| `data_cache` | Yes | Data-cache component path or `false` for a direct fabric adapter |
+| `capabilities` | No | Tile values for its one-tile counter benchmark: `benchmark_parameters` and `benchmark_profile_prefix` |
+
+If the core adapter declares both `interfaces.instruction` and `interfaces.data`,
+name a component for each channel. For an uncached channel, name a transport
+component with `capabilities.allocates_lines = false`. This flag also keeps the
+channel's cache-presence macro clear. The flag defaults to true.
+A core adapter that drives the fabric directly sets both cache choices to `false`.
+Tile-array fabrics require both core-side channels; use a fabric with a single
+tile port, such as `direct`, for a direct fabric adapter.
+A cache component declares the corresponding
+`entrypoints.instruction_cache` or `entrypoints.data_cache`, its core-facing `interfaces.instruction`
+or `interfaces.data`, and `interfaces.fabric`. Its `[microarchitecture]` table sets
+configurable geometry and queue capacity; its SV package derives the types.
+The core and cache interface IDs must agree. A data cache that declares `interfaces.coherent`
+needs a core with the same `interfaces.coherent`. Tiles list all four component
+keys in full; [Change caches](configuration.md#change-caches) shows Base's tile manifest.
+
+`capabilities.benchmark_parameters` supplies elaboration overrides for the
+tile's one-tile SoC counter benchmark. Declare
+`capabilities.benchmark_profile_prefix` when those overrides enable a line of
+named counters whose cycle count matches the firmware measurement.
+
+### Memory map
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `rom_base`, `ram_base` | Yes | Eight-byte-aligned storage origins |
+| `rom_bytes`, `ram_bytes` | Yes | Installed bytes; positive multiples of eight |
+| `rom_reserved_bytes`, `ram_reserved_bytes` | Yes | Decoded windows; at least installed sizes |
+| `interrupts.<source>` | For a routed interrupt | Lowercase identifier → unique source number, 0–31. The number is the source's priority index; its claim ID is the number plus 1 |
+| `dma_requests.<name>` | For DMA pacing | Unique request number, 1–31; 0 means unpaced |
+| `exempt.<block>` | With a watchdog | `{ bit, region, offset = 0 }`; unique bit and address. `offset` is a multiple of 8 inside the region; `region` must satisfy the reset source's `exemptions` rules |
+| `mmio.base`, `mmio.bytes` | Yes | Aperture base and positive byte length |
+| `mmio.peripheral_stride` | Yes | Positive stride in bytes |
+| `mmio.regions.<region>.base` | Per region | First byte inside the aperture |
+| `mmio.regions.<region>.bytes` | Per region | Positive region length in bytes |
+| `mmio.regions.<region>.registers` | No | Peripheral component with register descriptions |
+| `mmio.regions.<region>.status` | No | Descriptive metadata |
+| `mmio.regions.<region>.description` | No | Region purpose |
+
+Storage windows and the MMIO aperture must be disjoint and fit the 32-bit address space.
+Regions are disjoint, and region names are lowercase identifiers other than `ram`,
+`boot_rom` and `mmio`.
+The SoC assembly and its selected components can require specific regions and slot geometry.
+
+| Component key | Required | Meaning |
+| --- | --- | --- |
+| `mmio_requirements.required_regions` | No | Unique region names the map must define |
+| `mmio_requirements.slot_bytes` | No | Required stride and region size in bytes. Aperture base, aperture size and region bases must align to this size. |
+
+A region reserves addresses; a SoC peripheral block installs hardware.
+When a SoC installs a watchdog, each device it can preserve needs an `[exempt]`
+entry; `make check` prints the missing line with the lowest unused bit
+([Add a device](configuration.md#add-a-device)).
+DMA request names use lowercase letters, digits and underscores, starting with a
+letter; [DMA](dma.md) lists the supplied numbers. The C header exports `PRISM_DMA_REQUEST_<NAME>`; an application SDK includes only
+requests bound in its SoC. A request number is separate from an interrupt source number.
+[Memory map rules](memory.md#memory-map-rules) apply before you change its addresses or sizes.
+
+## Component files
+
+### Shared component keys
+
+Component manifests live beside their component's `rtl/` directory.
+A component may add any keys and TOML values to `[capabilities]`, including nested tables and arrays; Prism checks types only for the fields it uses.
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `name` | By kind | Component name |
+| `extends` | No | Parent component manifest |
+| `dependencies` | No | Component manifests; dependencies compile first |
+| `files` | For core inventory | Source and header inventory |
+| `include_dirs` | No | Include search directories |
+| `test_dirs` | No | Bench search directories |
+| `unit_tests` | No | Bench modules in this component's `test_dirs` |
+| `examples` | No | C files that the suite compiles |
+| `[[bench_roles]]` | No | Ordered [bench roles](glossary.md). Each has a unique lowercase identifier `name` and a `pins` table mapping component ports to bench signal names. Use `pins = {}` for a role without pins. |
+| `test_tile` | No | Tile manifest that supplies the core and cache context |
+| `test_soc` | No | SoC manifest that supplies the fabric, memory map and peripherals of the tile context |
+| `test_tile_benches` | No | Bench modules selected from the tile context for this component suite. Defaults to its `unit_tests`. |
+| `test_runners` | No | Array of Python scripts that the suite runs |
+| `lint_waivers` | No | [Verilator warning](https://verilator.org/guide/latest/warnings.html) names waived in core lint and standalone component benches |
+| `verification` | Caches and fabrics | Check TOML path; see [fabric and synthesis checks](#fabric-and-synthesis-checks) |
+| `entrypoints.<entry>.top` | Per entry | RTL module identifier |
+| `entrypoints.<entry>.files` | Per entry | Nonempty compilation-unit list |
+| `entrypoints.<entry>.dependencies` | No | Replaces the component dependency list for that entry |
+| `entrypoints.<entry>.constraints` | No | XDC files a platform entry point adds to its build |
+
+Shared dependencies compile once. Missing files and dependency cycles fail checks.
+The assembly supplies framework bench paths. Selected components add their own bench paths.
+Use a full `BENCH` path to run a bench outside those paths.
+
+Standalone unit benches use the component's single entry point. In a component
+with several entry points, each bench compiles the entry point whose `top` is the
+bench name without `_tb`, such as `mmio_cdc` for `mmio_cdc_tb`.
+A bench's own directory is on its include path, so a test-only device model kept
+beside the bench is included by the bench and stays out of `files`.
+
+A core or cache bench runs on its own when its name without `_tb` is the `top` of
+one of its entry points other than `tile`, `core`, `instruction_cache` and
+`data_cache`. Hazard3's `ahb_to_blocking_tb` and `cache_adapter_tb` run this way. If
+several of those entry points match, the run stops and lists them. The
+bench compiles the matching entry point with the supplied memory map in the component's suite,
+in a SoC suite and with `BENCH`, whatever caches the SoC selects. It needs no
+`test_tile`. The component's other benches run in a tile.
+
+A SoC suite runs the `unit_tests` of each component its design uses, once each,
+dependencies first. It follows the `dependencies` of the entry point the SoC
+selects, so an entry point's own list leaves a component that only the
+component's benches need, such as `probed_data`'s test fabric, out of the SoC suite.
+
+`test_tile` is relative to the component. A core or cache manifest with that
+key runs its other benches in that tile with the tested core or matching cache
+installed. The context uses `testbench/soc/component_test.toml` unless the
+component supplies `test_soc`, and it has no boot service. A tile context whose
+core needs an uninitialized submodule prints `SKIP` with its
+initialization command. The component's runners check their own prerequisites.
+
+After the benches, the suite compiles each file in `examples` as C with the RISC-V
+GCC, without linking it, and prints `PASS example <path>`. The include path holds
+the `prism_memory_map.h` of the supplied memory map, `source/soc/memory.toml`, and
+`firmware/include`. An example is freestanding C11 that compiles without warnings
+for the `ilp32` ABI and `rv32i_zicsr_zifencei`, which has the CSR and FENCE.I
+instructions that `riscv.h` uses. The check doesn't use a SoC's own ISA, ABI or memory
+map. A missing RISC-V GCC stops the suite.
+
+Each `[[test_runners]]` entry names a `script` relative to the manifest. Prism runs it
+from the repository root with its `arguments`, then `--output DIR`. `requires` lists
+prerequisites. `verilator` and `riscv-gcc` are required: when either is missing, the
+command fails, even if an optional prerequisite is also missing. `vivado` and `spike`
+are optional: when only optional prerequisites are missing, Prism skips the runner
+with a `SKIP` line. `spike` means the [Spike reference tools](verification.md#set-up-spike).
+For a runner that accepts `--system`, set `system` to a system manifest
+relative to the component. Prism supplies that path to the runner and skips
+it if any selected core needs an uninitialized submodule. The Nexys Video platform
+manifest checks a synthesized system this way:
+
+```toml
+[[test_runners]]
+script = "../../../verification/check_system_netlist.py"
+system = "../../../verification/configs/system_uart_bridge.toml"
+requires = ["verilator", "riscv-gcc", "vivado"]
+```
+
+### Core components
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `uarch` | Yes | The core's `rtl/packages/core_uarch_pkg.vh` |
+| `isa` | For generated ISA flags | Lowercase RV32 compiler profile. If omitted, the package supplies the profile. |
+| `[microarchitecture]` | No | Named integer, boolean or string settings |
+| `interfaces.cache`, `.report` | Yes | Fabric and retirement interface IDs |
+| `interfaces.instruction`, `.data` | For cache attachment | Core-facing cache interface IDs |
+| `interfaces.coherent` | For a coherent data cache | Coherent interface the tile connects to its data cache |
+| `entrypoints.tile` | Yes | Tile adapter sources and top. Connects selected caches or drives the fabric directly. |
+| `entrypoints.core` | No | Private core sources and top |
+| `entrypoints.core.interface` | No | Descriptive label of the private boundary |
+| `entrypoints.core_synthesis` | For core synthesis | Flat core wrapper sources and top |
+| `entrypoints.core_gate_level` | For core GLS | Bench sources and top |
+| `entrypoints.core_gate_level.boundary` | No | `registered` or `same_cycle`; default `registered` |
+| `integration.defines` | No | RTL defines for this component, such as the [benchmark probes](verification.md#measure-a-benchmark) |
+| `retirement_stream` | Yes | Whether the tile publishes retirement records |
+| `unit_full_sources` | No | Use the complete SoC source set in place of the private unit list |
+| `[vendor]` | Upstream cores | Pinned sources for this core's generated build copies |
+| `vendor.submodule` | With `[vendor]` | Git submodule path relative to the declaring manifest |
+| `vendor.hdl` | With `[vendor]` | HDL tree inside the submodule, or `"."` for its root |
+| `vendor.file_list` | If `vendor.files` is absent | Pinned list in `vendor.hdl`, one `file <path>` or bare path per source |
+| `vendor.files` | If `vendor.file_list` is absent | Ordered list of source paths inside `vendor.hdl` |
+| `vendor.include_dirs` | No | Include directories inside `vendor.hdl`. Use `"."` for the HDL root. |
+
+Prism uses the parent Git index's submodule commit and copies the HDL tree
+unmodified to `vendor/<core name>/` in the generated directory. The host
+component `name` supplies that directory name. `vendor.include_dirs` supplies
+the compiler search paths, including when the upstream file list contains
+`include` directives. In a system, all `[vendor]` cores need the same HDL tree,
+source list and include directories. Their sources cannot depend on Prism macros
+or headers.
+
+A configurable core declares its requested ISA with `isa = "rv32imac_zicsr_zifencei"`.
+Start with `rv32i`, `rv32e` or `rv32g`, then put single-letter extensions in
+canonical order and separate named `z`, `s` and `x` extensions with underscores.
+Use each extension once and omit version suffixes. The `g` shorthand supplies
+`i`, `m`, `a`, `f`, `d`, `zicsr` and `zifencei`.
+The generated `core_config.vh` supplies `PRISM_ISA_M` and other extension flags.
+Base binds `M_EXTENSION` to that flag. Base and Singlecycle bind `E_EXTENSION`
+to `PRISM_ISA_E`; use `rv32e` instead of `rv32i` for sixteen integer registers.
+Base and Singlecycle bind `A_EXTENSION` to `PRISM_ISA_A` and `C_EXTENSION` to
+`PRISM_ISA_C`; add `a` or `c` after the other extension letters, in the order
+`m`, `a`, `c`, for atomic or 16-bit instructions.
+Hazard3's package fixes its hardware extensions. A narrower supported `isa`
+selects the compiler profile for that hardware.
+`[microarchitecture]` supplies values such as `DIV_BITS = 3`, Base's `AMO_ALU_CYCLES = 1` and the LR/SC
+reservation size `RESERVATION_BYTES = 4`. A package consumes a setting through its generated macro, such as
+
+```systemverilog
+parameter int DIV_BITS = `PRISM_CORE_DIV_BITS;
+```
+
+The package defines `ISA_MARCH`, `ISA_EXTENSIONS` and `ISA_CUSTOM_EXTENSIONS` as
+constant expressions of the parameters used by the RTL. Verilator evaluates them for
+native capability checks. Each MISA bit must match the package's ISA, the
+declared S and U privilege modes or the presence of custom extensions, as
+appropriate. Verilator also evaluates a package's `RESERVATION_BYTES`, when it
+declares one, so Prism's Spike comparison reserves the same block. A requested
+`isa` must be a subset of the elaborated native ISA, including implied extensions
+such as `zmmul` on a core with M. SDK compiler flags use the requested profile.
+Base uses the generated M flag to include or remove arithmetic units, and both
+cores use the C flag to include or remove 16-bit fetch and decode logic. Settings
+that a package does not consume have no hardware effect; Singlecycle and Hazard3
+accept `DIV_BITS` without changing their implementations. List exactly one
+`core_uarch_pkg.vh` in the source inventory and include paths; `uarch` must name
+it. Base rejects an `EXTENSIONS` override that differs from that package.
+
+Core GLS lists exactly one bench file named after its top. A `same_cycle` bench uses functional or routed mode.
+The [core tutorial](adding-a-core.md) shows the minimum integration.
+
+### Core capabilities
+
+| Key under `capabilities` | Required | Meaning |
+| --- | --- | --- |
+| `status` | Yes | `implemented` or `partial` |
+| `xlen` | Yes | 32 |
+| `native_extensions` | Derived | Extensions evaluated from the core package |
+| `compiler_march` | Derived | Requested ISA validated against hardware |
+| `native_march` | Derived | Elaborated hardware ISA |
+| `compiler_abi` | No | E uses `ilp32e`. I defaults to `ilp32`. `ilp32f` requires F. `ilp32d` requires D. |
+| `benchmark_counters` | For counter benchmarks | `true` when writing zero to `mcountinhibit` is legal in M-mode and `mcycle` and `minstret` count afterward. |
+| `evidence` | Yes | Nonempty component-relative source list |
+| `limitations` | Yes | Behavior constraints; empty list permitted |
+| `mmio` | For a boot service | `"implemented"` |
+| `validated_execution_contracts` | For a boot service | Includes the boot service's required execution behavior |
+| `privilege_modes`, `interrupt_inputs` | No | Supported privilege modes and IRQ inputs |
+| `instruction_access_faults`, `data_access_faults` | No | Integrated fault delivery flags |
+| `shared_memory_atomics` | For A with several tiles | `true` when LR/SC and AMOs stay atomic against other harts |
+| `private_unit_sources` | No | Component-relative sources for private unit runs and lint. Defaults to the SoC source closure. |
+| `boot_hart_probe` | No | The boot-hart fixture can observe the core's sleeping WFI signal. |
+| `trap_state_probe` | No | The assembly trap fixture can read the core's entry CSRs and PC through its probe paths. |
+| `validated_trap_programs` | No | The raw RAM trap programs have verified the core's trap results and retirement records. |
+| `validated_instruction_fault_isolation` | No | Fetching from an unmapped address records the fault address in `mtval` without issuing an MMIO request. |
+| `validated_timer_wfi_resume` | No | The `application_wfi` case of `system_tb` verifies timer wake from WFI, the exact resume PC and wake with global MIE clear. |
+| `custom_extensions` | Derived | Vendor extension names evaluated from the package |
+| `reservation_bytes` | Derived | `RESERVATION_BYTES` evaluated from the package, when it declares one |
+
+The manifest supplies reviewed behavior, limitation text and the requested
+compiler ISA. The core package supplies native extension lists used to validate
+that request. Runtime and boot service requirements are checked against that
+derived extension set.
+
+### Cache components
+
+Base, Singlecycle and Hazard3 connect cache ports by position. In your instruction
+cache, put `clk`, `n_rst`, `icache_if.cache` and `cache_fabric_if.icache` in that
+order. A data cache takes `clk`, `n_rst`, `dcache_if.cache`, `cache_fabric_if.dcache`
+and `coherent_bus_if.cache`. Include the fifth port on a private data cache too.
+The manifest's `interfaces.coherent` key declares participation in a coherent array.
+See the [core and cache channels](interfaces.md#core-and-cache-channels).
+
+Each selected cache sets `verification` to a component-relative TOML path. In that
+file set `cache_boundary = false` for a transport without a registered boundary.
+When both caches set it to `true`, the build uses the data cache's
+[registered boundary checks](#fabric-and-synthesis-checks).
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `microarchitecture.COHERENCE_PROTOCOL` | Line-allocating coherent caches | Identifier the fabric supports. Supply a value or define a component default. |
+| `microarchitecture.DIDX_W` | Supplied allocating data caches | Log2 set count |
+| `microarchitecture.STORE_QUEUE_SIZE` | `probed_data` | Queue entries. Zero removes the queue. |
+| `microarchitecture.IIDX_W` | Supplied allocating instruction cache | Log2 line count |
+| `interfaces.coherent` | For a protocol setting | Cache's coherence sideband interface ID |
+| `capabilities.coherence` | Coherent cache | Protocols implemented by its RTL |
+| `capabilities.allocates_lines` | No | Boolean; `false` identifies a nonallocating transport; defaults to `true` |
+| `capabilities.store_queue` | No | Boolean. `true` identifies a cache with a store queue. |
+| `entrypoints.<entry>.integration.defines` | No | RTL defines for a tile that selects this `instruction_cache` or `data_cache` entry point, such as the [benchmark probes](verification.md#measure-a-benchmark) |
+
+`probed_data` consumes `COHERENCE_PROTOCOL` through the bare identifier macro
+`PRISM_DCACHE_COHERENCE_PROTOCOL` in the generated `dcache_config.vh`. Its
+manifest accepts `"MSI"` and `"MESI"` and supplies `"MESI"` as the default.
+A cache that offers this setting must declare `interfaces.coherent` and allocate
+lines. A coherent transport with `allocates_lines = false` records a null protocol.
+An inherited cache manifest keeps each source, include, check and runner path
+relative to the file containing that path.
+Cache packages read each setting as `PRISM_DCACHE_<KEY>` from the generated
+`dcache_config.vh` or `PRISM_ICACHE_<KEY>` from `icache_config.vh`, and derive
+index and tag types from it. The RTL
+fixes the line sizes and CPU word size and provides two ways per data-cache set.
+Each tile-array slot uses its own cache manifest and generated headers. The array
+defines a name from a cache entry point's `integration.defines` only when the
+selected cache entry points of every slot declare it, even when the core declares it too.
+The same settings reach lint, simulation, component tests
+and synthesis. See [Choose the coherence protocol](memory.md#choose-the-coherence-protocol).
+
+### Cache and fabric settings
+
+Give every cache or fabric setting that RTL reads a `[microarchitecture_options.<NAME>]`
+table in its component manifest. Put requested values in `[microarchitecture]`.
+
+| Key in each option table | Required | Meaning |
+| --- | --- | --- |
+| `range` | One of `range`, `values`, `type` | Two inclusive integer bounds, low to high. Renders as a decimal integer. |
+| `values` | One of `range`, `values`, `type` | Nonempty array of unique SystemVerilog identifiers. Renders as an unquoted identifier. |
+| `type` | One of `range`, `values`, `type` | `"boolean"`. Renders as `1'b0` or `1'b1`. |
+| `default` | No | Valid value used when `[microarchitecture]` omits the setting |
+
+Option names are unreserved SystemVerilog identifiers. `CONFIG_VH` is reserved for
+the header guard. An option with neither a requested value nor a default emits no
+macro. A component with no settings can omit both tables.
+
+### Fabric and synthesis checks
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `max_tiles` | Fabric with a single tile port | Maximum compatible tile count |
+| `integration.tile_array` | Array fabric | `true`: one cache port per slot and a generated tile cluster |
+| `integration.tile_count_parameter` | Array fabric | `"NUM_TILES"` |
+| `interfaces.coherent` | Coherent array fabric | Interface ID required on every slot's data cache |
+| `interfaces.master` | For bus masters | Peripheral master interface ID, `prism_mmio64_v1` |
+| `integration.master_count_parameter` | For bus masters | `"NUM_MASTERS"`; number of installed master ports |
+| `capabilities.coherence` | Coherent fabric | Protocol identifiers the fabric supports |
+| `microarchitecture.CLEAN_LINE_SOURCE` | `atomic_snoop` | `"FROM_MEMORY"` or `"FROM_PEER"` |
+| `microarchitecture.REGISTERED_REQUEST` | `atomic_snoop` | Boolean; capture each selected beat before memory |
+| `microarchitecture.REGISTERED_RESPONSE` | `atomic_snoop` | Boolean; deliver each saved completion one cycle later |
+| `interfaces.cache`, `.memory` | Fabric | Tile-side and memory-side interface IDs |
+| `entrypoints.fabric` | Fabric | Sources and top |
+| `cache_boundary` | Cache check | Enable registered-cache audit |
+| `data_request_bits` | Registered cache check | Positive request-register bit count |
+| `response_capture_registers` | No | Response-register selectors |
+| `stateless_controller` | Fabric check | Require combinational controller |
+
+The last four keys belong in the check TOML that a component's `verification` key
+names, not in the component manifest.
+
+A coherent array fabric is the snooping bus itself. Its positional ports are `clk`,
+`n_rst`, `cache_bus[NUM_TILES]`, `coherent[NUM_TILES]`, an optional `masters` array
+when the master-count key is present, then the memory interface. With
+`NUM_MASTERS = 0`, the one `masters` element holds `valid` low; the
+[bus-master contract](interfaces.md#bus-master-ports) defines the array.
+The generated cluster exports the tiles' coherent ports to that fabric.
+`atomic_snoop` reads each [setting](#cache-and-fabric-settings) as
+`PRISM_FABRIC_<KEY>` from the generated
+`fabric_config.vh`. An inherited component manifest keeps source paths relative
+to their parent. [Choose the clean-line source](memory.md#choose-the-clean-line-source)
+gives the stage defaults and latency.
+Its `capabilities.coherence = ["MSI", "MESI"]` describes the protocols it carries.
+Each line-allocating cache chooses a protocol supported by the coherent fabric.
+The choices can differ across slots in a tile array.
+
+### Peripheral components and registers
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `register_bytes`, `address_alignment` | Yes | Positive bank extent and base alignment |
+| `base_parameter` | No | RTL parameter receiving installed base |
+| `interfaces.mmio`, `.software` | Yes | Bus and software interface IDs |
+| `entrypoints.peripheral` | Yes | Device sources and top |
+| `ports.<signal>.direction`, `.width` | Per port | `input`/`output` and positive bit width |
+| `ports.<signal>.idle` | Input | Unconnected value; default 0 |
+| `ports.<signal>.asynchronous_input` | No | Receiving device synchronizes this input |
+| `interrupt.interface`, `.port`, `.kind` | For IRQ | `prism_level_irq_v1`, output name, `timer`/`external`. A `timer` device routes to the CPU timer input by default; one per SoC |
+| `interrupt_controller.interface` | For controller | `prism_level_irq32_v1` |
+| `interrupt_controller.sources_port` | For controller | Source-vector input name |
+| `interrupt_controller.output_port` | For controller | Aggregate IRQ output name |
+| `interrupt_controller.present_parameter` | For controller | Installed-source mask parameter |
+| `interrupt_controller.hart_count_parameter` | For controller | RTL parameter receiving the SoC hart count |
+| `interrupt_controller.software_port` | For controller | Per-hart software-interrupt output |
+| `max_harts` | For controller | Positive implemented hart capacity; supplied controller: 32 |
+| `bus_master.interface`, `.port` | For bus master | Master interface ID and RTL `mmio_if.host` port |
+| `dma_controller.interface` | For DMA | `prism_dma_request_v1` |
+| `dma_controller.requests_port` | For DMA | 32-bit request-vector input |
+| `dma_controller.present_parameter` | For DMA | Parameter receiving connected-line mask |
+| `dma_requests.<name>.interface` | For request output | `prism_dma_request_v1` |
+| `dma_requests.<name>.port` | For request output | RTL request-level output |
+| `serial_enable` | No | Gate the device with the assembly's `ENABLE_SERIAL`. Defaults to false. |
+| `peripheral_clock.min_hz`, `.max_hz` | No | Inclusive peripheral clock limits in Hz. Equal bounds require a fixed rate. |
+| `spi_timing.clock_port`, `.return_port` | For board SPI | Component ports for forwarded SCK and dedicated return data |
+| `spi_timing.bidirectional_input`, `.bidirectional_output`, `.bidirectional_enable` | For board QSPI | Port names for the bidirectional return data group |
+| `exemptions.ineligible_regions` | For exemption rules | Map regions that cannot be preserved |
+| `exemptions.reservation_bytes`, `.prefix_words` | For exemption rules | Byte limit for the region and number of 32-bit words before the array |
+| `reset_source.interface` | For reset sources | `prism_soc_reset_v2` |
+| `reset_source.request_port` | For reset sources | One-bit output in `ports`; holds a reset request until acknowledgment |
+| `reset_source.board_reset_port` | For reset sources | Active-low input for state that survives watchdog reset |
+| `reset_source.acknowledge_port` | For reset sources | Sequencer acknowledgment input |
+| `reset_source.exempt_port` | For reset sources | Packed EXEMPT word array output |
+| `reset_source.exempt_words_parameter`, `.exempt_mask_parameter` | For reset sources | Word count and installed-bit mask parameter names |
+| `[[registers]]` | For software layout | Ordered register array |
+| `registers.name`, `.offset`, `.access` | Per register | Lowercase name, byte offset, `ro`/`rw`/`wo` |
+| `registers.fields.<field>.lsb`, `.width` | Per field | Nonoverlapping bits inside the 32-bit word |
+| `registers.count` | For arrays | Positive word count, or `"exempt_words"` from the map; C exports an array |
+
+Exemption validation uses the installed reset source's rules. A map used
+without an installed reset source takes exemption rules from the register descriptions
+it references.
+
+Registers use four-byte-aligned, nonoverlapping, ascending offsets within `register_bytes`.
+A component with registers sets a lowercase-identifier `name` and `interfaces.software`.
+Names use lowercase C identifiers and avoid C/C++ keywords. Fields use masks and shifts.
+Use `rw` for readable write-one-to-clear registers; describe their side effects in the device guide.
+`[bus_master]` describes a separate host port, while `interfaces.mmio` describes
+the register device port. `[dma_controller]` receives all routed request levels;
+bit n of its present mask marks connected request n. `[dma_requests.<name>]`
+describes one internal request output, such as UART `tx` at RTL port `tx_request`.
+These outputs use SoC `dma_requests` bindings rather than SoC `connections` and board pins.
+Their timing obligations are in [DMA request lines](interfaces.md#dma-request-lines).
+
+### Assembly, storage and buses
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `interfaces.memory` | Storage/system bus | Assembly slot's memory interface |
+| `interfaces.bus`, `.devices` | Peripheral bus | Upstream and device bus interfaces |
+| `entrypoints.component`, `.bus` | By slot | Sources and top |
+| `max_harts` | Assembly | Maximum tile count without a tile array |
+| `synthesis_component` | Assembly | Manifest-relative component with the `tile`, `cpu` and `soc` synthesis entry points |
+| `tile_array.supported` | For tile arrays | `true`: `cpu` and `soc` accept a generated cluster |
+| `tile_array.cache_boundary` | For tile arrays | `false`; the registered-cache audit skips clusters |
+| `interfaces.fabric`, `.report` | Assembly | Fabric and report interfaces |
+| `interfaces.application_restart` | For restart | `prism_rv32_rom_restart_v2` |
+| `entrypoints.cpu.components`, `.soc.components` | Assembly | `["tile", "fabric"]` |
+| `component_slots.<role>.entrypoint` | Per slot | Selected component's entry name |
+| `component_slots.<role>.interface_key`, `.interface` | Per slot | Required interface key and ID |
+| `component_slots.<role>.define` | Per slot | Macro naming the RTL module to instantiate |
+| `capabilities.storage_primitive` | No | Vivado reference-name glob required under this storage instance by the board netlist audit |
+| `component_slots.<role>.instance` | With a storage primitive check | RTL instance name inside the SoC assembly |
+| `component_slots.<role>.region` | No | Descriptive `ram` or `rom` label; capacity comes from the map |
+
+Peripheral component ports and SoC `connections` supply the top-level port list;
+follow [integration](integration.md#4-expose-the-output). Storage capacity comes from the map.
+
+### Platforms
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `name` | No | Descriptive platform name; the system manifest's `board.platform` selects the platform by its directory name |
+| `part` | Yes | FPGA device identifier |
+| `extends` | No | Parent platform manifest |
+| `system_clock.input_port`, `.reset_port` | Yes | Oscillator input and active-low reset port names |
+| `system_clock.input_hz`, `.vco_hz` | Yes | Reference and selected VCO frequencies in Hz |
+| `system_clock.vco_range_hz` | Yes | Inclusive VCO frequency limits in Hz |
+| `system_clock.input_divider` | Yes | Reference divider before the feedback multiplier |
+| `system_clock.feedback_multiplier_range`, `.feedback_multiplier_step` | Yes | Inclusive feedback bounds and the supported increment |
+| `system_clock.max_generated_domains` | Yes | Maximum domains consuming clock generator outputs |
+| `system_clock.min_divider`, `.max_divider` | Yes | Inclusive integer output-divider limits |
+| `system_clock.primitive`, `.buffer` | Yes | RTL module names for the static MMCM and clock-buffer interfaces |
+| `system_clock.output_count`, `.inverted_output_count` | Yes | Counts of regular and inverted primitive output ports |
+| `system_clock.uncertainty_ns` | Yes | Nonnegative decimal string, in nanoseconds |
+| `system_clock.constraints` | Yes | Clock/reset XDC fragments beside a platform manifest of the chain |
+| `pin_buffers.bidirectional`, `.output` | For open-drain or forwarded clocks | RTL pad buffer module names matching the IOBUF and OBUF port contracts |
+| `configuration_properties.<name>` | No | [Vivado design property](https://docs.amd.com/r/en-US/ug912-vivado-properties) value as a string |
+| `resources.<name>.port`, `.width` | Per resource | Physical port name and positive width |
+| `resources.<name>.directions` | Per resource | Nonempty subset of `input`, `output`, `enable`; `enable` needs both others |
+| `resources.<name>.constraints` | Per resource | Pin XDC fragments beside a platform manifest of the chain |
+| `resources.<name>.adapter` | Analog resource | ADC adapter component with `interfaces.sample = "prism_adc_sample_v1"` |
+
+[Port to another board](fpga.md#5-port-to-another-board) describes the clock topology these values select.
+An ADC adapter lists one input name per physical resource bit in
+`adapter_pins.pad_ports`, and may list unused one-bit inputs held low in
+`adapter_pins.grounded_ports`. Use `peripheral_clock` to declare its rate limits.
+A platform that `extends` another inherits its part, clock and resources; each constraint
+and adapter path stays relative to the manifest that declares it.
+A platform manifest also takes the shared `examples` and `[[test_runners]]` keys;
+`make sim` on the platform manifest checks them.
+
+### Runtime, boot service and UART bridge
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| Runtime `name`, `linker` | Yes | Runtime name and linker script |
+| Runtime `stack_bytes` | Yes | Per-hart bytes; multiple of 16, at least 512; all stacks together are smaller than installed RAM |
+| Runtime `required_native_extensions` | Yes | Required instruction behavior |
+| Runtime `emulated_extensions` | No | Empty list |
+| Runtime `sources`, `headers` | No | Runtime-relative software files |
+| Runtime `application_abi` | Yes | `prism_ram_app_v4` |
+| Boot service `name`, `transport` | Yes | Name; `prism_uart_loader_v3` transport |
+| Boot service `startup`, `source`, `linker`, `runtime` | Yes | Service-relative files |
+| Boot service `sources`, `headers` | No | Additional service-relative files |
+| Boot service `required_native_extensions` | Yes | Required CPU extensions |
+| Boot service `required_execution_contract` | Yes | Required RAM-loading behavior |
+| Boot service `required_interfaces.uart_registers` | Yes | Software interface ID required from the installed UART and exposed by the resolved assembly |
+| Boot service `required_interfaces.<name>` | As needed | Other required interface IDs from the assembly's `interfaces` |
+| Boot service `uart.region`, `.register_bytes` | Yes | Memory-map region and minimum register bank size |
+| Boot service `uart.rx`, `.tx` | Yes | One-bit receive and transmit ports on the selected UART component |
+| Boot service `uart.base_symbol` | Yes | Memory-map base macro the boot service uses by default. The source uses `PRISM_BOOT_UART_BASE` to override it for another region. |
+| Boot service `application_abi` | Yes | `prism_ram_app_v4` |
+| Bridge `interfaces.transport` | Yes | `prism_uart_bridge_v1` |
+| Bridge `interfaces.reset` | No | Descriptive restart interface ID |
+| Bridge `entrypoints.bridge` | Yes | Sources and top matching the bridge transport ports |
+| Bridge `peripheral_clock.min_hz`, `.max_hz` | For a fixed RTL rate | Clock limits for the bridge's divider and baud |
+| Bridge `protocol.version`, `.baud` | Yes | 1 and 115200 |
+| Bridge `protocol.max_targets`, `.max_payload` | Yes | 32 and 64 |
+
+Runtime sources and headers have unique basenames other than `ram_start.S`,
+`linker.ld`, `riscv.h`, `unchecked.h`, `prism_memory_map.h`,
+`prism_irq_handlers.h` and `prism_irq_dispatch.c`.
+Install the UART register bank at the base of the region the boot service names.
+The resolved assembly exposes the installed UART's register interface unless its
+manifest declares that interface explicitly. An explicit declaration must match
+the boot service's requirement.
+[Runtime requirements](firmware.md#runtime-requirements) describe startup, and
+[UART upload](uart_upload.md) defines images and transport.
+
+### Bench
+
+A bench description names a bench and its elaboration values; a case table beside
+the bench lists its [cases](glossary.md).
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `name` | No | Descriptive label; runs are named by `top` |
+| `source` | Yes | SV bench path |
+| `top` | No | Module name; defaults to filename stem |
+| `parameters.<name>` | No | Integer or SV-literal string elaboration value |
+| `memory_latency` | No | Positive runtime wait when `runner.accepts_latency` is true |
+| `case` | No | Case that `BENCH` runs from this description; without it, every applicable case runs |
+| `cases` | No | Array of cases that the suite runs |
+| `include` | No | Case file path, or list of paths, whose `[[cases]]` follow this file's cases |
+
+Each `parameters` key must name an overridable parameter of the bench `top`, not a
+`localparam` or a parameter of another module. `lint` and `sim` reject any other name
+before simulation, with either simulator. The SoC supplies `EXTENSIONS` and hart count.
+Paths are relative to the bench description. An adjacent `<bench>.toml` case
+table supplies the unit bench's trials in the suite.
+The suite and `BENCH` run every applicable case; `CASE` runs one by name.
+Conditions filter the built SoC; they preserve its hardware configuration.
+An alternate bench description inherits `runner` keys from the file beside
+its source. Overrides apply by key, and helper paths stay relative to the
+file that supplies them.
+
+| `runner` key | Meaning |
+| --- | --- |
+| `program` | `"assembly"` or `"c"` for a bench with the RAM-image `PROGRAM` parameter |
+| `default_assembly` | Selects this bench for assembly `PROGRAM` without `BENCH`. Declare it on one bench in the tile's core suite. |
+| `accepts_latency` | Accepts `+LATENCY`. Defaults to a wait of 2. |
+| `finish_on_wfi` | Supplies `+FINISH_ON_WFI` for direct runs and Spike comparisons |
+| `gls_scope` | Netlist boundary of the comparison, one of `core`, `tile` or `soc` |
+| `cache_dump` | Supplies the `+CACHE_DUMP` output path for RAM programs |
+| `helpers` | Extra simulation source paths relative to this bench manifest |
+| `integration_suite` | Includes a description under `testbench/soc/` in the SoC integration suite |
+| `report` | Set `required_text`, `line_prefix` and `title` to require a simulator output marker and write matching lines to `REPORT.md` |
+
+An included case file holds only `[[cases]]` entries. Their program `source`
+and `memory` paths are relative to that file.
+
+| Case key | Required | Meaning |
+| --- | --- | --- |
+| `name` | Yes | Unique name starting with an ASCII letter or underscore. Later characters may also be digits or hyphens. |
+| `case` | No | Bench's `CASE` string. Defaults to `name`. An empty string leaves a standalone bench's parameter at its RTL default. |
+| `parameters.<name>` | No | Overrides the description's elaboration values |
+| `plusargs` | No | Runtime strings, with optional leading `+`; defaults to empty |
+| `image` | No | Prepared image path or `{<program>.image}` for `--image` |
+| `max_cycles` | No | SoC or tile case with a runtime image. Defaults to 5,000,000 cycles. |
+| `max_instructions` | No | Spike instruction limit of a program case. Defaults to 2,000,000. |
+| `memory_latency` | No | Runtime memory wait for a bench with `runner.accepts_latency`. Overrides the description's value. |
+| `timeout` | No | Host seconds per simulator stage for SoC or tile cases (default 900), or for running a standalone model (default 600) |
+| `memory` | No | Memory-map TOML for a component bench case |
+| `covers` | No | Parts the case checks: `tile`, `fabric`, `coherent`, `fabric_masters`, a `[components]` slot or a bench role. `make sim` with [`COVERS`](build-system.md#simulation-modes) selects the case by tag, and CI reruns it only for a part it has not run with. |
+| `covers_interfaces` | No | Software interface IDs whose installed devices the case checks |
+| `matrix` | No | Table of axes, each an array of values. Expands into one case per combination (below). |
+| `when` | No | Applicability conditions; all must hold |
+| `programs` | No | Array of named software inputs |
+
+Case tables pass only their explicit completion plusargs, except in program
+cases that compare with Spike (below). Include
+`FINISH_ON_WFI` for terminal masked WFI; omit it to exercise resumable WFI.
+Use `case` for the CASE parameter.
+Both limits take positive integers. With a runtime image, the runner passes the
+cycle limit to the bench as `+MAX_CYCLES`. A standalone bench uses `timeout`
+as its host limit and must enforce any cycle limit itself.
+A standalone component bench's table rejects `when`, `programs` and `image`. Its `memory`
+key is relative to the table and replaces the bench's default memory map for that case;
+tables run in a SoC or tile context reject `memory`.
+
+| `when` key | Meaning |
+| --- | --- |
+| `devices` | Every listed bench role binds an installed device |
+| `device_interrupts` | Each listed role's device has an interrupt source in the map |
+| `exempt` | Each listed role's device has a watchdog EXEMPT bit |
+| `peripherals` | Every listed component `name` is installed |
+| `regions`, `interrupts`, `ports` | Every listed map region, interrupt source or logical port is installed |
+| `dma_requests` | Every listed DMA request line is routed from an installed peripheral |
+| `core_capabilities`, `data_cache_capabilities` | Each tile declares every named capability with the specified boolean value on its core or data cache |
+| `extensions` | Every tile implements every listed native extension |
+| `absent_extensions` | No tile implements a listed native extension |
+| `min_harts`, `max_harts` | Inclusive positive hart-count bounds |
+| `min_ram_bytes`, `max_ram_bytes` | Inclusive positive RAM-size bounds |
+| `coherent` | Boolean; fabric declares a coherent interface |
+| `reset_source` | Boolean; a peripheral declares a reset-source contract |
+| `boot_service` | Boolean; SoC has a boot service |
+| `retirement_stream` | Boolean; every tile supplies retirement records |
+| `timer_irq` | Boolean; an installed timer drives the `timer` interrupt |
+| `service_irq` | Boolean; a bench role binds an interrupt controller at the map's `irq` region base |
+
+A bench role connects the bench's test host to one installed peripheral. Each
+component's `[[bench_roles]]` entries bind devices in the order listed. For each
+role, Prism considers the remaining devices that connect the required pins. It
+prefers the device at the base of the region with the same name as the role, then
+the lowest base address. The boot service's trap code uses the `irq` region
+address, so cases that run it set `service_irq = true`.
+
+| Program key | Required | Meaning |
+| --- | --- | --- |
+| `name` | Yes | Unique identifier used in input placeholders |
+| `kind` | No | `ram` (default), `image`, `application`, `upload` or `loader` |
+| `source` | Except loader | C/assembly file, or application directory |
+| `sources` | No | Repository-relative globs; replaces `source` and runs the case once per matching file |
+| `exclude` | No | Repository-relative globs removed from `sources` |
+| `stress_seeds` | No | 1 to 64; replaces `source` with that many generated stress programs. Requires an assembly program bench |
+| `stress_length` | No | Random instructions per stress program, 1 to 2048; defaults to 256 |
+| `region` | For image | `rom` or `ram` for a raw assembly image |
+| `parameter` | No | Bench parameter receiving the quoted image path |
+| `defines` | No | Compiler definitions for raw images, RAM assembly, file-source applications and uploads, and program-case RAM inputs; a directory build takes them in `build` |
+| `symbols` | No | ELF symbol names exported to input placeholders |
+| `fill_word` | No | Unsigned 32-bit fill for application RAM after the payload; defaults to zero |
+| `reference` | No | Compare a program case's RAM input with Spike. Defaults to true there; other inputs reject `true`. |
+| `clock_hz`, `peripheral_hz` | No | Boot service clocks; each defaults to 100000000 |
+| `baud`, `timeout_ms` | No | Boot service timing; defaults to 115200 and 1000 |
+| `build`, `elf` | For directory | Build argument array and resulting ELF path, relative to the directory |
+
+`ram` compiles C with the benchmark startup, or assembly with its own `_start`
+at the RAM base, and supplies `--image`. `image` assembles a raw region image.
+`application` and `upload` build the boot service's application ABI and export both
+RAM words and upload bytes; the bench performs restart or serial transmission.
+`loader` builds the boot service. Use `parameter` or `image` to connect an
+application or boot service input to the bench.
+
+Parameters, plusargs, `image`, compiler definitions and directory build arguments
+accept `{root}`, `{soc}`, `{output}` and generated memory values such as `{ram_base}`.
+For each bound bench role they also accept:
+
+| Placeholder | Value |
+| --- | --- |
+| `{role.name}` | Device name, such as `dma`; `{role.name}_irq_handler` names the device's generated handler |
+| `{role.base}` | Base address |
+| `{role.exempt}` | EXEMPT bit number |
+| `{role.irq_bit}` | Interrupt source number |
+| `{role.irq_mask}` | One bit at the interrupt source |
+| `{role.irq_claim_id}` | Value the claim register returns for the source: the source number plus 1 |
+| `{role.request.<output>}` | DMA request number of a request output, such as `{uart.request.tx}` |
+
+The three interrupt placeholders are 0 when the role's device has no routed interrupt.
+Each named input exports `{name.image}`. Applications
+also export `{name.elf}`, `{name.payload}`, `{name.bytes}` and `{name.crc}`;
+the payload contains one hex byte per line and CRC is eight hex digits.
+Definitions and build arguments see only the inputs listed before theirs.
+For directory builds, `{source}` is the application directory and `{output}`
+is that input's build directory. The build runs with its explicit argv
+in the source directory; `elf` accepts the same placeholders.
+`symbols` preserves the input ELF and exports each requested
+symbol as `{name.symbol.label}` in decimal and `{name.hex.label}` in hexadecimal.
+A missing symbol fails input preparation.
+
+A program case runs a `ram` input on a bench that writes retirement records:
+a bench with `runner.program = "assembly"`, or a `system_tb` case with
+`case = "program"`, which takes RAM-linked C or assembly. Each assembly program
+starts at the RAM base. The runner includes `prism_memory_map.h` so the source can
+use `PRISM_RAM_BASE` and `PRISM_RAM_BYTES`. The input compares with Spike unless it
+sets `reference = false`; use that for a program whose environment prevents
+comparison, and record the reason. The runner supplies `FINISH_ON_WFI`, `IMAGE`,
+`TRACE`, `DUMP`, `MAX_CYCLES`, `LATENCY`, `CACHE_DUMP`, `EXPECTED` and
+`EXPECTED_MASK` to a compared case, so its `plusargs` must not name them.
+[How the Spike comparison works](verification.md#how-the-spike-comparison-works) describes the comparison.
+
+A case with `sources` or `stress_seeds` expands into one case per program,
+named `<case>/<source stem>` or `<case>/seed<NN>`. One input per case
+can expand. Each pattern must match a file, and the stems must be unique. The
+expanded cases keep the base case's `case` value.
+
+A case with `matrix` expands into one case per combination of its axis values.
+The first axis changes slowest, and each combination then expands its own
+`sources` or `stress_seeds`. This entry gives `run_lat2_seed1`,
+`run_lat2_seed17`, `run_lat7_seed1` and `run_lat7_seed17`, in that order:
+
+```toml
+[[cases]]
+name = "run_lat<lat>_seed<seed>"
+matrix = { lat = [2, 7], seed = [1, 17] }
+plusargs = ["IRQ_SEED=<seed>"]
+[cases.parameters]
+RAM_LAT = "<lat>"
+```
+
+`<axis>` in a value, but not in a key, stands for the axis value. A string that
+is only a placeholder becomes the value with its type, so `RAM_LAT` is the
+integer 2 or 7. Inside a longer string the value is text: a boolean is `true` or
+`false`, and an array or table uses Python syntax. Placeholders fill values
+inside `parameters`, `when` and `programs`, but can't replace those whole
+tables. For fields that change together, list tables:
+`cpu = [{ mhz = 25, hz = 25000000 }, { mhz = 50, hz = 50000000 }]` supplies
+`<cpu.mhz>` and `<cpu.hz>`. Use every axis and table field, match every
+placeholder to exactly one of them, and make the expanded names unique. In a
+record with a `matrix`, any `<name>` made only of letters, digits, `_`, `-` and
+`.` is a placeholder, and there is no escape. Other `<...>` text stays as
+written. Runtime placeholders such as `{ram_base}` are filled later, so one
+string can hold both kinds. `CASE` and a description's `case` key take an
+expanded name.
+
+[Change a case](verification.md#change-a-case) shows complete bench files.
+
+## Trap constants
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `exceptions.<CAUSE>` | Yes | RV32 exception code |
+| `access_faults.<CAUSE>` | Yes | RV32 access-fault code |
+| `interrupts.<CAUSE>` | Yes | IRQ code combined with the interrupt bit |
+
+`source/contracts/trap_causes.toml` holds the codes, each below `0x80000000`.
+`python3 scripts/build/trap_defs.py` generates `firmware/include/trap_causes.h` and
+`source/contracts/packages/trap_causes_pkg.vh` from it; `--check` reports a stale copy.

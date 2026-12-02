@@ -1,0 +1,77 @@
+# Spike-compared programs for the native program harness, verification_env.
+# Base and Singlecycle datapath_tb.toml and core_tile_tb.toml include this file.
+# Each set runs at RAM latency 2 and 7: assembly_lat<lat> includes
+# assembly_lat7/test_alu_fwd (docs/manifests.md#bench describes matrix).
+# Programs that need an extension have their own cases. Limits: 20000 cycles
+# and 10000 instructions unless set.
+# Run one case: docs/verification.md#compare-one-program
+
+[[cases]]
+name = "assembly_lat<lat>"
+matrix = { lat = [2, 7] }
+memory_latency = "<lat>"
+max_cycles = 20000
+max_instructions = 10000
+[cases.when]
+max_harts = 1
+retirement_stream = true
+[[cases.programs]]
+name = "program"
+sources = ["verification/programs/single_core/*.asm", "verification/programs/hart_tile/*.asm"]
+exclude = ["verification/programs/single_core/lrsc*.asm", "verification/programs/hart_tile/test_lrsc.asm"]
+
+[[cases]]
+name = "lrsc_lat<lat>"
+matrix = { lat = [2, 7] }
+memory_latency = "<lat>"
+max_cycles = 20000
+max_instructions = 10000
+[cases.when]
+max_harts = 1
+retirement_stream = true
+extensions = ["zalrsc"]
+[[cases.programs]]
+name = "program"
+sources = ["verification/programs/single_core/lrsc*.asm", "verification/programs/hart_tile/test_lrsc.asm"]
+
+[[cases]]
+name = "rv32m_div_lat<lat>"
+matrix = { lat = [2, 7] }
+memory_latency = "<lat>"
+max_cycles = 200000
+max_instructions = 200000
+[cases.when]
+max_harts = 1
+retirement_stream = true
+extensions = ["i", "m"]
+[[cases.programs]]
+name = "program"
+source = "programs/rv32m_div.S"
+
+[[cases]]
+name = "zmmul_lat<lat>"
+matrix = { lat = [2, 7] }
+memory_latency = "<lat>"
+max_cycles = 200000
+max_instructions = 200000
+[cases.when]
+max_harts = 1
+retirement_stream = true
+extensions = ["i", "zmmul"]
+[[cases.programs]]
+name = "program"
+source = "programs/zmmul.S"
+
+[[cases]]
+name = "stress_lat<lat>"
+matrix = { lat = [2, 7] }
+memory_latency = "<lat>"
+max_cycles = 20000
+max_instructions = 10000
+[cases.when]
+max_harts = 1
+retirement_stream = true
+[[cases.programs]]
+name = "program"
+stress_seeds = 8
+stress_length = 256

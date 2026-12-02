@@ -1,0 +1,188 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "spi"
+dependencies = ["../../contracts.toml"]
+include_dirs = ["rtl"]
+test_dirs = ["tb"]
+unit_tests = ["spi_tb"]
+examples = ["examples/quad_read.c"]
+files = ["rtl/spi.sv"]
+# Decoded register extent; the base must satisfy address_alignment below.
+register_bytes = 60
+address_alignment = 64
+
+serial_enable = true
+
+[[bench_roles]]
+name = "spi"
+pins = { miso = "spi_miso", mosi = "spi_mosi", sck = "spi_sck", cs_n = "spi_cs_n", qspi_dq_in = "qspi_dq_in", qspi_dq_out = "qspi_dq_out", qspi_dq_oe = "qspi_dq_oe" }
+
+[interfaces]
+mmio = "prism_mmio64_v1"
+software = "prism_spi_registers_v1"
+
+[spi_timing]
+clock_port = "sck"
+return_port = "miso"
+bidirectional_input = "qspi_dq_in"
+bidirectional_output = "qspi_dq_out"
+bidirectional_enable = "qspi_dq_oe"
+
+[capabilities]
+spi_mode = 0
+legacy_frame_bits = [8, 9, 10]
+qspi_segments = true
+segment_widths = [1, 4]
+segment_directions = ["transmit", "receive", "dummy"]
+segment_data_bits = 32
+max_dummy_clocks = 65535
+chip_select_hold = true
+memory_mapped_flash = false
+
+[entrypoints.peripheral]
+top = "spi"
+files = ["rtl/spi.sv"]
+
+[ports.miso]
+direction = "input"
+width = 1
+idle = 0
+
+
+[ports.mosi]
+direction = "output"
+width = 1
+idle = 0
+
+
+[ports.sck]
+direction = "output"
+width = 1
+idle = 0
+
+
+[ports.cs_n]
+direction = "output"
+width = 1
+idle = 1
+
+
+[ports.qspi_dq_in]
+direction = "input"
+width = 4
+idle = 0
+
+
+[ports.qspi_dq_out]
+direction = "output"
+width = 4
+idle = 0
+
+
+[ports.qspi_dq_oe]
+direction = "output"
+width = 4
+idle = 0
+
+
+[interrupt]
+interface = "prism_level_irq_v1"
+port = "irq"
+kind = "external"
+
+[[registers]]
+name = "data"
+offset = 0
+access = "rw"
+
+[[registers]]
+name = "status"
+offset = 4
+access = "ro"
+[registers.fields]
+busy = { lsb = 0, width = 1 }
+rx_valid = { lsb = 1, width = 1 }
+
+[[registers]]
+name = "divider"
+offset = 8
+access = "rw"
+
+[[registers]]
+name = "cs_hold"
+offset = 12
+access = "rw"
+[registers.fields]
+enable = { lsb = 0, width = 1 }
+
+[[registers]]
+name = "irq_enable"
+offset = 16
+access = "rw"
+[registers.fields]
+complete = { lsb = 0, width = 1 }
+segment_complete = { lsb = 1, width = 1 }
+
+[[registers]]
+name = "irq_pending"
+offset = 20
+access = "rw"
+[registers.fields]
+complete = { lsb = 0, width = 1 }
+segment_complete = { lsb = 1, width = 1 }
+
+[[registers]]
+name = "config"
+offset = 24
+access = "rw"
+[registers.fields]
+frame_bits = { lsb = 0, width = 4 }
+
+[[registers]]
+name = "segment_config"
+offset = 32
+access = "rw"
+[registers.fields]
+quad = { lsb = 0, width = 1 }
+direction = { lsb = 1, width = 2 }
+
+[[registers]]
+name = "segment_length"
+offset = 36
+access = "rw"
+[registers.fields]
+clocks = { lsb = 0, width = 16 }
+
+[[registers]]
+name = "segment_tx"
+offset = 40
+access = "rw"
+
+[[registers]]
+name = "segment_rx"
+offset = 44
+access = "ro"
+
+[[registers]]
+name = "segment_command"
+offset = 48
+access = "wo"
+[registers.fields]
+start = { lsb = 0, width = 1 }
+
+[[registers]]
+name = "segment_status"
+offset = 52
+access = "ro"
+[registers.fields]
+busy = { lsb = 0, width = 1 }
+complete = { lsb = 1, width = 1 }
+
+[[registers]]
+name = "capabilities"
+offset = 56
+access = "ro"
+[registers.fields]
+qspi_segments = { lsb = 0, width = 1 }
+width1 = { lsb = 1, width = 1 }
+width4 = { lsb = 2, width = 1 }
+dummy = { lsb = 3, width = 1 }

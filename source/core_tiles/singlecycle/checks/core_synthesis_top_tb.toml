@@ -1,0 +1,17 @@
+# Cases that make sim runs. scripts/gate_level.py elaborates the bench's
+# default gate_level case with its own inputs.
+source = "core_synthesis_top_tb.sv"
+
+[runner]
+helpers = ["../../../../verification/gate_level/gate_level_harness.sv", "../../../../verification/gate_level/gate_level_memory.sv"]
+
+[[cases]]
+name = "atomics"
+plusargs = ["FINISH_ON_WFI", "IMAGE={program.image}"]
+[cases.when]
+extensions = ["zalrsc", "zaamo"]
+[[cases.programs]]
+name = "program"
+kind = "image"
+source = "core_synthesis_top_tb_atomics.S"
+region = "ram"

@@ -1,0 +1,395 @@
+"""Synthesis reuse and the GOAL and EFFORT choices of the Vivado flow.
+
+scripts/vivado/strategies.toml chooses the Vivado settings behind each GOAL
+and EFFORT value; this module validates that table and runs it.
+
+Synthesis runs once per set of inputs. A synthesis directory's
+synthesis.json records the key of the netlist it holds, and a caller that asks
+for the same key reuses post_synth.dcp instead of running Vivado again.
+
+Implementation runs the strategies of one EFFORT level in order, each in its
+own Vivado process under attempts/<strategy>/, so a tool failure in one
+attempt leaves the others. It stops at the first attempt that passes: timing
+met, Vivado exited successfully, post_route.dcp written and, when the caller
+exports a product such as a bitstream from it, that export succeeded.
+Otherwise it keeps the completed attempt with the best slack; an attempt whose
+tool failed is never kept. The kept attempt's files replace those an earlier run copied into
+the implementation directory, and effort.json records every attempt and the
+one kept.
+
+A completed attempt's attempt.json records the fingerprint of everything it
+depends on (the caller's input files and settings, its strategy and its argv)
+and hashes of the files that decide its outcome. A later run at any EFFORT
+reuses an attempt whose fingerprint and files match, whether it met timing or
+not, and repeats only its export. An attempt whose tool failed keeps no record
+and runs again, because that failure can come from the host rather than the
+inputs.
+"""
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[2]
+TABLE = ROOT / 'scripts/vivado/strategies.toml'
+GOALS = ('fmax', 'area')
+EFFORTS = ('low', 'medium', 'high', 'max')
+DEFAULT_GOAL = 'fmax'
+DEFAULT_EFFORT = 'medium'
+# Inputs of scripts/vivado/synthesize.tcl besides the design sources and
+# manifests; layout.py gives it the source list.
+SYNTHESIS_SCRIPTS = (*(ROOT / 'scripts/vivado' / name for name in (
+    'synthesize.tcl', 'synthesis_reports.tcl', 'mmio_cdc.tcl', 'interrupt_cdc.tcl', 'soc_reset.tcl',
+    'cache_request_boundary.tcl')), ROOT / 'scripts/build/layout.py')
+# Prefix of the SoC cache-boundary audit's error, which follows post_synth.dcp;
+# the failing path categories follow it on the same line.
+AUDIT_FAILURE = 'Structural audit failed: '
+# Words that reach Tcl unquoted: command names, options and directive names.
+WORD = re.compile(r'^-?[A-Za-z][A-Za-z0-9_]*$')
+# Timing criteria: which worst slacks an attempt must keep non-negative.
+CRITERIA = {'internal': ('internal_setup', 'internal_hold'), 'all': ('setup', 'hold')}
+# The routed checkpoint every implementation attempt writes beside timing.json.
+ROUTED = 'post_route.dcp'
+# Written only by a timing assertion that found the routed design missing
+# timing, before the script's error guard exits with status ASSERTED.
+MISSED = 'timing_miss.txt'
+ASSERTED = 1
+# Files an attempt writes that a reader takes for the selected route. A run
+# removes them from the implementation directory before it starts, whether or
+# not an attempt directory still names them.
+SELECTED = (ROUTED, 'post_place.dcp', 'timing.json', MISSED, 'summary.txt', 'timing_summary.rpt',
+            'setup_paths.rpt', 'hold_paths.rpt', 'route_status.rpt', 'utilization.rpt', 'drc.rpt', 'effort.json',
+            'internal_setup_paths.rpt', 'internal_hold_paths.rpt', 'internal_summary.txt', 'check_timing.rpt',
+            'clocks.rpt', 'setup_by_edge.csv', 'clock_timing_post_route.csv', 'clock_timing_post_route.txt')
+
+
+def table():
+    """Return the validated strategy table."""
+    data = tomllib.loads(TABLE.read_text())
+    goals = data.get('goal', {})
+    strategies = data.get('strategy', {})
+    efforts = data.get('effort', {})
+    for goal in GOALS:
+        options = goals.get(goal, {}).get('synth_design')
+        if not isinstance(options, list) or not all(isinstance(word, str) and WORD.match(word) for word in options):
+            raise ValueError(f'{TABLE}: goal.{goal}.synth_design must be a list of option words')
+    for name, strategy in strategies.items():
+        for stage in ('place', 'route'):
+            commands = strategy.get(stage)
+            if not isinstance(commands, list) or not commands or not all(
+                    isinstance(command, list) and command and
+                    all(isinstance(word, str) and WORD.match(word) for word in command) for command in commands):
+                raise ValueError(f'{TABLE}: strategy.{name}.{stage} must list commands of option words')
+    for level in EFFORTS:
+        names = efforts.get(level)
+        if not isinstance(names, list) or not names:
+            raise ValueError(f'{TABLE}: effort.{level} must list at least one strategy')
+        unknown = [name for name in names if name not in strategies]
+        if unknown:
+            raise ValueError(f'{TABLE}: effort.{level} names unknown strategies ' + ', '.join(unknown))
+    return data
+
+
+def synth_options(goal):
+    """synth_design options for GOAL, as separate words."""
+    return list(table()['goal'][goal]['synth_design'])
+
+
+def strategy_tcl(name):
+    """Tcl that sets prism_place_steps and prism_route_steps for one strategy."""
+    strategy = table()['strategy'][name]
+    lines = [f'# Strategy {name} from {TABLE.relative_to(ROOT)}']
+    for stage in ('place', 'route'):
+        commands = ' '.join('{' + ' '.join(command) + '}' for command in strategy[stage])
+        lines.append(f'set prism_{stage}_steps {{{commands}}}')
+    lines.append(f'set prism_strategy {name}')
+    return '\n'.join(lines) + '\n'
+
+
+def vivado_identity(vivado):
+    """Executable path, size, time and version text; a reused netlist needs the same Vivado."""
+    found = shutil.which(vivado) or (vivado if Path(vivado).is_file() else None)
+    if found is None:
+        return {'command': vivado, 'available': False}
+    executable = Path(found).resolve()
+    try:
+        version = subprocess.run([str(executable), '-version'], capture_output=True, text=True,
+                                 check=True).stdout
+    except (OSError, subprocess.CalledProcessError) as error:
+        version = f'unavailable: {error}'
+    status = executable.stat()
+    return {'executable': str(executable), 'bytes': status.st_size, 'mtime_ns': status.st_mtime_ns,
+            'version': version.strip()}
+
+
+@contextmanager
+def directory_lock(directory):
+    """Hold the lock that make actions take on DIRECTORY, so two runs never share it."""
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    with (directory.parent / f'.{directory.name}.lock').open('w') as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError(f'Another action is using {directory}; wait for it') from None
+        yield
+
+
+def digest(paths, settings):
+    """Key of a build step: its settings plus every input file's path and content."""
+    value = hashlib.sha256(json.dumps(settings, sort_keys=True, default=str).encode())
+    for path in sorted(set(map(Path, paths))):
+        value.update(str(path).encode())
+        value.update(path.read_bytes())
+    return value.hexdigest()
+
+
+def run_logged(command, cwd, log, *, echo=False, record=None, env=None, check=False):
+    """Run a tool with its combined output in LOG, echoed when ECHO; return (returncode, text).
+
+    record, when given, is a run.json command list that receives the argv.
+    With check=True a nonzero exit raises RuntimeError naming the log.
+    """
+    command = [str(part) for part in command]
+    if record is not None:
+        record.append({'argv': command, 'cwd': str(cwd)})
+    print('Running:', ' '.join(command), flush=True)
+    environment = dict(os.environ if env is None else env)
+    with open(log, 'w') as handle:
+        handle.write('$ ' + ' '.join(command) + '\n')
+        handle.flush()
+        process = subprocess.Popen(command, cwd=cwd, env=environment, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, errors='replace')
+        for line in process.stdout:
+            handle.write(line)
+            if echo:
+                sys.stdout.write(line)
+        returncode = process.wait()
+    if echo:
+        sys.stdout.flush()
+    if check and returncode:
+        raise RuntimeError(f"{Path(command[0]).name} failed ({returncode}); see {log}")
+    return returncode, Path(log).read_text(errors='replace')
+
+
+def synthesize(directory, command, key, *, run):
+    """Run COMMAND in DIRECTORY unless its synthesis.json holds KEY; return the synthesis record.
+
+    run(command, cwd, log) returns (returncode, output text). A failed
+    cache-boundary audit that left a checkpoint is returned in
+    record['audit_failure'] as its failing categories; any other failure
+    raises RuntimeError.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    record_path = directory / 'synthesis.json'
+    checkpoint = directory / 'post_synth.dcp'
+    if record_path.is_file():
+        record = json.loads(record_path.read_text())
+        if record.get('key') == key and checkpoint.is_file():
+            print(f'Reusing synthesis in {directory}', flush=True)
+            return {**record, 'reused': True}
+    record_path.unlink(missing_ok=True)
+    checkpoint.unlink(missing_ok=True)
+    log = directory / 'run.log'
+    returncode, text = run(command, directory, log)
+    audit_failure = None
+    if returncode:
+        audit = re.search(rf'^Synthesis failed: {re.escape(AUDIT_FAILURE)}(.+)$', text, re.MULTILINE)
+        if audit and checkpoint.is_file():
+            audit_failure = f'{audit.group(1)} (see {directory / "cache_boundary"})'
+        else:
+            raise RuntimeError(f'Synthesis failed; see {log}')
+    elif not checkpoint.is_file():
+        raise RuntimeError(f'Synthesis did not produce {checkpoint}; see {log}')
+    record = {'key': key, 'checkpoint': str(checkpoint), 'audit_failure': audit_failure}
+    record_path.write_text(json.dumps(record, indent=2) + '\n')
+    return {**record, 'reused': False}
+
+
+def soc_synthesis(layout, hierarchy, directory, *, part, cpu_mhz, threads, goal, run, generics=(),
+                  vivado='vivado'):
+    """Synthesize one hierarchy of the SoC that CONFIG selects into DIRECTORY, or reuse it.
+
+    The key covers the design sources and manifests, the synthesis scripts, the
+    FPGA part, analysis clock, hierarchy, GOAL options, top-level generics,
+    THREADS and the Vivado installation.
+    """
+    options = synth_options(goal)
+    command = [vivado, '-mode', 'batch', '-notrace', '-log', 'vivado.log', '-journal', 'vivado.jou',
+               '-source', ROOT / 'scripts/vivado/synthesize.tcl', '-tclargs', part, cpu_mhz, threads,
+               directory, hierarchy, *options, *generics]
+    key = digest([*layout.files, *layout.manifests, *SYNTHESIS_SCRIPTS],
+                 {'hierarchy': hierarchy, 'part': part, 'cpu_mhz': cpu_mhz, 'options': options,
+                  'generics': list(generics), 'threads': threads, 'tool': vivado_identity(vivado)})
+    return synthesize(directory, command, key, run=run)
+
+
+def met(timing, criterion):
+    if timing is None:
+        return False
+    return all(timing.get(name) is not None and timing[name] >= 0 for name in CRITERIA[criterion])
+
+
+def score(timing, criterion):
+    """Order attempts that miss timing: non-negative hold first, then the larger setup slack."""
+    setup_name, hold_name = CRITERIA[criterion]
+    setup = timing.get(setup_name)
+    hold = timing.get(hold_name)
+    return (hold is not None and hold >= 0, setup if setup is not None else float('-inf'))
+
+
+def classify(attempt, criterion):
+    """Set an attempt record's met and status from its timing, return code and files.
+
+    passed: timing met, the tool exited 0 and the routed checkpoint exists.
+    misses timing: routed, with slack that misses CRITERION, and an exit of 0
+    or the timing assertion's exit: status ASSERTED, MISSED written and a
+    negative slack.
+    tool failed: no routed checkpoint or usable timing.json, or any other
+    nonzero exit, such as a signal after MISSED or an error after timing.json.
+    """
+    target = Path(attempt['directory'])
+    timing = attempt['timing']
+    attempt['met'] = met(timing, criterion)
+    routed = timing is not None and (target / ROUTED).is_file()
+    negative = routed and any(timing[name] is not None and timing[name] < 0 for name in CRITERIA[criterion])
+    # The timing assertion writes MISSED only after finding both worst paths.
+    complete = timing is not None and all(timing[name] is not None for name in CRITERIA[criterion])
+    asserted = attempt['returncode'] == ASSERTED and complete and negative and (target / MISSED).is_file()
+    if not routed or not (attempt['returncode'] == 0 or asserted):
+        attempt['status'] = 'tool failed'
+    elif attempt['met']:
+        attempt['status'] = 'passed'
+    else:
+        attempt['status'] = 'misses timing'
+    return attempt
+
+
+def outcome(attempt):
+    """The words that follow 'Strategy <name>: ' for an attempt."""
+    if attempt['status'] == 'passed':
+        return 'meets timing'
+    if attempt['status'] == 'export failed':
+        return 'meets timing, but its export failed'
+    if attempt['status'] == 'misses timing':
+        return 'misses timing'
+    if attempt['timing'] is None:
+        return 'no timing result'
+    if not (Path(attempt['directory']) / ROUTED).is_file():
+        return f'no {ROUTED}'
+    return f'tool failed after timing analysis (exit {attempt["returncode"]})'
+
+
+def attempt_result(target, strategy, returncode, criterion):
+    """The classified record of the attempt in TARGET, with the slack its timing.json reports."""
+    try:
+        timing = json.loads((target / 'timing.json').read_text())
+    except (OSError, ValueError):
+        timing = None
+    # Each slack CRITERION reads is a finite number, or null where no path exists.
+    def usable(value):
+        return value is None or (type(value) in (int, float) and math.isfinite(value))
+
+    if not isinstance(timing, dict) or not all(name in timing and usable(timing[name]) for name in CRITERIA[criterion]):
+        timing = None
+    attempt = {'strategy': strategy, 'directory': str(target), 'returncode': returncode, 'timing': timing}
+    return classify(attempt, criterion)
+
+
+def outcome_files(target):
+    """sha256 of each file in TARGET that decides an attempt's status."""
+    return {name: hashlib.sha256((target / name).read_bytes()).hexdigest()
+            for name in (ROUTED, 'timing.json', MISSED) if (target / name).is_file()}
+
+
+def recorded(target, fingerprint):
+    """The return code TARGET's attempt.json holds for FINGERPRINT and its current files, else None."""
+    try:
+        record = json.loads((target / 'attempt.json').read_text())
+        returncode = record['returncode']
+        if record['fingerprint'] == fingerprint and record['outputs'] == outcome_files(target) and \
+                type(returncode) is int:
+            return returncode
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def implement(directory, effort, criterion, command, *, run, inputs, settings, export=None):
+    """Run EFFORT's strategies into DIRECTORY, reusing unchanged attempts; return the kept attempt.
+
+    command(attempt_directory, strategy_file) returns the Vivado argv of one
+    attempt without writing files; the attempt writes post_route.dcp and
+    timing.json beside its reports. run(command, cwd, log) returns
+    (returncode, output text). CRITERION names the slacks an attempt must keep
+    non-negative: 'internal' for register-to-register paths or 'all' for every
+    constrained path. INPUTS and SETTINGS are the files and values an attempt
+    depends on that its argv and strategy do not show: the synthesis key, the
+    checkpoint it opens, the scripts it sources and the Vivado identity.
+    export(attempt), when given, runs on each attempt that passes and returns
+    whether it wrote its product; after a failed export the attempt's status
+    is 'export failed' and the next strategy runs. Raises RuntimeError when no
+    attempt completes.
+    """
+    names = table()['effort'][effort]
+    key = digest(inputs, settings)
+    directory.mkdir(parents=True, exist_ok=True)
+    # Withdraw the copies an earlier run kept, so a failed run leaves none of
+    # them looking selected. Files of the caller's own stay.
+    copied = {path.name for path in directory.glob('attempts/*/*') if path.is_file()}
+    for name in copied | set(SELECTED):
+        (directory / name).unlink(missing_ok=True)
+    attempts = []
+    for name in names:
+        target = directory / 'attempts' / name
+        strategy = strategy_tcl(name)
+        strategy_file = target / 'strategy.tcl'
+        argv = [str(part) for part in command(target, strategy_file)]
+        fingerprint = digest([], {'inputs': key, 'argv': argv, 'strategy': strategy})
+        returncode = recorded(target, fingerprint)
+        attempt = None if returncode is None else attempt_result(target, name, returncode, criterion)
+        if attempt is not None and attempt['status'] != 'tool failed':
+            print(f'Reusing strategy {name} in {target}', flush=True)
+            attempt['reused'] = True
+        else:
+            # An attempt runs in an emptied directory, so none of its files
+            # come from an earlier run.
+            target.mkdir(parents=True, exist_ok=True)
+            for path in target.iterdir():
+                if path.is_file():
+                    path.unlink()
+            strategy_file.write_text(strategy)
+            returncode, _ = run(argv, target, target / 'run.log')
+            attempt = attempt_result(target, name, returncode, criterion)
+            attempt['reused'] = False
+            if attempt['status'] != 'tool failed':
+                # Rename publishes the record whole or not at all.
+                staged = target / 'attempt.json.tmp'
+                staged.write_text(json.dumps({'fingerprint': fingerprint, 'returncode': returncode,
+                                              'outputs': outcome_files(target)}) + '\n')
+                staged.replace(target / 'attempt.json')
+        if attempt['status'] == 'passed' and export is not None and not export(attempt):
+            attempt['status'] = 'export failed'
+        attempts.append(attempt)
+        print(f'Strategy {name}: {outcome(attempt)}', flush=True)
+        if attempt['status'] == 'passed':
+            break
+    completed = [attempt for attempt in attempts if attempt['status'] != 'tool failed']
+    if not completed:
+        raise RuntimeError('Implementation failed in every attempt; see ' +
+                           ', '.join(str(Path(attempt['directory']) / 'run.log') for attempt in attempts))
+    kept = next((attempt for attempt in completed if attempt['status'] == 'passed'), None) or \
+        max(completed, key=lambda attempt: score(attempt['timing'], criterion))
+    for path in Path(kept['directory']).iterdir():
+        if path.is_file():
+            shutil.copy2(path, directory / path.name)
+    record = {'effort': effort, 'criterion': criterion, 'kept': kept['strategy'], 'attempts': attempts}
+    (directory / 'effort.json').write_text(json.dumps(record, indent=2) + '\n')
+    return kept

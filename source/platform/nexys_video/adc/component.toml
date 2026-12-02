@@ -1,0 +1,76 @@
+# XADC producer for the ADC sample interface; configuration and wiring: docs/adc.md.
+name = "nexys_video_adc"
+files = ["rtl/nexys_video_adc.sv"]
+include_dirs = ["rtl"]
+test_dirs = ["tb"]
+unit_tests = ["nexys_video_adc_tb"]
+
+[interfaces]
+sample = "prism_adc_sample_v1"
+
+[entrypoints.adapter]
+top = "nexys_video_adc"
+files = ["rtl/nexys_video_adc.sv"]
+
+[adapter_pins]
+pad_ports = ["vauxp0", "vauxn0"]
+grounded_ports = ["vp", "vn"]
+
+[peripheral_clock]
+# Artix-7 XADC DCLK starts at 8 MHz. The RTL's divider of four limits
+# DCLK to four times the 26 MHz ADCCLK maximum (DS181).
+min_hz = 8000000
+max_hz = 104000000
+
+[ports.clk]
+direction = "input"
+width = 1
+
+[ports.n_rst]
+direction = "input"
+width = 1
+
+[ports.vp]
+direction = "input"
+width = 1
+
+[ports.vn]
+direction = "input"
+width = 1
+
+[ports.vauxp0]
+direction = "input"
+width = 1
+
+[ports.vauxn0]
+direction = "input"
+width = 1
+
+[ports.adc_sample]
+direction = "output"
+width = 16
+
+[ports.adc_sample_channel]
+direction = "output"
+width = 5
+
+[ports.adc_sample_valid]
+direction = "output"
+width = 1
+
+[ports.adc_enable]
+direction = "input"
+width = 1
+
+[ports.adc_channel_select]
+direction = "input"
+width = 5
+
+[capabilities]
+primitive = "XADC"
+conversion_bits = 12
+sample_format = "msb_justified_12_in_16"
+channel_ids = [0, 1, 2, 3, 6, 16]
+sequence = "continuous_with_calibration"
+external_inputs = ["dedicated_vp_vn_unipolar", "vaux0_unipolar"]
+enable = "sample_delivery_gate"

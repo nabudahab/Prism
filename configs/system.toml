@@ -1,0 +1,30 @@
+# Nexys Video system running the duo SoC. Key reference: docs/manifests.md.
+name = "system"
+
+[clocks] # Frequencies in MHz.
+cpu = 100 # CPU, fabric, RAM and ROM clock.
+peripheral = 100 # Peripheral register and serial clock.
+
+[socs.mcu] # Instance name used in pin connections.
+manifest = "duo.toml"
+clock = "cpu"
+peripheral_clock = "peripheral"
+
+[board]
+platform = "nexys_video"
+
+[board.pins] # Resource name on the left; SoC signal on the right.
+uart_rx = { input = "mcu.uart_rx" } # J13 USB-UART into the SoC.
+uart_tx = { output = "mcu.uart_tx" } # SoC UART out through J13.
+leds = { output = "mcu.gpio_out" } # GPIO A output n drives LED n.
+switches = { input = "mcu.gpio_in" } # GPIO A input n reads switch n.
+sck = { resource = "ja", bit = 0, output = "mcu.spi_sck" } # SPI and QSPI on Pmod JA.
+cs = { resource = "ja", bit = 1, output = "mcu.spi_cs_n" }
+mosi = { resource = "ja", bit = 2, output = "mcu.spi_mosi" }
+miso = { resource = "ja", bit = 3, input = "mcu.spi_miso" }
+dq = { resource = "ja", bit = 4, input = "mcu.qspi_dq_in", output = "mcu.qspi_dq_out", enable = "mcu.qspi_dq_oe" }
+jb = { output = "mcu.pwm_out", enable = "mcu.pwm_oe", width = 8 } # PWM channels 0-7 on Pmod JB.
+
+[board.spi."mcu.spi"] # Return timing for SPI inputs on JA.
+min_divider = 2 # Firmware keeps DIVIDER at 2 or more: SCK at most 25 MHz.
+input_delay_ns = 5 # Device clock-to-data delay plus SCK and data trace delays.

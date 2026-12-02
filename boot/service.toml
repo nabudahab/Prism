@@ -1,0 +1,25 @@
+# Key reference: docs/manifests.md.
+name = "uart_rom_v3"
+transport = "prism_uart_loader_v3"
+startup = "start.S"
+source = "loader.c"
+sources = ["trap.c"]
+headers = ["image.h", "trap.h", "trap_entry.S", "../firmware/include/riscv.h", "../firmware/include/trap_causes.h"]
+linker = "linker.ld"
+# Application allocation must agree with the ROM's protected workspace.
+runtime = "runtime.toml"
+# The loader uses the core's I/E base with these extensions.
+required_native_extensions = ["zicsr", "zifencei"]
+# Requires validated execution of code loaded into RAM through the UART service.
+required_execution_contract = "prism_ram_upload_v1"
+application_abi = "prism_ram_app_v4"
+
+[required_interfaces]
+uart_registers = "prism_uart_registers_v1"
+
+[uart]
+region = "uart"
+rx = "rx"
+tx = "tx"
+register_bytes = 16
+base_symbol = "PRISM_UART_BASE"

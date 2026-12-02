@@ -1,0 +1,82 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "blocking_soc"
+max_harts = 1
+synthesis_component = "synthesis_wrappers/component.toml"
+test_dirs = ["buses/tb", "../../testbench/soc", "../../testbench/common", "../../verification"]
+unit_tests = ["mmio_cdc_tb", "mmio_exempt_adapter_tb", "mmio_device_model_tb", "soc_reset_leaf_tb", "soc_reset_controller_tb"]
+dependencies = ["contracts.toml"]
+files = ["rtl/cpu.sv", "rtl/system.sv", "rtl/soc_reset_leaf.sv", "rtl/soc_reset_controller.sv", "buses/rtl/mmio_cdc.sv", "buses/rtl/mmio_exempt_adapter.sv"]
+
+[tile_array]
+supported = true
+# The scalar hierarchy's request-bank audit does not match generated tile wrappers.
+cache_boundary = false
+
+[interfaces]
+fabric = "prism_blocking_memory_v2"
+report = "prism_retirement_v1"
+application_restart = "prism_rv32_rom_restart_v2"
+
+[mmio_requirements]
+# The shared address classifier reads these regions and decodes 4 KiB pages.
+required_regions = ["sysctrl", "timer", "irq", "gpio_a", "uart", "spi", "i2c"]
+slot_bytes = 4096
+
+[entrypoints.cpu]
+top = "cpu"
+components = ["tile", "fabric"]
+files = ["rtl/cpu.sv"]
+
+[entrypoints.soc]
+top = "system"
+components = ["tile", "fabric"]
+files = ["buses/rtl/mmio_cdc.sv", "buses/rtl/mmio_exempt_adapter.sv", "rtl/soc_reset_leaf.sv", "rtl/soc_reset_controller.sv", "rtl/cpu.sv", "rtl/system.sv"]
+
+[entrypoints.mmio_cdc]
+top = "mmio_cdc"
+files = ["buses/rtl/mmio_cdc.sv"]
+
+[entrypoints.mmio_exempt_adapter]
+top = "mmio_exempt_adapter"
+files = ["buses/rtl/mmio_exempt_adapter.sv"]
+
+[entrypoints.soc_reset_leaf]
+top = "soc_reset_leaf"
+files = ["rtl/soc_reset_leaf.sv"]
+
+[entrypoints.soc_reset_controller]
+top = "soc_reset_controller"
+files = ["rtl/soc_reset_controller.sv"]
+
+[entrypoints.mmio_device_model]
+top = "mmio_device_model"
+files = ["../../testbench/common/mmio_device_model.sv"]
+
+# Slots select an entry point, match an interface and emit the named RTL macro.
+# Storage consumes the installed byte counts generated from the memory map.
+[component_slots.ram]
+entrypoint = "component"
+interface_key = "memory"
+interface = "prism_ram64_debug_v3"
+define = "PRISM_RAM_MODULE"
+region = "ram"
+instance = "RAM"
+
+[component_slots.rom]
+entrypoint = "component"
+interface_key = "memory"
+interface = "prism_rom64_v2"
+define = "PRISM_ROM_MODULE"
+region = "rom"
+
+[component_slots.system_bus]
+entrypoint = "component"
+interface_key = "memory"
+interface = "prism_blocking_memory_v2"
+define = "PRISM_SYSTEM_BUS_MODULE"
+
+[component_slots.peripheral_bus]
+entrypoint = "bus"
+interface_key = "bus"
+interface = "prism_mmio_decode_v1"
+define = "PRISM_PERIPHERAL_BUS_MODULE"

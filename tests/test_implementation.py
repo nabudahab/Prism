@@ -1,0 +1,356 @@
+"""Check the GOAL/EFFORT strategy table, synthesis reuse, implementation attempts and their reuse.
+
+A Python function stands in for Vivado, writing the files each step writes.
+Run: PYTHONPATH=.:verification python3 -m unittest tests.test_implementation"""
+from contextlib import redirect_stdout
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from scripts.build import implementation
+
+
+def quiet(function, *args, **kwargs):
+    with redirect_stdout(io.StringIO()):
+        return function(*args, **kwargs)
+
+
+class TableTests(unittest.TestCase):
+    """Verify Vivado strategy defaults, effort ordering and table validation."""
+
+    def test_strategy_file_sets_both_stages_for_tcl(self):
+        fixture = {'strategy': {'probe': {'place': [['first', '-directive', 'Value'], ['second']],
+                                          'route': [['third']]}}}
+        with patch.object(implementation, 'table', return_value=fixture):
+            text = implementation.strategy_tcl('probe')
+        self.assertIn('set prism_place_steps {{first -directive Value} {second}}', text)
+        self.assertIn('set prism_route_steps {{third}}', text)
+        self.assertIn('set prism_strategy probe', text)
+
+    def test_incomplete_or_unsafe_tables_are_rejected(self):
+        original = implementation.TABLE.read_text()
+        edits = (('[goal.area]\nsynth_design = ["-directive", "AreaOptimized_high"]\n', '', 'goal.area'),
+                 ('max = ["default", "explore", "extratiming", "netdelay"]',
+                  'max = ["default", "missing"]', 'unknown strategies missing'),
+                 ('route = [["route_design"]]', 'route = [["route_design; exit"]]', 'strategy.default.route'),
+                 ('low = ["quick"]\n', '', 'effort.low'))
+        with tempfile.TemporaryDirectory() as directory:
+            table = Path(directory) / 'strategies.toml'
+            for anchor, replacement, message in edits:
+                self.assertIn(anchor, original)
+                with self.subTest(message=message), patch.object(implementation, 'TABLE', table):
+                    table.write_text(original.replace(anchor, replacement))
+                    with self.assertRaisesRegex(ValueError, message):
+                        implementation.table()
+
+
+class SynthesisTests(unittest.TestCase):
+    """Check checkpoint reuse and the classification of audit and tool failures."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name) / 'synth'
+        self.runs = 0
+
+    def run_tool(self, returncode=0, output='', checkpoint=True):
+        def run(command, cwd, log):
+            self.runs += 1
+            if checkpoint:
+                (cwd / 'post_synth.dcp').write_bytes(b'netlist')
+            log.write_text(output)
+            return returncode, output
+        return run
+
+    def test_same_key_reuses_the_checkpoint_and_another_key_reruns(self):
+        record = quiet(implementation.synthesize, self.directory, ['vivado'], 'one', run=self.run_tool())
+        self.assertFalse(record['reused'])
+        record = quiet(implementation.synthesize, self.directory, ['vivado'], 'one', run=self.run_tool())
+        self.assertTrue(record['reused'])
+        quiet(implementation.synthesize, self.directory, ['vivado'], 'two', run=self.run_tool())
+        self.assertEqual(self.runs, 2)
+        # A missing checkpoint cannot be reused under a matching record.
+        (self.directory / 'post_synth.dcp').unlink()
+        quiet(implementation.synthesize, self.directory, ['vivado'], 'two', run=self.run_tool())
+        self.assertEqual(self.runs, 3)
+
+    def test_audit_failure_is_recorded_and_other_failures_raise(self):
+        category = 'reset release reaches CPU data inputs (reset_data_paths.rpt)'
+        record = quiet(implementation.synthesize, self.directory, ['vivado'], 'key',
+                       run=self.run_tool(1, f'Synthesis failed: {implementation.AUDIT_FAILURE}{category}\n'))
+        self.assertTrue(record['audit_failure'].startswith(category + ' (see '), record['audit_failure'])
+        self.assertEqual(record['audit_failure'],
+                         quiet(implementation.synthesize, self.directory, ['vivado'], 'key',
+                               run=self.run_tool())['audit_failure'])
+        with self.assertRaisesRegex(RuntimeError, 'Synthesis failed'):
+            quiet(implementation.synthesize, self.directory, ['vivado'], 'other', run=self.run_tool(1, 'crash'))
+        # A run that reports success without a checkpoint leaves no stale one to reuse.
+        with self.assertRaisesRegex(RuntimeError, 'did not produce'):
+            quiet(implementation.synthesize, self.directory, ['vivado'], 'third',
+                  run=self.run_tool(checkpoint=False))
+        self.assertFalse((self.directory / 'synthesis.json').exists())
+
+
+class ImplementTests(unittest.TestCase):
+    """Exercise timing acceptance, attempt classification, attempt reuse and the kept attempt."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name) / 'implementation'
+        self.checkpoint = Path(temporary.name) / 'post_synth.dcp'
+        self.checkpoint.write_bytes(b'netlist')
+        self.settings = {'tool': 'one'}
+        self.attempted = []
+
+    def implement(self, effort, results, criterion='internal', export=None):
+        """results: strategy -> (returncode, timing[, notes]).
+
+        timing is a dict for timing.json, a string written as it is, or None
+        for no file. notes may hold 'no checkpoint' (no post_route.dcp) and
+        'asserted' (the timing assertion writes its miss file). export is
+        passed to implement().
+        """
+        def command(target, strategy):
+            return ['vivado', str(target), str(strategy)]
+
+        def run(argv, cwd, log):
+            name = Path(argv[2]).read_text().split('set prism_strategy ')[1].split()[0]
+            self.attempted.append(name)
+            returncode, timing, *notes = results[name]
+            if timing is not None:
+                (cwd / 'timing.json').write_text(timing if isinstance(timing, str) else json.dumps(timing))
+            if 'no checkpoint' not in notes:
+                (cwd / 'post_route.dcp').write_text(name)
+            if 'asserted' in notes:
+                (cwd / implementation.MISSED).write_text('timing did not close')
+            log.write_text('')
+            return returncode, ''
+        return quiet(implementation.implement, self.directory, effort, criterion, command, run=run,
+                     inputs=[self.checkpoint], settings=self.settings, export=export)
+
+    @staticmethod
+    def timing(setup, hold=0.1):
+        return {'setup': setup, 'hold': hold, 'internal_setup': setup, 'internal_hold': hold}
+
+    def statuses(self):
+        record = json.loads((self.directory / 'effort.json').read_text())
+        return [(attempt['strategy'], attempt['status'], attempt['reused']) for attempt in record['attempts']]
+
+    def test_one_strategy_runs_in_its_attempt_directory_and_is_copied_up(self):
+        kept = self.implement('medium', {'default': (0, self.timing(-1.0))})
+        self.assertEqual((kept['strategy'], kept['met'], kept['status']), ('default', False, 'misses timing'))
+        self.assertEqual(kept['directory'], str(self.directory / 'attempts/default'))
+        self.assertEqual((self.directory / 'post_route.dcp').read_text(), 'default')
+
+    def test_first_attempt_that_meets_timing_ends_the_run(self):
+        kept = self.implement('max', {'default': (0, self.timing(-0.3)), 'explore': (0, self.timing(0.0))})
+        self.assertEqual(self.attempted, ['default', 'explore'])
+        self.assertEqual(kept['strategy'], 'explore')
+        self.assertEqual((self.directory / 'post_route.dcp').read_text(), 'explore')
+        record = json.loads((self.directory / 'effort.json').read_text())
+        self.assertEqual((record['effort'], record['kept'], len(record['attempts'])), ('max', 'explore', 2))
+
+    def test_best_attempt_is_kept_when_none_meets_timing(self):
+        kept = self.implement('max', {'default': (0, self.timing(-0.3)), 'explore': (0, self.timing(-0.1, -0.2)),
+                                      'extratiming': (1, None), 'netdelay': (0, self.timing(-0.2))})
+        self.assertEqual(self.attempted, ['default', 'explore', 'extratiming', 'netdelay'])
+        # explore has the best setup slack but fails hold.
+        self.assertEqual(kept['strategy'], 'netdelay')
+        self.assertEqual((self.directory / 'post_route.dcp').read_text(), 'netdelay')
+
+    def test_criterion_selects_register_or_all_path_slack(self):
+        timing = {'setup': -0.5, 'hold': -0.1, 'internal_setup': 0.2, 'internal_hold': 0.1}
+        self.assertTrue(implementation.met(timing, 'internal'))
+        self.assertFalse(implementation.met(timing, 'all'))
+        self.assertFalse(implementation.met({'setup': None, 'hold': 1.0}, 'all'))
+
+    def test_every_attempt_failing_without_timing_raises(self):
+        with self.assertRaisesRegex(RuntimeError, 'every attempt'):
+            self.implement('high', {'default': (1, None), 'explore': (0, '{"setup": -0.1,')})
+
+    def test_met_timing_with_a_tool_failure_or_no_checkpoint_does_not_pass(self):
+        # Timing written before a later tool step failed, then a run that
+        # exits 0 without its routed checkpoint: both continue to the next
+        # strategy, and the first full pass is kept.
+        kept = self.implement('max', {'default': (1, self.timing(0.2)),
+                                      'explore': (0, self.timing(0.3), 'no checkpoint'),
+                                      'extratiming': (0, self.timing(0.1))})
+        self.assertEqual(self.attempted, ['default', 'explore', 'extratiming'])
+        self.assertEqual((kept['strategy'], kept['status']), ('extratiming', 'passed'))
+        self.assertEqual([status for _, status, _ in self.statuses()], ['tool failed', 'tool failed', 'passed'])
+
+    def test_a_completed_miss_is_kept_over_a_failed_attempt_with_better_slack(self):
+        kept = self.implement('high', {'default': (1, self.timing(-0.01), 'no checkpoint'),
+                                       'explore': (0, self.timing(-0.1))})
+        self.assertEqual((kept['strategy'], kept['status']), ('explore', 'misses timing'))
+        self.assertEqual((self.directory / 'post_route.dcp').read_text(), 'explore')
+        self.assertEqual([status for _, status, _ in self.statuses()], ['tool failed', 'misses timing'])
+        with self.assertRaisesRegex(RuntimeError, 'every attempt.*default/run.log'):
+            self.implement('medium', {'default': (1, self.timing(0.2))})
+
+    def test_only_a_timing_assertion_makes_a_nonzero_exit_a_timing_miss(self):
+        # default: the assertion's confirmed miss. explore: killed after
+        # writing its checkpoint and negative slack. extratiming: an error
+        # after timing.json. netdelay: killed after the assertion wrote its
+        # miss file.
+        results = {'default': (1, self.timing(-0.2), 'asserted'), 'explore': (-9, self.timing(-0.1)),
+                   'extratiming': (1, self.timing(-0.3)), 'netdelay': (-9, self.timing(-0.1), 'asserted')}
+        kept = self.implement('max', results, criterion='all')
+        self.assertEqual(self.statuses(), [('default', 'misses timing', False), ('explore', 'tool failed', False),
+                                           ('extratiming', 'tool failed', False), ('netdelay', 'tool failed', False)])
+        self.assertEqual(kept['strategy'], 'default')
+        # Only the confirmed miss is reused.
+        self.attempted.clear()
+        self.implement('max', results, criterion='all')
+        self.assertEqual(self.attempted, ['explore', 'extratiming', 'netdelay'])
+        # The miss file with another status, or with slack that meets timing,
+        # is a tool failure.
+        self.checkpoint.write_bytes(b'resynthesized netlist')
+        with self.assertRaisesRegex(RuntimeError, 'every attempt'):
+            self.implement('high', {'default': (2, self.timing(-0.2), 'asserted'),
+                                    'explore': (1, self.timing(0.1), 'asserted')}, criterion='all')
+
+    def test_a_malformed_timing_result_is_a_tool_failure(self):
+        # A list, an empty object and a slack that is not a number leave no
+        # timing result; explicit nulls, for no paths, are a result.
+        results = {'default': (0, '[]'), 'explore': (0, '{}'),
+                   'extratiming': (0, {'internal_setup': '0.2', 'internal_hold': 0.1}),
+                   'netdelay': (0, self.timing(None, None))}
+        kept = self.implement('max', results)
+        self.assertEqual([status for _, status, _ in self.statuses()],
+                         ['tool failed', 'tool failed', 'tool failed', 'misses timing'])
+        self.assertEqual(kept['strategy'], 'netdelay')
+        self.attempted.clear()
+        self.implement('max', results)
+        self.assertEqual(self.attempted, ['default', 'explore', 'extratiming'])
+
+    def test_a_non_finite_or_incomplete_slack_is_a_tool_failure(self):
+        # Python's JSON reader accepts NaN and reads 1e999 as infinity; the
+        # timing assertion writes its miss file only after finding both paths.
+        results = {'default': (0, '{"internal_setup": 1e999, "internal_hold": 0.1}'),
+                   'explore': (0, '{"internal_setup": NaN, "internal_hold": 0.1}')}
+        with self.assertRaisesRegex(RuntimeError, 'every attempt'):
+            self.implement('high', results)
+        self.checkpoint.write_bytes(b'resynthesized netlist')
+        with self.assertRaisesRegex(RuntimeError, 'every attempt'):
+            self.implement('medium', {'default': (1, self.timing(-0.2, None), 'asserted')}, criterion='all')
+
+    def test_unchanged_attempts_are_reused_across_effort_levels(self):
+        results = {'default': (0, self.timing(-0.3)), 'explore': (0, self.timing(-0.2)),
+                   'extratiming': (0, self.timing(0.05)), 'netdelay': (0, self.timing(0.1))}
+        self.implement('medium', results)
+        self.implement('high', results)
+        self.assertEqual(self.attempted, ['default', 'explore'])
+        self.assertEqual(self.statuses(), [('default', 'misses timing', True), ('explore', 'misses timing', False)])
+        kept = self.implement('max', results)
+        self.assertEqual(self.attempted, ['default', 'explore', 'extratiming'])
+        self.assertEqual((kept['strategy'], kept['status'], kept['reused']), ('extratiming', 'passed', False))
+        # A passing attempt is reused too, and the level stops at it again.
+        kept = self.implement('max', results)
+        self.assertEqual(self.attempted, ['default', 'explore', 'extratiming'])
+        self.assertEqual([reused for _, _, reused in self.statuses()], [True, True, True])
+        self.assertEqual((self.directory / 'post_route.dcp').read_text(), 'extratiming')
+
+    def test_changed_inputs_settings_strategies_or_failures_route_again(self):
+        results = {'default': (0, self.timing(-0.3)), 'explore': (1, None)}
+        self.implement('high', results)
+        # A tool failure always runs again; the timing miss is reused.
+        self.implement('high', results)
+        self.assertEqual(self.attempted, ['default', 'explore', 'explore'])
+        self.attempted.clear()
+        self.checkpoint.write_bytes(b'resynthesized netlist')
+        self.implement('medium', results)
+        self.settings = {'tool': 'two'}
+        self.implement('medium', results)
+        self.assertEqual(self.attempted, ['default', 'default'])
+        # A deleted routed checkpoint cannot be reused under a matching record.
+        (self.directory / 'attempts/default/post_route.dcp').unlink()
+        self.implement('medium', results)
+        self.assertEqual(self.attempted, ['default'] * 3)
+        # Editing one strategy's commands reruns only that strategy.
+        results['explore'] = (0, self.timing(-0.2))
+        self.implement('high', results)
+        self.attempted.clear()
+        edited = implementation.table()
+        edited['strategy']['explore']['route'] = [['route_design', '-directive', 'Explore']]
+        with patch.object(implementation, 'table', return_value=edited):
+            self.implement('high', results)
+        self.assertEqual(self.attempted, ['explore'])
+
+
+    def test_a_failed_export_moves_on_and_a_rerun_exports_again(self):
+        results = {name: (0, self.timing(0.1)) for name in ('default', 'explore', 'extratiming')}
+        exported = []
+
+        def export(attempt):
+            exported.append(attempt['strategy'])
+            return attempt['strategy'] not in failing
+        failing = {'default'}
+        kept = self.implement('max', results, export=export)
+        self.assertEqual((self.attempted, exported), (['default', 'explore'], ['default', 'explore']))
+        self.assertEqual((kept['strategy'], kept['status']), ('explore', 'passed'))
+        self.assertEqual(self.statuses(), [('default', 'export failed', False), ('explore', 'passed', False)])
+        # The routes are reused, but a reused pass is final only after its
+        # own export succeeds again.
+        exported.clear()
+        self.implement('max', results, export=export)
+        self.assertEqual((self.attempted, exported), (['default', 'explore'], ['default', 'explore']))
+        # With every export failing, a completed route that met timing is kept.
+        failing = set(results) | {'netdelay'}
+        exported.clear()
+        kept = self.implement('high', results, export=export)
+        self.assertEqual((kept['strategy'], kept['status']), ('default', 'export failed'))
+        self.assertEqual(exported, ['default', 'explore'])
+
+    def test_an_incomplete_record_or_changed_outputs_route_again(self):
+        results = {'default': (0, self.timing(-0.3))}
+        attempt = self.directory / 'attempts/default'
+        self.implement('medium', results)
+        record = json.loads((attempt / 'attempt.json').read_text())
+        # A record write interrupted part way, a record missing a field, a
+        # return code that is not an integer, no record beside a finished
+        # run's files, and a checkpoint replaced after the record: each routes
+        # again.
+        damage = [lambda: (attempt / 'attempt.json').write_text('{"fingerprint":'),
+                  lambda: (attempt / 'attempt.json').write_text(json.dumps({'fingerprint': record['fingerprint']})),
+                  lambda: (attempt / 'attempt.json').write_text(json.dumps({**record, 'returncode': '0'})),
+                  lambda: (attempt / 'attempt.json').unlink(),
+                  lambda: (attempt / 'post_route.dcp').write_text('replaced')]
+        for runs, change in enumerate(damage, 2):
+            change()
+            self.implement('medium', results)
+            self.assertEqual(len(self.attempted), runs)
+        self.implement('medium', results)
+        self.assertEqual(len(self.attempted), len(damage) + 1)
+        self.assertEqual(self.statuses(), [('default', 'misses timing', True)])
+
+    def test_a_failed_run_leaves_no_earlier_files_selected(self):
+        self.implement('medium', {'default': (0, self.timing(0.1))})
+        attempt = self.directory / 'attempts/default'
+        (attempt / 'drc.rpt').write_text('earlier report')
+        (self.directory / 'drc.rpt').write_text('earlier report')
+        (self.directory / 'constrained.dcp').write_text('caller file')
+        self.checkpoint.write_bytes(b'resynthesized netlist')
+        with self.assertRaisesRegex(RuntimeError, 'every attempt'):
+            self.implement('medium', {'default': (1, self.timing(0.2), 'no checkpoint')})
+        self.assertEqual(sorted(path.name for path in self.directory.iterdir()), ['attempts', 'constrained.dcp'])
+        self.assertEqual(sorted(path.name for path in attempt.iterdir()), ['run.log', 'strategy.tcl', 'timing.json'])
+
+    def test_a_failed_run_removes_a_selected_route_that_no_attempt_names(self):
+        # A route copied into the implementation directory with no attempt
+        # directory naming its files, as when an attempt directory is deleted.
+        self.directory.mkdir(parents=True)
+        for name in (*implementation.SELECTED, 'gate_level_constrained.dcp', 'gate_level_boundary.xdc'):
+            (self.directory / name).write_text('earlier')
+        with self.assertRaisesRegex(RuntimeError, 'every attempt'):
+            self.implement('medium', {'default': (1, None)})
+        # The caller's constrained checkpoint and its constraints stay.
+        self.assertEqual(sorted(path.name for path in self.directory.iterdir()),
+                         ['attempts', 'gate_level_boundary.xdc', 'gate_level_constrained.dcp'])
+
+if __name__ == '__main__':
+    unittest.main()

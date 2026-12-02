@@ -1,0 +1,4 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "prism_contracts"
+include_dirs = ["interfaces", "packages"]
+files = ["interfaces/icache_if.vh", "interfaces/dcache_if.vh", "packages/core_memory_pkg.vh", "interfaces/cache_fabric_if.vh", "interfaces/datapath_report_if.vh", "packages/datapath_report_pkg.vh", "packages/memory_bus_pkg.vh", "packages/riscv_pkg.vh", "packages/trap_causes_pkg.vh"]

@@ -1,0 +1,21 @@
+{
+  "languages": {
+    "Assembly": { "language_servers": ["asm-lsp"] },
+    "C": { "language_servers": ["clangd"] },
+    "C++": { "language_servers": ["clangd"] },
+    "SystemVerilog": { "language_servers": ["slang"] }
+  },
+  "lsp": {
+    "slang": {
+      "binary": {
+        "path": "python3",
+        "arguments": ["scripts/editor_sv.py", "--serve"]
+      }
+    },
+    "clangd": {
+      "binary": {
+        "arguments": ["--background-index"]
+      }
+    }
+  }
+}

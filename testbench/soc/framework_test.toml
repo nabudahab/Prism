@@ -1,0 +1,5 @@
+# Executable scalar SoC for tests that build programs or inspect the software contract.
+extends = "component_test.toml"
+name = "framework_test"
+tile = "../../source/core_tiles/base/tile.toml"
+boot_service = "../../boot/service.toml"

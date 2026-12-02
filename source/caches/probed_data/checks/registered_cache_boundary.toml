@@ -1,0 +1,4 @@
+# Data read/write, coherence qualifier, address[31:3], payload and byte mask.
+cache_boundary = true
+data_request_bits = 106
+response_capture_registers = []

@@ -1,0 +1,14 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "blocking"
+dependencies = ["../contracts.toml"]
+files = ["rtl/system_bus.sv", "rtl/address_decode.sv"]
+
+test_dirs = ["tb"]
+unit_tests = ["system_bus_tb", "address_decode_tb"]
+
+[interfaces]
+memory = "prism_blocking_memory_v2"
+
+[entrypoints.component]
+top = "system_bus"
+files = ["rtl/system_bus.sv", "rtl/address_decode.sv"]

@@ -1,0 +1,75 @@
+# Vivado settings behind the GOAL and EFFORT Make variables (docs/build-system.md).
+# Every Vivado directive the build uses is chosen here.
+#
+# [goal.NAME] synth_design: options added to synth_design for GOAL=NAME.
+# [strategy.NAME]: one implementation attempt from a synthesized checkpoint.
+#   place: commands that run before post_place.dcp is written.
+#   route: commands that run after it.
+#   Each command is a Vivado command name followed by its options.
+# [effort] LEVEL: the strategies EFFORT=LEVEL may try, in order.
+#   docs/build-system.md (Synthesis goal and effort) says when a run stops and
+#   which attempt it keeps.
+
+[goal.fmax]
+synth_design = []
+
+[goal.area]
+synth_design = ["-directive", "AreaOptimized_high"]
+
+# Shortest run time; for checking that a design builds.
+[strategy.quick]
+place = [
+    ["opt_design", "-directive", "RuntimeOptimized"],
+    ["place_design", "-directive", "RuntimeOptimized"],
+]
+route = [["route_design", "-directive", "RuntimeOptimized"]]
+
+# Vivado's default directives.
+[strategy.default]
+place = [["opt_design"], ["place_design"], ["phys_opt_design"]]
+route = [["route_design"]]
+
+# Higher effort at every step, with physical optimization after routing.
+[strategy.explore]
+place = [
+    ["opt_design", "-directive", "Explore"],
+    ["place_design", "-directive", "Explore"],
+    ["phys_opt_design", "-directive", "AggressiveExplore"],
+]
+route = [
+    ["route_design", "-directive", "AggressiveExplore"],
+    ["phys_opt_design", "-directive", "AggressiveExplore"],
+]
+
+# An alternate timing-driven placer, then register retiming.
+[strategy.extratiming]
+place = [
+    ["opt_design", "-directive", "ExploreWithRemap"],
+    ["place_design", "-directive", "ExtraTimingOpt"],
+    ["phys_opt_design", "-directive", "AggressiveExplore"],
+    ["phys_opt_design", "-directive", "AlternateFlowWithRetiming"],
+]
+route = [
+    ["route_design", "-directive", "Explore"],
+    ["phys_opt_design", "-directive", "AggressiveExplore"],
+]
+
+# Placement that overestimates long and high-fanout nets, pulling critical
+# logic together.
+[strategy.netdelay]
+place = [
+    ["opt_design", "-directive", "Explore"],
+    ["place_design", "-directive", "ExtraNetDelay_high"],
+    ["phys_opt_design", "-directive", "AggressiveFanoutOpt"],
+    ["phys_opt_design", "-directive", "AggressiveExplore"],
+]
+route = [
+    ["route_design", "-directive", "Explore"],
+    ["phys_opt_design", "-directive", "AggressiveExplore"],
+]
+
+[effort]
+low = ["quick"]
+medium = ["default"]
+high = ["default", "explore"]
+max = ["default", "explore", "extratiming", "netdelay"]

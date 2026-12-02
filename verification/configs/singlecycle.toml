@@ -1,0 +1,7 @@
+# Key reference: docs/manifests.md.
+extends = "../../configs/base.toml"
+name = "singlecycle"
+tile = "../../source/core_tiles/singlecycle/tile.toml"
+
+[peripherals]
+gpio_a = false

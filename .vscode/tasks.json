@@ -1,0 +1,12 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Prism: create firmware SDK application",
+      "type": "shell",
+      "command": "make sdk configs/duo.toml OUTPUT_DIR=local/blink",
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    }
+  ]
+}

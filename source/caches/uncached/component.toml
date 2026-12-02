@@ -1,0 +1,26 @@
+name = "uncached"
+test_tile = "../../core_tiles/base/tile.toml"
+dependencies = ["../../contracts/coherence.toml"]
+include_dirs = ["rtl"]
+files = ["rtl/uncached_data.sv", "rtl/uncached_instruction.sv"]
+verification = "../checks/cacheless_boundary.toml"
+test_dirs = ["tb"]
+unit_tests = ["uncached_instruction_tb", "uncached_data_tb"]
+
+[interfaces]
+fabric = "prism_cache_fabric_v1"
+instruction = "prism_core_instruction_v1"
+data = "prism_core_data_v1"
+coherent = "prism_coherent_bus_v1"
+
+[capabilities]
+allocates_lines = false
+evidence = ["rtl/uncached_data.sv", "tb/uncached_data_tb.sv", "../../../verification/programs/coherent_uncached.c"]
+
+[entrypoints.instruction_cache]
+top = "uncached_instruction"
+files = ["rtl/uncached_instruction.sv"]
+
+[entrypoints.data_cache]
+top = "uncached_data"
+files = ["rtl/uncached_data.sv"]

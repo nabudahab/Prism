@@ -1,0 +1,21 @@
+source = "core_tile_tb.sv"
+include = "../../../../../verification/program_cases.toml"
+
+[runner]
+finish_on_wfi = true
+program = "assembly"
+accepts_latency = true
+helpers = ["verification_env.sv"]
+default_assembly = true
+cache_dump = true
+gls_scope = "tile"
+
+[[cases]]
+name = "directed"
+case = ""
+plusargs = ["FINISH_ON_WFI"]
+
+[[cases]]
+name = "masked_wfi_ordinary"
+case = "masked_wfi"
+plusargs = []

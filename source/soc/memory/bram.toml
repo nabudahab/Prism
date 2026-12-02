@@ -1,0 +1,17 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "bram"
+dependencies = ["../contracts.toml"]
+files = ["rtl/ram.sv"]
+
+test_dirs = ["tb"]
+unit_tests = ["ram_tb"]
+
+[interfaces]
+memory = "prism_ram64_debug_v3"
+
+[capabilities]
+storage_primitive = "RAMB*"
+
+[entrypoints.component]
+top = "ram"
+files = ["rtl/ram.sv"]

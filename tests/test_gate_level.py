@@ -1,0 +1,596 @@
+"""Check gate-level trace and scope contracts, model reuse, reset timing and SDF pulses.
+
+Run: PYTHONPATH=.:verification python3 -m unittest tests.test_gate_level
+Reset trials use Verilator, and pulse trials use Vivado's simulator.
+`make gls` exercises netlist comparisons; test_workflow covers command dispatch.
+"""
+from contextlib import redirect_stdout
+import io
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from scripts import gate_level
+from scripts.build import implementation
+from tests.soc_inputs import fixture_path
+from scripts.build.layout import Layout
+
+
+def write_trace(directory, name, lines):
+    path = Path(directory) / name
+    path.write_text("".join(f"{cycle} {value}\n" for cycle, value in lines))
+    return path
+
+
+class TraceComparisonTests(unittest.TestCase):
+    """Exercise trace shape validation, unknown values and final RAM comparison."""
+
+    def test_empty_or_missing_initial_trace_cannot_pass(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for lines in ([], [(2, '00')]):
+                with self.subTest(lines=lines):
+                    rtl = write_trace(directory, 'rtl', lines)
+                    netlist = write_trace(directory, 'netlist', lines)
+                    self.assertTrue(gate_level.compare_traces(rtl, netlist, 10))
+
+    def test_trace_cycles_and_width_must_be_consistent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rtl = write_trace(directory, 'rtl', [(1, '00')])
+            for lines in ([(1, '00'), (1, '01')], [(1, '00'), (0, '01')],
+                          [(1, '00'), (2, '1')], [(1, 'zz'), (2, 'gg')]):
+                with self.subTest(lines=lines):
+                    invalid = write_trace(directory, 'invalid', lines)
+                    self.assertTrue(gate_level.compare_traces(rtl, invalid, 10))
+
+    def test_constant_trace_covers_the_entire_window(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rtl = write_trace(directory, 'rtl', [(1, '00')])
+            netlist = write_trace(directory, 'netlist', [(1, '00')])
+            self.assertEqual(gate_level.compare_traces(rtl, netlist, 100), [])
+
+    def test_known_initial_peripheral_value_must_match(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for later in ([], [(5, 'a2'), (8, 'a3')]):
+                with self.subTest(later=later):
+                    rtl = write_trace(directory, 'rtl', [(1, 'a0'), *later])
+                    netlist = write_trace(directory, 'netlist', [(1, 'a1'), *later])
+                    self.assertTrue(gate_level.compare_traces(rtl, netlist, 10, 1))
+
+    def test_unknown_initial_peripheral_nibble_is_masked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rtl = write_trace(directory, 'rtl', [(1, 'ax')])
+            netlist = write_trace(directory, 'netlist', [(1, 'a1')])
+            self.assertEqual(gate_level.compare_traces(rtl, netlist, 10, 1), [])
+
+    def test_empty_truncated_or_malformed_memory_cannot_pass(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rtl = Path(directory) / 'rtl'
+            netlist = Path(directory) / 'netlist'
+            for contents in ('', '// header only\n', '00000001\n', '00000001\njunk\n'):
+                with self.subTest(contents=contents):
+                    rtl.write_text(contents)
+                    netlist.write_text(contents)
+                    self.assertTrue(gate_level.compare_images(rtl, netlist, 2))
+            rtl.write_text('00000001\n00000002\n')
+            netlist.write_text(rtl.read_text())
+            self.assertEqual(gate_level.compare_images(rtl, netlist, 2), [])
+
+    def test_identical_change_lists_match(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rtl = write_trace(directory, "rtl", [(1, "0a"), (5, "1b")])
+            netlist = write_trace(directory, "netlist", [(1, "0a"), (5, "1b")])
+            self.assertEqual(gate_level.compare_traces(rtl, netlist, 10), [])
+
+    def test_late_change_is_reported_at_its_cycle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rtl = write_trace(directory, "rtl", [(1, "0a"), (5, "1b")])
+            netlist = write_trace(directory, "netlist", [(1, "0a"), (6, "1b")])
+            errors = gate_level.compare_traces(rtl, netlist, 10)
+            self.assertTrue(errors[0].startswith("cycle 5:"))
+
+    def test_unknown_rtl_nibble_is_a_dont_care(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rtl = write_trace(directory, "rtl", [(1, "x0")])
+            netlist = write_trace(directory, "netlist", [(1, "30")])
+            self.assertEqual(gate_level.compare_traces(rtl, netlist, 4), [])
+
+    def test_unknown_netlist_nibble_is_a_mismatch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rtl = write_trace(directory, "rtl", [(1, "30")])
+            netlist = write_trace(directory, "netlist", [(1, "X0")])
+            self.assertEqual(len(gate_level.compare_traces(rtl, netlist, 4)), 1)
+
+    def test_changes_after_the_window_are_ignored(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rtl = write_trace(directory, "rtl", [(1, "00"), (9, "01")])
+            netlist = write_trace(directory, "netlist", [(1, "00"), (9, "02")])
+            self.assertEqual(gate_level.compare_traces(rtl, netlist, 8), [])
+
+    def test_peripheral_digits_allow_bounded_skew(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rtl = write_trace(directory, "rtl", [(1, "a9"), (10, "a1"), (18, "a9")])
+            netlist = write_trace(directory, "netlist", [(1, "a9"), (11, "a1"), (19, "a9")])
+            self.assertEqual(gate_level.compare_traces(rtl, netlist, 30, 1), [])
+            self.assertTrue(gate_level.compare_traces(rtl, netlist, 30, 0))
+
+    def test_peripheral_digits_still_need_the_same_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rtl = write_trace(directory, "rtl", [(1, "a9"), (10, "a1")])
+            wrong = write_trace(directory, "wrong", [(1, "a9"), (10, "a8")])
+            self.assertTrue(gate_level.compare_traces(rtl, wrong, 30, 1))
+
+    def test_peripheral_waveform_may_shift_but_keeps_its_spacing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rtl = write_trace(directory, "rtl", [(1, "a9"), (10, "a1"), (18, "a9"), (26, "a1")])
+            shifted = write_trace(directory, "shifted", [(1, "a9"), (24, "a1"), (32, "a9"), (40, "a1")])
+            stretched = write_trace(directory, "stretched",
+                                    [(1, "a9"), (10, "a1"), (18 + gate_level.PERIPHERAL_SKEW + 1, "a9"), (40, "a1")])
+            self.assertEqual(gate_level.compare_traces(rtl, shifted, 60, 1), [])
+            self.assertTrue(gate_level.compare_traces(rtl, stretched, 60, 1))
+
+    def test_memory_images_compare_by_word(self):
+        with tempfile.TemporaryDirectory() as directory:
+            rtl = write_trace(directory, "a", [])
+            rtl.write_text("// header\n00000001\n00000002\n")
+            netlist = Path(directory) / "b"
+            netlist.write_text("00000001\n00000003\n")
+            self.assertEqual(gate_level.compare_images(rtl, netlist), ["word 0x0001: RTL 00000002 netlist 00000003"])
+
+    def test_timing_check_messages_are_recognized(self):
+        self.assertTrue(gate_level.TIMING_CHECK.search("WARNING: Timing violation in scope /tb/dut/x"))
+        self.assertTrue(gate_level.TIMING_CHECK.search("$setuphold( posedge clk:10 ns, D:9.9 ns, 0.1 : 100 ps)"))
+        self.assertFalse(gate_level.TIMING_CHECK.search("GATE_LEVEL_WINDOW cycles=10"))
+
+    def test_timing_view_requires_a_successful_sdf_annotation(self):
+        class XsimLayout:
+            def xsim_flags(self):
+                return []
+
+        annotated = 'INFO: [XSIM 43-3452] SDF backannotation was successful for SDF file "n.sdf"\n'
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            plan = {"support": [], "bench": directory / "bench.sv", "netlist": directory / "netlist.v", "top": "top"}
+            with patch.object(gate_level, "glbl_source", return_value=directory / "glbl.v"):
+                # The second run_logged call is the elaboration.
+                with patch.object(gate_level, "run_logged", side_effect=[(0, ""), (0, "")]):
+                    with self.assertRaisesRegex(RuntimeError, "SDF annotation did not succeed"):
+                        gate_level.compile_view(XsimLayout(), plan, "timing", directory, "netlist")
+                with patch.object(gate_level, "run_logged", side_effect=[(0, ""), (0, annotated)]):
+                    gate_level.compile_view(XsimLayout(), plan, "timing", directory, "netlist")
+                with patch.object(gate_level, "run_logged", side_effect=[(0, ""), (0, "")]):
+                    gate_level.compile_view(XsimLayout(), plan, "routed", directory, "netlist")
+
+
+class ScopeTests(unittest.TestCase):
+    """Check the bench and source boundaries selected for each gate-level scope."""
+
+    def setUp(self):
+        self.layout = Layout(fixture_path('scalar'))
+
+    def test_scopes_use_simulation_wrappers(self):
+        for scope in ("soc", "tile"):
+            plan = gate_level.scope_plan(self.layout, scope)
+            self.assertEqual(plan["wrapper"], self.layout.synthesis_top(scope))
+            self.assertEqual(plan["profile"], "registered")
+            self.assertTrue(plan["bench"].is_file())
+            self.assertEqual(plan["top"], plan["wrapper"] + "_tb")
+            self.assertEqual(plan["bench"].stem, plan["top"])
+
+    def test_core_bench_uses_the_declared_top_and_boundary(self):
+        plan = gate_level.scope_plan(self.layout, "core")
+        declared = self.layout.core['entrypoints']['core_gate_level']
+        self.assertEqual(plan["top"], declared['top'])
+        self.assertEqual(plan["profile"], declared.get('boundary', 'registered'))
+        self.assertEqual(gate_level.available_scopes(self.layout), ["soc", "tile", "core"])
+
+    def test_core_scope_without_bench_is_rejected(self):
+        del self.layout.core["entrypoints"]["core_gate_level"]
+        with self.assertRaisesRegex(ValueError, "core_gate_level"):
+            gate_level.scope_plan(self.layout, "core")
+        self.assertEqual(gate_level.available_scopes(self.layout), ["soc", "tile"])
+
+    def test_program_kind_matches_scope(self):
+        gate_level.program_kind("soc", Path("app.c"))
+        gate_level.program_kind("tile", Path("flat.S"))
+        with self.assertRaisesRegex(ValueError, "RAM-linked C"):
+            gate_level.program_kind("soc", Path("flat.S"))
+        with self.assertRaisesRegex(ValueError, "RAM-linked"):
+            gate_level.program_kind("core", Path("app.c"))
+
+
+class SelectionTests(unittest.TestCase):
+    """Check gate-level workload selection before any netlist comparison."""
+
+    def setUp(self):
+        self.layout = Layout(fixture_path('scalar'))
+
+    def program_bench(self, scope):
+        from scripts.build.objects import simulation_bench
+        descriptions = [simulation_bench(name, self.layout) for name in self.layout.core['unit_tests']]
+        return next(bench for bench in descriptions if bench.runner.get('gls_scope') == scope)
+
+    def latency_case(self, bench):
+        return next(case for case in gate_level.bench_cases.available(bench, self.layout)
+                    if 'memory_latency' in case and 'max_cycles' in case)
+
+    def test_timing_rejects_same_cycle_boundaries_before_any_comparison(self):
+        entry = self.layout.core['entrypoints']['core_gate_level']
+        entry['boundary'] = 'same_cycle'
+        description = self.program_bench('core')
+        case = self.latency_case(description)
+        source = case['programs'][0]['source']
+        selections = (
+            ("core", {}, "BOUNDARY=core"),
+            (None, {"bench": description.source, "case_name": case['name']}, description.top),
+            (None, {"bench": description.source, "program": source}, description.top),
+            (None, {}, description.top),
+        )
+        with tempfile.TemporaryDirectory() as directory, patch.object(gate_level, "run_scope") as run:
+            for scope, options, label in selections:
+                with self.subTest(scope=scope, **options):
+                    with self.assertRaisesRegex(ValueError, f"{label} has no continuous timing netlist.*NETLIST=routed"):
+                        gate_level.run(self.layout, scope, directory, mode="timing", cpu_mhz=100, part="test", **options)
+            run.assert_not_called()
+
+    def test_core_and_tile_comparisons_use_the_requested_compatible_mode(self):
+        selections = (("core", "routed"), ("core", "functional"), ("tile", "timing"))
+        with tempfile.TemporaryDirectory() as directory, patch.object(gate_level, "run_scope") as run:
+            for scope, mode in selections:
+                description = self.program_bench(scope)
+                case = self.latency_case(description)
+                with self.subTest(scope=scope, mode=mode):
+                    run.return_value = {"scope": scope, "status": "passed"}
+                    gate_level.run(self.layout, None, directory, bench=description.source, case_name=case['name'],
+                                   mode=mode, cpu_mhz=100, part="test")
+                    self.assertEqual((run.call_args.args[1], run.call_args.args[2].mode), (scope, mode))
+
+    def test_suite_uses_simulation_cases_and_explains_unsupported_records(self):
+        from scripts.build.component_tests import soc_targets
+
+        records = list(gate_level.selected_cases(self.layout, None, None, None))
+        expected = [(target.name, name) for target in soc_targets(self.layout)
+                    for name in target.cases or (None,)]
+        self.assertEqual([(name, case["name"] if case else None) for name, _, case in records], expected)
+        unsupported, _, case = next(record for record in records if record[1] is None and record[2] is not None)
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()) as stdout:
+            reports = gate_level.run(self.layout, None, directory, bench=unsupported, case_name=case['name'],
+                                     mode="functional", cpu_mhz=100, part="test")
+        self.assertEqual(reports[0]["status"], "skipped")
+        self.assertIn(f"SKIP {unsupported} CASE={case['name']}: the bench has no netlist view", stdout.getvalue())
+
+    def test_new_core_declares_assembly_default_latency_and_gls_scope(self):
+        from scripts.build.component_tests import tile_component_layout
+        from scripts.build.components import Components
+        from tests.component_inputs import ComponentFixture
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = ComponentFixture(root / 'fixture')
+            component = fixture.component
+            core = component / 'core.toml'
+            core.write_text('test_tile = "tile.toml"\ntest_dirs = ["."]\nunit_tests = ["execute_fixture_tb"]\n'
+                            + core.read_text())
+            source = component / 'execute_fixture_tb.sv'
+            source.write_text('module execute_fixture_tb; endmodule\n')
+            workload = component / 'fixture.S'
+            workload.write_text('wfi\n')
+            source.with_suffix('.toml').write_text(
+                'source = "execute_fixture_tb.sv"\n'
+                '[runner]\nprogram = "assembly"\ndefault_assembly = true\n'
+                'accepts_latency = true\ngls_scope = "tile"\n'
+                '[[cases]]\nname = "workload"\nmemory_latency = 11\nmax_cycles = 1234\n'
+                '[[cases.programs]]\nname = "app"\nsource = "fixture.S"\n')
+            fixture_soc = root / 'fixture_soc.toml'
+            fixture_soc.write_text(f'extends = "{self.layout.root / "testbench/soc/component_test.toml"}"\n'
+                                   'target_clock_mhz = 83\n')
+            core.write_text(f'test_soc = "{fixture_soc}"\n' + core.read_text())
+            layout, skipped = tile_component_layout(core, Components().load(core), root / 'context')
+            self.assertEqual(layout.config['target_clock_mhz'], 83)
+            self.assertEqual(skipped, [])
+            name, description, case = next(gate_level.selected_cases(layout, None, None, workload))
+            self.assertEqual(name, source.stem)
+            self.assertTrue(case['programs'][0]['reference'])
+            self.assertEqual(case['programs'][0]['source'], workload)
+            self.assertIsNone(gate_level.skip_reason(layout, name, description, case))
+            with patch.object(gate_level, "run_scope", return_value={"status": "passed", "scope": "tile"}) as run:
+                gate_level.run(layout, None, root / 'reports', bench=source, case_name='workload',
+                               mode='functional', cpu_mhz=100, part='fixture')
+            self.assertEqual(run.call_args.args[1], 'tile')
+            self.assertEqual((run.call_args.args[2].latency, run.call_args.args[2].max_cycles), (11, 1234))
+
+    def test_soc_program_runs_the_same_case_top_and_image_in_every_view(self):
+        source = gate_level.DEFAULT_PROGRAMS["soc"]
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(gate_level.bench_cases, 'prepare', return_value=({}, [], source)) as prepare, \
+                patch.object(gate_level, 'implement', return_value={"netlist": str(source)}) as implement, \
+                patch.object(gate_level, 'simulate', return_value={"halt_cycle": 3}) as simulate, \
+                patch.object(gate_level, 'compare_traces', return_value=[]), \
+                patch.object(gate_level, 'compare_images', return_value=[]) as compare:
+            reports = gate_level.run(self.layout, None, directory, program=source,
+                                     mode="functional", cpu_mhz=100, part="test")
+        self.assertEqual(reports[0]["status"], "passed")
+        prepare.assert_called_once()
+        self.assertEqual(prepare.call_args.args[1]["programs"][0]["source"], source)
+        self.assertEqual(len(implement.call_args.args), 5)
+        self.assertEqual([(call.args[1]["top"], call.kwargs["view"], call.kwargs["image"])
+                          for call in simulate.call_args_list],
+                         [("system_tb", view, source) for view in ("reference", "rtl", "netlist")])
+        self.assertEqual(compare.call_args.args[2], self.layout.memory["ram_bytes"] // 4)
+
+
+@unittest.skipUnless(shutil.which('verilator'), 'Verilator unavailable')
+class ResetTests(unittest.TestCase):
+    """Check that the comparison window starts on the first execution edge after reset."""
+
+    def test_routed_reset_longer_than_a_period_preserves_the_first_execution_edge(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = subprocess.run(
+                ['verilator', '--binary', '--timing', '--assert', '-Wno-fatal', '-j', '2',
+                 '--top-module', 'gate_level_harness_tb', '--Mdir', str(root / 'model'), '-o', 'simulate',
+                 str(gate_level.BENCHES / 'gate_level_harness.sv'),
+                 str(gate_level.BENCHES / 'gate_level_harness_tb.sv')],
+                capture_output=True, text=True, timeout=180)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            # 10 ns and 20 ns CPU periods both share the 10 ns peripheral clock.
+            for period in (10000, 20000):
+                with self.subTest(clock_period_ps=period):
+                    result = subprocess.run(
+                        [str(root / 'model/simulate'), f'+CLOCK_PERIOD_PS={period}',
+                         f'+TRACE={root / "trace.txt"}', '+CYCLES=4'],
+                        capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn('PASS: routed reset settles', result.stdout)
+
+
+# Probe bench for the timing elaboration settings, written beside its SDF.
+PULSE_FILTER_PROBE = r'''`timescale 1ps/1ps
+
+// Three LUT1 buffers use synthetic SDF to check the GLS elaboration settings.
+// A 124-ps cell path rejects pulses below 50 ps; a 124-ps wire transports them.
+// Checks rejection of a 10-ps cell pulse and transmission of 10-ps wire and
+// 60-ps cell pulses. INIT=2'b10 maps I0 directly to O. The Python runner supplies
+// pulse_filter.sdf and Vivado's glbl module.
+module pulse_filter_tb;
+    localparam time PATH_DELAY = 124;
+    localparam time SHORT_PULSE = 10;
+    localparam time LONG_PULSE = 60;
+
+    logic input_value = 1'b0;
+    logic reject_trial = 1'b0;
+    logic short_wire_seen = 1'b0;
+    wire cell_output;
+    wire wire_output;
+    wire wire_start;
+
+    LUT1 #(.INIT(2'b10)) cell_path (.I0(input_value), .O(cell_output));
+    LUT1 #(.INIT(2'b10)) wire_source (.I0(input_value), .O(wire_start));
+    LUT1 #(.INIT(2'b10)) wire_sink (.I0(wire_start), .O(wire_output));
+
+    always @(cell_output) begin
+        if (reject_trial && cell_output !== 1'b0) begin
+            $fatal(1, "Cell PATHPULSE limit fails to reject a short pulse");
+        end
+    end
+
+    always @(posedge wire_output) begin
+        if (reject_trial) begin
+            short_wire_seen = 1'b1;
+        end
+    end
+
+    initial begin
+        $sdf_annotate("pulse_filter.sdf");
+        // Four path delays allow the initialized outputs to settle.
+        #(4 * PATH_DELAY);
+        reject_trial = 1'b1;
+        input_value = 1'b1;
+        #(SHORT_PULSE);
+        input_value = 1'b0;
+        #(2 * PATH_DELAY);
+        reject_trial = 1'b0;
+        if (!short_wire_seen || wire_output !== 1'b0 || cell_output !== 1'b0) begin
+            $fatal(1, "Interconnect must transport the short pulse and settle");
+        end
+
+        input_value = 1'b1;
+        #(LONG_PULSE);
+        input_value = 1'b0;
+        // Sample inside the transported pulse, one precision tick after arrival.
+        #(PATH_DELAY - LONG_PULSE + 1);
+        if (cell_output !== 1'b1 || wire_output !== 1'b1) begin
+            $fatal(1, "Pulse above the cell rejection limit is lost");
+        end
+        #(LONG_PULSE);
+        if (cell_output !== 1'b0 || wire_output !== 1'b0) begin
+            $fatal(1, "Pulse outputs fail to return low");
+        end
+        $display("PASS: SDF cell filtering and interconnect transport");
+        $finish;
+    end
+endmodule
+'''
+
+
+@unittest.skipUnless(all(shutil.which(name) for name in ('xvlog', 'xelab', 'xsim')),
+                     'Vivado simulator unavailable')
+class PulseTests(unittest.TestCase):
+    """Check that the timing view distinguishes wire delay from cell pulse rejection."""
+
+    def test_cell_rejection_preserves_short_wire_and_longer_cell_pulses(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # Cell paths have an explicit 50-ps rejection threshold. Only the
+            # interconnect contributes delay in the second path.
+            (root / 'pulse_filter_tb.sv').write_text(PULSE_FILTER_PROBE)
+            (root / 'pulse_filter.sdf').write_text('''
+(DELAYFILE (SDFVERSION "3.0") (DESIGN "pulse_filter_tb") (DIVIDER /) (TIMESCALE 1ps)
+  (CELL (CELLTYPE "LUT1") (INSTANCE cell_path)
+    (DELAY (PATHPULSE (50.0)) (ABSOLUTE
+      (IOPATH I0 O (124.0:124.0:124.0) (124.0:124.0:124.0)))))
+  (CELL (CELLTYPE "LUT1") (INSTANCE wire_source)
+    (DELAY (PATHPULSE (0.0)) (ABSOLUTE (IOPATH I0 O (0:0:0) (0:0:0)))))
+  (CELL (CELLTYPE "LUT1") (INSTANCE wire_sink)
+    (DELAY (PATHPULSE (0.0)) (ABSOLUTE (IOPATH I0 O (0:0:0) (0:0:0)))))
+  (CELL (CELLTYPE "pulse_filter_tb") (INSTANCE) (DELAY (ABSOLUTE
+    (INTERCONNECT wire_source/O wire_sink/I0 (124:124:124) (124:124:124)))))
+)
+''')
+            commands = [
+                [gate_level.tool('XVLOG', 'xvlog'), '-sv',
+                 str(root / 'pulse_filter_tb.sv'), str(gate_level.glbl_source())],
+                [gate_level.tool('XELAB', 'xelab'), '-debug', 'off', '--timescale', '1ns/1ps',
+                 '-L', 'simprims_ver', '-L', 'secureip', *gate_level.TIMING_ELABORATION,
+                 'work.pulse_filter_tb', 'work.glbl', '-s', 'snapshot'],
+                [gate_level.tool('XSIM', 'xsim'), 'snapshot', '-R'],
+            ]
+            for command in commands:
+                result = subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('PASS: SDF cell filtering and interconnect transport', result.stdout)
+
+
+class GateLevelModelTests(unittest.TestCase):
+    """Check that gate-level model keys, reuse and simulation dispatch."""
+
+    def test_gls_entrypoint_reaches_the_tool_runner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'program.asm'
+            source.write_text('wfi\n')
+            layout = SimpleNamespace(name='unit', memory={'ram_bytes': 65536},
+                                     core={'entrypoints': {'core_gate_level': {}}})
+            plan = {'profile': 'registered', 'bench': source, 'support': [], 'rtl': [], 'top': 'unit'}
+
+            def prepare(command, **options):
+                self.assertIn('prepare', command)
+                output = Path(command[-1])
+                output.mkdir()
+                (output / 'image.hex').write_text('00000013\n')
+                return 0, ''
+
+            with patch.object(gate_level, 'scope_plan', return_value=plan), \
+                    patch.object(gate_level, 'run_logged', side_effect=prepare) as process, \
+                    patch.object(gate_level, 'implement', return_value={'netlist': str(source)}), \
+                    patch.object(gate_level, 'simulate', return_value={}), \
+                    patch.object(gate_level, 'compare_traces', return_value=[]), \
+                    patch.object(gate_level, 'compare_images', return_value=[]):
+                reports = gate_level.run(layout, 'core', root / 'gls', mode='functional',
+                                         cpu_mhz=100, part='test-part', cycles=2, program=source)
+            self.assertEqual(process.call_count, 1)
+            self.assertEqual(reports[0]['status'], 'passed')
+
+    def test_netlist_reuse_tracks_backend_version_executable_and_threads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / 'vivado'
+            source = root / 'top.sv'
+            manifest = root / 'soc.toml'
+            executable.write_text('backend one\n')
+            source.write_text('module top; endmodule\n')
+            manifest.write_text('name = "unit"\n')
+            layout = SimpleNamespace(files=[source], manifests=[manifest], build_root=root / 'build')
+            plan = {'rtl': [source], 'profile': 'registered', 'peripheral_ports': [], 'wrapper': 'top'}
+            args = SimpleNamespace(mode='functional', cpu_mhz=50, part='test-part', threads=2, goal='fmax',
+                                   effort='medium')
+            version = SimpleNamespace(stdout='Vivado version one')
+
+            def synthesize(command, cwd, log, **options):
+                (cwd / 'post_synth.dcp').write_bytes(b'checkpoint')
+                return 0, ''
+
+            def export(command, checkpoint, output, top, mode):
+                output.mkdir(exist_ok=True)
+                (output / 'netlist.v').write_text('module top; endmodule\n')
+
+            with patch.dict('os.environ', {'VIVADO': str(executable)}), \
+                    patch.object(implementation.subprocess, 'run', return_value=version), \
+                    patch.object(gate_level, 'run_logged', side_effect=synthesize) as build, \
+                    patch.object(gate_level, 'export_netlist', side_effect=export):
+                first = gate_level.implement(layout, 'core', plan, args, root)
+                same = gate_level.implement(layout, 'core', plan, args, root)
+                self.assertEqual(first['key'], same['key'])
+                self.assertEqual(build.call_count, 1)
+                version.stdout = 'Vivado version two'
+                changed_version = gate_level.implement(layout, 'core', plan, args, root)
+                self.assertNotEqual(first['key'], changed_version['key'])
+                args.threads = 4
+                changed_threads = gate_level.implement(layout, 'core', plan, args, root)
+                self.assertNotEqual(changed_version['key'], changed_threads['key'])
+                executable.write_text('replacement backend executable\n')
+                changed_executable = gate_level.implement(layout, 'core', plan, args, root)
+                self.assertNotEqual(changed_threads['key'], changed_executable['key'])
+                self.assertEqual(build.call_count, 4)
+
+    def test_routed_core_scope_uses_shared_synthesis_and_creates_its_directories(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'top.sv'
+            manifest = root / 'soc.toml'
+            source.write_text('module top; endmodule\n')
+            manifest.write_text('name = "unit"\n')
+            layout = SimpleNamespace(files=[source], manifests=[manifest], build_root=root / 'build')
+            plan = {'rtl': [source], 'profile': 'registered', 'peripheral_ports': [], 'wrapper': 'top'}
+            args = SimpleNamespace(mode='routed', cpu_mhz=50, part='test-part', threads=2, goal='fmax',
+                                   effort='medium')
+            work = root / 'gls/core/implementation'
+
+            def vivado(command, cwd, log, **options):
+                if any(str(word).endswith('synthesize.tcl') for word in command):
+                    (cwd / 'post_synth.dcp').write_bytes(b'checkpoint')
+                elif 'constrain' in command:
+                    Path(command[command.index('constrain') + 2]).write_bytes(b'constrained')
+                else:
+                    (cwd / 'timing.json').write_text('{"setup": 0.1, "hold": 0.1}')
+                    (cwd / 'summary.txt').write_text('Worst setup slack: 0.1 ns\nWorst hold slack: 0.1 ns\n')
+                    (cwd / 'post_route.dcp').write_bytes(b'routed')
+                return 0, ''
+
+            def export(command, checkpoint, output, top, mode):
+                output.mkdir(exist_ok=True)
+                (output / 'netlist.v').write_text('module top; endmodule\n')
+
+            with patch.object(implementation, 'vivado_identity', return_value={'version': 'one'}), \
+                    patch.object(gate_level, 'run_logged', side_effect=vivado), \
+                    patch.object(gate_level, 'export_netlist', side_effect=export):
+                result = gate_level.implement(layout, 'core', plan, args, work)
+            self.assertEqual(result['synthesis'], str(root / 'build/synth/core'))
+            self.assertEqual((result['strategy'], result['slack']), ('default', {'setup': 0.1, 'hold': 0.1}))
+            self.assertTrue((work / 'route/post_route.dcp').is_file())
+
+    def test_simulation_window_must_match_the_requested_cycle_count(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'top.sv'
+            source.write_text('module top; endmodule\n')
+            layout = SimpleNamespace(xsim_flags=lambda: [])
+            plan = {'rtl': [source], 'support': [], 'bench': source, 'top': 'top'}
+            args = SimpleNamespace(mode='functional', cpu_mhz=50, latency=2, max_cycles=100)
+            with patch.object(gate_level, 'run_logged', return_value=(0, 'GATE_LEVEL_WINDOW cycles=9\n')):
+                with self.assertRaisesRegex(RuntimeError, 'ended at cycle 9, expected 10'):
+                    gate_level.simulate(layout, plan, args, root / 'wrong', view='rtl', image=source, cycles=10)
+            with patch.object(gate_level, 'run_logged', return_value=(0, 'GATE_LEVEL_WINDOW cycles=10\n')):
+                result = gate_level.simulate(layout, plan, args, root / 'correct', view='rtl', image=source, cycles=10)
+                self.assertEqual(result['window_cycles'], 10)
+
+    def test_snapshot_is_reused_between_cases_with_distinct_images(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = SimpleNamespace(mode='functional', cpu_mhz=100, latency=2, max_cycles=100, models={})
+            plan = {'top': 'system_tb'}
+            with patch.object(gate_level, 'compile_view') as compile_view, \
+                    patch.object(gate_level, 'run_logged', return_value=(0, 'GATE_LEVEL_WINDOW cycles=10\n')) as run:
+                for case in ('one', 'two'):
+                    gate_level.simulate(None, plan, args, root / case, view='rtl', image=root / f'{case}.hex', cycles=10)
+            compile_view.assert_called_once()
+            self.assertEqual([call.kwargs['cwd'] for call in run.call_args_list], [root / 'one'] * 2)
+            self.assertIn(f'IMAGE={root / "two.hex"}', run.call_args.args[0])
+            self.assertEqual(run.call_args.kwargs['log'], root / 'two' / 'simulate.log')
+
+
+if __name__ == "__main__":
+    unittest.main()

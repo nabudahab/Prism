@@ -1,0 +1,176 @@
+"""Check installed-device fixture bindings and configuration-independent records.
+
+Run: PYTHONPATH=.:verification python3 -m unittest tests.test_bench_bindings
+"""
+from pathlib import Path
+import tempfile
+import os
+import shutil
+from types import SimpleNamespace
+from unittest.mock import patch
+import unittest
+
+from scripts.build.bench_bindings import roles
+from scripts.build.bench_cases import applicable, load_cases
+from scripts.build.layout import Layout
+from scripts.build.objects import bench
+from scripts.build.test_inventory import soc_case_warnings
+from tests import ci_plan
+from tests.soc_inputs import fixture_input, fixture_path, soc_text
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class BenchBindingTests(unittest.TestCase):
+    """Check that bench roles follow installed devices, pin names and address bindings."""
+
+    def setUp(self):
+        (ROOT / 'local').mkdir(exist_ok=True)
+        directory = tempfile.TemporaryDirectory(dir=ROOT / 'local')
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def test_renamed_pins_and_noncanonical_reservation_use_installed_bindings(self):
+        text = soc_text(fixture_path('scalar'))
+        anchor = '[peripherals.gpio_a]'
+        self.assertEqual(text.count(anchor), 1)
+        text = text.replace(anchor, anchor + '\nregion = "accelerator_0"\noffset = 64\ninterrupt = "accelerator_0"')
+        for pin in ('gpio_in', 'gpio_out', 'gpio_oe'):
+            text = text.replace('"' + pin + '"', '"pads_' + pin + '"')
+        manifest = self.root / 'soc.toml'
+        manifest.write_text(text)
+        layout = Layout(manifest, build_root=self.root / 'layout')
+        bound = roles(layout)
+        gpio = bound['gpio_a']
+        self.assertEqual(gpio['base'], 0x40100040)
+        facts = (layout.generated / 'soc_bench_bindings.vh').read_text()
+        self.assertIn("`define BENCH_GPIO_A_BASE 32'h40100040", facts)
+        self.assertIn("`define BENCH_IRQ_GPIO_A_BIT 32'd16", facts)
+        self.assertIn("`define BENCH_IRQ_GPIO_A_CLAIM_ID 32'd17", facts)
+        connections = (layout.generated / 'soc_bench_connections.vh').read_text()
+        self.assertIn('.pads_gpio_out(`PRISM_CONNECT_gpio_out)', connections)
+        for table_name, name in (('system_tb', 'peripheral_gpio_single'), ('soc_peripherals_tb', 'peripheral_irq')):
+            table = bench(ROOT / f'testbench/soc/{table_name}.toml', layout)
+            case = next(case for case in table.cases if case['name'] == name)
+            self.assertTrue(applicable(case, layout), name)
+        self.assertFalse(applicable({'when': {'devices': ['gpio_b']}}, layout))
+        self.assertIn('`define BENCH_HAS_IRQ_GPIO_B 0', facts)
+        self.assertIn("`define BENCH_IRQ_GPIO_B_CLAIM_ID 32'd0", facts)
+        self.assertIn('`define BENCH_DMA_MASTER_INDEX 0', facts)
+
+    def test_inherited_component_roles_bind_masters_and_cover_custom_instances(self):
+        parent = self.root / 'parent.toml'
+        component = fixture_input('extended_devices', 'peripherals', 'dma', 'component')
+        parent.write_text(f'''extends = "{component}"
+[[bench_roles]]
+name = "unwired"
+pins = {{ missing_port = "fixture_signal" }}
+[[bench_roles]]
+name = "accelerator_0"
+pins = {{}}
+[[bench_roles]]
+name = "fallback"
+pins = {{}}
+''')
+        child = self.root / 'child.toml'
+        child.write_text('extends = "parent.toml"\n')
+        manifest = self.root / 'soc.toml'
+        manifest.write_text(f'''extends = "{fixture_path('extended_devices')}"
+[peripherals.lower]
+component = "child.toml"
+region = "dma"
+offset = 128
+interrupt = false
+connections = {{}}
+[peripherals.higher]
+component = "child.toml"
+region = "accelerator_0"
+interrupt = false
+connections = {{}}
+''')
+        case = {'covers': ['accelerator_0', 'cover_only'],
+                'when': {'devices': ['accelerator_0']}}
+        description = SimpleNamespace(cases=[case, {'when': {
+            'devices': ['unwired'], 'device_interrupts': ['interrupt_only'], 'exempt': ['exempt_only']}}])
+        with patch('scripts.build.bench_cases.integration_benches', return_value=[description]):
+            layout = Layout(manifest, build_root=self.root / 'layout')
+            warnings = soc_case_warnings(layout)
+        bound = roles(layout)
+        self.assertNotIn('unwired', bound)
+        self.assertEqual(bound['accelerator_0']['name'], 'higher')
+        self.assertEqual(bound['fallback']['name'], 'lower')
+        self.assertEqual(ci_plan.implementations(layout, 'accelerator_0'), {str(child)})
+        self.assertEqual(ci_plan.implementations(layout, 'cover_only'), set())
+        self.assertNotIn('WARN no applicable SoC case declares coverage of higher', warnings)
+        self.assertIn('WARN no applicable SoC case declares coverage of lower', warnings)
+        facts = (layout.generated / 'soc_bench_bindings.vh').read_text()
+        self.assertIn('`define BENCH_ACCELERATOR_0_MASTER_INDEX 2\n', facts)
+        self.assertIn('`define BENCH_FALLBACK_MASTER_INDEX 1\n', facts)
+        for role in ('UNWIRED', 'COVER_ONLY', 'INTERRUPT_ONLY', 'EXEMPT_ONLY'):
+            self.assertIn(f'`define BENCH_HAS_{role} 0\n', facts)
+
+    @unittest.skipUnless(shutil.which(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'),
+                         'RISC-V GCC unavailable')
+    def test_dma_input_compiles_with_the_installed_bank_and_interrupt_identity(self):
+        manifest = self.root / 'soc.toml'
+        component = fixture_input('extended_devices', 'peripherals', 'dma', 'component')
+        manifest.write_text('extends = "' + str(fixture_path('extended_devices')) + '"\n'
+                            '[peripherals]\ndma = false\n'
+                            f'[peripherals.copy_engine]\ncomponent = "{component}"\nconnections = {{}}\n'
+                            'region = "accelerator_0"\ninterrupt = "accelerator_0"\n')
+        layout = Layout(manifest, build_root=self.root / 'layout')
+        table = bench(ROOT / 'testbench/soc/system_tb.toml', layout)
+        case = next(case for case in table.cases if case['name'] == 'dma_workload_ram1_async0')
+        self.assertTrue(applicable(case, layout))
+        from scripts.build.bench_cases import prepare
+        from scripts.firmware import build
+        with patch('scripts.firmware.build', wraps=build) as compiler:
+            prepare(table, case, layout, self.root / 'inputs')
+        self.assertEqual(compiler.call_args.kwargs['defines'], [
+            'BENCH_DMA_BASE=1074790400', 'BENCH_DMA_IRQ_MASK=65536',
+            'BENCH_DMA_IRQ_HANDLER=copy_engine_irq_handler', 'BENCH_UART_TX_REQUEST=1', 'BENCH_UART_RX_REQUEST=2'])
+        self.assertTrue((self.root / 'inputs/inputs/app/program.elf').is_file())
+
+    def test_rom_msip_records_require_the_service_irq_address(self):
+        layout = Layout(fixture_path('extended_devices'), build_root=self.root / 'layout')
+        irq = roles(layout)['irq']
+        irq['base'] += 64
+        table = bench(ROOT / 'testbench/soc/system_tb.toml', layout)
+        parallel = next(case for case in table.cases if case['name'] == 'coherent_parallel')
+        self.assertFalse(applicable(parallel, layout))
+        peripheral = next(case for case in table.cases if case['name'] == 'peripheral_dma')
+        self.assertTrue(applicable(peripheral, layout))
+
+    def test_memory_endpoint_cases_check_the_installed_capacity(self):
+        layout = Layout(fixture_path('scalar'), build_root=self.root / 'layout')
+        table = bench(ROOT / 'testbench/soc/system_tb.toml', layout)
+        for name in ('boot', 'fpga'):
+            case = next(case for case in table.cases if case['name'] == name)
+            self.assertTrue(applicable(case, layout))
+            capacity = layout.memory['ram_bytes']
+            layout.memory['ram_bytes'] = case['when']['min_ram_bytes'] - 1
+            self.assertFalse(applicable(case, layout))
+            layout.memory['ram_bytes'] = capacity
+        fault = next(case for case in table.cases if case['name'] == 'store_queue_fault')
+        layout.cache_components['data'][2]['capabilities']['allocates_lines'] = False
+        layout.memory['ram_bytes'] = fault['when']['max_ram_bytes'] + 1
+        self.assertFalse(applicable(fault, layout))
+
+    def test_uart_workload_requires_both_routed_requests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            selected = Layout(fixture_path('dma_pair'), build_root=Path(directory))
+            description = bench(ROOT / 'testbench/soc/system_tb.toml', selected)
+            case = next(case for case in description.cases if case['name'].startswith('dma_workload_'))
+            self.assertTrue(applicable(case, selected))
+            path = fixture_input('dma_pair', 'peripherals', 'uart', 'component')
+            uart = next(device for device in selected.peripherals if device['path'] == path)
+            uart['dma_requests'].pop('rx')
+            self.assertFalse(applicable(case, selected))
+            register_case = next(case for case in description.cases if case['name'] == 'peripheral_dma')
+            self.assertTrue(applicable(register_case, selected))
+            with self.assertRaisesRegex(ValueError, 'dma_requests'):
+                load_cases([{'name': 'bad', 'when': {'dma_requests': [1]}}], description)
+
+
+if __name__ == '__main__':
+    unittest.main()

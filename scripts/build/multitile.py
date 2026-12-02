@@ -1,0 +1,322 @@
+"""Compose a SoC's tiles on an array fabric and its coherent bus.
+
+Called by Layout when the fabric declares integration.tile_array. The SoC's
+tiles list names one tile manifest per slot; tile and num_tiles repeat one
+manifest. Each slot is a one-tile child Layout below tiles/<slot>. Verilator
+preprocesses the slot's tile sources and prefixes their module names.
+Interfaces and identical packages stay shared; a package that differs between
+slots, such as each data cache's dcache_uarch_pkg, also takes the slot prefix.
+Slot order assigns the fabric port, the coherent bus port and mhartid.
+"""
+from copy import deepcopy
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+from scripts.build.isolation import TOKEN
+
+
+def module_sources(text, prefix, shared_types=None):
+    """Strip shared package/interface units and prefix declared modules and their uses.
+
+    Return (text, {old: new}). shared_types records the first call's stripped
+    token signatures. A later call strips the units that match them. A package
+    that differs or is absent there stays in this text under the prefix, with
+    its references; any other mismatch raises ValueError.
+    """
+    clean = TOKEN.sub(lambda m: ' ' * len(m[0]) if m[0].startswith(('//', '/*', '"')) else m[0], text)
+    spans = []
+    signatures = {}
+    for match in re.finditer(r'\b(package|interface)\s+(?:(?:automatic|static)\s+)?([A-Za-z_][A-Za-z0-9_$]*)', clean):
+        end = re.search(r'\bend' + match[1] + r'\b(?:\s*:\s*' + re.escape(match[2]) + r')?', clean[match.end():])
+        if end is None:
+            raise ValueError('Unterminated shared type unit in tile preprocessing')
+        stop = match.end() + end.end()
+        spans.append((match[2], match.start(), stop))
+        signatures[(match[1], match[2])] = tuple(
+            token[0] for token in re.finditer(
+                r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|[A-Za-z_][A-Za-z0-9_$]*|\d+|[^\s]',
+                text[match.start():stop]) if not token[0].startswith(('//', '/*')))
+    private = {}
+    if shared_types:
+        for (kind, name), signature in signatures.items():
+            if shared_types.get((kind, name)) == signature:
+                continue
+            if kind != 'package':
+                raise ValueError(f'Tile-array slots require identical shared {kind} {name} definitions')
+            private[name] = prefix + name
+        for (kind, name), signature in signatures.items():
+            used = sorted(private.keys() & set(signature)) if name not in private else []
+            if used:
+                raise ValueError(f'Shared {kind} {name} uses package {used[0]}, which differs between tile-array slots')
+    elif shared_types is not None:
+        shared_types.update(signatures)
+    for name, start, end in reversed(spans):
+        if name not in private:
+            text = text[:start] + '\n' + text[end:]
+    if private:
+        clean = TOKEN.sub(lambda m: ' ' * len(m[0]) if m[0].startswith(('//', '/*', '"')) else m[0], text)
+        uses = re.finditer(r'(?<![\w$])(' + '|'.join(map(re.escape, private)) + r')(?![\w$])', clean)
+        for match in reversed(list(uses)):
+            text = text[:match.start()] + private[match[1]] + text[match.end():]
+    clean = TOKEN.sub(lambda m: ' ' * len(m[0]) if m[0].startswith(('//', '/*', '"')) else m[0], text)
+    declarations = list(re.finditer(r'\bmodule\s+(?:(?:automatic|static)\s+)?([A-Za-z_][A-Za-z0-9_$]*)', clean))
+    names = {match[1]: prefix + match[1] for match in declarations}
+    if len(names) != len(declarations):
+        raise ValueError('Duplicate module declarations in tile preprocessing')
+    replacements = {match.span(1): names[match[1]] for match in declarations}
+    # Rename module declarations and instantiations. Renaming every matching
+    # token would also rename interface members such as cif.control, whose
+    # interface declaration stays shared.
+    for name, renamed in names.items():
+        pattern = r'(?<![\w$.])\b(' + re.escape(name) + r')\b\s*(?:#\s*\(|[A-Za-z_][A-Za-z0-9_$]*\s*(?:\[[^\]]+\]\s*)?\()'
+        for match in re.finditer(pattern, clean):
+            replacements[match.span(1)] = renamed
+        for match in re.finditer(r'\bendmodule\s*:\s*(' + re.escape(name) + r')\b', clean):
+            replacements[match.span(1)] = renamed
+    for (start, end), renamed in sorted(replacements.items(), reverse=True):
+        text = text[:start] + renamed + text[end:]
+    return text, names
+
+
+def configure(layout, selection, *, build_root):
+    """Replace layout in place with per-slot graphs and a generated tile cluster.
+
+    Build child Layouts below tiles/<slot>, isolate modules with Verilator and
+    emit the cluster, tile selection and per-slot metadata. Reject combinations
+    the shared package/interface boundary or the fabric cannot realize.
+    """
+    from scripts.build.layout import Layout, ROOT
+    from scripts.build.soc import configure as configure_soc
+    from scripts.build.software import json_metadata, target_description
+    from scripts.build.tiles import has_cache_ports, integration_defines, load as load_tile
+    config = deepcopy(layout.config)
+    if 'tiles' in config:
+        if 'tile' in config or 'num_tiles' in config:
+            raise ValueError(f'{layout.config_path}: tiles replaces tile and num_tiles; remove them')
+        paths = config.pop('tiles')
+        if not isinstance(paths, list) or not paths or any(not isinstance(path, str) or not path for path in paths):
+            raise ValueError(f'{layout.config_path}: tiles must be a nonempty array of tile manifest paths')
+    else:
+        count = config.get('num_tiles', 1)
+        if type(count) is not int or count < 1:
+            raise ValueError(f'{layout.config_path}: num_tiles must be a positive integer')
+        paths = [config['tile']] * count
+    count = len(paths)
+    specs = [{'tile': path, 'hart_id': slot} for slot, path in enumerate(paths)]
+    assembly_path = (layout.config_root / config['assembly']).resolve()
+    fabric_path = (layout.config_root / config['fabric']).resolve()
+    assembly = layout.components.load(assembly_path)
+    fabric = layout.components.load(fabric_path)
+    integration = fabric.get('integration', {})
+    if (assembly.get('tile_array', {}).get('supported') is not True or
+            integration.get('tile_array') is not True or integration.get('tile_count_parameter') != 'NUM_TILES'):
+        raise ValueError('A tile-array fabric requires an array-capable assembly and a NUM_TILES fabric parameter')
+    coherent_interface = fabric.get('interfaces', {}).get('coherent')
+    if fabric.get('max_tiles') is not None and (type(fabric['max_tiles']) is not int or count > fabric['max_tiles']):
+        raise ValueError('num_tiles exceeds the selected fabric capacity')
+    if assembly['tile_array'].get('cache_boundary') is not False:
+        raise ValueError('An array-capable assembly must declare its cluster cache-boundary audit applicability')
+    identity = layout.name
+    if isinstance(selection, Path) or str(selection).endswith('.toml') or '/' in str(selection):
+        identity = 'objects/' + layout.name + '-' + hashlib.sha256(str(layout.config_path).encode()).hexdigest()[:10]
+    # An array searches its own generated headers before slot 0's. A one-tile build
+    # also writes headers that an array takes from slot 0, so the two kinds of build
+    # need separate directories even when they use one build_root.
+    root = (Path(build_root).resolve() if build_root is not None else ROOT / 'build' / identity) / 'tile-array'
+    for slot, spec in enumerate(specs):
+        tile_path = (layout.config_root / spec['tile']).resolve()
+        tile, core_path = load_tile(tile_path)
+        if not has_cache_ports(layout.components.load(core_path)):
+            raise ValueError(f'Slot {slot}: {core_path}: a tile array requires both '
+                             'interfaces.instruction and interfaces.data; '
+                             'use num_tiles = 1 on a scalar fabric for a direct fabric adapter')
+        if coherent_interface:
+            reference = tile['data_cache']
+            if reference is False:
+                raise ValueError(f'Slot {slot}: a coherent fabric requires an explicit data_cache component')
+            data_path = (tile_path.parent / reference).resolve()
+            data_cache = layout.components.load(data_path)
+            if data_cache.get('interfaces', {}).get('coherent') != coherent_interface:
+                raise ValueError(f'Slot {slot}: data cache {data_path} requires interfaces.coherent = '
+                                 f'{coherent_interface!r} for fabric {fabric_path}')
+    layouts = []
+    for slot, spec in enumerate(specs):
+        child_config = deepcopy(config)
+        child_config.update(tile=spec['tile'], num_tiles=1)
+        try:
+            child = Layout(selection, build_root=root / 'tiles' / str(slot), _config=child_config)
+        except ValueError as error:
+            raise ValueError(f'Slot {slot}: {error}') from error
+        layouts.append(child)
+    first = layouts[0]
+    if any(child.core_path != first.core_path or child.isa != first.isa for child in layouts[1:]):
+        raise ValueError('A tile array requires the same core component and ISA in every slot')
+    # LR/SC and AMOs stay atomic across harts only when the core declares it.
+    capabilities = first.core['capabilities']
+    if (count > 1 and 'a' in capabilities['native_extensions'] and
+            capabilities.get('shared_memory_atomics') is not True):
+        raise ValueError(f'{first.core_path}: atomic instructions are atomic only within one hart; '
+                         'use one tile or remove a from the core ISA')
+    if any(child.vendor_files for child in layouts):
+        raise ValueError('A tile array has no vendor-core isolation contract')
+    # Adopt slot 0's resolved peripherals and shared types. The per-slot
+    # graphs generated below supply each tile's selected sources.
+    layout.__dict__.update(first.__dict__)
+    layout.multitile = True
+    layout.config = {**config, 'num_tiles': count}
+    layout.build_root = root
+    layout.verify_dir = root / 'verify'
+    layout.generated = root / 'generated'
+    layout.generated.mkdir(parents=True, exist_ok=True)
+    layout.tiles = layouts
+    configure_soc(layout)
+    layout.tile_checks = {'cache_boundary': False}
+    original_sources = first.synthesis_sources('tile', wrapper=False)
+    contracts = layout.generated / 'shared_tile_contracts.sv'
+    layout._write_generated(contracts, '`include "core_uarch_pkg.vh"\n`include "coherent_bus_if.vh"\n')
+    generated_sources = []
+    records = []
+    instances = []
+    wrappers = []
+    shared_views = [{}, {}]
+    for slot, (child, spec) in enumerate(zip(layouts, specs)):
+        data_path, _, data_cache = child.cache_components['data']
+        tile_sources = child.synthesis_sources('tile', wrapper=False)
+        command = [os.environ.get('VERILATOR', 'verilator'), '-E', '-P',
+                   *['-I' + str(p) for p in child.include_dirs],
+                   str(contracts),
+                   *map(str, tile_sources)]
+        # verilator -E resolves SYNTHESIS conditionals. Preprocess both views
+        # and rewrap them for the consuming tool's SYNTHESIS selection.
+        views = []
+        names = None
+        for view, defines in enumerate(([], ['-DSYNTHESIS', '-UVERILATOR'])):
+            processed = subprocess.run(command[:3] + defines + command[3:], cwd=ROOT,
+                                       capture_output=True, text=True, check=True).stdout
+            text, mapping = module_sources(processed, f'prism_slot{slot}_', shared_views[view])
+            views.append(text)
+            names = mapping
+        destination = layout.generated / f'tile_{slot}.sv'
+        layout._write_generated(destination, '`ifdef SYNTHESIS\n' + views[1] + '\n`else\n' + views[0] + '\n`endif\n')
+        generated_sources.append(destination)
+        top = names[child.tile_entry['top']]
+        coherent_connection = ', .coherent(coherent)' if coherent_interface else ''
+        coherent_port = '    coherent_bus_if.cache coherent,\n' if coherent_interface else ''
+        wrappers.append(f'''// Slot {slot} adapter: shared clk, asynchronous active-low n_rst and synchronous IRQs.
+module prism_tile_port_{slot} #(parameter logic [31:0] RESET_PC = 0) (
+    input logic clk,
+    input logic n_rst,
+    input logic soft_irq,
+    input logic timer_irq,
+    input logic external_irq,
+    cache_fabric_if cache_bus,
+    datapath_report_if.producer report,
+{coherent_port}    output logic halted,
+    output logic flushed
+);
+    {top} #(.CORE_ID({slot}), .HART_ID(32'd{spec['hart_id']}), .RESET_PC(RESET_PC)) implementation (
+        .clk(clk), .n_rst(n_rst), .cache_bus(cache_bus), .report(report){coherent_connection},
+        .halted(halted), .flushed(flushed),
+        .soft_irq(soft_irq), .timer_irq(timer_irq), .external_irq(external_irq)
+    );
+endmodule
+''')
+        cluster_connection = f', .coherent(coherent[{slot}])' if coherent_interface else ''
+        instances.append(f'''    prism_tile_port_{slot} #(.RESET_PC(RESET_PC)) tile_{slot} (
+        .clk(clk), .n_rst(n_rst), .cache_bus(cache_bus[{slot}]), .report(reports[{slot}]),
+        .halted(halted[{slot}]), .flushed(flushed[{slot}]){cluster_connection},
+        .soft_irq(soft_irq[{slot}]), .timer_irq(timer_irq), .external_irq(external_irq)
+    );''')
+        from scripts.build.dcache import capabilities, protocol
+        cache_capabilities = capabilities(data_cache)
+        records.append({'slot': slot, 'hart_id': spec['hart_id'], 'tile': str(child.tile_path),
+                        'core': str(child.core_path), 'isa': child.isa, 'data_cache': str(data_path),
+                        'sources': list(map(str, tile_sources)),
+                        'hardware': json_metadata(child.core['capabilities']),
+                        'cache_capabilities': json_metadata(cache_capabilities),
+                        'coherent_interface': data_cache.get('interfaces', {}).get('coherent'),
+                        'coherence_protocol': protocol(data_cache),
+                        'coherence': cache_capabilities.get('coherence', 'unimplemented')})
+    cluster_port = '    coherent_bus_if.cache coherent[NUM_HARTS],\n' if coherent_interface else ''
+    cluster = layout.generated / 'tile_cluster.sv'
+    layout._write_generated(cluster, f'''`include "cache_fabric_if.vh"
+`include "datapath_report_if.vh"
+`include "coherent_bus_if.vh"
+{chr(10).join(wrappers)}
+// Connects the tiles to fabric ports with shared clk, asynchronous active-low
+// n_rst and synchronous IRQ levels.
+module prism_tile_cluster #(
+    parameter int NUM_HARTS = {count},
+    parameter logic [31:0] RESET_PC = 0
+) (
+    input logic clk,
+    input logic n_rst,
+    input logic [NUM_HARTS-1:0] soft_irq,
+    input logic timer_irq,
+    input logic external_irq,
+    cache_fabric_if cache_bus[NUM_HARTS],
+{cluster_port}    datapath_report_if.producer reports[NUM_HARTS],
+    output logic [NUM_HARTS-1:0] halted,
+    output logic [NUM_HARTS-1:0] flushed
+);
+    initial begin
+        assert (NUM_HARTS == {count})
+        else begin
+            $fatal(1, "NUM_HARTS must match the generated tile count");
+        end
+    end
+{chr(10).join(instances)}
+endmodule
+''')
+    layout._write_generated(layout.generated / 'tiles.json', json.dumps(records, indent=2) + '\n')
+    header = (first.generated / 'tile_selection.vh').read_text()
+    # Benches reach line-allocating cache state in every tile under these defines,
+    # so the array keeps one only when each slot's header defines it.
+    for define in ('`define PRISM_HAS_ICACHE\n', '`define PRISM_HAS_DCACHE\n'):
+        if any(define not in (child.generated / 'tile_selection.vh').read_text() for child in layouts):
+            header = header.replace(define, '')
+    # Benches read the cache signals that a cache entry point's defines name in every
+    # tile, so the array keeps such a define only when every slot's selected cache
+    # entry points declare it, even when the core declares the same name.
+    declared = [set(integration_defines(child)) for child in layouts]
+    for name in set.union(*declared) - set.intersection(*declared):
+        header = header.replace(f'`define {name}\n', '')
+    count_anchor = '`define PRISM_NUM_HARTS 1\n'
+    opens = len(re.findall(r'(?m)^`if(?:n)?def\b', header))
+    closes = len(re.findall(r'(?m)^`endif\b', header))
+    if header.count(count_anchor) != 1 or not header.endswith('`endif\n') or opens != closes:
+        raise ValueError('Scalar tile-selection header requires one count definition and a closing guard')
+    header = header.replace(count_anchor, f'`define PRISM_NUM_HARTS {count}\n')
+    ending = header.rfind('`endif\n')
+    header = header[:ending] + '`define PRISM_TILE_ARRAY\n`define PRISM_TILE_CLUSTER_MODULE prism_tile_cluster\n' + header[ending:]
+    if count >= 2:
+        # Benches guard references to cluster instance tile_1 with this define, because a
+        # one-tile cluster has no such instance even inside a generate branch it never elaborates.
+        ending = header.rfind('`endif\n')
+        header = header[:ending] + '`define PRISM_MULTI_HART\n' + header[ending:]
+    if coherent_interface:
+        ending = header.rfind('`endif\n')
+        header = header[:ending] + '`define PRISM_FABRIC_COHERENT\n' + header[ending:]
+    layout._write_generated(layout.generated / 'tile_selection.vh', header)
+    from scripts.build.fabric import configuration
+    layout._write_generated(layout.generated / 'fabric_config.vh', configuration(fabric, fabric_path))
+    layout.include_dirs = [layout.generated, *first.include_dirs]
+    # Slot 0 supplies shared packages/interfaces and an unused native module
+    # graph. Every active tile uses its isolated graph, including slot 0.
+    layout.tile_sources = list(dict.fromkeys([contracts, *original_sources, *generated_sources, cluster]))
+    layout.files = [contracts, *[p for p in first.files if p != first.generated / 'soc_peripherals.sv']]
+    layout.files += [*generated_sources, cluster, layout.generated / 'soc_peripherals.sv']
+    layout.test_dirs = list(first.test_dirs)
+    layout.files = list(dict.fromkeys(layout.files))
+    layout.include_dirs = list(dict.fromkeys(layout.include_dirs))
+    layout.core_inputs = list(dict.fromkeys(p for child in layouts for p in child.core_inputs))
+    layout.manifests = list(dict.fromkeys([p for child in layouts for p in child.manifests] +
+                                        list(layout.components.order) + [Path(__file__)]))
+    layout.tile_records = records
+    layout.software_target = target_description(layout)
+    layout._write_generated(layout.generated / 'software-target.json', json.dumps(layout.software_target, indent=2) + '\n')
+    layout._write_generated(layout.generated / 'compiler.mk', (first.generated / 'compiler.mk').read_text())

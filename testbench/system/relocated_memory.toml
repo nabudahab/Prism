@@ -1,0 +1,26 @@
+rom_base = 0x20000000
+rom_bytes = 4096
+rom_reserved_bytes = 0x10000
+ram_base = 0xa0000000
+ram_bytes = 65536
+ram_reserved_bytes = 0x20000000
+
+[interrupts]
+gpio_a = 0
+
+[exempt]
+gpio_a = { bit = 0, region = "gpio_a" }
+
+[mmio]
+base = 0x40000000
+bytes = 0x10000000
+peripheral_stride = 0x1000
+
+[mmio.regions]
+sysctrl = { base = 0x40000000, bytes = 0x1000 }
+irq = { base = 0x40002000, bytes = 0x1000, registers = "../../source/soc/peripherals/interrupt_controller/component.toml" }
+gpio_a = { base = 0x40010000, bytes = 0x1000, registers = "../../source/soc/peripherals/gpio/component.toml" }
+timer = { base = 0x40001000, bytes = 0x1000 }
+uart = { base = 0x40020000, bytes = 0x1000 }
+spi = { base = 0x40030000, bytes = 0x1000 }
+i2c = { base = 0x40040000, bytes = 0x1000 }

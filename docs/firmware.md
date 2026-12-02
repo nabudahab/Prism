@@ -1,0 +1,456 @@
+# Build and run firmware
+
+Build, upload, simulate, extend and package a C application for your [software target](glossary.md).
+
+## Before you start
+
+- [Install the tools](getting-started.md#2-install-the-tools)
+- [Set CROSS_COMPILE](getting-started.md#3-set-cross_compile)
+- [Your SoC and system manifests](nexys_video_quickstart.md#1-check-your-soc-and-system-manifests)
+- For the steps that upload: [a programmed board](nexys_video_quickstart.md#2-build-and-program-the-fpga)
+
+## 1. Build and upload an application
+
+Create the application, or refresh the one that the
+[quickstart](nexys_video_quickstart.md#3-build-and-upload-blink) created:
+
+```sh
+make sdk configs/duo.toml OUTPUT_DIR=local/blink
+```
+
+Expect `SDK: …/local/blink (base, rv32imac_zicsr_zifencei)`. A refresh keeps
+`main.c` and your other sources. The application holds:
+
+| Path | Contents |
+| --- | --- |
+| `main.c` | Your program; add other sources beside it |
+| `sdk/target/` | Register headers, linker script and runtime for your SoC |
+| `sdk/platform/` | PlatformIO platform and uploader |
+| `platformio.ini`, `Makefile` | Build, upload and monitor settings |
+| `.clangd`, `.vscode/`, `compile_commands.json` | Editor settings |
+
+Build it from the repository root:
+
+```sh
+make -C local/blink
+```
+
+Expect `local/blink/.pio/build/prism/firmware.elf` and `firmware.bin`. The
+Makefile runs `pio run`; [Set CROSS_COMPILE](getting-started.md#3-set-cross_compile)
+explains which compiler Prism's PlatformIO platform uses.
+
+The rest of this step needs a programmed board. [Find J13's device](uart_upload.md#1-upload-an-application),
+close serial monitors, and press and release CPU_RESETN so
+[hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts)
+0 waits in the [boot service](glossary.md). Replace `YOUR_DEVICE` below:
+
+```sh
+make -C local/blink upload PORT=/dev/serial/by-id/YOUR_DEVICE
+```
+
+Expect `Uploaded and CRC-verified N bytes; application is starting.` The upload
+rebuilds changed sources first. To read the application's UART output, run
+[PlatformIO's device monitor](https://docs.platformio.org/en/stable/core/userguide/device/cmd_monitor.html)
+at 115200 baud:
+
+```sh
+make -C local/blink monitor PORT=/dev/serial/by-id/YOUR_DEVICE
+```
+
+To see output from the first byte, upload and monitor with one repository command
+instead. It also checks the image against the target that your bitstream build recorded:
+
+```sh
+make upload configs/system.toml APP=local/blink/.pio/build/prism/firmware.elf PORT=/dev/serial/by-id/YOUR_DEVICE MONITOR=1
+```
+
+Expect the same upload line, then the application's output. Press Ctrl-C to stop
+monitoring. This command needs [PySerial](uart_upload.md#1-upload-an-application).
+Use [UART recovery](uart_upload.md#2-recover-an-upload) if an upload fails.
+
+## 2. Simulate an application
+
+Simulation runs your application on your SoC's RTL, so it needs no board. It uses
+the application from step 1. Replace `local/blink/main.c` with this program, which
+prints a greeting and then blinks LED 0:
+
+```c
+#include <stdint.h>
+#include "prism_memory_map.h"
+
+int main(void)
+{
+    const char *text = "Hello from Prism!\r\n";
+    while (*text) {
+        while (!(PRISM_UART->status & PRISM_UART_STATUS_TX_READY_MASK)) {
+        }
+        PRISM_UART->tx = (uint8_t)*text++;
+    }
+    PRISM_GPIO_A->output = 0;
+    PRISM_GPIO_A->output_enable = 1u;
+    for (;;) {
+        PRISM_GPIO_A->toggle = 1u;
+        for (volatile uint32_t delay = 0; delay < 1000000u; ++delay) {
+        }
+    }
+}
+```
+
+```sh
+make -C local/blink
+make sim configs/duo.toml APP=local/blink/.pio/build/prism/firmware.elf EXPECT='Hello from Prism!'
+```
+
+Expect `PASS: application UART EXPECT matched`.
+`APP` preloads RAM and starts the application through the boot service's restart
+entry, so the run checks execution rather than UART transfer. The simulated UART
+starts with its 115200-baud reset configuration.
+`TIMEOUT_MS` sets the simulated limit; the default is 100 ms. The simulator
+process also stops after 300 seconds of host time, so a long simulated timeout
+can end on the host deadline first.
+On a multi-hart SoC such as yours, give `EXPECT`. Completion without it needs
+every hart in a final WFI with interrupts masked
+([program completion](verification.md#write-a-test-program)), and the boot service
+parks the second hart with software interrupts enabled.
+Applications that read board pins need a [bench](glossary.md) that drives those inputs.
+
+On the board, upload this program with the `MONITOR=1` command from step 1 to
+see the greeting.
+
+## 3. Handle interrupts
+
+The boot service takes each interrupt and calls the [callback](#interrupt-callbacks)
+your application defines for it: `timer_irq_handler` for the timer, and
+`<name>_irq_handler` for an installed device such as `gpio_a`. Clear the event
+inside the callback. Timer and external interrupt levels reach both of your harts,
+so enable a source only on the hart that services it; the second hart starts with
+only software interrupts enabled.
+
+For timer-driven blinking, replace `local/blink/main.c` with:
+
+```c
+#include <stdint.h>
+#include "prism_memory_map.h"
+#include "riscv.h"
+#include "trap.h"
+
+static uint64_t time_now(void)
+{
+    uint32_t high;
+    uint32_t low;
+    uint32_t check;
+    do {
+        high = PRISM_TIMER->mtime_high;
+        low = PRISM_TIMER->mtime_low;
+        check = PRISM_TIMER->mtime_high;
+    } while (high != check);
+    return ((uint64_t)high << 32) | low;
+}
+
+static void arm_timer(void)
+{
+    uint64_t deadline = time_now() + 50000000u; // 0.5 s at the 100-MHz peripheral clock
+    PRISM_TIMER->mtimecmp_low = UINT32_MAX;
+    PRISM_TIMER->mtimecmp_high = (uint32_t)(deadline >> 32);
+    PRISM_TIMER->mtimecmp_low = (uint32_t)deadline;
+}
+
+void timer_irq_handler(void)
+{
+    PRISM_GPIO_A->toggle = 1u;
+    arm_timer();
+}
+
+int main(void)
+{
+    PRISM_GPIO_A->output = 0;
+    PRISM_GPIO_A->output_enable = 1u;
+    arm_timer();
+    csr_set(mie, UINT32_C(1) << IRQ_TIMER);
+    csr_set(mstatus, 8u); // mstatus.MIE is bit 3
+    for (;;) {
+        wfi();
+    }
+}
+```
+
+Build and upload it as in [step 1](#1-build-and-upload-an-application).
+Expect LED 0 to toggle every half second. MTIME counts the 100-MHz
+peripheral clock, so the interval is independent of the CPU clock.
+High/low/high reads handle counter rollover; the compare update avoids an intermediate early deadline.
+
+For a device, define its `<name>_irq_handler` from `prism_irq_handlers.h`, then
+enable the device's event, its interrupt-controller source with
+`PRISM_IRQ_<NAME>_MASK`, `mie.MEIE` and `mstatus.MIE`.
+[Interrupts](peripherals.md#interrupts) explains the macros, and the
+[interrupt controller example](peripherals.md#interrupt-controller) toggles LEDs
+from GPIO A edges. On Hazard3, also run `csr_write(0xbe0, 1u << 16)` to enable
+its native external input 0.
+
+## 4. Run code on both harts
+
+Your SoC has two harts, so `PRISM_HART_COUNT` is 2 in `prism_memory_map.h`.
+Hart 0 runs `main`; hart 1 waits in the boot service until software raises its
+software interrupt. In this program, `main` stores a function and its argument in
+`mailbox[1]`, a RAM entry that hart 1 reads, and then wakes hart 1. Hart 1's
+`software_irq_handler` runs the function. Replace `local/blink/main.c` with:
+
+```c
+#include <stdint.h>
+#include "prism_memory_map.h"
+#include "riscv.h"
+#include "trap.h"
+
+typedef struct {
+    void (*worker)(uint32_t);
+    uint32_t arg;
+} mailbox_t;
+
+static volatile mailbox_t mailbox[PRISM_HART_COUNT];
+static volatile uint32_t result;
+static volatile uint32_t done;
+
+static void worker(uint32_t arg)
+{
+    result = arg + 1;
+    fence();
+    done = 1;
+}
+
+void software_irq_handler(void)
+{
+    uint32_t hart = csr_read(mhartid);
+    mailbox[hart].worker(mailbox[hart].arg);
+}
+
+int main(void)
+{
+    mailbox[1].worker = worker;
+    mailbox[1].arg = 41;
+    prism_wake_hart(1);
+    while (!done) {
+    }
+    fence();
+    PRISM_GPIO_A->output = result;
+    PRISM_GPIO_A->output_enable = 0xff;
+    for (;;) {
+        wfi();
+    }
+}
+```
+
+Build and upload it as in [step 1](#1-build-and-upload-an-application).
+Expect LEDs 1, 3 and 5 to light: GPIO A holds 42 once the worker finishes.
+Keep a mailbox entry unchanged until its worker completes. The worker fences
+before publishing `done`, and `main` fences after observing it before reading
+`result`; `prism_wake_hart` fences before it raises the software interrupt.
+[Multi-hart applications](#multi-hart-applications) gives the wake rules.
+
+## 5. Refresh the SDK
+
+After changing the core ISA, hart count, memory map or installed peripherals, run:
+
+```sh
+make sdk configs/duo.toml OUTPUT_DIR=local/blink
+make -C local/blink
+```
+
+Expect `SDK: …/local/blink (base, rv32imac_zicsr_zifencei)`, then a build with
+the refreshed headers. Setup preserves `main.c` and other application sources.
+It reports edited setup files before replacing anything; move the named files
+aside, refresh the SDK and merge your settings afterward.
+Rebuild and program matching hardware using the [rebuild table](configuration.md#after-a-hardware-change).
+
+The SDK exports register bindings, interrupt macros and handler names for
+installed peripherals only; [regions](memory.md#memory-map-rules) alone create no
+bindings. [C names](peripherals.md#c-names) lists each name and where it comes from.
+
+The application contains its PlatformIO platform, uploader and runtime. Copy the
+whole directory to another machine with PlatformIO Core 6.1+ and Python 3.11+.
+The destination builds and uploads without a Prism checkout, using the compiler
+that [Set CROSS_COMPILE](getting-started.md#3-set-cross_compile) describes for applications.
+
+`make -C local/blink clean` runs PlatformIO's clean target. Prism keeps the SDK
+in `sdk/` and the editor settings at the application root, outside PlatformIO's
+build directory. Repository `make clean` leaves applications under `local/` and
+outside the checkout in place.
+
+## 6. Package a firmware starter
+
+A firmware starter lets someone without a Prism checkout build an application
+and upload it to a board programmed with your bitstream. Package it for the SoC
+manifest that your bitstream was built from:
+
+```sh
+python3 scripts/package_platformio.py --soc configs/duo.toml
+```
+
+Expect the paths of `build/platformio-dist/prism-riscv-0.5.0.tar.gz` and
+`build/platformio-dist/prism-firmware-starter-0.5.0.zip`. The same directory
+holds `SHA256SUMS`:
+
+| File | Contents |
+| --- | --- |
+| `prism-firmware-starter-0.5.0.zip` | The platform archive and `prism-firmware-example/`, a project for your SoC |
+| `prism-riscv-0.5.0.tar.gz` | Prism's PlatformIO platform: build script, uploader, runtime and header generators |
+| `SHA256SUMS` | SHA-256 checksums of the two archives |
+
+Give the ZIP to the recipient with your bitstream. The starter's `target/`
+directory holds the software target that `make sdk` exports for your SoC
+manifest: the ISA, hart count, RAM map, runtime, and the register and interrupt
+names of its installed devices. Its `src/main.c` is the program that `make sdk`
+writes for that manifest: it blinks bit 0 of the first installed GPIO bank,
+under the name your SoC manifest gives that bank, and idles on a SoC without
+GPIO. To package your own program instead, add `--starter-project DIR`, where
+`DIR` holds `platformio.ini` and `src/main.c`; the starter then carries your
+`src/main.c` byte for byte.
+
+The boot service checks each upload's CRC and its
+[image header](uart_upload.md#application-image-header): RAM bounds, stack
+boundary and entry addresses. The header does not identify the SoC, so a board
+programmed from another SoC can accept the upload; the application then fails
+where that SoC lacks an instruction or device it uses. Give the recipient the
+bitstream built from the SoC manifest you packaged.
+
+The recipient needs PlatformIO Core 6.1+ and
+Python 3.11+, unpacks the ZIP, keeps `prism-riscv-0.5.0.tar.gz` beside
+`prism-firmware-example/` and builds from `prism-firmware-example/`:
+
+```sh
+pio run
+```
+
+Expect `.pio/build/prism/firmware.elf`. [Set CROSS_COMPILE](getting-started.md#3-set-cross_compile)
+explains which compiler the platform uses. Reset the board into the boot service
+as in step 1, then upload:
+
+```sh
+pio run -t upload --upload-port /dev/serial/by-id/YOUR_DEVICE
+```
+
+Expect `Uploaded and CRC-verified N bytes; application is starting.`, then LED 0
+blinking. To run another program, edit `src/main.c` and repeat the upload.
+After a hardware change, package a new starter from the changed SoC manifest.
+
+## Runtime requirements
+
+Every hart starts at the same ROM reset vector. The boot service supplies a private
+stack and trap vector to each hart. Hart 0 runs the boot service's loader, clears BSS
+and enters `main` with interrupts disabled. Secondary harts park: each waits in the
+boot service, with machine software interrupts enabled, until another hart raises
+its software interrupt ([Run code on both harts](#4-run-code-on-both-harts)).
+The SDK entry copies the uploaded `.data` load image into writable RAM before calling `main`.
+Upload and restart use this same initialization. Budget RAM for the initialized data's
+load and writable copies, BSS, code, constants and each hart's stack reservation.
+A returning `main` parks in the boot service. Applications use freestanding C/C++ with
+`ilp32` for RV32I or `ilp32e` for RV32E. The SDK derives both ISA and ABI from
+the core manifest. The boot service saves the selected ABI's caller-saved registers in a
+64-byte trap frame; the protected stack remains 16-byte aligned for either ABI.
+Builds link GCC's compiler helpers for the selected ISA and ABI. Provide C
+library support and C++ initialization explicitly.
+
+| Item | Rule |
+| --- | --- |
+| Stack and diagnostics | 2048 bytes per hart; bottom 16 bytes of the combined reservation hold `last_fault` |
+| Image and BSS | Below `RAM_BASE + RAM_BYTES - PRISM_HART_COUNT * stack_bytes`: `0x8000f000` for your two harts, `0x8000f800` for one |
+| Image header | First 36 RAM bytes, emitted by the runtime; [layout](uart_upload.md#application-image-header) |
+| Retained restart | Clears BSS and restores initialized writable data; a [watchdog reset](watchdog.md#what-a-watchdog-reset-keeps) restarts the application this way |
+| UART on entry | Uploaded applications enter with UART at 115200 baud. A retained-image restart preserves an exempt UART's configuration; a reset UART uses its register defaults. |
+| ECALL, EBREAK and C.EBREAK | The boot service's trap handler resumes at the next instruction |
+| Access faults, misaligned accesses and illegal instructions | The boot service's trap handler stops the hart; `last_fault` holds `mcause`, `mepc`, `mtval` and `mhartid` |
+| Register addresses | Include `prism_memory_map.h`; use the matching target |
+| ISA helpers | Include `riscv.h`; use instructions implemented by the core |
+
+`last_fault` is shared across harts; quiesce trap writers before reading all of
+its fields. With `mie` bit 16 set, a write-back-error interrupt stores the cleared
+MWBERR value in `last_fault.mtval` and returns ([memory errors](memory.md#memory-errors)).
+
+## Interrupt callbacks
+
+The boot service's trap handler calls these callbacks for the interrupt causes
+enabled in `mie` and ignores other interrupt causes. Define a callback as an
+ordinary `void` function with no arguments. The runtime supplies an empty
+default for `timer_irq_handler`, `software_irq_handler` and `external_irq_handler`.
+
+| Callback | Called for |
+| --- | --- |
+| `timer_irq_handler` | Machine timer interrupt |
+| `software_irq_handler` | Machine software interrupt; with an interrupt controller, the boot service first clears this hart's MSIP bit |
+| `<name>_irq_handler` | A claim from the installed device `<name>`; `prism_irq_handlers.h` declares one for each device whose interrupt routes to the interrupt controller |
+| `external_irq_handler` | A claim whose device handler you did not define, and every machine external interrupt on a SoC without an interrupt controller |
+
+For a machine external interrupt, the boot service reads CURRENT_IRQ to claim the
+winning source. A zero claim, as when another hart claimed the source first,
+returns without a callback. Otherwise the boot service passes the claim ID to
+`prism_dispatch_external_irq`, the dispatcher that `make sdk` generates in
+`sdk/target/prism_irq_dispatch.c` and builds into your application. The dispatcher
+compares the claim ID with each `PRISM_IRQ_<NAME>_CLAIM_ID` and calls that device's
+handler. After the callback returns, the boot service runs a fence, so the
+callback's device writes complete, and writes the claim ID back to CURRENT_IRQ.
+[Interrupts](peripherals.md#interrupts) explains claim IDs and source numbers.
+
+Callbacks run inside the trap handler on the interrupted hart's stack, with
+`mstatus.MIE` clear. Each callback follows these rules:
+
+- Clear the device's event before returning; completion releases only the claim,
+  so an event left set is claimed again.
+- Leave `mstatus.MIE` clear.
+- Preserve `mepc` and the `mstatus.MPIE` and `mstatus.MPP` fields; the trap entry
+  does not save them, and MRET uses them.
+- Do not cause a trap, such as a fault or ECALL: a trap inside a callback replaces `mepc`.
+
+## Multi-hart applications
+
+Hart h's stack top is `RAM_BASE + RAM_BYTES - h * stack_bytes`; `stack_bytes` in
+the runtime profile is the per-hart size. The boot service is built into the
+bitstream, so rebuild the bitstream and the application together when that size
+or the hart count changes.
+
+`prism_wake_hart(h)` sets hart h's MSIP bit in the interrupt controller after a
+fence; h must be below `PRISM_HART_COUNT`. On the woken hart, the boot service
+clears that MSIP bit and fences before it calls `software_irq_handler`, so the
+interrupt level falls before the handler returns. It calls the handler only while
+RAM starts with the application header's magic number. Returning parks a secondary hart again. A
+wake set during the handler traps again after MRET, and several sets while a bit
+is pending run the handler once, so serialize producers when each job needs its
+own run. Hart 0 can wake itself after enabling `mie.MSIE` and `mstatus.MIE`.
+
+## Repository examples
+
+The directories `examples/gpio_leds`, `pwm` and `standalone` are Make projects
+that build without `make sdk`. Pass `SOC` the SoC
+manifest your bitstream was built from, so the build uses its ISA, memory map and hart count:
+
+```sh
+make -C examples/standalone SOC=configs/duo.toml
+make sim configs/duo.toml APP=examples/standalone/build/program.elf EXPECT='Hello from an independent firmware project!'
+```
+
+Expect `examples/standalone/build/program.elf`, then
+`PASS: application UART EXPECT matched`. To run an example on the board, use its
+`upload` target with `SOC` and `PORT`, as `make -C examples/standalone upload SOC=configs/duo.toml PORT=/dev/serial/by-id/YOUR_DEVICE`.
+An example that uses a device your SoC lacks stops at compilation with an
+undeclared `PRISM_<DEVICE>` name.
+`examples/platformio` is a PlatformIO project; its `platformio.ini` shows how
+to point it at your SoC manifest.
+
+## Project options
+
+| Option | Meaning |
+| --- | --- |
+| SoC manifest | First argument to `make sdk` |
+| `OUTPUT_DIR` | Application directory created by `make sdk` |
+| `PORT` | UART device for application Make upload and monitor |
+| `CROSS_COMPILE` environment variable | Compiler prefix for applications and the boot service; see [Set CROSS_COMPILE](getting-started.md#3-set-cross_compile) |
+| `PIO` | PlatformIO executable for `make sdk` and the application Makefile |
+| `upload_speed` in `platformio.ini` | Host upload baud; omit it or set 115200 to match the rate set when Prism builds the boot ROM |
+| `monitor_speed` in `platformio.ini` | [Monitor baud](https://docs.platformio.org/en/stable/projectconf/sections/env/options/monitor/monitor_speed.html) for `pio device monitor`; application `make monitor` passes 115200 |
+
+## Troubleshooting
+
+| Symptom | Action |
+| --- | --- |
+| Upload fails | Look up the message in [UART recovery](uart_upload.md#2-recover-an-upload) |
+| GPIO writes produce no light | Check installed GPIO, system pin routes and output enables |
+| Stale register definitions | Repeat `make sdk` for your SoC and rebuild the application |
+| A device handler never runs | Check the device's IRQ_ENABLE, the controller's ENABLE, `mie.MEIE` and `mstatus.MIE`, and that `prism_irq_handlers.h` declares the handler |

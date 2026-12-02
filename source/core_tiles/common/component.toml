@@ -1,0 +1,14 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+# Shared source fragments, compiled with the selecting core's private packages.
+name = "pipeline_common"
+dependencies = ["../../contracts/component.toml"]
+include_dirs = ["rtl/interfaces", "rtl/pipeline/units"]
+files = [
+  "rtl/interfaces/alu_if.vh",
+  "rtl/interfaces/branch_control_if.vh",
+  "rtl/interfaces/control_if.vh",
+  "rtl/pipeline/units/alu.sv",
+  "rtl/pipeline/units/imm_gen.sv",
+  "rtl/pipeline/units/branch_control.sv",
+  "rtl/pipeline/units/pipeline_register.sv"
+]

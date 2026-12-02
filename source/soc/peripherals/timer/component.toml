@@ -1,0 +1,50 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "timer"
+dependencies = ["../../contracts.toml"]
+include_dirs = ["rtl"]
+test_dirs = ["tb"]
+unit_tests = ["timer_tb"]
+files = ["rtl/timer.sv"]
+# Decoded register extent; the base must satisfy address_alignment below.
+register_bytes = 16
+address_alignment = 8
+# Pass the mapped base into this RTL parameter.
+base_parameter = "BASE_ADDRESS"
+
+[[bench_roles]]
+name = "timer"
+pins = {}
+
+[interfaces]
+mmio = "prism_mmio64_v1"
+software = "prism_timer_registers_v1"
+
+[entrypoints.peripheral]
+top = "timer"
+files = ["rtl/timer.sv"]
+
+
+[interrupt]
+interface = "prism_level_irq_v1"
+port = "timer_irq"
+kind = "timer"
+
+[[registers]]
+name = "mtime_low"
+offset = 0
+access = "rw"
+
+[[registers]]
+name = "mtime_high"
+offset = 4
+access = "rw"
+
+[[registers]]
+name = "mtimecmp_low"
+offset = 8
+access = "rw"
+
+[[registers]]
+name = "mtimecmp_high"
+offset = 12
+access = "rw"

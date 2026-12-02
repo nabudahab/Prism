@@ -1,0 +1,8 @@
+# The supplied firmware exporter is RV32. Some GNU toolchains use the prefix
+# riscv-none-elf, which clangd cannot infer as a target. Scope the correction to
+# firmware so the host-side Spike adapter keeps its native compiler target.
+If:
+  PathMatch: (boot|benchmarks|examples|firmware|source|verification)/.*\.(c|cpp|h|hpp)
+  PathExclude: verification/spike_reference\.cpp
+CompileFlags:
+  Add: [--target=riscv32-unknown-elf]

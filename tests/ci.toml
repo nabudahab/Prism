@@ -1,0 +1,22 @@
+# Manifests that CI simulates; tests/ci_plan.py turns them into runs.
+# Each integration case runs on the first SoC manifest where it applies, and on a
+# later one only when that manifest installs a different implementation of a part
+# the case covers. Every case must run somewhere and every manifest must add a run.
+socs = [
+    "../configs/base.toml",
+    "../configs/duo.toml",
+    "../verification/configs/mixed_cache.toml",
+    "../verification/configs/base_peripherals.toml",
+    "../verification/configs/singlecycle.toml",
+    "../verification/configs/hazard3.toml",
+    "../verification/configs/base_rv32ima.toml",
+    "../verification/configs/base_rv32emc.toml",
+]
+
+# Each system manifest must select a system case that no earlier one selects.
+systems = [
+    "../configs/system.toml",
+    "../verification/configs/system_composition.toml",
+    "../verification/configs/system_uart.toml",
+    "../verification/configs/system_uart_bridge.toml",
+]

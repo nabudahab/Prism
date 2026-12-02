@@ -1,0 +1,159 @@
+"""Check verification input fingerprints and the Spike launch contract.
+
+Run: PYTHONPATH=.:verification python3 -m unittest tests.test_program_inputs
+"""
+import os
+from pathlib import Path
+import shutil
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from tests.soc_inputs import fixture_input, fixture_path
+from scripts.build.layout import Layout
+from scripts.build.registers import copy_map
+from verification import program_io
+from verification.program_io import build_fingerprint, reference_fingerprint
+
+
+def prepare_ram_edge(test, root):
+    memory = root / 'memory.toml'
+    copy_map(fixture_input('scalar', 'memory'), memory)
+    text = memory.read_text()
+    # Both endpoints fall inside Spike pages. The program writes the
+    # final word, then checks that the following word faults on load.
+    base = 0x90000008
+    size = 0x6010
+    for key, old, new in [('ram_base', '0x80000000', hex(base)), ('ram_bytes', '65536', str(size))]:
+        anchor = f'{key} = {old}\n'
+        test.assertEqual(text.count(anchor), 1)
+        text = text.replace(anchor, f'{key} = {new}\n')
+    memory.write_text(text)
+    config = root / 'soc.toml'
+    config.write_text(f'extends = "{fixture_path("scalar")}"\nmemory = "memory.toml"\n')
+    layout = Layout(config, build_root=root / 'layout')
+    program = root / 'edge.S'
+    program.write_text("""
+    la t0, handler
+    csrw mtvec, t0
+    la t0, __stack_top
+    li t1, 42
+    sw t1, -4(t0)
+    lw t1, 0(t0)
+    wfi
+handler:
+    csrr t1, mcause
+    sw t1, -8(t0)
+    wfi
+    .org PRISM_RAM_BYTES - 4
+    .word 0x12345678
+""")
+    work = root / 'program'
+    program_io.prepare_program(program, work, layout=layout)
+    return layout, work, base, size
+
+
+class ProgramInputTests(unittest.TestCase):
+    """Check image placement, model fingerprints and Spike ISA and hart arguments."""
+
+    def test_external_manifest_and_source_content_invalidate_the_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / 'soc.toml'
+            source = root / 'unit.sv'
+            manifest.write_text('name = "external"\n')
+            source.write_text('module unit; endmodule\n')
+            inputs = [fixture_path('scalar'), manifest, source]
+            first = build_fingerprint(inputs)
+            self.assertEqual(first, build_fingerprint(reversed(inputs)))
+            source.write_text('module unit; wire changed; endmodule\n')
+            self.assertNotEqual(first, build_fingerprint(inputs))
+            source.write_text('module unit; endmodule\n')
+            manifest.write_text('name = "changed"\n')
+            self.assertNotEqual(first, build_fingerprint(inputs))
+
+    def test_spike_adapter_identity_tracks_headers_libraries_and_compiler(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            includes = root / 'spike'
+            libraries = root / 'lib'
+            (includes / 'riscv').mkdir(parents=True)
+            libraries.mkdir()
+            header = includes / 'riscv/processor.h'
+            library = libraries / 'libriscv.a'
+            header.write_text('typedef int word;\n')
+            library.write_bytes(b'first-library')
+            first = reference_fingerprint(includes, libraries)
+            self.assertEqual(first, reference_fingerprint(includes, libraries))
+            header.write_text('typedef long word;\n')
+            second = reference_fingerprint(includes, libraries)
+            self.assertNotEqual(first, second)
+            library.write_bytes(b'replacement-library')
+            third = reference_fingerprint(includes, libraries)
+            self.assertNotEqual(second, third)
+            with patch.dict('os.environ', {'CXX': 'different-host-compiler'}):
+                self.assertNotEqual(third, reference_fingerprint(includes, libraries))
+
+    @unittest.skipUnless(shutil.which(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'),
+                         'RISC-V GCC unavailable')
+    def test_assembly_uses_the_selected_ram_origin_and_capacity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _, work, base, size = prepare_ram_edge(self, root)
+            elf = (work / 'program.elf').read_bytes()
+            self.assertEqual(int.from_bytes(elf[24:28], 'little'), base)
+            words = (work / 'image.hex').read_text().splitlines()
+            self.assertEqual(len(words), size // 4)
+            self.assertEqual(words[-1], "12345678")
+            self.assertEqual(int(words[0], 16), int.from_bytes((work / 'program.bin').read_bytes()[:4], 'little'))
+
+    def test_spike_isa_names_reservation_sets_larger_than_a_word(self):
+        def isa(march, size=None):
+            capabilities = {'compiler_march': march}
+            if size is not None:
+                capabilities['reservation_bytes'] = size
+            return program_io.spike_isa(capabilities)
+        self.assertEqual(isa('rv32ima_zicsr_zifencei'), 'rv32ima_zicsr_zifencei')
+        self.assertEqual(isa('rv32ima_zicsr_zifencei', 4), 'rv32ima_zicsr_zifencei')
+        self.assertEqual(isa('rv32ima_zicsr_zifencei', 8), 'rv32ima_zicsr_zifencei_za8rs')
+        self.assertEqual(isa('rv32i_zicsr_zalrsc', 64), 'rv32i_zicsr_zalrsc_za64rs')
+        # Without LR/SC the set size has no architectural effect.
+        self.assertEqual(isa('rv32im_zicsr_zifencei', 8), 'rv32im_zicsr_zifencei')
+        with self.assertRaisesRegex(ValueError, '4 to 512 bytes; this core reserves 1024'):
+            isa('rv32ia_zicsr', 1024)
+
+    def test_reference_command_uses_the_software_target_hart_count(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            entry = 0x80000000
+            (work / 'program.elf').write_bytes(bytes(24) + entry.to_bytes(4, 'little'))
+            layout = SimpleNamespace(software_target={'hart_count': 4},
+                                     memory={'ram_bytes': 4096, 'mmio': {'base': 0x40000000, 'bytes': 0x1000}})
+            store = Mock()
+            store.cache.return_value = work
+            spike = {'SPIKE_ROOT': directory, 'SPIKE_LIB': directory}
+            with patch.dict(os.environ, spike), \
+                    patch.object(program_io, 'write_reference_mask'), \
+                    patch.object(program_io, 'reference_fingerprint', return_value='fingerprint'), \
+                    patch.object(program_io, 'store', return_value=store), \
+                    patch.object(program_io, 'execute'):
+                command = program_io.reference_command(work, isa='rv32i', layout=layout)
+                replay = program_io.reference_command(work, isa='rv32i', layout=layout, harts=1, rtl_input=True)
+            self.assertEqual(command[-4:], [entry, 1, 4, '--mmio-window=1073741824:4096'])
+            self.assertEqual(replay[-4:], [entry, 1, 1, '--rtl-stdin'])
+
+    def test_reference_command_requires_both_spike_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / 'program.elf').write_bytes(bytes(28))
+            layout = SimpleNamespace(software_target={'hart_count': 1}, memory={'ram_bytes': 4096})
+            with patch.dict(os.environ, {'SPIKE_ROOT': directory}), \
+                    patch.object(program_io, 'write_reference_mask'):
+                os.environ.pop('SPIKE_LIB', None)
+                with self.assertRaisesRegex(RuntimeError, 'Set SPIKE_ROOT and SPIKE_LIB'):
+                    program_io.reference_command(work, isa='rv32i', layout=layout)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,12 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+# RV32C parcel decoder for a core with the C extension; the core instantiates it.
+name = "compressed_control"
+dependencies = ["../../../contracts/component.toml"]
+include_dirs = ["rtl"]
+files = ["rtl/compressed_pkg.vh", "rtl/compressed_control.sv"]
+test_dirs = ["tb"]
+unit_tests = ["compressed_control_tb"]
+
+[entrypoints.component]
+top = "compressed_control"
+files = ["rtl/compressed_control.sv"]

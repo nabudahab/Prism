@@ -1,0 +1,16 @@
+{
+  "configurations": [
+    {
+      "name": "Prism",
+      "compileCommands": ["${workspaceFolder}/compile_commands.json"],
+      "compilerPath": "${env:CROSS_COMPILE}gcc",
+      "includePath": [
+        "${workspaceFolder}/firmware/include",
+        "${workspaceFolder}/benchmarks"
+      ],
+      "cStandard": "gnu11",
+      "cppStandard": "c++20"
+    }
+  ],
+  "version": 4
+}

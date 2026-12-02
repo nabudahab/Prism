@@ -1,0 +1,27 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "buffered_uart_bridge"
+files = ["rtl/uart_byte.sv", "rtl/uart_bridge.sv", "../../../testbench/system/uart_bridge_driver.svh"]
+test_dirs = ["tb"]
+include_dirs = ["../../../testbench/system"]
+unit_tests = ["prism_uart_bridge_tb"]
+
+[interfaces]
+transport = "prism_uart_bridge_v1"
+reset = "retained_application_restart_v1"
+
+[entrypoints.bridge]
+top = "prism_uart_bridge"
+files = ["rtl/uart_byte.sv", "rtl/uart_bridge.sv"]
+
+[protocol]
+version = 1
+baud = 115200
+# Destination masks are 32 bits; target order determines mask bit indices.
+max_targets = 32
+# Maximum data bytes per framed command/event, excluding header and CRC.
+max_payload = 64
+
+[peripheral_clock]
+# The bridge's default divider is 868 clk edges per bit at 115200 baud.
+min_hz = 100000000
+max_hz = 100000000

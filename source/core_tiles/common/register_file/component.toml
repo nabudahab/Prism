@@ -1,0 +1,10 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "register_file"
+include_dirs = ["rtl"]
+files = ["rtl/register_file_if.vh", "rtl/register_file.sv"]
+test_dirs = ["tb"]
+unit_tests = ["register_file_tb"]
+
+[entrypoints.component]
+top = "register_file"
+files = ["rtl/register_file.sv"]

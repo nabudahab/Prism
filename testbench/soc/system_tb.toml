@@ -1,0 +1,792 @@
+# A record with a matrix is one case per combination of its axis values, and
+# <axis> stands for the value: trap_<program>_lat<lat> includes trap_ecall_lat1.
+# Keys and placeholders: docs/manifests.md#bench
+source = "system_tb.sv"
+top = "system_tb"
+
+[runner]
+program = "c"
+finish_on_wfi = true
+gls_scope = "soc"
+integration_suite = true
+
+[[cases]]
+covers = ["fabric", "ram", "rom", "system_bus", "peripheral_bus"]
+name = "directed"
+case = ""
+plusargs = ["FINISH_ON_WFI"]
+[cases.when]
+coherent = false
+
+[[cases]]
+name = "directed_array"
+case = ""
+covers = ["tile", "fabric", "rom"]
+plusargs = ["FINISH_ON_WFI"]
+[cases.when]
+coherent = true
+
+[[cases]]
+covers = ["tile", "ram", "rom"]
+name = "boot"
+plusargs = ["FINISH_ON_WFI"]
+[cases.when]
+min_ram_bytes = 4120
+max_harts = 1
+[[cases.programs]]
+name = "rom"
+kind = "image"
+source = "../../verification/programs/system_boot.S"
+region = "rom"
+parameter = "BOOT_ROM_INIT_FILE"
+[[cases.programs]]
+name = "ram"
+kind = "image"
+source = "../../verification/programs/system_ram.S"
+region = "ram"
+parameter = "MEM_INIT_FILE"
+[[cases.programs]]
+name = "mmio"
+kind = "image"
+source = "../../verification/programs/system_mmio.S"
+region = "ram"
+parameter = "MMIO_INIT_FILE"
+
+[[cases]]
+covers = ["tile", "ram", "rom"]
+name = "fpga"
+plusargs = ["FINISH_ON_WFI"]
+[cases.when]
+min_ram_bytes = 4120
+max_harts = 1
+[[cases.programs]]
+name = "rom"
+kind = "image"
+source = "../../verification/programs/system_boot.S"
+region = "rom"
+parameter = "BOOT_ROM_INIT_FILE"
+[[cases.programs]]
+name = "ram"
+kind = "image"
+source = "../../verification/programs/system_ram.S"
+region = "ram"
+parameter = "MEM_INIT_FILE"
+
+[[cases]]
+covers = ["adc"]
+name = "peripheral_adc"
+[cases.when]
+devices = ["adc", "irq"]
+device_interrupts = ["adc"]
+
+[[cases]]
+covers = ["dma"]
+name = "peripheral_dma"
+[cases.when]
+devices = ["dma", "irq"]
+device_interrupts = ["dma"]
+
+[[cases]]
+covers = ["gpio_a", "gpio_b"]
+name = "peripheral_gpio"
+[cases.when]
+devices = ["gpio_a", "gpio_b"]
+
+[[cases]]
+covers = ["i2c"]
+name = "peripheral_i2c"
+[cases.when]
+devices = ["i2c", "irq"]
+device_interrupts = ["i2c"]
+
+[[cases]]
+covers = ["pwm"]
+name = "peripheral_pwm"
+[cases.when]
+devices = ["pwm", "irq"]
+device_interrupts = ["pwm"]
+
+[[cases]]
+covers = ["spi"]
+name = "peripheral_spi"
+[cases.when]
+devices = ["spi", "irq"]
+device_interrupts = ["spi"]
+
+[[cases]]
+covers = ["watchdog"]
+name = "peripheral_watchdog"
+[cases.when]
+devices = ["watchdog", "irq"]
+device_interrupts = ["watchdog"]
+
+[[cases]]
+covers = ["watchdog"]
+name = "watchdog_exempt"
+case = "watchdog_exempt"
+[cases.parameters]
+WD_CPU_HALF = 20
+[cases.when]
+exempt = ["gpio_a", "uart", "timer"]
+devices = ["gpio_a", "watchdog", "uart", "timer", "irq"]
+reset_source = true
+device_interrupts = ["watchdog", "uart"]
+
+[[cases]]
+covers = ["watchdog"]
+name = "watchdog_restart"
+timeout = 600
+[cases.parameters]
+WD_PAYLOAD = '"{app.payload}"'
+WD_PAYLOAD_BYTES = "{app.bytes}"
+WD_PAYLOAD_CRC = "32'h{app.crc}"
+[cases.when]
+service_irq = true
+exempt = ["uart"]
+devices = ["gpio_a", "uart", "watchdog", "irq"]
+max_harts = 1
+reset_source = true
+boot_service = true
+[[cases.programs]]
+name = "rom"
+kind = "loader"
+clock_hz = 25000000
+peripheral_hz = 100000000
+parameter = "BOOT_ROM_INIT_FILE"
+[[cases.programs]]
+name = "app"
+kind = "upload"
+source = "../../verification/programs/watchdog_restart.c"
+
+defines = ["BENCH_GPIO_BASE={gpio_a.base}", "BENCH_WATCHDOG_BASE={watchdog.base}", "BENCH_UART_EXEMPT={uart.exempt}"]
+[[cases]]
+covers = ["coherent", "tile", "fabric", "ram"]
+name = "coherent_parallel"
+case = "coherent_program"
+image = "{app.image}"
+plusargs = ["FINISH_ON_WFI"]
+max_cycles = 30000000
+timeout = 600
+[cases.parameters]
+CHECK_FIXTURE = 0
+RAM_LAT = 3
+ASYNC_PERIPHERALS = 1
+[cases.when]
+service_irq = true
+min_ram_bytes = 65536
+coherent = true
+boot_service = true
+retirement_stream = true
+devices = ["irq", "uart"]
+min_harts = 1
+max_harts = 4
+[[cases.programs]]
+name = "app"
+kind = "application"
+source = "../../benchmarks/parallel.c"
+
+[[cases]]
+covers = ["coherent", "tile", "fabric", "ram"]
+name = "coherent_litmus"
+case = "coherent_program"
+image = "{app.image}"
+plusargs = ["FINISH_ON_WFI"]
+max_cycles = 30000000
+timeout = 600
+[cases.parameters]
+CHECK_FIXTURE = 0
+RAM_LAT = 3
+ASYNC_PERIPHERALS = 1
+[cases.when]
+service_irq = true
+min_ram_bytes = 65536
+coherent = true
+boot_service = true
+retirement_stream = true
+devices = ["irq", "uart"]
+min_harts = 1
+max_harts = 4
+[[cases.programs]]
+name = "app"
+kind = "application"
+source = "../../verification/programs/coherent_litmus.c"
+
+[[cases]]
+covers = ["coherent", "tile", "fabric", "ram"]
+name = "coherent_atomics"
+case = "coherent_program"
+image = "{app.image}"
+plusargs = ["FINISH_ON_WFI"]
+max_cycles = 30000000
+timeout = 600
+[cases.parameters]
+CHECK_FIXTURE = 0
+RAM_LAT = 3
+ASYNC_PERIPHERALS = 1
+[cases.when]
+service_irq = true
+min_ram_bytes = 65536
+coherent = true
+boot_service = true
+retirement_stream = true
+core_capabilities = { shared_memory_atomics = true }
+extensions = ["a"]
+devices = ["irq", "uart"]
+min_harts = 1
+max_harts = 4
+[[cases.programs]]
+name = "app"
+kind = "application"
+source = "../../verification/programs/coherent_atomics.c"
+
+[[cases]]
+covers = ["coherent", "tile", "fabric", "ram"]
+name = "coherent_atomics_ram1_async0"
+case = "coherent_program"
+image = "{app.image}"
+plusargs = ["FINISH_ON_WFI"]
+max_cycles = 30000000
+timeout = 600
+[cases.parameters]
+CHECK_FIXTURE = 0
+RAM_LAT = 1
+ASYNC_PERIPHERALS = 0
+[cases.when]
+service_irq = true
+min_ram_bytes = 65536
+coherent = true
+boot_service = true
+retirement_stream = true
+core_capabilities = { shared_memory_atomics = true }
+extensions = ["a"]
+devices = ["irq", "uart"]
+min_harts = 1
+max_harts = 4
+[[cases.programs]]
+name = "app"
+kind = "application"
+source = "../../verification/programs/coherent_atomics.c"
+
+[[cases]]
+covers = ["coherent", "tile", "fabric", "ram"]
+name = "coherent_handoff"
+case = "coherent_program"
+image = "{app.image}"
+plusargs = ["FINISH_ON_WFI"]
+max_cycles = 30000000
+timeout = 600
+[cases.parameters]
+CHECK_FIXTURE = 0
+RAM_LAT = 3
+ASYNC_PERIPHERALS = 1
+[cases.when]
+service_irq = true
+min_ram_bytes = 65536
+coherent = true
+boot_service = true
+retirement_stream = true
+devices = ["irq", "uart"]
+min_harts = 2
+max_harts = 2
+[[cases.programs]]
+name = "app"
+kind = "application"
+source = "../../verification/programs/coherent_uncached.c"
+
+[[cases]]
+covers = ["dma", "coherent", "tile", "fabric", "fabric_masters", "ram", "uart"]
+name = "dma_workload_ram<ram>_async<async>"
+matrix = { ram = [1, 3], async = [0, 1] }
+case = "coherent_program"
+image = "{app.image}"
+plusargs = ["FINISH_ON_WFI"]
+max_cycles = 3000000
+timeout = 600
+[cases.parameters]
+CHECK_FIXTURE = 0
+RAM_LAT = "<ram>"
+ASYNC_PERIPHERALS = "<async>"
+DMA_UART_LOOPBACK = 1
+DMA_RESET_TEST = 1
+[cases.when]
+service_irq = true
+min_ram_bytes = 65536
+coherent = true
+boot_service = true
+retirement_stream = true
+min_harts = 1
+max_harts = 2
+devices = ["dma", "irq", "uart"]
+device_interrupts = ["dma"]
+dma_requests = ["uart_tx", "uart_rx"]
+[[cases.programs]]
+name = "app"
+kind = "application"
+source = "../../verification/programs/dma_coherent.c"
+
+defines = ["BENCH_DMA_BASE={dma.base}", "BENCH_DMA_IRQ_MASK={dma.irq_mask}", "BENCH_DMA_IRQ_HANDLER={dma.name}_irq_handler", "BENCH_UART_TX_REQUEST={uart.request.tx}", "BENCH_UART_RX_REQUEST={uart.request.rx}"]
+
+[[cases]]
+covers = ["gpio_a"]
+name = "peripheral_gpio_single"
+[cases.when]
+devices = ["gpio_a"]
+
+[[cases]]
+name = "uart_loader_<cpu.mhz>"
+# Only 25 MHz covers the tile, because it leaves fewer CPU cycles per byte.
+# 50 MHz adds a second clock ratio and more CPU cycles in the 1 ms receive timeout.
+matrix = { cpu = [
+    { mhz = 25, hz = 25000000, covers = ["tile", "fabric", "rom", "uart"] },
+    { mhz = 50, hz = 50000000, covers = ["fabric", "rom", "uart"] },
+] }
+covers = "<cpu.covers>"
+case = "uart_loader"
+timeout = 900
+plusargs = ["APP_A={a.payload}", "LEN_A={a.bytes}", "CRC_A={a.crc}", "APP_B={b.payload}", "LEN_B={b.bytes}", "CRC_B={b.crc}"]
+[cases.parameters]
+CLOCK_HZ = "<cpu.hz>"
+ASYNC_PERIPHERALS = 1
+[cases.when]
+boot_service = true
+peripherals = ["uart", "irq"]
+ports = ["uart_rx", "uart_tx"]
+[[cases.programs]]
+name = "rom"
+kind = "loader"
+clock_hz = "<cpu.hz>"
+timeout_ms = 1
+parameter = "ROM_IMAGE"
+[[cases.programs]]
+name = "a"
+kind = "upload"
+source = "../../verification/uart_loader_app.c"
+defines = ["APP_TAG=65", "INITIAL_VALUE=0x13579bdfu"]
+[[cases.programs]]
+name = "b"
+kind = "upload"
+source = "../../verification/uart_loader_app.c"
+defines = ["APP_TAG=66", "INITIAL_VALUE=0x2468ace0u"]
+
+[[cases]]
+name = "boot_hart"
+covers = ["tile", "rom"]
+case = "boot_hart"
+plusargs = []
+[cases.parameters]
+ASYNC_PERIPHERALS = 0
+[cases.when]
+boot_service = true
+peripherals = ["uart", "irq"]
+ports = ["uart_rx", "uart_tx", "gpio_out"]
+core_capabilities = { boot_hart_probe = true }
+max_harts = 1
+[[cases.programs]]
+name = "rom"
+kind = "loader"
+parameter = "ROM_IMAGE"
+[[cases.programs]]
+name = "app"
+kind = "application"
+source = "../../verification/programs/boot_hart.c"
+parameter = "RAM_IMAGE"
+fill_word = 0xa5a5a5a5 # Poison BSS so ROM clearing determines success.
+
+[[cases]]
+name = "application_interrupts"
+covers = ["tile", "uart", "spi", "gpio_a", "timer", "irq"]
+case = "application"
+timeout = 900
+plusargs = ["EXPECT=IRQ PASS", "TIMEOUT_MS=30"]
+[cases.parameters]
+CLOCK_HZ = 25000000
+ASYNC_PERIPHERALS = 1
+APP_LOOPBACK = 1
+APP_GPIO_EXPECT = 0x80 # IRQ application success output
+RX_TRIGGER = "\"READY_RX\""
+RX_BYTE = 82 # ASCII R answers READY_RX
+[cases.when]
+boot_service = true
+peripherals = ["uart", "irq", "spi", "gpio", "timer"]
+ports = ["uart_rx", "uart_tx", "gpio_in", "gpio_out", "gpio_oe", "spi_miso", "spi_mosi"]
+max_harts = 1
+absent_extensions = ["xh3irq"]
+interrupts = ["gpio_a", "spi", "uart", "timer"]
+[[cases.programs]]
+name = "rom"
+kind = "loader"
+clock_hz = 25000000
+parameter = "ROM_IMAGE"
+[[cases.programs]]
+name = "app"
+kind = "application"
+source = "../../verification/programs/application_interrupts.c"
+defines = ["IRQ_TIMER_TICKS=10000"]
+parameter = "RAM_IMAGE"
+
+[[cases]]
+name = "application_interrupts_hazard3"
+covers = ["tile", "uart", "spi", "gpio_a", "timer", "irq"]
+case = "application"
+timeout = 900
+plusargs = ["EXPECT=IRQ PASS", "TIMEOUT_MS=30"]
+[cases.parameters]
+CLOCK_HZ = 25000000
+ASYNC_PERIPHERALS = 1
+APP_LOOPBACK = 1
+APP_GPIO_EXPECT = 0x80 # IRQ application success output
+RX_TRIGGER = "\"READY_RX\""
+RX_BYTE = 82 # ASCII R answers READY_RX
+[cases.when]
+boot_service = true
+peripherals = ["uart", "irq", "spi", "gpio", "timer"]
+ports = ["uart_rx", "uart_tx", "gpio_in", "gpio_out", "gpio_oe", "spi_miso", "spi_mosi"]
+max_harts = 1
+extensions = ["xh3irq"]
+interrupts = ["gpio_a", "spi", "uart", "timer"]
+[[cases.programs]]
+name = "rom"
+kind = "loader"
+clock_hz = 25000000
+parameter = "ROM_IMAGE"
+[[cases.programs]]
+name = "app"
+kind = "application"
+source = "../../verification/programs/application_interrupts.c"
+defines = ["IRQ_TIMER_TICKS=10000", "IRQ_HAZARD3"]
+parameter = "RAM_IMAGE"
+
+[[cases]]
+name = "application_wfi"
+covers = ["tile", "timer", "irq"]
+case = "application"
+plusargs = ["EXPECT=WFI PASS", "TIMEOUT_MS=100"]
+[cases.parameters]
+CLOCK_HZ = 25000000
+ASYNC_PERIPHERALS = 1
+[cases.when]
+boot_service = true
+peripherals = ["uart", "irq", "timer"]
+ports = ["uart_rx", "uart_tx"]
+core_capabilities = { validated_timer_wfi_resume = true }
+max_harts = 1
+[[cases.programs]]
+name = "rom"
+kind = "loader"
+clock_hz = 25000000
+parameter = "ROM_IMAGE"
+[[cases.programs]]
+name = "app"
+kind = "application"
+source = "../../verification/programs/application_wfi.c"
+defines = ["TIMER_INTERVAL_TICKS=1000000"]
+parameter = "RAM_IMAGE"
+
+[[cases]]
+name = "code_visibility"
+covers = ["tile", "fabric", "ram"]
+case = "application"
+plusargs = ["EXPECT=VISIBILITY PASS", "TIMEOUT_MS=30"]
+[cases.parameters]
+ASYNC_PERIPHERALS = 1
+[cases.when]
+boot_service = true
+peripherals = ["uart", "irq"]
+ports = ["uart_rx", "uart_tx"]
+[[cases.programs]]
+name = "rom"
+kind = "loader"
+parameter = "ROM_IMAGE"
+[[cases.programs]]
+name = "app"
+kind = "application"
+source = "../../verification/programs/code_visibility.c"
+parameter = "RAM_IMAGE"
+
+[[cases]]
+name = "hazard3_native"
+covers = ["tile"]
+case = "application"
+plusargs = ["EXPECT=NATIVE PASS", "TIMEOUT_MS=30"]
+[cases.parameters]
+ASYNC_PERIPHERALS = 1
+[cases.when]
+boot_service = true
+peripherals = ["uart", "irq"]
+ports = ["uart_rx", "uart_tx"]
+extensions = ["i", "m", "a", "c", "zicsr"]
+retirement_stream = false
+[[cases.programs]]
+name = "rom"
+kind = "loader"
+parameter = "ROM_IMAGE"
+[[cases.programs]]
+name = "app"
+kind = "application"
+source = "../../verification/programs/hazard3_native.c"
+parameter = "RAM_IMAGE"
+
+[[cases]]
+name = "rv32e_runtime"
+covers = ["tile", "timer", "gpio_a"]
+case = "application"
+plusargs = ["FINISH_ON_WFI", "TIMEOUT_MS=30"]
+[cases.parameters]
+ASYNC_PERIPHERALS = 1
+APP_GPIO_EXPECT = 0xa5 # rv32e_runtime.c success signature
+[cases.when]
+boot_service = true
+peripherals = ["uart", "irq", "timer", "gpio"]
+ports = ["uart_rx", "uart_tx", "gpio_out"]
+extensions = ["e"]
+max_harts = 1
+[[cases.programs]]
+name = "rom"
+kind = "loader"
+parameter = "ROM_IMAGE"
+[[cases.programs]]
+name = "app"
+kind = "application"
+source = "../../verification/programs/rv32e_runtime.c"
+parameter = "RAM_IMAGE"
+
+[[cases]]
+name = "unchecked_memory"
+covers = ["tile", "ram"]
+case = "program"
+[cases.when]
+max_harts = 1
+extensions = ["zicsr"]
+retirement_stream = true
+[[cases.programs]]
+name = "app"
+kind = "ram"
+source = "../../verification/programs/unchecked_memory.c"
+
+[[cases]]
+name = "trap_replay"
+case = "program"
+covers = ["tile", "irq"]
+[cases.when]
+max_harts = 1
+extensions = ["i", "zicsr"]
+retirement_stream = true
+devices = ["irq"]
+[[cases.programs]]
+name = "app"
+source = "../../verification/programs/trap_replay.S"
+defines = ["TRAP_IRQ_BASE={irq.base}"]
+
+[[cases]]
+name = "interrupt_schedule_lat<lat>_seed<seed>"
+matrix = { lat = [2, 7], seed = [1, 17, 103] }
+covers = ["tile", "gpio_a", "gpio_b", "timer", "irq"]
+case = "program"
+plusargs = ["IRQ_SEED=<seed>", "TRAP_LOG={app.hex.trap_log}"]
+max_cycles = 250000
+[cases.parameters]
+RAM_LAT = "<lat>"
+[cases.when]
+max_harts = 1
+min_ram_bytes = 2048
+extensions = ["i", "zicsr"]
+retirement_stream = true
+devices = ["gpio_a", "gpio_b", "timer", "irq"]
+device_interrupts = ["gpio_a", "gpio_b"]
+timer_irq = true
+[[cases.programs]]
+name = "app"
+source = "../../verification/programs/interrupt_schedule.S"
+defines = ["GPIO_A_BASE={gpio_a.base}", "GPIO_B_BASE={gpio_b.base}", "IRQ_BASE={irq.base}",
+           "TIMER_BASE={timer.base}", "GPIO_A_IRQ_MASK={gpio_a.irq_mask}", "GPIO_B_IRQ_MASK={gpio_b.irq_mask}",
+           "GPIO_A_IRQ_BIT={gpio_a.irq_bit}", "GPIO_B_IRQ_BIT={gpio_b.irq_bit}",
+           "GPIO_A_IRQ_CLAIM_ID={gpio_a.irq_claim_id}", "GPIO_B_IRQ_CLAIM_ID={gpio_b.irq_claim_id}"]
+symbols = ["trap_log"]
+
+[[cases]]
+name = "trap_stream"
+covers = ["tile"]
+case = "program"
+[cases.when]
+retirement_stream = true
+core_capabilities = { validated_trap_programs = true }
+max_harts = 1
+extensions = ["i", "zicsr"]
+[[cases.programs]]
+name = "app"
+sources = [
+    "verification/programs/base/traps/ebreak.asm",
+    "verification/programs/base/traps/ecall.asm",
+    "verification/programs/base/traps/illegal_instruction.asm",
+    "verification/programs/base/traps/instruction_access_fault.asm",
+    "verification/programs/base/traps/load_misaligned.asm",
+    "verification/programs/base/traps/nonfaulting.asm",
+    "verification/programs/base/traps/store_misaligned.asm",
+]
+defines = ["PRISM_TRAP_RAW=1"]
+
+[[cases]]
+name = "trap_stream_no_compressed"
+covers = ["tile"]
+case = "program"
+[cases.when]
+retirement_stream = true
+core_capabilities = { validated_trap_programs = true }
+max_harts = 1
+extensions = ["i", "zicsr"]
+absent_extensions = ["c"]
+[[cases.programs]]
+name = "app"
+source = "../../verification/programs/base/traps/instruction_misaligned.asm"
+defines = ["PRISM_TRAP_RAW=1"]
+
+[[cases]]
+name = "multihart_memory"
+covers = ["tile", "fabric", "ram"]
+case = "program"
+[cases.when]
+min_harts = 2
+extensions = ["i", "m", "zicsr"]
+[[cases.programs]]
+name = "app"
+kind = "ram"
+source = "../../verification/programs/multihart_memory.c"
+
+[[cases]]
+name = "cache_fixtures"
+covers = ["tile", "ram"]
+case = "program"
+[cases.when]
+max_harts = 1
+retirement_stream = true
+[[cases.programs]]
+name = "app"
+sources = [
+    "verification/programs/hart_tile/cache_smoke.asm",
+    "verification/programs/hart_tile/dirty_eviction.asm",
+    "verification/programs/hart_tile/final_set_flush.asm",
+    "verification/programs/hart_tile/subword_eviction.asm",
+]
+
+[[cases]]
+name = "store_queue"
+covers = ["tile", "ram"]
+case = "program"
+max_cycles = 2000000
+[cases.when]
+max_harts = 1
+retirement_stream = true
+extensions = ["i", "zifencei"]
+data_cache_capabilities = { store_queue = true }
+[[cases.programs]]
+name = "app"
+kind = "ram"
+source = "../../verification/programs/store_queue.c"
+
+[[cases]]
+name = "store_queue_fault"
+covers = ["tile", "ram"]
+case = "program"
+max_cycles = 2000000
+[cases.when]
+max_ram_bytes = 131072
+max_harts = 1
+retirement_stream = true
+extensions = ["i", "zifencei"]
+data_cache_capabilities = { allocates_lines = false }
+[[cases.programs]]
+name = "app"
+kind = "ram"
+source = "../../verification/programs/store_queue_fault.c"
+
+[[cases]]
+name = "trap_c_handler_lat<lat>"
+matrix = { lat = [1, 7] }
+covers = ["tile"]
+case = "assembly_trap"
+plusargs = ["FINISH_ON_WFI", "BOOT={boot.image}", "IMAGE={app.image}", "TRACE={output}/traps.csv", "SIGNATURE={app.hex.trap_signature}", "EXPECTED_TRAPS={app.symbol.expected_traps}", "RESIDENT_BOOT"]
+[cases.parameters]
+RAM_LAT = "<lat>"
+[cases.when]
+boot_service = true
+retirement_stream = true
+core_capabilities = { trap_state_probe = true }
+max_harts = 1
+extensions = ["i"]
+[[cases.programs]]
+name = "boot"
+kind = "loader"
+[[cases.programs]]
+name = "app"
+kind = "application"
+source = "../../verification/programs/base/traps/c_handler.asm"
+symbols = ["trap_signature", "expected_traps"]
+
+[[cases]]
+name = "trap_<program>_lat<lat>"
+matrix = { program = ["ebreak", "ecall", "illegal_instruction", "instruction_access_fault", "load_misaligned", "nonfaulting", "store_misaligned"], lat = [1, 7] }
+covers = ["tile"]
+case = "assembly_trap"
+plusargs = ["FINISH_ON_WFI", "BOOT={boot.image}", "IMAGE={app.image}", "TRACE={output}/traps.csv", "SIGNATURE={app.hex.trap_signature}", "EXPECTED_TRAPS={app.symbol.expected_traps}"]
+[cases.parameters]
+RAM_LAT = "<lat>"
+[cases.when]
+retirement_stream = true
+core_capabilities = { trap_state_probe = true }
+max_harts = 1
+extensions = ["i"]
+[[cases.programs]]
+name = "boot"
+kind = "image"
+source = "../../verification/programs/base/traps/boot.S"
+region = "rom"
+defines = ["TEST_RAM_BASE={ram_base}"]
+[[cases.programs]]
+name = "app"
+kind = "image"
+source = "../../verification/programs/base/traps/<program>.asm"
+symbols = ["trap_signature", "expected_traps"]
+region = "ram"
+
+[[cases]]
+name = "trap_instruction_misaligned_lat<lat>"
+matrix = { lat = [1, 7] }
+covers = ["tile"]
+case = "assembly_trap"
+plusargs = ["FINISH_ON_WFI", "BOOT={boot.image}", "IMAGE={app.image}", "TRACE={output}/traps.csv", "SIGNATURE={app.hex.trap_signature}", "EXPECTED_TRAPS={app.symbol.expected_traps}"]
+[cases.parameters]
+RAM_LAT = "<lat>"
+[cases.when]
+retirement_stream = true
+core_capabilities = { trap_state_probe = true }
+max_harts = 1
+extensions = ["i"]
+# With C no branch or jump target is misaligned.
+absent_extensions = ["c"]
+[[cases.programs]]
+name = "boot"
+kind = "image"
+source = "../../verification/programs/base/traps/boot.S"
+region = "rom"
+defines = ["TEST_RAM_BASE={ram_base}"]
+[[cases.programs]]
+name = "app"
+kind = "image"
+source = "../../verification/programs/base/traps/instruction_misaligned.asm"
+symbols = ["trap_signature", "expected_traps"]
+region = "ram"
+
+[[cases]]
+name = "instruction_access_fault"
+covers = ["tile", "system_bus"]
+plusargs = ["FINISH_ON_WFI"]
+[cases.when]
+core_capabilities = { validated_instruction_fault_isolation = true }
+max_harts = 1
+coherent = false
+[[cases.programs]]
+name = "rom"
+kind = "image"
+source = "../../verification/programs/instruction_access_fault.S"
+region = "rom"
+parameter = "FAULT_ROM_INIT_FILE"

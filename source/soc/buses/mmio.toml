@@ -1,0 +1,15 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "mmio_decode"
+dependencies = ["../contracts.toml"]
+files = ["rtl/mmio_decode_bus.sv"]
+
+test_dirs = ["tb"]
+unit_tests = ["mmio_decode_bus_tb"]
+
+[interfaces]
+bus = "prism_mmio_decode_v1"
+devices = "prism_mmio64_v1"
+
+[entrypoints.bus]
+top = "mmio_decode_bus"
+files = ["rtl/mmio_decode_bus.sv"]

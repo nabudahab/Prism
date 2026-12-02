@@ -1,0 +1,4 @@
+# Key reference: docs/manifests.md.
+extends = "../../configs/base.toml"
+name = "base_rv32emc"
+tile = "base_rv32emc/tile.toml"

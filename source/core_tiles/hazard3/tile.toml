@@ -1,0 +1,4 @@
+name = "hazard3"
+core = "core.toml"
+instruction_cache = "../../caches/uncached/component.toml"
+data_cache = "../../caches/uncached/component.toml"

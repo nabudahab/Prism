@@ -1,0 +1,114 @@
+# Register semantics and producer contract: docs/adc.md.
+name = "adc"
+dependencies = ["../../contracts.toml"]
+include_dirs = ["rtl"]
+files = ["rtl/adc.sv"]
+test_dirs = ["tb"]
+unit_tests = ["adc_tb"]
+register_bytes = 24
+address_alignment = 8
+base_parameter = "BASE_ADDRESS"
+
+[[bench_roles]]
+name = "adc"
+pins = { adc_sample = "adc_sample", adc_sample_channel = "adc_sample_channel", adc_sample_valid = "adc_sample_valid", adc_enable = "adc_enable", adc_channel_select = "adc_channel_select" }
+
+[interfaces]
+mmio = "prism_mmio64_v1"
+software = "prism_adc32_registers_v1"
+sample = "prism_adc_sample_v1"
+
+[entrypoints.peripheral]
+top = "adc"
+files = ["rtl/adc.sv"]
+
+[ports.adc_sample]
+direction = "input"
+width = 16
+idle = 0
+
+
+[ports.adc_sample_channel]
+direction = "input"
+width = 5
+idle = 0
+
+
+[ports.adc_sample_valid]
+direction = "input"
+width = 1
+idle = 0
+
+
+[ports.adc_enable]
+direction = "output"
+width = 1
+idle = 0
+
+
+[ports.adc_channel_select]
+direction = "output"
+width = 5
+idle = 0
+
+
+[interrupt]
+interface = "prism_level_irq_v1"
+port = "irq"
+kind = "external"
+
+[capabilities]
+sample_bits = 16
+sample_slots = 1
+channel_ids = [0, 1, 2, 3, 6, 16]
+tagged_samples = true
+overrun = "drop_incoming_keep_unread"
+interrupts = ["sample_valid", "overrun"]
+
+[[registers]]
+name = "control"
+offset = 0
+access = "rw"
+[registers.fields]
+enable = { lsb = 0, width = 1 }
+
+[[registers]]
+name = "channel"
+offset = 4
+access = "rw"
+[registers.fields]
+select = { lsb = 0, width = 5 }
+
+[[registers]]
+name = "status"
+offset = 8
+access = "ro"
+[registers.fields]
+sample_valid = { lsb = 0, width = 1 }
+overrun = { lsb = 1, width = 1 }
+enabled = { lsb = 2, width = 1 }
+
+[[registers]]
+name = "sample"
+offset = 12
+access = "ro"
+[registers.fields]
+data = { lsb = 0, width = 16 }
+channel = { lsb = 16, width = 5 }
+valid = { lsb = 31, width = 1 }
+
+[[registers]]
+name = "irq_enable"
+offset = 16
+access = "rw"
+[registers.fields]
+sample_valid = { lsb = 0, width = 1 }
+overrun = { lsb = 1, width = 1 }
+
+[[registers]]
+name = "irq_pending"
+offset = 20
+access = "rw"
+[registers.fields]
+sample_valid = { lsb = 0, width = 1 }
+overrun = { lsb = 1, width = 1 }

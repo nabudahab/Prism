@@ -1,0 +1,696 @@
+# Change your hardware
+
+Change the ISA, core, caches, tile count, memory, peripherals, clocks and board pins of the supplied SoC and system.
+
+## Before you start
+
+- [Install the tools](getting-started.md#2-install-the-tools)
+- [Build and program the FPGA](nexys_video_quickstart.md#2-build-and-program-the-fpga)
+- [Glossary](glossary.md)
+
+## Use the supplied manifests
+
+Every recipe edits two supplied files in place:
+
+- `configs/duo.toml` is your [SoC manifest](glossary.md): two
+  [harts](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts),
+  one per Base [tile](glossary.md), on the `atomic_snoop` [fabric](glossary.md).
+- `configs/system.toml` is your [system manifest](glossary.md): it runs duo on a Nexys Video.
+
+Copy a file first if you want to keep the original. Each recipe starts from the
+supplied files; `git restore configs/duo.toml configs/system.toml` returns to them.
+A recipe that edits a shared component file, which other SoCs also read, ends by
+restoring that file with `git restore`.
+
+Run every command from the repository root. After you edit your SoC manifest or a
+component it uses, run the SoC checks:
+
+```sh
+make check configs/duo.toml
+make lint configs/duo.toml
+make sim configs/duo.toml
+```
+
+Expect `PASS check:` with the manifest's path, lint output with no `%Warning` or
+`%Error` lines, and `PASS sim` with the manifest's path at the end of the suite.
+[What the suite runs](build-system.md#what-the-suite-runs) lists what each kind of manifest runs.
+
+After you edit your system manifest, run the board build:
+
+```sh
+make check configs/system.toml
+make bitstream configs/system.toml EFFORT=high
+make program configs/system.toml
+```
+
+Expect `PASS check:`, a `bitstream:` line and a `PROGRAMMED:` line, as in
+[Build and program the FPGA](nexys_video_quickstart.md#2-build-and-program-the-fpga).
+[After a hardware change](#after-a-hardware-change) lists the other steps each
+recipe needs, such as refreshing the SDK.
+
+Program comparisons that check every retirement record against Spike run on
+`configs/base.toml`, which has one Base tile on the direct fabric, because they
+need one hart. The [one-tile rule](build-system.md#verbs) lists the other commands
+that need it. Without the [Spike headers and libraries](verification.md#set-up-spike),
+each comparison prints `SKIP`.
+
+## Choices that depend on each other
+
+Some choices work only together:
+
+- Hazard3 needs one tile on the direct fabric.
+- The `live_data` data cache needs one tile on the direct fabric, because it has
+  no [coherent bus](interfaces.md#coherent-bus) port.
+- On `atomic_snoop`, every slot uses the same core and ISA, and each data cache is
+  `probed_data` or the [uncached transport](glossary.md).
+- Singlecycle accepts `a` only with one tile, and rejects `m`.
+- A bus-master peripheral, such as [DMA](dma.md), needs a fabric with master
+  ports, such as `atomic_snoop`; the direct fabric has none.
+- With either supplied data cache, RAM origin and size are multiples of sixteen bytes.
+- A UART bridge needs every target SoC on one 100-MHz peripheral clock, each with a
+  [boot service](glossary.md).
+- The supplied interrupt controller serves up to 32 harts.
+- Spike comparison checks every retirement record on one hart and compares final
+  RAM on several harts. The Prism Hazard3 tile publishes no retirement records.
+- Each Pmod pin has one driver, and an eight-bit GPIO bank on one Pmod uses all
+  eight of its pins ([pin rules](fpga.md#4-connect-signals-to-board-pins)).
+
+## 1. Choose ISA extensions
+
+A core's `core.toml` sets its ISA in one
+[ISA string](https://docs.riscv.org/reference/isa/v20260120/unpriv/naming.html#naming).
+Your SoC manifest uses Base, whose `source/core_tiles/base/core.toml` contains:
+
+```toml
+isa = "rv32imac_zicsr_zifencei"
+```
+
+| Letter | Adds | Cores |
+| --- | --- | --- |
+| `m` | Multiply and divide | Base |
+| `a` | LR.W, SC.W and the AMOs | Base, Singlecycle |
+| `c` | 16-bit compressed encodings | Base, Singlecycle |
+| `e` in place of `i` | Sixteen integer registers instead of 32 | Base, Singlecycle |
+
+Keep the letters in this order and keep `_zicsr_zifencei`, which adds
+[CSR instructions](https://docs.riscv.org/reference/isa/v20260120/unpriv/zicsr.html#csrinsts)
+and [FENCE.I](https://docs.riscv.org/reference/isa/v20260120/unpriv/zifencei.html#zifencei).
+The SDK, the application build and Spike use the requested ISA. `make check`
+rejects a letter outside the native ISA that the core's package declares, and
+checks that its MISA bits agree with that ISA; it does not execute instructions.
+The SoC suite and the [Spike comparison](verification.md#6-compare-programs-with-spike)
+test what the core executes. Hazard3 can request a subset,
+such as `rv32i_zicsr_zifencei`, while its hardware keeps its other extensions.
+
+Every SoC with a Base tile, including `configs/base.toml`, reads this file, so
+each recipe in this section ends by restoring it. Rebuild firmware after an ISA
+change, following [After a hardware change](#after-a-hardware-change).
+
+### Multiply and divide
+
+Delete `m` to build Base without its multiplier and divider:
+
+```toml
+isa = "rv32iac_zicsr_zifencei"
+```
+
+Run the SoC checks. Expect them to pass. Without `m`, MUL, MULH, MULHSU, MULHU,
+DIV, DIVU, REM and REMU raise illegal-instruction traps, and the SDK compiles for
+`rv32iac_zicsr_zifencei`. [Multiply and divide](cores.md#multiply-and-divide)
+gives Base's latencies. Restore the core manifest:
+
+```sh
+git restore source/core_tiles/base/core.toml
+```
+
+### Atomic instructions
+
+Base and Singlecycle execute
+[LR.W and SC.W](https://docs.riscv.org/reference/isa/v20260120/unpriv/a-st-ext.html#sec:lrsc)
+and the [AMOs](https://docs.riscv.org/reference/isa/v20260120/unpriv/a-st-ext.html#sec:amo)
+(swap, add, XOR, AND, OR, signed and unsigned minimum and maximum) when their
+string includes `a`, and [`misa`](https://docs.riscv.org/reference/isa/v20260120/priv/machine.html#misa)
+reports A. Base keeps them atomic against the other tiles on `atomic_snoop`, so
+both harts of your SoC can use them.
+[How Base executes atomics](cores.md#how-base-executes-atomics) and
+[How Singlecycle executes atomics](cores.md#how-singlecycle-executes-atomics)
+describe the reservation, DMA and trap rules.
+
+The same `core.toml` sets the reservation size in its `[microarchitecture]` table:
+
+```toml
+RESERVATION_BYTES = 4
+```
+
+LR.W reserves the naturally aligned block of `RESERVATION_BYTES` bytes that holds
+its word, so a later SC.W to any word of that block can succeed. Use a power of two
+of at least 4. Prism's Spike comparison gives Spike the same size, up to 512 bytes;
+sizes above 4 need a Spike build that accepts the `za8rs` to `za512rs` extensions.
+Change the value, then run:
+
+```sh
+make check configs/duo.toml
+make sim configs/duo.toml CASE=coherent_atomics
+make sim configs/base.toml PROGRAM=verification/programs/rv32a.S
+```
+
+Expect `PASS check:`, then `PASS system_tb case=coherent_atomics` when both harts
+finish contending for the same atomic counters, then `PASS core_tile_tb case=rv32a`
+when the retirement records and final RAM match Spike.
+
+To build Base without atomic hardware, delete `a` instead:
+
+```toml
+isa = "rv32imc_zicsr_zifencei"
+```
+
+Run `make check` and `make lint` on your SoC manifest and expect both to pass.
+Without `a`, the atomic encodings raise illegal-instruction traps. Restore the core manifest:
+
+```sh
+git restore source/core_tiles/base/core.toml
+```
+
+### Compressed instructions
+
+Base and Singlecycle accept the 16-bit C encodings when their string includes `c`.
+Instructions then start on any 2-byte boundary, so jumps, branches and
+[MRET](https://docs.riscv.org/reference/isa/v20260120/priv/machine.html#otherpriv) can
+target any even address, and `misa` reports C.
+[Compressed instructions](cores.md#compressed-instructions) describes how Base
+fetches them. With the supplied string, compare the 16-bit encodings with Spike:
+
+```sh
+make sim configs/base.toml PROGRAM=verification/programs/rv32c.S
+```
+
+Expect `PASS core_tile_tb case=rv32c` when the retirement records and final RAM
+match Spike. To build Base without 16-bit fetch and decode logic, delete `c`:
+
+```toml
+isa = "rv32ima_zicsr_zifencei"
+```
+
+Run the SoC checks. Expect them to pass; 16-bit encodings then raise
+illegal-instruction traps, and the SDK compiles 32-bit instructions only.
+Restore the core manifest:
+
+```sh
+git restore source/core_tiles/base/core.toml
+```
+
+### Choose I or E
+
+Use `e` in place of `i` to build sixteen integer registers, x0–x15:
+
+```toml
+isa = "rv32emac_zicsr_zifencei"
+```
+
+Instructions using x16–x31 as a source or destination raise an illegal-instruction
+trap. Immediate values, CSR immediate operands and ignored FENCE fields keep
+their full encoded widths, and `misa` reports E instead of I. The compiler
+[ABI](https://gcc.gnu.org/onlinedocs/gcc/RISC-V-Options.html#index-mabi-6) is
+`ilp32e` for E and `ilp32` for I; the boot service and application runtime build for either.
+Run the [SoC checks](#use-the-supplied-manifests). Expect the duo suite, including the
+register-file bench's I and E trials, to end with `PASS sim`.
+Compare the E program on one Base tile with Spike:
+
+```sh
+make sim configs/base.toml PROGRAM=verification/programs/rv32e.S
+```
+
+Expect `PASS core_tile_tb case=rv32e` when the program handles its upper-register
+traps and its retirement records and final RAM match Spike.
+Restore the core manifest:
+
+```sh
+git restore source/core_tiles/base/core.toml
+```
+
+### Set divider iterations and AMO latency
+
+Base's `core.toml` has a separate microarchitecture table:
+
+```toml
+[microarchitecture]
+DIV_BITS = 3
+AMO_ALU_CYCLES = 1
+RESERVATION_BYTES = 4
+```
+
+`DIV_BITS`, from 1 to 32, sets the quotient bits Base's divider computes per
+iteration. Singlecycle and Hazard3 accept this setting without changing hardware.
+`AMO_ALU_CYCLES`, 0 or 1, applies to Base with `a`. With `1`, a register holds the
+AMO ALU's result, so an AMO's write starts one cycle later and the ALU stays off
+the D-cache write path; with `0`, the ALU result reaches the cache directly.
+AMOSWAP writes rs2 without the ALU in both cases. `RESERVATION_BYTES` sets the
+LR/SC reservation size described in [Atomic instructions](#atomic-instructions).
+Cache settings belong to their cache; see [Change caches](#change-caches).
+
+Change a value and run the SoC checks. Expect them to pass; the divider bench
+checks the results and latency for the new `DIV_BITS`. Restore the core manifest:
+
+```sh
+git restore source/core_tiles/base/core.toml
+```
+
+## 2. Change the core
+
+Your SoC manifest's `tile` line names a [tile](glossary.md) manifest, which chooses
+the core and its caches. Point it at another supplied tile:
+
+| Tile manifest | Core | Caches |
+| --- | --- | --- |
+| `../source/core_tiles/base/tile.toml` | Base | Instruction cache and `probed_data` |
+| `../source/core_tiles/singlecycle/tile.toml` | Singlecycle | Uncached transport on both channels |
+| `../source/core_tiles/hazard3/tile.toml` | Hazard3 | Uncached transport on both channels |
+
+To use Singlecycle, set in `configs/duo.toml`:
+
+```toml
+tile = "../source/core_tiles/singlecycle/tile.toml"
+```
+
+Run the SoC checks. Expect them to pass with two Singlecycle harts and the same
+memories and peripherals. Singlecycle's supplied ISA is `rv32i_zicsr_zifencei`;
+[Choose ISA extensions](#1-choose-isa-extensions) lists the letters it accepts.
+
+To use Hazard3, [install its source](hazard3.md#1-install-the-pinned-source),
+then set these three lines, because Hazard3 needs one tile on the direct fabric:
+
+```toml
+tile = "../source/core_tiles/hazard3/tile.toml"
+fabric = "../source/memory_fabrics/direct/fabric.toml"
+num_tiles = 1
+```
+
+Run `make check` and `make lint` on your SoC manifest and expect both to pass.
+The [Hazard3 guide](hazard3.md#2-test-the-connection) tests the adapters and
+simulates an application on `configs/base.toml`. It uses the edits above to
+[build for the board](hazard3.md#4-build-for-the-board).
+
+### Change caches
+
+A tile manifest names one component for each channel. Base's tile,
+`source/core_tiles/base/tile.toml`, contains:
+
+```toml
+name = "base"
+core = "core.toml"
+instruction_cache = "../../caches/instruction/component.toml"
+data_cache = "../../caches/probed_data/component.toml"
+```
+
+Paths in a tile manifest resolve relative to it. To remove a cache, select the
+[uncached transport](glossary.md) for that channel:
+
+```toml
+instruction_cache = "../../caches/uncached/component.toml"
+data_cache = "../../caches/uncached/component.toml"
+```
+
+Run the SoC checks. Expect them to pass. Instruction and data choices are
+independent, and `probed_data` and the uncached transport work with each supplied
+core. Every SoC with a Base tile reads this tile manifest, so restore it:
+
+```sh
+git restore source/core_tiles/base/tile.toml
+```
+
+The other supplied data cache, `live_data`, has no coherent bus port, so it needs
+one tile on the direct fabric. Set this line in the tile manifest:
+
+```toml
+data_cache = "../../caches/live_data/component.toml"
+```
+
+and these lines in `configs/duo.toml`:
+
+```toml
+fabric = "../source/memory_fabrics/direct/fabric.toml"
+num_tiles = 1
+```
+
+Run the SoC checks and expect them to pass. On `atomic_snoop`, `make check`
+rejects `live_data` with `requires interfaces.coherent`. Restore the tile manifest:
+
+```sh
+git restore source/core_tiles/base/tile.toml
+```
+
+Cache capacity lives in the `[microarchitecture]` table of the cache's own
+`component.toml`:
+
+| Setting | Cache manifest | Meaning | Range, supplied value |
+| --- | --- | --- | --- |
+| `IIDX_W` | `source/caches/instruction/component.toml` | Base-two logarithm of the line count | 1–28, 4 |
+| `DIDX_W` | `source/caches/probed_data/component.toml`, `source/caches/live_data/component.toml` | Base-two logarithm of the set count | 1–27, 3 |
+| `STORE_QUEUE_SIZE` | `source/caches/probed_data/component.toml` | [Store queue](memory.md#store-queue) entries; `0` removes the queue | 0–2147483647, 4 |
+
+Each range lists every value the cache manifest accepts: what a 32-bit address,
+with at least one tag bit, or the signed RTL parameter can represent. Practical
+sizes are far smaller: cache storage doubles with each index bit, and each
+store-queue entry adds its own registers and address comparison, so choose values
+that your FPGA and simulation host can hold. [`make synth`](build-system.md#verbs)
+reports the utilization of a build.
+
+Instruction lines hold eight bytes; the RTL fixes data caches at two ways and
+sixteen-byte lines.
+
+The supplied benches derive their addresses from the selected geometry and run part
+of that range:
+
+- `icache_tb` needs `IIDX_W` of 12 or less.
+- A `dcache_tb` case whose same-set addresses do not fit in the cacheable RAM
+  window, the memory map's `ram_reserved_bytes`, prints a `SKIP` line with its
+  reason. A case with a store queue also needs them within installed RAM,
+  `ram_bytes`, because the cache faults a queued store outside it. The bench's
+  final `PASS` line names the cases that ran and those that skipped. Both lines
+  are in `benches/dcache_tb/test.log` under the directory that the `Output:` line
+  of `make sim source/caches/probed_data/component.toml` names.
+- A data cache clean or halt visits every set, at least one clock cycle per set.
+  The Base `core_tile_tb` `wfi_cache` case raises its cycle limits with the set
+  count. Other directed cases keep fixed cycle limits, and program cases stop at
+  their `max_cycles` or at `MAX_CYCLES`. Neither grows with the set count, so a
+  larger `DIDX_W` can exceed them.
+
+Change a value, then run the SoC checks. Expect `make check` to pass for every value
+in the range. Compare a `make sim` failure or `SKIP` with the limits above before
+treating it as a cache defect.
+Every SoC using that cache reads the file, so restore it, for example:
+
+```sh
+git restore source/caches/probed_data/component.toml
+```
+
+Follow [the rebuild table](#after-a-hardware-change) after changing a cache.
+
+## 3. Change the tile count or fabric
+
+Your SoC manifest repeats one tile manifest on the `atomic_snoop` fabric, which
+keeps the tiles' data caches coherent:
+
+```toml
+tile = "../source/core_tiles/base/tile.toml"
+fabric = "../source/memory_fabrics/atomic_snoop/fabric.toml"
+num_tiles = 2
+```
+
+Each tile sits in a numbered [slot](glossary.md); slot n runs hart n, whose
+[`mhartid`](https://docs.riscv.org/reference/isa/v20260120/priv/machine.html#2-1-1-5-hart-id-mhartid-register)
+reads n. To change the hart count, set `num_tiles`, for example to `4`, then run:
+
+```sh
+make check configs/duo.toml
+make lint configs/duo.toml
+make sim configs/duo.toml CASE=directed_array
+```
+
+Expect `PASS check:`, lint output with no `%Warning` or `%Error` lines, then
+`PASS system_tb case=directed_array` once every tile fetches and retires.
+
+Every hart starts in the boot service with a private stack. Hart 0 loads
+applications and enters `main`; the others park until
+[software interrupt workers](firmware.md#multi-hart-applications) run. The
+application runtime reserves 2 KiB of stack per hart. At 32 harts, the limit of
+the supplied interrupt controller, those stacks use all 64 KiB of the supplied RAM,
+so [increase RAM](#4-change-ram-or-rom-size) to leave room for the application.
+
+To give each slot its own tile manifest, replace the `tile` and `num_tiles` lines
+with a `tiles` list. Every slot uses the same core and ISA, so a second tile
+manifest differs only in its caches. Create `local/uncached_base.toml` with:
+
+```toml
+name = "uncached_base" # Name used in software metadata.
+core = "../source/core_tiles/base/core.toml" # Same core and ISA as the other slots.
+instruction_cache = "../source/caches/uncached/component.toml" # No instruction cache.
+data_cache = "../source/caches/uncached/component.toml" # No data cache.
+```
+
+In `configs/duo.toml`, replace the `tile` and `num_tiles` lines with:
+
+```toml
+tiles = [ # Slot n runs hart n.
+  "../source/core_tiles/base/tile.toml",
+  "../local/uncached_base.toml",
+]
+```
+
+Run the three commands above and expect the same results. A slot whose data
+transport lacks the fabric's coherent interface fails `make check` with its slot
+number and component path. Uncached slots can read data that a cached slot holds
+dirty, because the [coherent bus](interfaces.md#coherent-bus) supplies it;
+[clean-line policy](memory.md#choose-the-clean-line-source) chooses whether memory
+or a peer cache supplies clean lines.
+
+The direct fabric serves one tile of any supplied core and gives data priority
+over fetches. `configs/base.toml` uses it:
+
+```toml
+fabric = "../source/memory_fabrics/direct/fabric.toml"
+num_tiles = 1
+```
+
+A SoC on `atomic_snoop` is a [tile array](glossary.md) even with one tile.
+To write another fabric, follow [Add a memory fabric](memory.md#add-a-memory-fabric),
+set your SoC manifest's `fabric` line to that component's manifest, and run
+`make check` and `make lint`. Expect interface checks to accept a compatible
+fabric and to reject incompatible ports or tile counts.
+See the [roadmap](roadmap.md#data-cache-coherence) for planned multi-hart work.
+
+## 4. Change RAM or ROM size
+
+The [memory map](glossary.md), `source/soc/memory.toml`, sets the storage sizes.
+Change one size, for example:
+
+```toml
+ram_bytes = 131072
+```
+
+Run `make check` and `make lint` on your SoC manifest. Expect both to pass, and
+expect `prism_memory_map.h`, in the directory that the `Generated inputs:` line
+names, to define `PRISM_RAM_BYTES` as `0x00020000` (128 KiB).
+
+Change `rom_bytes` to resize ROM. Sizes are positive multiples of eight and fit
+their reserved windows. With either supplied data cache, RAM origin and size are
+also multiples of sixteen, so a complete cache line fits. The boot service image
+must fit in ROM. [Memory map rules](memory.md#memory-map-rules) list the other rules.
+Follow [the rebuild table](#after-a-hardware-change). Every supplied SoC and test
+SoC reads this map, so restore it:
+
+```sh
+git restore source/soc/memory.toml
+```
+
+## 5. Add or remove a peripheral
+
+Each `[peripherals.<name>]` block in your SoC manifest installs one device. The
+key, such as `gpio_a` or `uart`, is the device name. Use lowercase letters, digits
+and underscores. In each block, `component` names the implementation and
+`connections` maps the device's ports to SoC port names. The device name supplies
+the other choices:
+
+| Choice | Default |
+| --- | --- |
+| `region`, the [region](glossary.md) holding its registers | The memory-map region with the device name |
+| `interrupt`, for a device with an external interrupt output | The memory-map interrupt source with the device name |
+| `interrupt`, for the timer | The CPU timer input |
+| C names in the SDK | `PRISM_<NAME>` for the registers, `PRISM_<NAME>_BASE`, and `PRISM_IRQ_<NAME>_BIT`, `_MASK` and `_CLAIM_ID` for a routed interrupt |
+
+`<NAME>` is the device name in uppercase. Set `interrupt = false` to leave a
+device's interrupt output unconnected. Set `region` or `interrupt` in the block only
+when the device uses a region or source with another name, such as two devices
+that share one region at different `offset` values.
+[Interrupt controller](peripherals.md#interrupt-controller) explains the three
+interrupt macros.
+
+### Add a device
+
+The supplied map, `source/soc/memory.toml`, reserves a region and an interrupt
+source for each supplied device under its usual name, such as `gpio_b`, `i2c`,
+`watchdog` or `dma`. For those devices, skip step 1. This example adds a third
+GPIO bank, `gpio_c`, which the supplied map does not reserve.
+
+1. In `source/soc/memory.toml`, add a source under `[interrupts]`:
+
+   ```toml
+   gpio_c = 10
+   ```
+
+   and a region under `[mmio.regions]`:
+
+   ```toml
+   gpio_c = { base = 0x40012000, bytes = 0x1000, registers = "peripherals/gpio/component.toml" }
+   ```
+
+   Source 10 and address `0x40012000` are unused in the supplied map.
+   [Memory map rules](memory.md#memory-map-rules) list what a region must satisfy.
+
+2. Append to `configs/duo.toml`:
+
+   ```toml
+   [peripherals.gpio_c] # GPIO C: eight inputs, outputs and output enables.
+   component = "../source/soc/peripherals/gpio/component.toml"
+   connections = { gpio_in = "gpio_c_in", gpio_out = "gpio_c_out", gpio_oe = "gpio_c_oe" }
+   ```
+
+   Each device guide gives the `component` and `connections` lines for its device.
+
+3. Run the SoC checks. Expect them to pass. An SDK that `make sdk` exports from
+   your SoC manifest then defines `PRISM_GPIO_C` and `PRISM_IRQ_GPIO_C_BIT`.
+
+4. If your SoC also installs a [watchdog](watchdog.md), each device it can preserve
+   needs an entry in the map's `[exempt]` table. The supplied map has one for each
+   supplied device that the watchdog can preserve. For another device, `make check` stops and prints the line to
+   add, with the lowest unused bit:
+
+   ```text
+   make: Slot 0: gpio_c: installed eligible block in region 'gpio_c' at offset 0x0 needs a map exempt assignment. Add this line under [exempt]
+   gpio_c = { bit = 6, region = "gpio_c" }
+   ```
+
+   Paste the second line under `[exempt]` in the map, then run `make check` again
+   and expect it to pass.
+
+5. A SoC port that no line under `[board.pins]` names stays unconnected, so
+   `make check configs/system.toml` still passes. To use the ports on the board,
+   route them as in [Change board pins](#7-change-board-pins), then run the board build.
+
+6. Every supplied SoC and test SoC reads the map, so delete the
+   `[peripherals.gpio_c]` block from your SoC manifest and restore the map:
+
+   ```sh
+   git restore source/soc/memory.toml
+   ```
+
+### Remove a device
+
+Delete the device's block from your SoC manifest and every line under
+`[board.pins]` in your system manifest that names its ports. For PWM, delete the
+`[peripherals.pwm]` block and the `jb` line. Then run:
+
+```sh
+make check configs/duo.toml
+make lint configs/duo.toml
+make check configs/system.toml
+```
+
+Expect each command to pass. A pin line left for a removed device fails the
+system check, here with `mcu_pwm_out: I/O width requires routed SoC ports of one width`. Keep UART for the boot
+service and the interrupt controller for external interrupts. The
+[DMA guide](dma.md) also binds UART request outputs through `dma_requests`; the
+memory map numbers the request lines, and your SoC manifest routes them.
+
+## 6. Change the CPU clock
+
+In your system manifest's `[clocks]` table, change:
+
+```toml
+cpu = 20
+```
+
+Run the board build. Expect `PASS check:`. A lower CPU clock relaxes only paths
+within the CPU clock domain, so the build can still miss timing on another path,
+such as an SPI pad return; if it stops, [read the worst path](fpga.md#read-the-worst-path).
+A build that meets timing ends with a `PROGRAMMED:` line. The Nexys Video accepts `1000 / N` MHz for integer `N`
+from 8 through 128, such as 20, 25, 40, 50 and 62.5. For another rate, `make check`
+stops before synthesis and suggests the nearest accepted rates:
+
+```text
+make: cpu: requested 60 MHz cannot be generated exactly; this platform requires 1000 / N MHz for integer N in 8..128; lower: 58.8235294117647 MHz (cpu = 58.8235294117647 in [clocks]); higher: 62.5 MHz (cpu = 62.5 in [clocks]). No synthesis was run; these are clock-generator choices, not timing results.
+```
+
+The `peripheral` clock runs the peripheral registers and serial timing. The boot
+service sets the UART divider from it, so it can take any accepted rate that the
+installed devices allow. A UART bridge requires 100 MHz; for another rate,
+`make check` stops with `serial: requires a peripheral clock of 100000000 Hz`.
+
+Your system manifest's `[clocks]` sets the board clocks. To analyze the SoC alone
+at the same rate, also set `target_clock_mhz = 20` in your SoC manifest; SoC-level
+`make synth`, `make gls` and `make sim APP=...` use that value.
+[Handle a clock or timing failure](fpga.md#2-handle-a-clock-or-timing-failure)
+explains what to change when timing fails.
+
+## 7. Change board pins
+
+Your system manifest routes GPIO A's outputs to the LEDs and its inputs to the
+switches. To move GPIO A to Pmod JC, delete the `leds` line under `[board.pins]`
+and replace the `switches` line with:
+
+```toml
+jc = { input = "mcu.gpio_in", output = "mcu.gpio_out", enable = "mcu.gpio_oe" }
+```
+
+Run the board build. Expect `PASS check:`, a bitstream and a `PROGRAMMED:` line,
+with GPIO A on JC. Firmware sets OUTPUT before enabling each pad through
+OUTPUT_ENABLE. [Pmod contacts](fpga.md#pmod-contacts) maps signal bits to contacts.
+
+GPIO A's eight-bit ports use all eight JC pins, so this binding cannot share JC
+with the pin lines of the [I2C guide](i2c.md#connect-it-to-board-pins) or the
+[peripheral tutorial](integration.md#7-connect-the-board-pin-and-upload), which use slices of JC.
+Use those recipes with the supplied pins, or move GPIO A to another connector.
+For several devices on one connector, give each pin line its own name and set
+`resource` with disjoint `bit` and `width` slices, as your system manifest does for
+SPI and QSPI on JA. [Connect signals to board pins](fpga.md#4-connect-signals-to-board-pins)
+gives the rules, and [system keys](manifests.md#system) lists the pin fields.
+[Edit your hardware](nexys_video_quickstart.md#4-edit-your-hardware) routes the
+onboard buttons, and the [QSPI](qspi.md#connect-it-to-board-pins) and
+[ADC](adc.md#connect-it-to-board-pins) guides give their pad and converter bindings.
+
+## 8. Add a second SoC
+
+Keep `[socs.mcu]` and append these tables to your system manifest:
+
+```toml
+[socs.second]
+manifest = "duo.toml"
+clock = "cpu"
+peripheral_clock = "peripheral"
+
+[uart_bridges.serial]
+component = "../source/system/uart_bridge/component.toml"
+targets = ["mcu", "second"]
+```
+
+In `[board.pins]`, replace the two UART lines and add the second SoC's GPIO A outputs on Pmod JC:
+
+```toml
+uart_rx = { input = "serial.rx" }
+uart_tx = { output = "serial.tx" }
+jc = { output = "second.gpio_out" }
+```
+
+The `jc` line uses all eight JC pins, so it cannot share JC with another
+recipe's pin lines. Run `make lint configs/system.toml`, then the board build.
+Expect two SoCs, each with two harts and private RAM and peripheral state, sharing
+the CPU clock and the J13 UART. Both instances read `configs/duo.toml`, so an edit to it changes both.
+[Upload to several SoCs](uart_upload.md#3-upload-to-several-socs) sends applications
+through the bridge. Separate CPU clocks need separate names in `[clocks]`. The
+bridge runs on its targets' peripheral clock, so every target uses the same
+`peripheral_clock` at 100 MHz and has a boot service.
+
+To compare a different core in the second SoC, create `local/singlecycle.toml` with:
+
+```toml
+extends = "../configs/duo.toml" # Inherit every key from your SoC manifest.
+name = "singlecycle" # Output name for this SoC.
+tile = "../source/core_tiles/singlecycle/tile.toml" # Supplied Singlecycle tile, without caches.
+```
+
+Set `manifest = "../local/singlecycle.toml"` in `[socs.second]` and repeat the
+commands. Expect the second SoC to run two uncached Singlecycle harts with the same
+map and devices. Edits to `configs/duo.toml` still reach both SoCs.
+[Manifest inheritance](manifests.md#paths-and-inheritance) lists the merge rules.
+
+## After a hardware change
+
+Use this table after every recipe. Every system that uses your SoC manifest gets its edits.
+
+| After you change | Redo |
+| --- | --- |
+| Core, microarchitecture, cache, hart count (`num_tiles`), [fabric](glossary.md), memory, devices or DMA request routes | Bitstream, programming, SDK export, firmware build and upload |
+| CPU clock | Bitstream, programming and upload |
+| Board pins | Bitstream, programming and upload |
+| SoC instances or UART routing | Bitstream, programming and upload |
+| Application code | Firmware build and upload |

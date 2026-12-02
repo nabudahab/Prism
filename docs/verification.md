@@ -1,0 +1,547 @@
+# Check a hardware change
+
+You will check and lint your SoC, run its simulation suite and single cases, compare programs with Spike, run programs on several [harts](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts) and compare a gate-level netlist with RTL.
+
+## Before you start
+
+- [Tools and compiler](getting-started.md)
+- [Change your hardware](configuration.md)
+- [Glossary](glossary.md)
+- [Bench lookup](test-catalog.md)
+
+## 1. Check and lint your SoC
+
+Run `check` first, so invalid paths, interfaces and addresses fail before a tool builds RTL:
+
+```sh
+make check configs/duo.toml
+make lint configs/duo.toml
+```
+
+Expect `PASS check:` with your manifest's path and a `Generated inputs:` directory; the [verb table](build-system.md#verbs) lists what `check` rejects.
+`lint` elaborates your SoC's synthesis top with Verilator. Expect an `Output:` line and one `Running: verilator --lint-only` line, then nothing more.
+Any Verilator warning fails lint: Verilator prints `%Warning` or `%Error` lines and the command ends with a `make:` line.
+
+## 2. Test the part you changed
+
+Pass the manifest of the component you changed. Prism runs only that component's benches, C examples and runners:
+
+```sh
+make sim source/soc/peripherals/gpio/component.toml
+```
+
+Expect `PASS gpio_tb`, then `Summary: 0 skipped, 0 coverage warnings` and `PASS sim` with the manifest's path.
+A core or cache manifest runs [benches with their own entry point](manifests.md#shared-component-keys) on their own, and its other benches inside the tile that its `test_tile` key names.
+The [bench lookup](test-catalog.md) gives the manifest that runs each bench, and each peripheral guide's "Test it" section lists the SoC cases for its device.
+
+To run the part's suite and the SoC cases tagged with it in one command, pass your SoC manifest and the part's tag in `COVERS`:
+
+```sh
+make sim configs/duo.toml COVERS=uart
+```
+
+Expect `PASS uart_tb`, then a `PASS` line for each SoC case tagged `uart`, such as `PASS system_tb case=uart_loader_25`, then `Summary: 0 skipped, 0 coverage warnings` and `PASS sim` with the manifest's path.
+[Simulation modes](build-system.md#simulation-modes) lists the tags, how they select cases, and when a tag stops the command.
+
+A bench or [runner](test-catalog.md#runners) can declare an optional tool: Vivado, Spike or the pinned Hazard3 source.
+When that tool is missing, it prints `SKIP` with the tool and how to provide it, and the run continues.
+A missing required tool, Verilator or the RISC-V GCC, stops the run with a `make:` line that names it.
+
+## 3. Run your SoC's suite
+
+```sh
+make sim configs/duo.toml
+```
+
+The suite runs the benches, C examples and runners of every component your SoC installs, then each SoC case whose conditions match your SoC, then a coverage inventory; [Simulation modes](build-system.md#simulation-modes) describes each kind of manifest's suite.
+Expect a `PASS` line for each bench and case. Cases that compare programs with Spike print `SKIP` until you [set up Spike](#set-up-spike).
+A failure stops the suite with a `make:` line that names the bench or case and its output directory.
+
+### Read the summary
+
+With Spike set up, the suite of `configs/duo.toml` ends with lines like these, where `<n>` is the inventory's warning count:
+
+```text
+Summary: 4 skipped, <n> coverage warnings
+SKIP WRC: requires 3 harts; SoC has 2
+SKIP WRC_fence: requires 3 harts; SoC has 2
+SKIP IRIW: requires 4 harts; SoC has 2
+SKIP IRIW_fence: requires 4 harts; SoC has 2
+PASS sim /path/to/Prism/configs/duo.toml
+```
+
+`Summary:` counts the `SKIP` lines printed during the run and the inventory's coverage warnings. Each `SKIP` line follows it again, in order, with its reason; a skipped bench, case or test did not run.
+Here the four skips are [litmus tests](#rvwmo-litmus-suite) that need more harts. Without Spike, each program case adds a `SKIP ... needs spike` line.
+`PASS sim` means every bench and case that ran passed. Coverage warnings never fail the suite.
+
+The inventory elaborates your SoC's synthesis top, prints the path of `modules.txt`, then one line per gap, and ends with `WARN inventory: <n> warning(s)`. `warnings.txt` beside `modules.txt` repeats them.
+It checks names and tags, not what a test exercises or whether it passed: a module counts as covered when a bench named after it is in the suite inventory, and a part counts as covered when an applicable case tags the part or its software interface.
+
+- `WARN no dedicated bench for module <name> (<source>)`: the suite inventory has no bench named `<name>_tb`. The module can still be exercised by an enclosing module's bench. Modules from the pinned Hazard3 source share one line.
+- `WARN no applicable SoC case declares coverage of <part>`: no case that applies to your SoC names that peripheral, component slot, fabric or tile in its `covers` tags, or the peripheral's software interface in its `covers_interfaces` tags.
+
+The warnings on `configs/duo.toml` are expected. All but one name modules, such as `alu` and the generated tile-cluster modules, that can be exercised by the benches of their enclosing modules (Bench coverage in [known issues](roadmap.md#known-issues)).
+The last is `WARN no applicable SoC case declares coverage of system_bus`: the cases that cover the system bus apply only without a coherent fabric.
+
+## 4. Run one bench or case
+
+`BENCH` runs every applicable case of one bench in your SoC's suite:
+
+```sh
+make sim configs/duo.toml BENCH=ram_tb
+```
+
+Expect one `PASS ram_tb` line for each case in the bench's [case table](#change-a-case). `BENCH` also takes a bench's `.sv` path or a bench description.
+
+`CASE` runs one case by name:
+
+```sh
+make sim configs/duo.toml CASE=peripheral_pwm
+```
+
+Expect `PASS system_tb case=peripheral_pwm` after the bench checks the PWM registers and wrap interrupt through the peripheral clock crossing.
+`CASE` searches only the cases that apply to your manifest. Cases limited to one hart, such as `boot`, apply to `configs/base.toml`; [SoC cases](test-catalog.md#soc-cases) gives each case's conditions.
+
+When several benches have a case with the same name, add `BENCH`:
+
+```sh
+make sim configs/duo.toml BENCH=core_tile_tb CASE=assembly_lat7/test_alu_fwd
+```
+
+Expect `PASS core_tile_tb case=assembly_lat7/test_alu_fwd` once Spike is set up. `BENCH` and `CASE` work the same way with component and system manifests.
+Lines that Prism prints name a case as `case=<name>`; lines that a bench prints use `CASE=`, the bench's own parameter.
+
+## 5. Test your system manifest
+
+```sh
+make sim configs/system.toml
+```
+
+Prism runs the component suite of any UART bridge and a module inventory, then each `prism_system_tb` case whose fixture matches the system's SoCs, routes and clocks.
+Each SoC's own checks come from `make sim` on its SoC manifest ([step 3](#3-run-your-socs-suite)), so run that suite for every SoC in the system. For this system, that is `make sim configs/duo.toml`.
+Expect `SKIP prism_system_tb CASE=composition`, `CASE=uart` and `CASE=bridge`, because this system matches none of their fixtures; [system cases](test-catalog.md#system-cases) names the system manifest that runs each.
+Then expect the inventory, `PASS prism_system_tb CASE=reset`, a summary and `PASS sim` with the system manifest's path.
+The inventory counts the benches of each SoC's suite as well as the system's own. A module without a warning can have its bench in a SoC's suite, which this command does not run.
+
+## 6. Compare programs with Spike
+
+### Set up Spike
+
+Prism builds its reference adapter, `verification/spike_reference.cpp`, against Spike's C++ headers and libraries, so it needs a built Spike source tree and its installed libraries.
+Build the revision that CI pins as `SPIKE_REVISION` in [its workflow](../.github/workflows/verification.yml), with its submodules, following the [upstream build steps](https://github.com/riscv-software-src/riscv-isa-sim#build-steps).
+Then set two variables in each shell that runs `make sim` or `make benchmark`; without both, Spike cases print `SKIP`:
+
+| Variable | Prism looks for |
+| --- | --- |
+| `SPIKE_ROOT` | `riscv/processor.h`, `riscv/simif.h`, `riscv/mmu.h`, and `config.h` or `build/config.h` |
+| `SPIKE_LIB` | The `riscv`, `fesvr`, `softfloat` and `disasm` libraries, as `.a`, `.so` or `.dylib` |
+
+```sh
+export SPIKE_ROOT=/path/to/riscv-isa-sim SPIKE_LIB=/path/to/spike-install/lib
+```
+
+Expect the cases that printed `SKIP ... needs spike` to run and print `PASS`.
+
+### Compare one program
+
+The ordered comparison needs one hart, so these commands use `configs/base.toml`, the supplied SoC with one Base tile on the direct fabric.
+They test the core that its `tile` line selects: Base, in the supplied file.
+To compare your own core, first give it [what the comparison needs](adding-a-core.md#4-add-retirement-reporting), then select its tile.
+
+```sh
+make sim configs/base.toml PROGRAM=benchmarks/binary_search.c
+```
+
+Expect `PASS system_tb case=binary_search`. Prism links the program into RAM, compares every [retirement record](interfaces.md#retirement-report) with Spike in order, then compares final RAM.
+Hardware, compiler and Spike use the ISA in the core's manifest ([change it](configuration.md#1-choose-isa-extensions)).
+Base and Singlecycle publish retirement records; the Prism Hazard3 tile does not, so it cannot run this comparison.
+
+Run RAM-linked assembly on the tile bench:
+
+```sh
+make sim configs/base.toml PROGRAM=verification/programs/single_core/test_alu_fwd.asm
+```
+
+Expect `PASS core_tile_tb case=test_alu_fwd`. Loads and stores go through the data cache that the tile manifest names; add `BENCH=datapath_tb` to run the core alone.
+`PROGRAM` takes C (`.c`) for `system_tb` and assembly (`.S`, `.s` or `.asm`) for the core and tile benches.
+On `configs/duo.toml`, a C `PROGRAM` runs on both harts and Prism compares final RAM only.
+
+### Check scheduled machine interrupts
+
+This case needs one hart, the timer, the interrupt controller and two GPIO banks. Add a second GPIO bank to `configs/base.toml` (copy the file first to keep the original):
+
+```toml
+[peripherals.gpio_b] # The supplied memory map reserves the gpio_b region and interrupt.
+component = "../source/soc/peripherals/gpio/component.toml"
+interrupt = "gpio_b"
+region = "gpio_b"
+connections = { gpio_in = "gpio_b_in", gpio_out = "gpio_b_out", gpio_oe = "gpio_b_oe" }
+```
+
+Run:
+
+```sh
+make check configs/base.toml
+make sim configs/base.toml CASE=interrupt_schedule_lat2_seed1
+```
+
+Expect `PASS check:`, then `PASS system_tb case=interrupt_schedule_lat2_seed1`.
+The bench changes GPIO inputs on a seeded schedule while firmware arms timer and software interrupts.
+Prism's reference adapter replays each interrupt that a retirement record reports, and the bench checks one service per event, machine interrupt priority and [GPIO claim order](peripherals.md#interrupt-controller).
+Case names choose RAM latency 2 or 7 and seed 1, 17 or 103. For another seed, [copy the entry](#change-a-case) and change the `seed` values in its `matrix`.
+
+## 7. Run programs on several harts
+
+`configs/duo.toml` has two Base tiles with caches on the coherent `atomic_snoop` fabric.
+Its suite runs the programs below as the `coherent_*` [SoC cases](test-catalog.md#soc-cases). They use `RAM_LAT = 3` with the peripherals on their own clock, except `coherent_atomics_ram1_async0`, which repeats the atomics program with `RAM_LAT = 1` and the peripherals on the CPU clock. `CASE` runs one alone; a bench description runs a program at the RAM latency and clock mode you choose.
+These programs check their own results without a Spike comparison.
+
+### Two-hart shared-memory program
+
+Create `local/bench.toml` with:
+
+```toml
+source = "../testbench/soc/system_tb.sv" # Paths are relative to this file.
+
+[parameters]
+CASE = '"coherent_program"' # Boot from ROM; hart 0 wakes the other harts through MSIP.
+RAM_LAT = 1 # RAM wait in CPU clocks.
+```
+
+Run:
+
+```sh
+make sim configs/duo.toml BENCH=local/bench.toml PROGRAM=verification/programs/coherent_dual.c
+```
+
+Expect `PASS system_tb CASE=coherent_program` with cycle and transaction counts, then `PASS system_tb case=coherent_dual`.
+The program checks mutual exclusion, message passing, false sharing and software-interrupt completion on both harts.
+Set `RAM_LAT = 3` or `7` to vary RAM timing. Add `ASYNC_PERIPHERALS = 1` to put the peripherals on their own clock, which exercises the interrupt synchronizers and MMIO clock crossing.
+
+### Uncached tiles
+
+Point the `tile` line of `configs/duo.toml` at Singlecycle's supplied tile, whose instruction and data paths use the uncached transport:
+
+```toml
+tile = "../source/core_tiles/singlecycle/tile.toml" # Singlecycle without caches.
+```
+
+Run:
+
+```sh
+make check configs/duo.toml
+make sim configs/duo.toml CASE=coherent_handoff
+```
+
+Expect `PASS check:`, `BENCH uncached_read_line` and `BENCH uncached_patch_line` rows with `errors=0`, `PASS system_tb CASE=coherent_program CHECK_FIXTURE=0`, then `PASS system_tb case=coherent_handoff`.
+Each hart takes a turn writing a 16-byte line and setting a flag. Its peer reads the line or patches a byte and a halfword. Both harts check all 16 bytes.
+A tile whose core has cache-side ports, such as Base or Singlecycle, names a component in both cache keys. To remove a cache, name `source/caches/uncached/component.toml`; `false` is accepted only for a core without cache-side ports.
+
+The litmus suite below also runs on these tiles. Point the `tile` line back at Base before [Atomics across harts](#atomics-across-harts), because Singlecycle's supplied tile lacks the A extension:
+
+```toml
+tile = "../source/core_tiles/base/tile.toml" # Base core with instruction and data caches.
+```
+
+### RVWMO litmus suite
+
+[RVWMO](https://docs.riscv.org/reference/isa/v20260120/unpriv/rvwmo.html) is the RISC-V memory model, and a [litmus test](https://docs.riscv.org/reference/isa/v20260120/unpriv/mm-eplan.html#litmustests) is a short multi-hart program whose allowed outcomes the model fixes.
+The suite runs on `configs/duo.toml` with either the Base or the uncached Singlecycle tiles:
+
+```sh
+make sim configs/duo.toml CASE=coherent_litmus
+```
+
+Expect a `LITMUS` histogram for each test that fits the hart count, `PASS system_tb CASE=coherent_program CHECK_FIXTURE=0`, then `PASS system_tb case=coherent_litmus`.
+To change RAM timing, create `local/bench.toml` with:
+
+```toml
+source = "../testbench/soc/system_tb.sv"
+
+[parameters]
+CASE = '"coherent_program"'
+CHECK_FIXTURE = 0 # Print the program's reports instead of checking coherent_dual.c.
+RAM_LAT = 7
+```
+
+Run:
+
+```sh
+make sim configs/duo.toml BENCH=local/bench.toml PROGRAM=verification/programs/coherent_litmus.c MAX_CYCLES=30000000
+```
+
+Expect the same histograms and `PASS system_tb case=coherent_litmus`. `MAX_CYCLES` raises the simulated-cycle limit from 5,000,000.
+
+Two harts run CoRR, CoWR, CoRW, CoWW, MP, SB, LB and fenced 2+2W; WRC needs three harts and IRIW four, and each has a fenced variant.
+A test that needs more harts prints `SKIP` with the count it requires; set `num_tiles = 4` to run every test.
+In each histogram, `samples` must be 256 and `forbidden` must be zero.
+`relaxed` counts the weak outcome that RVWMO permits, and any count passes: MP `(1,0)`, SB `(0,0)`, LB `(1,1)`, WRC `(1,1,0)` and IRIW `(1,0,1,0)`. The fenced variants reject these outcomes.
+The `_line` variants place both words in one cache line.
+
+| Histogram | Tuple, in digit order | Bin encoding |
+| --- | --- | --- |
+| CoRR | Two reader values | Base 3 |
+| CoWR | Writer's following read | Read value |
+| CoRW, CoWW | Read or peer read, final location | Base 3 |
+| MP, including `_line` | Flag read, data read | Binary |
+| SB, LB, including `_line` | Hart 0 read, hart 1 read | Binary |
+| 2+2W_fence | Final x equals 2, final y equals 2 | Binary |
+| WRC | Relay x, final reader y, final reader x | Binary |
+| IRIW | Hart 2 x/y, hart 3 y/x | Binary |
+
+For example, MP bin 2 means `(1,0)` and IRIW bin 10 means `(1,0,1,0)`.
+
+### Atomics across harts
+
+The atomics case needs a core with the A extension whose manifest declares `shared_memory_atomics`, such as Base in `configs/duo.toml`:
+
+```sh
+make sim configs/duo.toml CASE=coherent_atomics
+```
+
+Expect a `BENCH` row with `errors=0` for each workload, `PASS system_tb CASE=coherent_program CHECK_FIXTURE=0`, then `PASS system_tb case=coherent_atomics`.
+Every hart updates shared counters with AMOADD, LR/SC, an AMOSWAP spinlock, AMOMIN, AMOMAX and AMOOR; each checksum is a counter's final value.
+The `amoadd_vs_store` and `lr_sc_vs_store` rows race plain stores from hart 1 against hart 0's atomics and count unexpected values that hart 1 reads back, so their checksum must be zero.
+The `sc_after_peer_store` row orders a store from hart 1 between hart 0's LR and SC. Expect the SC to report failure and the word to retain hart 1's value.
+To contend on four harts, set `num_tiles = 4` ([tile count](configuration.md#3-change-the-tile-count-or-fabric)).
+
+## 8. Compare a netlist with RTL
+
+Gate-level simulation (GLS) runs a case on RTL and on the netlist that Vivado builds, then compares them.
+It needs one tile on the direct fabric, so these commands use `configs/base.toml`. They test the core that its `tile` line selects: Base, in the supplied file.
+To test your own core, first give it [what its boundary needs](adding-a-core.md#5-synthesize-the-core-alone), then keep its tile selected while you run these commands.
+GLS also needs Vivado with its Xsim tools on `PATH` ([install the tools](getting-started.md#2-install-the-tools)). `PLATFORM=nexys_video` selects the FPGA part.
+
+### Run one case
+
+```sh
+make gls configs/base.toml BENCH=system_tb CASE=unchecked_memory NETLIST=functional PLATFORM=nexys_video
+```
+
+Expect `PASS system_tb CASE=unchecked_memory` when the traces and every word of final RAM agree, as [What GLS compares](#what-gls-compares) describes, then `Gate-level summary: 1 passed, 0 failed, 0 skipped`.
+The bench loads the program and reads final RAM through the [RAM debug port](interfaces.md#physical-ram-debug-port), so a program change reuses the SoC netlist.
+`system_tb/unchecked_memory/REPORT.md` in the printed output directory gives the compared cycles and any failure.
+
+With the supplied caches, as in `configs/base.toml`, synthesis also runs a structural audit. It checks that the CPU reaches RAM and the system bus only through registered cache requests, and that reset release drives no CPU data, enable or synchronous reset pin.
+A failing audit prints `Warning: synthesis audit failed:` with the failing check and the directory of its timing report; `REPORT.md` repeats it.
+GLS still compares the traces and final RAM, but `make synth` and `make route` stop at the same failure.
+
+### What GLS compares
+
+Each gate-level bench records a trace of the signals below on every CPU cycle. Prism runs the bench on RTL and on the netlist for the same number of cycles, compares the two traces, then compares the final RAM images word by word.
+
+| Bench | Traced signals |
+| --- | --- |
+| SoC, `synthesis_top_tb` | `halted`, the RAM word that the debug port reads as it steps through RAM one word per cycle, and the outputs named `uart_tx`, `spi_mosi`, `spi_sck` and `spi_cs_n` |
+| Tile, `tile_synthesis_top_tb` | Instruction and data requests with their addresses, write data and masks while enabled, halt and flush, and retirement records |
+| Core, `core_synthesis_top_tb` | The core's memory requests and controls while enabled, and retirement records when the core publishes them |
+
+Prism compares the traces and RAM images one hexadecimal digit at a time. A digit that is `x` or `z` in the RTL run matches any netlist value; an unknown netlist digit where the RTL value is known is a mismatch.
+Those four UART and SPI outputs run on the peripheral clock, so they are compared as a sequence of values: the same initial value, the same values in the same order and the same number of changes. The first change can come at any cycle offset, and each later change can shift from the previous offset by up to four CPU cycles. Every other traced signal must match on every cycle.
+
+The SoC trace leaves out every other output, such as GPIO, PWM, QSPI pads and outputs under other names, so GLS does not compare them directly; a netlist difference behind them can still show in a traced signal or in final RAM.
+A pass shows that the netlist matches RTL for this program and these signals. `NETLIST=functional` and `NETLIST=routed` simulate without delays; `NETLIST=timing` adds the routed delays.
+
+### Run the suite or your program
+
+```sh
+make gls configs/base.toml NETLIST=routed PLATFORM=nexys_video
+```
+
+Expect a `PASS` or `SKIP` line for each case of the simulation suite, then `Gate-level summary:` with the passed, failed and skipped counts.
+A case without a netlist view prints `SKIP` with the reason; [gate-level benches](test-catalog.md#gate-level-benches) lists the views.
+Add `BENCH` to run one bench's cases, or `PROGRAM` for your own source: C selects `system_tb` and assembly the tile bench, and `BENCH=datapath_tb` selects the core bench.
+`CYCLES` fixes the comparison window and `MAX_CYCLES` changes the timeout.
+
+### Choose a netlist mode
+
+| `NETLIST` | Netlist | Delays |
+| --- | --- | --- |
+| `functional` | Post-synthesis | None |
+| `routed` | Routed | None |
+| `timing` (default) | Routed | From the Standard Delay Format ([SDF](https://docs.amd.com/r/en-US/ug900-vivado-logic-simulation)) file |
+
+A timing comparison passes when routed setup and hold slack are nonnegative, Xsim reports a successful SDF annotation, traces and final RAM agree, and Prism finds no timing violations in the Xsim log.
+A core bench that gets same-cycle responses from RTL outside the netlist has no timing view: expect an error about the missing continuous timing netlist, and use `NETLIST=routed` or the tile or SoC bench.
+
+`BOUNDARY` runs the supplied diagnostic program at one [hardware boundary](build-system.md#hardware-boundaries) instead of the suite:
+
+```sh
+make gls configs/base.toml BOUNDARY=tile NETLIST=routed PLATFORM=nexys_video
+```
+
+Expect `Gate-level summary: tile passed` when traces and final RAM agree.
+The diagnostic program uses registers x1–x15 only, so RV32E cores run it, and it sizes its test region from the `ram_bytes` of your SoC's memory map.
+It needs at least 2 KiB of RAM; with less, its assembly stops with `gate_level.S needs at least 2 KiB of RAM`.
+To run your own RAM-linked assembly at the boundary instead, add `PROGRAM=` with its `.S`, `.s` or `.asm` path.
+If a timed run misses setup, add `EFFORT=max`. If timing passes and the simulations differ, keep the boundary, `GOAL` and `EFFORT` and compare with `NETLIST=routed`, which reuses the routed checkpoint.
+See Base timing GLS in [known issues](roadmap.md#known-issues), and the [FPGA workflow](fpga.md) for board clocks and pins.
+
+## Measure a benchmark
+
+`make benchmark` runs the C workloads in `benchmarks/` on one tile, compares each with Spike and reports the instructions and cycles of its measured region.
+It needs one tile on the direct fabric and, for the Spike comparison, the [Spike setup](#set-up-spike):
+
+```sh
+make benchmark configs/base.toml PROGRAM=benchmarks/matrix_multiply.c
+```
+
+Expect `PASS matrix_multiply:` with its instruction count, cycle count and IPC, then `Results:` with the path of `REPORT.md`.
+`results.json` and `results.csv` sit beside it, and `runs/<workload>/` holds each workload's inputs and comparison.
+Omit `PROGRAM` to run every RAM workload in `benchmarks/`; the command prints `SKIP benchmark` for `parallel.c`, an application the boot service runs, whose suite case is `coherent_parallel`.
+`MAX_CYCLES` and `MAX_INSTRUCTIONS` raise the simulated-cycle and Spike instruction limits from 5,000,000 each.
+
+A workload passes when its own result check stores the pass signature and its retirement records and RAM outside `.unchecked` match Spike.
+The measured region runs from `benchmark_start` up to `benchmark_end`; its cycle count includes both labels' retirement cycles. Initialize inputs before the region and check a deterministic result after it.
+
+Any core with retirement records gets the instruction, cycle and IPC results with any caches.
+`results.json` also has `region_i_stall_cycles`, `region_d_stall_cycles` and `region_redirect_cycles`.
+The bench counts these from signals inside the tile, so each count needs a probe define from the manifest that owns those signals: the core's `integration.defines`, or the selected cache entry point's `entrypoints.<entry>.integration.defines`. Without its define, a count is `null`:
+
+| Define | Supplied in | Signals the bench reads | Counts |
+| --- | --- | --- | --- |
+| `PRISM_PROBE_TILE_CHANNELS` | Base, Singlecycle | The tile's `icache_if` instance `fetch` and `dcache_if` instance `data` | Instruction stalls; data stalls without the next define |
+| `PRISM_PROBE_BASE_PIPELINE` | Base | The tile's datapath instance `core` | Data stalls and redirects |
+| `PRISM_PROBE_DCACHE_CAPTURE_MISS` | `probed_data` and `live_data` data caches | `data_cache.capture_miss`, high on the edge a demand miss captures its line | Load and store misses in Base's counter profile |
+
+For a core without retirement records, such as Hazard3, or with `ARGS=--counters`, the command skips Spike and measures the region with `mcycle` and `minstret` deltas, which include the counter reads.
+It runs each workload once, checks its status word and nonzero counts, and writes `results.json`. Compare counter results only with other counter results.
+Base's tile adds a `profile` record to each counter result: data stalls, loads, stores, load and store misses, and fabric beats in the same region.
+Its `load_misses` and `store_misses` need `PRISM_PROBE_DCACHE_CAPTURE_MISS` from the data cache; with the uncached transport, the record omits them.
+
+## Which check for which change
+
+| Change | Check |
+| --- | --- |
+| Paths, addresses, routes, clocks | `make check` |
+| RTL syntax and elaboration | `make lint` |
+| One component's behavior | `make sim` on its manifest ([step 2](#2-test-the-part-you-changed)) |
+| Anything inside a SoC | `make sim` on your SoC manifest ([step 3](#3-run-your-socs-suite)) |
+| SoC composition, routes, UART bridges | `make sim` on your system manifest ([step 5](#5-test-your-system-manifest)), and on each of its SoC manifests for the SoC's own checks |
+| Instruction execution | `PROGRAM` on `configs/base.toml` ([step 6](#6-compare-programs-with-spike)) |
+| Coherence and shared memory | The coherent cases ([step 7](#7-run-programs-on-several-harts)) |
+| Applications and the boot service | `make sim` with `APP` ([application simulation](firmware.md#2-simulate-an-application)) |
+| Synthesized logic | `make gls` ([step 8](#8-compare-a-netlist-with-rtl)) |
+| Board clocks and pins | The [FPGA workflow](fpga.md) |
+| Performance | `make benchmark` ([measure a benchmark](#measure-a-benchmark)) |
+
+## Find the first failure
+
+`lint`, `sim`, `gls` and `benchmark` print `Output:` with their output directory before they run. Each bench or case keeps its logs beneath it, and a failing stage prints `FAILED: <stage>; see <log>`.
+`check` prints `Generated inputs:` with the directory of the files it generates.
+
+A Spike comparison failure names the case, the program and the first differing retirement record or RAM word, and points to `inputs/<program>/`.
+That directory holds `failure.json`, with the mismatch and the matching records before it, and `rtl.log` and `spike.log`.
+Check the PC, the encoding, byte lanes, repeated records and missing records before changing execution logic.
+A final-RAM difference after a matching record stream points toward memory visibility or cache cleanup.
+
+A litmus failure prints `FIRST_FAILURE` with the test, iteration and outcome, and `SAMPLE` lines with each hart's cycle window and reads.
+Set `TRACE_START` and `TRACE_CYCLES` in your bench description to print retirement events around that window, then rerun the same source.
+
+| Message | Meaning |
+| --- | --- |
+| `make: sim: no applicable CASE=<name>` | No case has that name, or its conditions do not match your manifest. [SoC cases](test-catalog.md#soc-cases) and [core tiles](test-catalog.md#core-tiles) list names and conditions |
+| `make: Another action is using <directory>` | Another command is writing that output directory; wait for it, or set `OUTPUT` on verbs that accept it |
+| `SKIP <bench> case=<name>: needs spike` | Prism cannot find the Spike headers and libraries; see [set up Spike](#set-up-spike) |
+
+## Change a case
+
+A case table is the `<bench>.toml` file beside a bench. Each `[[cases]]` entry holds a case's bench parameters, plusargs, programs, `when` conditions and `covers` tags.
+An entry with a [`matrix`](manifests.md#bench) is one case for each combination of its values: the entry named `uart_loader_<cpu.mhz>` is `uart_loader_25` and `uart_loader_50`.
+The suite and `BENCH` run every case whose `when` conditions match your SoC. [Bench keys](manifests.md#bench) describes every key.
+
+To change a SoC case, copy its entry from `testbench/soc/system_tb.toml` into a bench description, rewrite its paths relative to the new file, and name the case with the top-level `case` key. For an entry with a `matrix`, use one expanded name, or omit the key to run every combination that applies.
+Create `local/bench.toml` with:
+
+```toml
+source = "../testbench/soc/system_tb.sv"
+case = "code_visibility" # The case that BENCH runs.
+
+[[cases]]
+name = "code_visibility"
+case = "application" # The bench's CASE value: restart into an uploaded application.
+plusargs = ["EXPECT=VISIBILITY PASS", "TIMEOUT_MS=30"]
+[cases.parameters]
+ASYNC_PERIPHERALS = 0 # 1 in the supplied entry; 0 runs the peripherals on the CPU clock.
+[cases.when]
+boot_service = true
+peripherals = ["uart", "irq"]
+ports = ["uart_rx", "uart_tx"]
+[[cases.programs]]
+name = "rom"
+kind = "loader" # Builds the boot service.
+parameter = "ROM_IMAGE"
+[[cases.programs]]
+name = "app"
+kind = "application"
+source = "../verification/programs/code_visibility.c" # ../../ in system_tb.toml.
+parameter = "RAM_IMAGE"
+```
+
+Run:
+
+```sh
+make sim configs/duo.toml BENCH=local/bench.toml
+```
+
+Expect `PASS system_tb case=code_visibility`. The application rewrites a function in RAM and prints `VISIBILITY PASS` over the UART after FENCE and FENCE.I publish each new version.
+
+A case that tests a device names a [bench role](manifests.md#bench), such as `uart` or `gpio_a`, in `when.devices`.
+Prism binds each role to one installed device and passes the case that device's base address, interrupt bit and EXEMPT bit, so the case runs wherever your memory map places the device.
+
+## Write a test program
+
+`PROGRAM` and program cases link a program at the RAM base in your memory map and start every hart there.
+
+- C runs on `system_tb`. Hart 0 calls `benchmark_main()`. On a multi-hart SoC, each other hart calls `benchmark_hart(unsigned hart)`, which returns at once unless you define it. After the return, the startup code clears `mie` and executes WFI.
+- Assembly runs on the core and tile benches. Start at `_start` and end with:
+
+```asm
+csrwi mie, 0 # Mask interrupts so that the WFI ends the simulation.
+wfi
+```
+
+Prism passes `+FINISH_ON_WFI`, so a WFI with `mie = 0` ends the simulation, cleans the caches and reads final RAM after every hart reports `halted` and `flushed`.
+A store can retire while its line is dirty in a cache, so the retirement-record check and the final-RAM check establish different effects.
+Install a trap handler in RAM and set `mtvec` before taking a trap; trap entries count toward `MAX_INSTRUCTIONS`.
+
+On several harts, Prism compares final RAM only, so write race-free workloads with deterministic values in the checked words.
+The C startup reserves a private 4 KiB stack for each hart in the unchecked range.
+Mark values that legitimately differ from Spike, such as a cycle count, as `.unchecked`. In C, declare the variable at file scope without an initializer:
+
+```c
+#include <stdint.h>
+#include "unchecked.h"
+
+volatile uint32_t cycle_sample PRISM_UNCHECKED;
+```
+
+In assembly, reserve the storage in a section with no image bytes:
+
+```asm
+.section .unchecked,"aw",@nobits
+.balign 4
+cycle_sample:
+    .zero 4
+```
+
+The storage starts at zero and stays out of the final-RAM comparison.
+An assembly file in `verification/programs/single_core/` or `verification/programs/hart_tile/` joins the shared `assembly_*` cases through their `sources` patterns in [`verification/program_cases.toml`](../verification/program_cases.toml).
+Set `reference = false` on a program input only when its environment prevents a Spike comparison, and give the reason in a comment.
+
+## How the Spike comparison works
+
+Prism runs Spike as a library through its reference adapter, `verification/spike_reference.cpp`, and pairs RTL and Spike events with its comparator, `verification/stream_compare.py`.
+The adapter models machine-mode RV32 harts, 16- and 32-bit instructions and flat RAM.
+On one hart, the comparator checks each retirement and trap entry in order, then the final halt record, then final RAM outside `.unchecked`.
+The adapter checks each RTL record's PC and encoding before it uses any of the record's values:
+
+- For an interrupt record, the adapter raises that pending bit for one Spike step, and the comparator checks the resulting trap.
+- For reads of `mip` and the supported cycle, time and performance counters, the adapter takes the value from the RTL record. Spike still computes `instret` and `minstret`, including their high halves.
+- For loads outside RAM, the adapter takes the bytes from the RTL memory effect.
+- For stores outside RAM, the comparator checks the address, mask and data. Device state is not modeled, so check device behavior with a directed bench.
+
+On several harts, `system_tb` compares final RAM with Spike's image, word by word outside `.unchecked`.
+The shared program cases of `datapath_tb` and `core_tile_tb` come from `verification/program_cases.toml`; [core tiles](test-catalog.md#core-tiles) lists them.
+An entry with `sources` or `stress_seeds` expands into one case per program, named `<case>/<source stem>` or `<case>/seed<NN>`.
+Program cases with the same bench and parameter values share one compiled model, which Prism rebuilds when a source, tool or option changes.

@@ -1,0 +1,5 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "soc_contracts"
+dependencies = ["../contracts/component.toml"]
+include_dirs = ["rtl", "interfaces", "memory/rtl", "packages", "peripherals/uart/rtl", "peripherals/spi/rtl", "peripherals/gpio/rtl", "peripherals/timer/rtl", "peripherals/interrupt_controller/rtl"]
+files = ["interfaces/memory_port_if.vh", "interfaces/mmio_if.vh", "packages/memory_map_pkg.vh", "packages/soc_config_pkg.vh"]

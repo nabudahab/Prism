@@ -1,0 +1,5 @@
+# Base with the uncached transport on both its instruction and data channels.
+name = "uncached_base"
+core = "../../../source/core_tiles/base/core.toml"
+instruction_cache = "../../../source/caches/uncached/component.toml"
+data_cache = "../../../source/caches/uncached/component.toml"

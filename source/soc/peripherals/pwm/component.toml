@@ -1,0 +1,287 @@
+# Key reference: docs/manifests.md; register behavior: rtl/pwm.sv.
+name = "pwm"
+dependencies = ["../../contracts.toml"]
+include_dirs = ["rtl"]
+test_dirs = ["tb"]
+unit_tests = ["pwm_tb"]
+files = ["rtl/pwm.sv"]
+register_bytes = 128
+address_alignment = 8
+base_parameter = "BASE_ADDRESS"
+
+[[bench_roles]]
+name = "pwm"
+pins = { pwm_out = "pwm_out", pwm_oe = "pwm_oe" }
+
+[interfaces]
+mmio = "prism_mmio64_v1"
+software = "prism_pwm_mixed_registers_v1"
+
+[entrypoints.peripheral]
+top = "pwm"
+files = ["rtl/pwm.sv"]
+
+[ports.pwm_out]
+direction = "output"
+width = 32
+idle = 0
+
+[ports.pwm_oe]
+direction = "output"
+width = 32
+idle = 0
+
+[interrupt]
+interface = "prism_level_irq_v1"
+port = "irq"
+kind = "external"
+
+[capabilities]
+timers = 4
+channels_per_timer = 8
+counter_bits = [16, 16, 16, 32]
+prescaler_bits = [16, 16, 16, 0]
+duty_bits = [16, 16, 16, 32]
+channel_assignment = "fixed_groups_of_eight"
+alignment = "edge"
+period = "tick_count"
+update = "snapshot_at_wrap"
+
+[[registers]]
+name = "channel_enable"
+offset = 0
+access = "rw"
+[registers.fields]
+channels = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "polarity"
+offset = 4
+access = "rw"
+[registers.fields]
+channels = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "timer_enable"
+offset = 8
+access = "rw"
+[registers.fields]
+timers = { lsb = 0, width = 4 }
+
+[[registers]]
+name = "update"
+offset = 12
+access = "wo"
+[registers.fields]
+timers = { lsb = 0, width = 4 }
+
+[[registers]]
+name = "update_pending"
+offset = 16
+access = "ro"
+[registers.fields]
+timers = { lsb = 0, width = 4 }
+
+[[registers]]
+name = "output_value"
+offset = 20
+access = "ro"
+[registers.fields]
+channels = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "irq_enable"
+offset = 24
+access = "rw"
+[registers.fields]
+timers = { lsb = 0, width = 4 }
+
+[[registers]]
+name = "irq_pending"
+offset = 28
+access = "rw"
+[registers.fields]
+timers = { lsb = 0, width = 4 }
+
+[[registers]]
+name = "timer0_config"
+offset = 32
+access = "rw"
+[registers.fields]
+prescaler = { lsb = 0, width = 16 }
+period = { lsb = 16, width = 16 }
+
+[[registers]]
+name = "timer1_config"
+offset = 36
+access = "rw"
+[registers.fields]
+prescaler = { lsb = 0, width = 16 }
+period = { lsb = 16, width = 16 }
+
+[[registers]]
+name = "timer2_config"
+offset = 40
+access = "rw"
+[registers.fields]
+prescaler = { lsb = 0, width = 16 }
+period = { lsb = 16, width = 16 }
+
+[[registers]]
+name = "timer3_period"
+offset = 44
+access = "rw"
+[registers.fields]
+ticks = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "timer0_duty01"
+offset = 48
+access = "rw"
+[registers.fields]
+duty0 = { lsb = 0, width = 16 }
+duty1 = { lsb = 16, width = 16 }
+
+[[registers]]
+name = "timer0_duty23"
+offset = 52
+access = "rw"
+[registers.fields]
+duty2 = { lsb = 0, width = 16 }
+duty3 = { lsb = 16, width = 16 }
+
+[[registers]]
+name = "timer0_duty45"
+offset = 56
+access = "rw"
+[registers.fields]
+duty4 = { lsb = 0, width = 16 }
+duty5 = { lsb = 16, width = 16 }
+
+[[registers]]
+name = "timer0_duty67"
+offset = 60
+access = "rw"
+[registers.fields]
+duty6 = { lsb = 0, width = 16 }
+duty7 = { lsb = 16, width = 16 }
+
+[[registers]]
+name = "timer1_duty01"
+offset = 64
+access = "rw"
+[registers.fields]
+duty0 = { lsb = 0, width = 16 }
+duty1 = { lsb = 16, width = 16 }
+
+[[registers]]
+name = "timer1_duty23"
+offset = 68
+access = "rw"
+[registers.fields]
+duty2 = { lsb = 0, width = 16 }
+duty3 = { lsb = 16, width = 16 }
+
+[[registers]]
+name = "timer1_duty45"
+offset = 72
+access = "rw"
+[registers.fields]
+duty4 = { lsb = 0, width = 16 }
+duty5 = { lsb = 16, width = 16 }
+
+[[registers]]
+name = "timer1_duty67"
+offset = 76
+access = "rw"
+[registers.fields]
+duty6 = { lsb = 0, width = 16 }
+duty7 = { lsb = 16, width = 16 }
+
+[[registers]]
+name = "timer2_duty01"
+offset = 80
+access = "rw"
+[registers.fields]
+duty0 = { lsb = 0, width = 16 }
+duty1 = { lsb = 16, width = 16 }
+
+[[registers]]
+name = "timer2_duty23"
+offset = 84
+access = "rw"
+[registers.fields]
+duty2 = { lsb = 0, width = 16 }
+duty3 = { lsb = 16, width = 16 }
+
+[[registers]]
+name = "timer2_duty45"
+offset = 88
+access = "rw"
+[registers.fields]
+duty4 = { lsb = 0, width = 16 }
+duty5 = { lsb = 16, width = 16 }
+
+[[registers]]
+name = "timer2_duty67"
+offset = 92
+access = "rw"
+[registers.fields]
+duty6 = { lsb = 0, width = 16 }
+duty7 = { lsb = 16, width = 16 }
+
+[[registers]]
+name = "timer3_duty0"
+offset = 96
+access = "rw"
+[registers.fields]
+ticks = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "timer3_duty1"
+offset = 100
+access = "rw"
+[registers.fields]
+ticks = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "timer3_duty2"
+offset = 104
+access = "rw"
+[registers.fields]
+ticks = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "timer3_duty3"
+offset = 108
+access = "rw"
+[registers.fields]
+ticks = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "timer3_duty4"
+offset = 112
+access = "rw"
+[registers.fields]
+ticks = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "timer3_duty5"
+offset = 116
+access = "rw"
+[registers.fields]
+ticks = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "timer3_duty6"
+offset = 120
+access = "rw"
+[registers.fields]
+ticks = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "timer3_duty7"
+offset = 124
+access = "rw"
+[registers.fields]
+ticks = { lsb = 0, width = 32 }

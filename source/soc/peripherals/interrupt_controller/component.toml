@@ -1,0 +1,246 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "irq"
+dependencies = ["../../contracts.toml"]
+include_dirs = ["rtl"]
+files = ["rtl/irq_controller.sv"]
+test_dirs = ["tb"]
+unit_tests = ["irq_controller_tb"]
+# Decoded register extent; the base must satisfy address_alignment below.
+register_bytes = 384
+address_alignment = 512
+max_harts = 32
+# Pass the mapped base into this RTL parameter.
+base_parameter = "BASE_ADDRESS"
+
+[[bench_roles]]
+name = "irq"
+pins = {}
+
+[interfaces]
+mmio = "prism_mmio64_v1"
+software = "prism_irq_registers_v1"
+
+[entrypoints.peripheral]
+top = "irq_controller"
+files = ["rtl/irq_controller.sv"]
+
+[interrupt_controller]
+interface = "prism_level_irq32_v1"
+sources_port = "sources"
+output_port = "external_irq"
+# Builder supplies the mask of routed sources, including ENABLE_SERIAL gating.
+present_parameter = "PRESENT_MASK"
+hart_count_parameter = "NUM_HARTS"
+software_port = "software_irq"
+
+[[registers]]
+name = "pending"
+offset = 0
+access = "ro"
+
+[[registers]]
+name = "enable"
+offset = 4
+access = "rw"
+
+[[registers]]
+name = "active"
+offset = 8
+access = "ro"
+
+[[registers]]
+name = "enable_set"
+offset = 12
+access = "rw"
+
+[[registers]]
+name = "enable_clear"
+offset = 16
+access = "rw"
+
+[[registers]]
+name = "present"
+offset = 20
+access = "ro"
+
+# A full-word read revalidates the registered winner against live ACTIVE and
+# claims it (source number + 1, 0 = none or stale); writing its ID completes it.
+[[registers]]
+name = "current_irq"
+offset = 24
+access = "rw"
+
+[[registers]]
+name = "msip"
+offset = 28
+access = "ro"
+
+[[registers]]
+name = "msip_set"
+offset = 32
+access = "rw"
+
+[[registers]]
+name = "msip_clear"
+offset = 36
+access = "rw"
+
+[[registers]]
+name = "priority_0"
+offset = 256
+access = "rw"
+
+[[registers]]
+name = "priority_1"
+offset = 260
+access = "rw"
+
+[[registers]]
+name = "priority_2"
+offset = 264
+access = "rw"
+
+[[registers]]
+name = "priority_3"
+offset = 268
+access = "rw"
+
+[[registers]]
+name = "priority_4"
+offset = 272
+access = "rw"
+
+[[registers]]
+name = "priority_5"
+offset = 276
+access = "rw"
+
+[[registers]]
+name = "priority_6"
+offset = 280
+access = "rw"
+
+[[registers]]
+name = "priority_7"
+offset = 284
+access = "rw"
+
+[[registers]]
+name = "priority_8"
+offset = 288
+access = "rw"
+
+[[registers]]
+name = "priority_9"
+offset = 292
+access = "rw"
+
+[[registers]]
+name = "priority_10"
+offset = 296
+access = "rw"
+
+[[registers]]
+name = "priority_11"
+offset = 300
+access = "rw"
+
+[[registers]]
+name = "priority_12"
+offset = 304
+access = "rw"
+
+[[registers]]
+name = "priority_13"
+offset = 308
+access = "rw"
+
+[[registers]]
+name = "priority_14"
+offset = 312
+access = "rw"
+
+[[registers]]
+name = "priority_15"
+offset = 316
+access = "rw"
+
+[[registers]]
+name = "priority_16"
+offset = 320
+access = "rw"
+
+[[registers]]
+name = "priority_17"
+offset = 324
+access = "rw"
+
+[[registers]]
+name = "priority_18"
+offset = 328
+access = "rw"
+
+[[registers]]
+name = "priority_19"
+offset = 332
+access = "rw"
+
+[[registers]]
+name = "priority_20"
+offset = 336
+access = "rw"
+
+[[registers]]
+name = "priority_21"
+offset = 340
+access = "rw"
+
+[[registers]]
+name = "priority_22"
+offset = 344
+access = "rw"
+
+[[registers]]
+name = "priority_23"
+offset = 348
+access = "rw"
+
+[[registers]]
+name = "priority_24"
+offset = 352
+access = "rw"
+
+[[registers]]
+name = "priority_25"
+offset = 356
+access = "rw"
+
+[[registers]]
+name = "priority_26"
+offset = 360
+access = "rw"
+
+[[registers]]
+name = "priority_27"
+offset = 364
+access = "rw"
+
+[[registers]]
+name = "priority_28"
+offset = 368
+access = "rw"
+
+[[registers]]
+name = "priority_29"
+offset = 372
+access = "rw"
+
+[[registers]]
+name = "priority_30"
+offset = 376
+access = "rw"
+
+[[registers]]
+name = "priority_31"
+offset = 380
+access = "rw"

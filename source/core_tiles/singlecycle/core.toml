@@ -1,0 +1,89 @@
+uarch = "rtl/packages/core_uarch_pkg.vh"
+isa = "rv32i_zicsr_zifencei"
+name = "singlecycle"
+dependencies = ["../../contracts/coherence.toml", "../common/register_file/component.toml", "../common/reservation_set/component.toml", "../common/compressed_control/component.toml"]
+retirement_stream = true
+unit_full_sources = true
+test_tile = "tile.toml"
+unit_tests = ["control_tb", "csr_file_tb", "datapath_tb", "core_tile_tb"]
+include_dirs = ["rtl", "rtl/interfaces", "rtl/packages", "rtl/units", "tb"]
+files = [
+  "rtl/datapath.sv",
+  "rtl/units/alu.sv",
+  "rtl/units/branch_control.sv",
+  "rtl/units/control.sv",
+  "rtl/units/csr_file.sv",
+  "rtl/units/imm_gen.sv",
+  "rtl/interfaces/alu_if.vh",
+  "rtl/interfaces/control_if.vh",
+  "rtl/interfaces/csr_file_if.vh",
+  "rtl/packages/control_types_pkg.vh",
+  "rtl/packages/core_uarch_pkg.vh",
+  "rtl/core_tile.sv",
+]
+test_dirs = ["tb"]
+
+# The SoC program bench reads the tile's fetch and data channels for its stall counters.
+[integration]
+defines = ["PRISM_PROBE_TILE_CHANNELS"]
+
+[microarchitecture]
+# No Singlecycle RTL reads DIV_BITS; this core has no divider.
+DIV_BITS = 3
+RESERVATION_BYTES = 4
+
+[interfaces]
+instruction = "prism_core_instruction_v1"
+data = "prism_core_data_v1"
+cache = "prism_cache_fabric_v1"
+coherent = "prism_coherent_bus_v1"
+report = "prism_retirement_v1"
+
+[entrypoints.tile]
+top = "core_tile"
+files = ["rtl/datapath.sv", "rtl/units/alu.sv", "rtl/units/branch_control.sv", "rtl/units/control.sv", "rtl/units/csr_file.sv", "rtl/units/imm_gen.sv", "rtl/core_tile.sv"]
+
+# Reviewed integrated-tile capabilities; not an ISA compliance certification.
+[capabilities]
+# Verified RAM code-visibility contract, independent of UART implementation.
+validated_execution_contracts = ["prism_ram_upload_v1"]
+status = "implemented"
+xlen = 32
+benchmark_counters = true
+privilege_modes = ["m"]
+interrupt_inputs = ["software", "timer", "external"]
+instruction_access_faults = true
+data_access_faults = true
+mmio = "implemented"
+evidence = [
+  "../common/compressed_control/rtl/compressed_control.sv",
+  "rtl/units/control.sv",
+  "rtl/units/csr_file.sv",
+  "../common/reservation_set/rtl/reservation_set.sv",
+  "rtl/datapath.sv",
+  "rtl/core_tile.sv",
+  "../common/compressed_control/tb/compressed_control_tb.sv",
+  "tb/datapath_tb.sv",
+  "tb/core_tile_tb.sv",
+]
+limitations = [
+  "With A, an AMO reads and then writes its word without the D-cache line lock, so a DMA access to that word can fall between the two accesses.",
+]
+
+# Native core boundary; ports remain private to the owning tile/adapter.
+[entrypoints.core]
+top = "datapath"
+interface = "component_private"
+files = ["rtl/datapath.sv", "rtl/units/alu.sv", "rtl/units/branch_control.sv", "rtl/units/control.sv", "rtl/units/csr_file.sv", "rtl/units/imm_gen.sv"]
+
+# Flat synthesis adapter for this component's native private boundary.
+[entrypoints.core_synthesis]
+top = "core_synthesis_top"
+files = ["rtl/datapath.sv", "rtl/units/alu.sv", "rtl/units/branch_control.sv", "rtl/units/control.sv", "rtl/units/csr_file.sv", "rtl/units/imm_gen.sv", "checks/core_synthesis_top.sv"]
+
+# Core-scope gate-level bench (scripts/gate_level.py): core_synthesis_top
+# with this tile's RTL memory adapter and the shared registered memory model.
+[entrypoints.core_gate_level]
+top = "core_synthesis_top_tb"
+boundary = "same_cycle"
+files = ["checks/core_synthesis_top_tb.sv"]

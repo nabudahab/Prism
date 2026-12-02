@@ -1,0 +1,516 @@
+"""Validate SoC component bindings and generate the peripheral assembly.
+
+Called by Layout with the resolved SoC. configure() writes the memory map,
+peripheral assembly and its bench-visible installed-device facts, then returns
+the defines Layout appends to tile_selection.vh; it rejects incompatible interfaces,
+register ranges, port connections, drivers, interrupt routes, DMA request routes
+and bus masters the fabric cannot serve."""
+from scripts.build import manifests
+from scripts.build.components import IDENTIFIER, rtl_identifier
+from scripts.build.memory import always_reset, dma_request_lines, interrupt_sources, exempt_words, generate
+from scripts.build.registers import load as register_description
+
+
+def configure(layout):
+    """Validate all component/device routes, then emit their decode, IRQ and pin wiring."""
+    root = layout.config_root
+    slots = layout.assembly['component_slots']
+    selected = layout.config.get('components', {})
+    if selected.keys() != slots.keys():
+        raise ValueError('SoC components must select exactly: ' + ', '.join(slots))
+    layout.soc_components = {}
+    defines = ''
+    for role, slot in slots.items():
+        if not isinstance(selected[role], str) or not selected[role]:
+            raise ValueError(f'{layout.config_path}: components.{role} must be a nonempty manifest path string')
+        path = (root / selected[role]).resolve()
+        data = layout.components.load(path)
+        entry = layout.components.entry(path, slot['entrypoint'])
+        if data.get('interfaces', {}).get(slot['interface_key']) != slot['interface']:
+            raise ValueError(f'{role}: incompatible component interface')
+        layout.soc_components[role] = (path, slot['entrypoint'], data)
+        defines += f"`define {slot['define']} {entry['top']}\n"
+    component_paths = (layout.assembly_path, *(path for path, _, _ in layout.soc_components.values()))
+    mmio_components = dict.fromkeys(dependency for component in component_paths
+                                    for dependency in layout.components.closure(component))
+    component_records = ((path, layout.components.records[path]) for path in mmio_components)
+    _, layout.memory = generate(layout.root, {**layout.config, 'memory': str(layout.memory_path)},
+                                layout.generated, components=component_records)
+    layout.memory.update(backend=layout.soc_components['ram'][2]['name'],
+                         bus=layout.soc_components['system_bus'][2]['name'])
+    ports = {}
+    reserved = {'clk', 'n_rst', 'peripheral_clk', 'peripheral_n_rst', 'test_port', 'halted',
+                'dbg_addr', 'dbg_write', 'dbg_data_in', 'dbg_data_out', 'mmio', 'soft_irq', 'timer_irq', 'external_irq',
+                'RESTART_APPLICATION', 'bus', 'external_bus', 'machine_timer_irq', 'machine_external_irq',
+                'machine_software_irq', 'peripheral_software_irq', 'core_software_irq',
+                'halt', 'devices', 'fabric', 'irq_sources', 'serial', 'CPU',
+                'cpu_mmio', 'peripherals', 'ramif', 'physical_ramif', 'romif', 'rom_storageif',
+                'peripheral_timer_irq', 'peripheral_external_irq', 'core_timer_irq', 'core_external_irq',
+                'interrupt_crossing', 'same_clock_interrupts', 'peripheral_crossing', 'same_clock_peripherals',
+                'RAM', 'ROM', 'RESTART_PC', 'RESTART_LUI', 'RESTART_JALR', 'restart_redirect_active',
+                'application_restart', 'watchdog_application_restart', 'no_application_restart', 'direct_reset',
+                'ENABLE_SERIAL', 'ENABLE_EXTERNAL', 'ENABLE_MMIO', 'ENABLE_APP_RESTART',
+                'NUM_HARTS', 'RESET_PC', 'MEM_INIT_FILE', 'BOOT_ROM_INIT_FILE', 'RAM_LAT',
+                'ASYNC_PERIPHERALS', 'masters', 'master_requests', 'master_ports', 'dma_requests',
+                'NUM_MASTERS', 'MASTER_PORTS',
+                'SEPARATE_BOARD_RESET', 'board_n_rst', 'cause_n_rst',
+                'peripheral_input_n_rst', 'soc_reset_request', 'cpu_n_rst', 'device_n_rst', 'soc_reset', 'device_clk',
+                'cpu_reset_allow', 'peripheral_reset_allow', 'watchdog_hold',
+                'cpu_release', 'peripheral_release', 'exempt_snapshot', 'watchdog_exempt',
+                'reset_active', 'reset_acknowledge', 'cpu_hold', 'fabric_n_rst', 'bus_n_rst',
+                'ram_n_rst', 'rom_n_rst', 'reset_observed', 'reset_released', 'sequence_n_rst',
+                'cpu_observed', 'cpu_released', 'tile_reset', 'fabric_reset', 'bus_reset',
+                'ram_reset', 'rom_reset', 'transport_reset', 'PERIPHERAL_PORTS', 'EXEMPT_WORDS',
+                # Locals of synthesis_top.sv, the other module that includes soc_ports.vh.
+                'soc', 'system_bus'}
+    instances = layout.config.get('peripherals', {})
+    instance_reserved = {'bus', 'external_bus', 'machine_timer_irq', 'machine_external_irq',
+                         'machine_software_irq', 'NUM_HARTS', 'masters', 'dma_requests',
+                         'devices', 'fabric', 'irq_sources', 'ENABLE_SERIAL', 'ENABLE_EXTERNAL',
+                         'board_n_rst', 'soc_reset_request', 'source_n_rst', 'reset_active', 'reset_acknowledge',
+                         'exempt_snapshot', 'watchdog_exempt', 'reset_observed', 'reset_released'}
+    reserved.update(instance_reserved)
+    generated_names = {name + suffix for name in instances
+                       for suffix in ('_bus', '_reset', '_n_rst', '_observed', '_transport')}
+    if generated_names.intersection(instances):
+        raise ValueError('Generated peripheral reset/transport names collide with instance names')
+    reserved.update(generated_names)
+    for name in instances:
+        if not rtl_identifier(name) or name in instance_reserved:
+            raise ValueError(f'{name!r}: peripheral instance names must be unreserved SystemVerilog identifiers')
+    reserved.update(instances)
+    devices, driven = [], set()
+    exempt = layout.memory.get('exempt', {})
+    words = exempt_words(layout.memory)
+    for name, instance in instances.items():
+        path = (root / instance['component']).resolve()
+        data = layout.components.load(path)
+        entry = layout.components.entry(path, 'peripheral')
+        if data.get('interfaces', {}).get('mmio') != layout.soc_components['peripheral_bus'][2]['interfaces']['devices']:
+            raise ValueError(f'{name}: incompatible peripheral bus interface')
+        region_name = instance.get('region', name)
+        if not isinstance(region_name, str) or region_name not in layout.memory['mmio']['regions']:
+            raise ValueError(f'{name}: unknown MMIO region {region_name}')
+        region = layout.memory['mmio']['regions'][region_name]
+        offset = instance.get('offset', 0)
+        size, alignment = data['register_bytes'], data['address_alignment']
+        if 'reset_source' in data:
+            size += 4 * (words - 1)
+        for field, value in (('register_bytes', size), ('address_alignment', alignment)):
+            if type(value) is not int or value <= 0:
+                raise ValueError(f'{name}: {field} must be a positive integer')
+        if 'registers' in data:
+            register_description(path)
+        if type(offset) is not int or offset < 0 or size <= 0 or offset + size > region['bytes']:
+            raise ValueError(f'{name}: register range is outside its map reservation')
+        base = region['base'] + offset
+        if base % alignment:
+            raise ValueError(f'{name}: address does not satisfy component alignment')
+        if any(base < other['base'] + other['bytes'] and other['base'] < base + size for other in devices):
+            raise ValueError(f'{name}: overlapping peripheral register ranges')
+        if region.get('registers') is not None:
+            description_path = layout.memory_path.parent / region['registers']
+            description = register_description(description_path)
+            expected = description['interfaces']['software']
+            actual = data.get('interfaces', {}).get('software')
+            if description_path.resolve() != path and actual != expected:
+                raise ValueError(f'{name}: region {region_name} register description uses '
+                                 f'{expected}, but installed component declares {actual!r}')
+        connections = instance.get('connections', {})
+        if connections.keys() != data.get('ports', {}).keys():
+            raise ValueError(f'{name}: connect every declared peripheral port exactly once')
+        for pin, signal in connections.items():
+            declaration = {**data['ports'][pin]}
+            if not rtl_identifier(signal) or signal in reserved:
+                raise ValueError(f'{name}.{pin}: invalid or reserved SoC logical port {signal!r}')
+            if (declaration.get('direction') not in ('input', 'output') or
+                    type(declaration.get('width')) is not int or declaration['width'] < 1):
+                raise ValueError(f'{path}: ports.{pin} requires input/output direction and positive width')
+            declaration.setdefault('idle', 0)
+            declaration.setdefault('asynchronous_input', False)
+            if (type(declaration['idle']) is not int or not 0 <= declaration['idle'] < 1 << declaration['width'] or
+                    type(declaration['asynchronous_input']) is not bool):
+                raise ValueError(f'{path}: ports.{pin} requires an in-range idle value and boolean asynchronous_input')
+            if declaration['direction'] == 'output':
+                if signal in driven:
+                    raise ValueError(f'{signal}: multiple peripheral drivers')
+                driven.add(signal)
+            if signal in ports and ports[signal] != declaration:
+                raise ValueError(f'{name}.{pin}: incompatible SoC logical port {signal}')
+            ports[signal] = declaration
+        gate = data.get('serial_enable', False)
+        if type(gate) is not bool:
+            raise ValueError(f'{path}: serial_enable must be boolean')
+        requests = instance.get('dma_requests', {})
+        if not isinstance(requests, dict):
+            raise ValueError(f'{name}: dma_requests must map request outputs to request names')
+        kind = data.get('interrupt', {}).get('kind')
+        default_route = 'timer' if kind == 'timer' else name if kind == 'external' else None
+        route = instance.get('interrupt', default_route)
+        if route is not None and route is not False and not isinstance(route, str):
+            raise ValueError(f'{name}: interrupt must name a route or be false')
+        devices.append(dict(name=name, path=path, data=data, top=entry['top'], base=base,
+                            bytes=size, region=region_name, offset=offset, connections=connections,
+                            gate=gate, interrupt=None if route is False else route, irq_bit=None,
+                            dma_requests=requests))
+    exempt_present = 0
+    for device in devices:
+        bindings = [(name, block) for name, block in exempt.items()
+                    if layout.memory['mmio']['regions'][block['region']]['base'] + block.get('offset', 0) == device['base']]
+        if bindings and always_reset(device['data']):
+            raise ValueError(f"{device['name']}: exempt assignment targets an always-reset block")
+        device['exempt_bit'] = bindings[0][1]['bit'] if bindings else None
+        if bindings:
+            exempt_present |= 1 << device['exempt_bit']
+    if any('reset_source' in device['data'] for device in devices):
+        for device in devices:
+            if device['exempt_bit'] is None and not always_reset(device['data']):
+                used_bits = {block['bit'] for block in exempt.values()}
+                bit = next(bit for bit in range(len(used_bits) + 1) if bit not in used_bits)
+                name = device['name'].lower().lstrip('_')
+                if not name[:1].isalpha():
+                    name = f'device_{name}'.rstrip('_')
+                while name in exempt or name in ('word', 'mask', 'words'):
+                    name += '_'
+                region, offset = device['region'], device['offset']
+                offset_field = f', offset = {offset:#x}' if offset else ''
+                raise ValueError(
+                    f"{device['name']}: installed eligible block in region {region!r} at offset {offset:#x} "
+                    "needs a map exempt assignment. Add this line under [exempt]\n"
+                    f'{name} = {{ bit = {bit}, region = "{region}"{offset_field} }}')
+    irq_signals = {device['name'] + '_irq' for device in devices if device['interrupt'] is not None}
+    request_signals = set()
+    for device in devices:
+        for output in device['data'].get('dma_requests', {}):
+            signal = f"{device['name']}_{output}_request"
+            if signal in request_signals:
+                raise ValueError('Generated DMA request signal has multiple outputs: ' + signal)
+            request_signals.add(signal)
+    collisions = (irq_signals | request_signals) & (ports.keys() | instances.keys()) | (irq_signals & request_signals)
+    if collisions:
+        raise ValueError('Generated peripheral IRQ or DMA request signals collide with names: ' +
+                         ', '.join(sorted(collisions)))
+    controllers = [d for d in devices if 'interrupt_controller' in d['data']]
+    if len(controllers) > 1:
+        raise ValueError('Current SoC assembly supports one external IRQ controller')
+    for device in controllers:
+        contract = device['data']['interrupt_controller']
+        if (contract.get('interface') != 'prism_level_irq32_v1' or
+                any(not IDENTIFIER.fullmatch(str(contract.get(key, '')))
+                    for key in ('sources_port', 'output_port', 'present_parameter',
+                                'hart_count_parameter', 'software_port'))):
+            raise ValueError('IRQ controller requires explicit level32 interface and valid port/parameter names')
+        limit = device['data'].get('max_harts')
+        if type(limit) is not int or limit < 1:
+            raise ValueError(f"{device['name']}: IRQ controller max_harts must be a positive integer")
+        count = layout.config.get('num_tiles', 1)
+        if count > limit:
+            raise ValueError(f"{device['name']}: IRQ controller supports at most {limit} harts; requested {count}")
+    source_bits = interrupt_sources(layout.memory)
+    routed, timer_device = {}, None
+    for device in devices:
+        route = device['interrupt']
+        if route is None:
+            continue
+        contract = device['data'].get('interrupt', {})
+        if (contract.get('interface') != 'prism_level_irq_v1' or
+                not IDENTIFIER.fullmatch(str(contract.get('port', '')))):
+            raise ValueError(f"{device['name']}: component has no declared interrupt output")
+        if contract.get('kind') == 'timer':
+            if route != 'timer' or timer_device:
+                raise ValueError('Connect at most one machine timer using interrupt = "timer"')
+            timer_device = device
+        elif contract.get('kind') == 'external':
+            if not controllers or route not in source_bits or route in routed:
+                raise ValueError(f"{device['name']}: external IRQ needs a controller and unique declared source")
+            device['irq_bit'] = source_bits[route]
+            routed[route] = device
+        else:
+            raise ValueError(f"{device['name']}: unsupported interrupt contract")
+    # Each bound request output drives one numbered line; every DMA controller sees all lines.
+    request_lines = dma_request_lines(layout.memory)
+    dma_controllers = [d for d in devices if 'dma_controller' in d['data']]
+    for device in dma_controllers:
+        contract = device['data']['dma_controller']
+        if (contract.get('interface') != 'prism_dma_request_v1' or
+                any(not IDENTIFIER.fullmatch(str(contract.get(key, '')))
+                    for key in ('requests_port', 'present_parameter'))):
+            raise ValueError(f"{device['name']}: DMA controller requires the prism_dma_request_v1 interface "
+                             'and valid port/parameter names')
+    request_routes = {}
+    for device in devices:
+        declared = device['data'].get('dma_requests', {})
+        for output, contract in declared.items():
+            if (not IDENTIFIER.fullmatch(output) or contract.get('interface') != 'prism_dma_request_v1' or
+                    not IDENTIFIER.fullmatch(str(contract.get('port', '')))):
+                raise ValueError(f"{device['path']}: dma_requests.{output} requires the prism_dma_request_v1 "
+                                 'interface and a valid port name')
+        for output, line in device['dma_requests'].items():
+            if output not in declared:
+                raise ValueError(f"{device['name']}: component declares no DMA request output {output!r}")
+            if line not in request_lines or line in request_routes:
+                raise ValueError(f"{device['name']}.{output}: DMA request needs a unique line declared in the memory map")
+            if not dma_controllers:
+                raise ValueError(f"{device['name']}.{output}: DMA request needs an installed DMA controller")
+            request_routes[line] = (device, output)
+    # A bus master needs a fabric port; the fabric decides how its beats stay coherent.
+    fabric = layout.components.load((root / layout.config['fabric']).resolve())
+    # The assembly forwards masters through the coherent array path, including one tile.
+    if (fabric.get('integration', {}).get('master_count_parameter') == 'NUM_MASTERS' and
+            (fabric.get('integration', {}).get('tile_array') is not True or
+             not fabric.get('interfaces', {}).get('coherent'))):
+        raise ValueError('Fabric bus master ports require coherent tile-array assembly')
+    masters = [d for d in devices if 'bus_master' in d['data']]
+    for device in masters:
+        contract = device['data']['bus_master']
+        if not contract.get('interface') or not IDENTIFIER.fullmatch(str(contract.get('port', ''))):
+            raise ValueError(f"{device['name']}: bus_master requires an interface and a valid port name")
+        if (fabric.get('interfaces', {}).get('master') != contract['interface'] or
+                fabric.get('integration', {}).get('master_count_parameter') != 'NUM_MASTERS'):
+            raise ValueError(f"{device['name']}: fabric {fabric.get('name')} has no "
+                             f"{contract['interface']} bus master port; select a fabric that declares "
+                             'interfaces.master and integration.master_count_parameter')
+    layout.peripherals = devices
+    layout.bus_masters = [device['name'] for device in masters]
+    reset_sources = []
+    for device in devices:
+        contract = device['data'].get('reset_source')
+        if contract is None:
+            continue
+        request = contract.get('request_port')
+        board_reset = contract.get('board_reset_port')
+        port = device['data'].get('ports', {}).get(request, {})
+        if (contract.get('interface') != 'prism_soc_reset_v2' or
+                port.get('direction') != 'output' or port.get('width') != 1 or
+                not rtl_identifier(board_reset) or board_reset in device['data'].get('ports', {}) or
+                board_reset in ('bus', request, device['data'].get('interrupt', {}).get('port'))):
+            raise ValueError(f"{device['name']}: invalid SoC reset-source contract")
+        for key in ('acknowledge_port', 'exempt_port', 'exempt_words_parameter', 'exempt_mask_parameter'):
+            if not rtl_identifier(contract.get(key)):
+                raise ValueError(f"{device['name']}: reset source requires {key}")
+        internal_ports = [board_reset, contract['acknowledge_port'], contract['exempt_port']]
+        bound_ports = {'bus', device['data'].get('interrupt', {}).get('port'), *device['data'].get('ports', {})}
+        if (len(set(internal_ports)) != len(internal_ports) or set(internal_ports) & bound_ports or
+                contract['exempt_words_parameter'] == contract['exempt_mask_parameter']):
+            raise ValueError(f"{device['name']}: invalid SoC reset-source contract")
+        reset_sources.append(device['connections'][request])
+    if len(reset_sources) > 1:
+        raise ValueError('Current SoC assembly supports one watchdog reset source')
+    layout.reset_sources = reset_sources
+    defines += f'`define PRISM_HAS_RESET_SOURCE {int(bool(reset_sources))}\n'
+    defines += f'`define PRISM_EXEMPT_WORDS {words}\n'
+    defines += f'`define PRISM_PERIPHERAL_PORTS {max(1, len(devices))}\n'
+    layout.peripherals = devices
+    present = sum(1 << device['irq_bit'] for device in routed.values() if not device['gate'])
+    serial_present = sum(1 << device['irq_bit'] for device in routed.values() if device['gate'])
+    # Bench decode expectations use the same resolved ranges and serial gates
+    # as the peripheral fabric; the map alone only reserves address space.
+    abi_bits = max(8, *(8 * len(d['data'].get('interfaces', {}).get('software', '').encode())
+                       for d in devices)) if devices else 8
+    abi_values = ', '.join(f"{abi_bits}'h{int.from_bytes(d['data'].get('interfaces', {}).get('software', '').encode(), 'big'):x}"
+                          for d in reversed(devices)) or "8'b0"
+    metadata = ['// Installed-device arrays follow fabric order; ABI IDs are UTF-8 byte strings.',
+                f'localparam int PERIPHERAL_COUNT = {len(devices)};',
+                f"localparam logic [31:0] PERIPHERAL_IRQ_PRESENT = 32'h{present | serial_present:08x};",
+                f"localparam logic [31:0] PERIPHERAL_GATED_IRQ_PRESENT = 32'h{present:08x};",
+                f'localparam int PERIPHERAL_ABI_BITS = {abi_bits};',
+                f"localparam logic [{max(1, len(devices)) - 1}:0][31:0] PERIPHERAL_BASES = "
+                + '{' + (', '.join(f"32'h{d['base']:08x}" for d in reversed(devices)) or "32'b0") + '};',
+                f"localparam logic [{max(1, len(devices)) - 1}:0][31:0] PERIPHERAL_BYTES = "
+                + '{' + (', '.join(f"32'd{d['bytes']}" for d in reversed(devices)) or "32'b0") + '};',
+                f"localparam logic [{max(1, len(devices)) - 1}:0] PERIPHERAL_SERIAL_GATED = "
+                + '{' + (', '.join("1'b1" if d['gate'] else "1'b0" for d in reversed(devices)) or "1'b0") + '};',
+                f'localparam logic [{max(1, len(devices)) - 1}:0][PERIPHERAL_ABI_BITS-1:0] PERIPHERAL_ABIS = '
+                + '{' + abi_values + '};']
+    regions = list(layout.memory['mmio']['regions'].values())
+    metadata += [f'localparam int MMIO_REGION_COUNT = {len(regions)};',
+                 f"localparam logic [{len(regions) - 1}:0][31:0] MMIO_REGION_BASES = " + '{' +
+                 ', '.join(f"32'h{region['base']:08x}" for region in reversed(regions)) + '};',
+                 f"localparam logic [{len(regions) - 1}:0][31:0] MMIO_REGION_BYTES = " + '{' +
+                 ', '.join(f"32'd{region['bytes']}" for region in reversed(regions)) + '};']
+    layout._write_generated(layout.generated / 'soc_peripheral_layout.vh', '\n'.join(metadata) + '\n')
+    layout.assembly['peripheral_ports'] = ports
+    emit_ports(layout, ports)
+    from scripts.build.bench_bindings import generate as bench_bindings
+    bench_bindings(layout)
+    # Export the installed UART ABI for assemblies that leave it to the device.
+    if layout.boot_service is not None:
+        service = manifests.load(layout.boot_service, manifests.SERVICE)
+        layout.manifests.append(layout.boot_service)
+        contract = service.get('required_interfaces', {}).get('uart_registers')
+        interfaces = layout.assembly['interfaces']
+        if contract and any(d['data'].get('interfaces', {}).get('software') == contract for d in devices):
+            interfaces.setdefault('uart_registers', contract)
+    # The assembly boundary carries the shared MMIO request and all declared logical pins.
+    count = len(devices)
+    lines = ['`include "mmio_if.vh"',
+             'module soc_peripherals #(',
+             f'    parameter int NUM_HARTS = {layout.config.get("num_tiles", 1)},',
+             '    parameter bit ENABLE_SERIAL = 1,',
+             '    parameter bit ENABLE_EXTERNAL = 0',
+             ') (',
+             'mmio_if.device bus,', 'mmio_if.host external_bus,',
+             f'mmio_if.host masters[{max(1, len(masters))}],',
+             'output wire [NUM_HARTS-1:0] machine_software_irq,',
+             'input wire board_n_rst,', 'input wire source_n_rst,',
+             'input wire reset_active,', 'input wire reset_acknowledge,',
+             f'input wire [{words - 1}:0][31:0] exempt_snapshot,',
+             f'output wire [{words - 1}:0][31:0] watchdog_exempt,',
+             f'output wire [{max(1, count) - 1}:0] reset_observed,',
+             f'output wire [{max(1, count) - 1}:0] reset_released,',
+             'output wire soc_reset_request,',
+             'output wire machine_timer_irq,', 'output wire machine_external_irq' + (',' if ports else '')]
+    declarations = []
+    for signal, port in ports.items():
+        width = f"[{port['width'] - 1}:0] " if port['width'] > 1 else ''
+        declarations.append(f"{port['direction']} wire {width}{signal}")
+    lines += [',\n'.join(declarations), ');', f'mmio_if devices[{max(1, count)}]();']
+    for device in devices:
+        if device['interrupt'] is not None:
+            lines.append(f"wire {device['name']}_irq;")
+        for output in device['data'].get('dma_requests', {}):
+            lines.append(f"wire {device['name']}_{output}_request;")
+    # Line 0 is the unpaced selection and unbound lines read low.
+    request_present = sum(1 << request_lines[line] for line, (device, _) in request_routes.items()
+                          if not device['gate'])
+    request_serial_present = sum(1 << request_lines[line] for line, (device, _) in request_routes.items()
+                                 if device['gate'])
+    if dma_controllers:
+        lines.append('wire [31:0] dma_requests;')
+        by_number = {request_lines[line]: route for line, route in request_routes.items()}
+        for number in range(32):
+            level = "1'b0"
+            if number in by_number:
+                device, output = by_number[number]
+                level = f"{device['name']}_{output}_request"
+                if device['gate']:
+                    level = f'ENABLE_SERIAL && {level}'
+            lines.append(f'assign dma_requests[{number}] = {level};')
+    if not masters:
+        lines += ["    assign masters[0].clk = bus.clk;",
+                  "    assign masters[0].n_rst = bus.n_rst;",
+                  "    assign masters[0].valid = 1'b0;",
+                  "    assign masters[0].write = 1'b0;",
+                  "    assign masters[0].address = '0;",
+                  "    assign masters[0].write_data = '0;",
+                  "    assign masters[0].byte_enable = '0;"]
+    lines.append("assign soc_reset_request = " + (' | '.join(reset_sources) or "1'b0") + ';')
+    if not reset_sources:
+        lines.append("assign watchdog_exempt = '0;")
+    if not count:
+        lines += ["assign reset_observed = '1;", "assign reset_released = '1;"]
+    # Timer IRQ bypasses the external controller; routed external levels fill its 32-bit vector.
+    timer_level = timer_device["name"] + "_irq" if timer_device else "1'b0"
+    if timer_device and timer_device['gate']:
+        timer_level = 'ENABLE_SERIAL && ' + timer_level
+    lines.append(f"assign machine_timer_irq = {timer_level};")
+    if not controllers:
+        lines.append("assign machine_external_irq = 1'b0;")
+        lines.append("assign machine_software_irq = '0;")
+    if controllers:
+        lines.append('wire [31:0] irq_sources;')
+        by_bit = {device['irq_bit']: device for device in routed.values()}
+        for bit in range(32):
+            device = by_bit.get(bit)
+            level = (device['name'] + '_irq') if device else "1'b0"
+            if device and device['gate']:
+                level = f'ENABLE_SERIAL && {level}'
+            lines.append(f'assign irq_sources[{bit}] = {level};')
+    # Packed base/size arrays follow bus device indices; serial gates remove decode ranges.
+    bases = ', '.join(f"32'h{d['base']:08x}" for d in reversed(devices)) or "32'b0"
+    sizes = ', '.join((f"(ENABLE_SERIAL ? 32'd{d['bytes']} : 32'd0)" if d['gate'] else f"32'd{d['bytes']}") for d in reversed(devices)) or "32'b0"
+    top = layout.components.entry(layout.soc_components['peripheral_bus'][0], 'bus')['top']
+    lines += [f"{top} #(.NUM_DEVICES({count}), .BASES({{{bases}}}), .SIZES({{{sizes}}}),",
+              '.ENABLE_EXTERNAL(ENABLE_EXTERNAL)) fabric(.bus(bus), .downstream(devices), .external_bus(external_bus));']
+    if not count:
+        lines += ["    assign devices[0].ready=1;",
+                  "    assign devices[0].error=1;",
+                  "    assign devices[0].read_data=0;"]
+    # Bind each peripheral bus, logical pins and optional IRQ/controller parameters.
+    for index, device in enumerate(devices):
+        params = [f".{device['data']['base_parameter']}(32'h{device['base']:08x})"] if device['data'].get('base_parameter') else []
+        extra = []
+        if 'reset_source' in device['data']:
+            contract = device['data']['reset_source']
+            extra += [f".{contract['board_reset_port']}(board_n_rst)",
+                      f".{contract['acknowledge_port']}(reset_acknowledge)",
+                      f".{contract['exempt_port']}(watchdog_exempt)"]
+            params += [f".{contract['exempt_words_parameter']}({words})",
+                       f".{contract['exempt_mask_parameter']}({words * 32}'h{exempt_present:x})"]
+        if 'interrupt' in device['data']:
+            signal = device['name'] + '_irq' if device['interrupt'] is not None else ''
+            extra.append(f".{device['data']['interrupt']['port']}({signal})")
+        if 'interrupt_controller' in device['data']:
+            contract = device['data']['interrupt_controller']
+            params.append(f".{contract['present_parameter']}(32'h{present:08x} | (ENABLE_SERIAL ? 32'h{serial_present:08x} : 32'b0))")
+            params.append(f".{contract['hart_count_parameter']}(NUM_HARTS)")
+            extra += [f".{contract['sources_port']}(irq_sources)",
+                      f".{contract['output_port']}(machine_external_irq)",
+                      f".{contract['software_port']}(machine_software_irq)"]
+        for output, contract in device['data'].get('dma_requests', {}).items():
+            extra.append(f".{contract['port']}({device['name']}_{output}_request)")
+        if 'dma_controller' in device['data']:
+            contract = device['data']['dma_controller']
+            params.append(f".{contract['present_parameter']}(32'h{request_present:08x} | "
+                          f"(ENABLE_SERIAL ? 32'h{request_serial_present:08x} : 32'b0))")
+            extra.append(f".{contract['requests_port']}(dma_requests)")
+        if 'bus_master' in device['data']:
+            extra.append(f".{device['data']['bus_master']['port']}(masters[{masters.index(device)}])")
+        parameters = ' #(' + ', '.join(params) + ')' if params else ''
+        connections = ', '.join(f'.{pin}({signal})' for pin, signal in device['connections'].items())
+        connections = ', '.join(filter(None, [connections, *extra]))
+        bit = device['exempt_bit']
+        exempted = f'exempt_snapshot[{bit // 32}][{bit % 32}]' if bit is not None else "1'b0"
+        name = device['name']
+        lines += [f'mmio_if {name}_bus();',
+                  f'wire {name}_n_rst;', f'wire {name}_observed;',
+                  f'soc_reset_leaf {name}_reset(.clk(bus.clk), .source_n_rst(source_n_rst),',
+                  f'.board_n_rst(board_n_rst), .hold_reset(reset_active && !{exempted}),',
+                  f'.n_rst({name}_n_rst), .observed({name}_observed), .released(reset_released[{index}]));',
+                  f'assign reset_observed[{index}] = {exempted} || {name}_observed;',
+                  f'mmio_exempt_adapter {name}_transport(.host(devices[{index}]),',
+                  f'.device_n_rst({name}_n_rst), .device({name}_bus));']
+        lines.append(f"{device['top']}{parameters} {name}(.bus({name}_bus)" + (', ' + connections if connections else '') + ');')
+    # Give unclaimed output ports deterministic idle levels.
+    for signal, port in ports.items():
+        if port['direction'] == 'output' and signal not in driven:
+            lines.append(f"assign {signal} = {port.get('idle', 0)};")
+    lines.append('endmodule\n')
+    layout._write_generated(layout.generated / 'soc_peripherals.sv', '\n'.join(lines))
+    # Internal MMIO exists when any device is ungated; with only gated devices it follows ENABLE_SERIAL.
+    gate = "1'b1" if any(not d['gate'] for d in devices) else ('ENABLE_SERIAL' if devices else "1'b0")
+    defines += f'`define PRISM_INTERNAL_MMIO_ENABLED ({gate})\n'
+    # system.sv sizes its master ports from the count and connects them to a fabric that has them.
+    defines += f'`define PRISM_NUM_MASTERS {len(masters)}\n'
+    if fabric.get('integration', {}).get('master_count_parameter') == 'NUM_MASTERS':
+        defines += '`define PRISM_FABRIC_MASTERS\n'
+    return defines
+
+
+def emit_ports(layout, ports):
+    """Share one generated pin list across the SoC and its flat wrappers."""
+    declarations, connections, defaults = [], [], []
+    for name, port in ports.items():
+        width = f"[{port['width'] - 1}:0] " if port['width'] > 1 else ''
+        kind = 'wire'
+        if port['direction'] == 'input' and port['idle'] in (0, (1 << port['width']) - 1):
+            kind = 'tri1' if port['idle'] else 'tri0'
+        declarations.append(f"    {port['direction']} {kind} {width}{name},\n")
+        connections.append(f'        .{name}({name}),\n')
+        idle = f"{port['width']}'d{port['idle']}" if port['direction'] == 'input' else ''
+        defaults.extend([f'`ifdef PRISM_CONNECT_{name}\n',
+                         f'        .{name}(`PRISM_CONNECT_{name}),\n', '`else\n',
+                         f'        .{name}({idle}),\n', '`endif\n'])
+    for filename, lines in (('soc_ports.vh', declarations), ('soc_connections.vh', connections),
+                            ('soc_default_connections.vh', defaults)):
+        layout._write_generated(layout.generated / filename, ''.join(lines))
+
+
+def sources(layout):
+    """SoC-hierarchy compilation units: selected slot components, peripherals and soc_peripherals.sv."""
+    result = []
+    for path, entry, _ in layout.soc_components.values():
+        result += layout.components.sources(path, entry)
+    for device in layout.peripherals:
+        result += layout.components.sources(device['path'], 'peripheral')
+    return list(dict.fromkeys(result + [layout.generated / 'soc_peripherals.sv']))

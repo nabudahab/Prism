@@ -1,0 +1,333 @@
+"""Check cache manifest geometry, compiled constants, build identities and
+systems that switch between one tile and an array.
+
+Run: PYTHONPATH=.:verification python3 -m unittest tests.test_cache_geometry
+"""
+from contextlib import nullcontext
+from copy import deepcopy
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import tomllib
+import unittest
+from unittest.mock import patch
+import xml.etree.ElementTree as ET
+
+from scripts.build import artifacts, component_tests, dcache, implementation, lint
+from scripts.build.components import Components
+from scripts.build.layout import Layout
+from scripts.build.system import Clock, SoC, System, SystemLayout
+from scripts.build.tiles import load as load_tile
+from tests.soc_inputs import fixture_input, fixture_path, soc_text
+from tests.tile_inputs import tile_soc
+
+ROOT = Path(__file__).resolve().parents[1]
+CACHES = ROOT / 'source/caches'
+ARRAY_SOC = fixture_path('populated_pair')
+
+
+def cache_options():
+    for path in sorted(CACHES.glob('*/component.toml')):
+        record = Components().load(path)
+        channel = next((channel for channel in ('data', 'instruction')
+                        if channel + '_cache' in record.get('entrypoints', {})), None)
+        ranges = {key: option['range'] for key, option in record.get('microarchitecture_options', {}).items()
+                  if 'range' in option}
+        if channel is not None and ranges:
+            yield path, record, channel, ranges
+
+
+def geometry(record, ranges):
+    values = record.get('microarchitecture', {})
+    options = record['microarchitecture_options']
+    return {name: values.get(name, options[name].get('default')) for name in ranges
+            if name in values or 'default' in options[name]}
+
+
+def changed_geometry(record, ranges):
+    values = geometry(record, ranges)
+    return {name: value + 1 if value < ranges[name][1] else value - 1
+            for name, value in values.items() if ranges[name][0] < ranges[name][1]}
+
+
+def cache_contexts():
+    for path, record, channel, ranges in cache_options():
+        if record.get('test_tile'):
+            yield path, record, channel, ranges
+
+
+class CacheGeometryTests(unittest.TestCase):
+    """Trace manifest settings through generated headers, build identity, slots and switched systems."""
+
+    def setUp(self):
+        (ROOT / 'local').mkdir(exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(dir=ROOT / 'local', prefix='cache-geometry-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def variant(self, parent, **values):
+        path = self.root / (parent.parent.name + '.toml')
+        path.write_text(f'extends = {json.dumps(str(parent))}\n'
+                        '[microarchitecture]\n' +
+                        ''.join(f'{key} = {json.dumps(value)}\n' for key, value in values.items()))
+        return path
+
+    def layout(self, parent, record, channel, cache):
+        name = parent.parent.name
+        context = (parent.parent / record['test_tile']).resolve()
+        tile, core = load_tile(context)
+        caches = {key: (context.parent / tile[key]).resolve() if tile[key] else False
+                  for key in ('data_cache', 'instruction_cache')}
+        caches[channel + '_cache'] = cache
+        config = tile_soc(self.root / name, core, **caches)
+        return Layout(config, build_root=self.root / name / 'layout')
+
+    def test_manifest_values_render_defines_and_reject_invalid_types_and_ranges(self):
+        for parent, _, channel, ranges in cache_options():
+            namespace = 'DCACHE' if channel == 'data' else 'ICACHE'
+            for key, (minimum, maximum) in ranges.items():
+                for value in (minimum, maximum):
+                    with self.subTest(cache=parent, key=key, value=value):
+                        path = self.variant(parent, **{key: value})
+                        record = Components().load(path)
+                        self.assertIn(f'`define PRISM_{namespace}_{key} {value}\n',
+                                      dcache.configuration(record, path, channel))
+                for value in (minimum - 1, maximum + 1, True, False, '3', 1.5, [3]):
+                    with self.subTest(cache=parent, key=key, value=value):
+                        path = self.variant(parent, **{key: value})
+                        with self.assertRaisesRegex(ValueError,
+                                str(path) + r': microarchitecture\.' + key + ' must be an integer in'):
+                            Components().load(path)
+
+    def test_fixture_cache_uses_its_own_range_and_integer_default(self):
+        manifest = self.root / 'fixture_cache.toml'
+        source = self.root / 'fixture_cache.sv'
+        source.write_text('`include "dcache_config.vh"\nmodule fixture_cache;\n'
+                          '    localparam int WAYS = `PRISM_DCACHE_WAYS;\nendmodule\n')
+        text = """name = "fixture_cache"
+[entrypoints.data_cache]
+top = "fixture_cache"
+files = ["fixture_cache.sv"]
+
+[microarchitecture_options.WAYS]
+range = [2, 5]
+default = 2
+"""
+        manifest.write_text(text)
+        record = Components().load(manifest)
+        self.assertIn('`define PRISM_DCACHE_WAYS 2\n', dcache.configuration(record, manifest))
+        manifest.write_text(text + '[microarchitecture]\nWAYS = 5\n')
+        record = Components().load(manifest)
+        self.assertIn('`define PRISM_DCACHE_WAYS 5\n', dcache.configuration(record, manifest))
+        self.assertIn('range = [2, 5]', text)
+        for bounds in ('[5, 2]', '[true, 5]', '[2]', '"2..5"'):
+            manifest.write_text(text.replace('range = [2, 5]', f'range = {bounds}'))
+            with self.subTest(bounds=bounds), self.assertRaisesRegex(ValueError, 'ascending integer bounds'):
+                Components().load(manifest)
+        self.assertIn('default = 2', text)
+        manifest.write_text(text.replace('default = 2', 'default = 6') + '[microarchitecture]\nWAYS = 5\n')
+        with self.assertRaisesRegex(ValueError, r'WAYS.default must be an integer in 2\.\.5'):
+            Components().load(manifest)
+
+    @unittest.skipUnless(shutil.which('verilator'), 'Verilator unavailable')
+    def test_defaults_and_changed_values_compile_in_simulation_and_synthesis_views(self):
+        for parent, record, channel, ranges in cache_contexts():
+            defaults = geometry(record, ranges)
+            changed = changed_geometry(record, ranges)
+            packages = [Path(file).stem for file in record['files'] if file.endswith('_uarch_pkg.vh')]
+            if len(packages) != 1 or not changed:
+                continue
+            package = packages[0]
+            for values, cache in ((defaults, parent), (changed, self.variant(parent, **changed))):
+                with self.subTest(cache=parent, values=values):
+                    selected = self.layout(parent, record, channel, cache)
+                    probe = self.root / 'geometry.sv'
+                    probe.write_text(f'`include "{package}.vh"\nmodule geometry;\n' +
+                        ''.join(f'localparam int {key} = {package}::{key};\n' for key in values) + 'endmodule\n')
+                    for defines in ([], ['-DSYNTHESIS']):
+                        xml = self.root / 'geometry.xml'
+                        result = subprocess.run(['verilator', '--xml-only', '--xml-output', str(xml),
+                            *defines, *selected.verilator_flags(), '--top-module', 'geometry', str(probe)],
+                            cwd=ROOT, capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        document = ET.parse(xml)
+                        for key, expected in values.items():
+                            constant = document.find(f"./netlist/module/var[@name='{key}']/const")
+                            self.assertIsNotNone(constant, key)
+                            self.assertEqual(int(constant.get('name').split('h')[1], 16), expected, key)
+
+    def test_changed_values_reach_tool_flags_audit_and_each_build_identity(self):
+        for parent, record, channel, ranges in cache_contexts():
+            for key, value in changed_geometry(record, ranges).items():
+                with self.subTest(cache=parent, key=key):
+                    cache = self.variant(parent)
+                    selected = self.layout(parent, record, channel, cache)
+                    first_layout_key = selected.digest()
+                    first_synthesis_key = implementation.digest([*selected.files, *selected.manifests], {})
+                    audit = deepcopy(selected.tile_checks)
+                    cache = self.variant(parent, **{key: value})
+                    selected = self.layout(parent, record, channel, cache)
+                    self.assertNotEqual(first_layout_key, selected.digest())
+                    self.assertNotEqual(first_synthesis_key,
+                                        implementation.digest([*selected.files, *selected.manifests], {}))
+                    self.assertEqual(selected.tile_checks, audit)
+                    header = selected.generated / ('icache_config.vh' if channel == 'instruction' else 'dcache_config.vh')
+                    self.assertIn(header, selected.files)
+                    self.assertIn(f'_{key} {value}\n', header.read_text())
+                    self.assertEqual(selected.include_dirs[0], selected.generated)
+                    self.assertEqual(selected.xsim_flags()[:2], ['-i', str(selected.generated)])
+                    command = lint.lint(selected, run=lambda *args, **kwargs: None)
+                    for include in record['include_dirs']:
+                        self.assertLess(command.index('-I' + str(selected.generated)),
+                                        command.index('-I' + str(parent.parent / include)))
+                    for scope in ('tile', 'cpu', 'soc'):
+                        for source in record['entrypoints'][channel + '_cache']['files']:
+                            self.assertIn(parent.parent / source, selected.synthesis_sources(scope))
+                    # Header contents participate independently of the manifest in the model key.
+                    model = self.root / (parent.parent.name + key)
+                    model.mkdir()
+                    bench = self.root / 'probe.sv'
+                    bench.write_text('module probe; endmodule\n')
+                    (model / 'simulate').touch()
+                    (model / 'Vprobe__ver.d').write_text(f'{model}/Vprobe.cpp : {bench} {header}\n')
+                    command = ['verilator', '--Mdir', str(model)]
+                    with patch.object(artifacts, 'tool_identity', return_value=b'tools'), \
+                            patch.object(artifacts, 'execute') as execute:
+                        artifacts.compile_model(command, model / 'build.log')
+                        first_model_key = (model / 'inputs.sha256').read_text()
+                        artifacts.compile_model(command, model / 'build.log')
+                        self.assertEqual(execute.call_count, 1)
+                        header.write_text(header.read_text() + '// fingerprint probe\n')
+                        artifacts.compile_model(command, model / 'build.log')
+                        self.assertEqual(execute.call_count, 2)
+                        self.assertNotEqual(first_model_key, (model / 'inputs.sha256').read_text())
+
+    def test_standalone_and_test_tile_use_the_selected_manifest_values(self):
+        for parent, record, channel, ranges in cache_contexts():
+            values = changed_geometry(record, ranges)
+            name = parent.parent.name
+            with self.subTest(cache=parent):
+                cache = self.variant(parent, **values)
+                header_name = 'icache_config.vh' if channel == 'instruction' else 'dcache_config.vh'
+                model = self.root / name / 'standalone'
+                probe = self.root / 'probe_tb.sv'
+                probe.write_text('module probe_tb; endmodule\n')
+                with patch.object(artifacts, 'compile_model') as compiler:
+                    component_tests.compile_bench(cache, probe, model, entrypoint=channel + '_cache')
+                inputs = compiler.call_args.kwargs['inputs']
+                self.assertIn(model / 'generated' / header_name, inputs)
+                self.assertIn(cache, inputs)
+                observed = []
+                with patch.object(component_tests, 'run_tile_benches',
+                                  side_effect=lambda layout, output: observed.append(layout)), \
+                        patch.object(artifacts, 'session', return_value=nullcontext()):
+                    component_tests.run_tile_component(cache, Components().load(cache), self.root / name / 'context')
+                selected = observed[0]
+                for key, value in values.items():
+                    for header in (model / 'generated' / header_name, selected.generated / header_name):
+                        self.assertIn(f'_{key} {value}\n', header.read_text())
+
+    @unittest.skipUnless(shutil.which('verilator'), 'Verilator unavailable')
+    def test_mixed_slots_keep_private_instruction_and_data_geometry_packages(self):
+        source = soc_text(ARRAY_SOC)
+        supplied_tile = Path(tomllib.loads(source)['tile'])
+        tile_data, core = load_tile(supplied_tile)
+        fixture_tile = self.root / 'tile.toml'
+        bindings = {}
+        expected = [{}, {}]
+        packages = []
+        for channel in ('data', 'instruction'):
+            key = channel + '_cache'
+            path = (supplied_tile.parent / tile_data[key]).resolve()
+            record = Components().load(path)
+            ranges = {key: option['range'] for key, option in record['microarchitecture_options'].items()
+                      if 'range' in option}
+            expected[0][channel] = changed_geometry(record, ranges)
+            expected[1][channel] = geometry(record, ranges)
+            bindings[key] = self.variant(path, **expected[0][channel])
+            package, = (Path(file).stem for file in record['files'] if file.endswith('_uarch_pkg.vh'))
+            packages.append(package)
+        fixture_tile.write_text('name = "geometry"\n' +
+                                ''.join(f'{key} = {json.dumps(str(value))}\n'
+                                        for key, value in {'core': core, **bindings}.items()))
+        text, count = re.subn(r'^tile = .*\n|^num_tiles = .*\n', '', source, flags=re.M)
+        self.assertEqual(count, 2)
+        soc = self.root / 'array.toml'
+        soc.write_text('tiles = ' + json.dumps([str(fixture_tile), str(supplied_tile)]) + '\n' + text)
+        selected = Layout(soc, build_root=self.root / 'array')
+        for child, channels in zip(selected.tiles, expected):
+            for channel, values in channels.items():
+                prefix = 'd' if channel == 'data' else 'i'
+                header = (child.generated / f'{prefix}cache_config.vh').read_text()
+                for key, value in values.items():
+                    self.assertIn(f'PRISM_{prefix.upper()}CACHE_{key} {value}\n', header)
+        isolated = (selected.generated / 'tile_1.sv').read_text()
+        for package in packages:
+            self.assertIn('package prism_slot1_' + package + ';', isolated)
+
+    @unittest.skipUnless(shutil.which('verilator'), 'Verilator unavailable')
+    def test_switching_a_system_soc_between_one_tile_and_an_array_matches_fresh_builds(self):
+        text = soc_text(ARRAY_SOC)
+        supplied = Path(tomllib.loads(text)['tile'])
+        tile, core = load_tile(supplied)
+        # The one-tile SoC changes the core's integer settings and both caches' geometry.
+        record = Components().load(core)
+        original = {name: value for name, value in record.get('microarchitecture', {}).items()
+                    if type(value) is int}
+        changed = {name: 2 * value for name, value in original.items()}
+        bindings = {'core': self.variant(core, **changed)}
+        for key in ('data_cache', 'instruction_cache'):
+            path = (supplied.parent / tile[key]).resolve()
+            record = Components().load(path)
+            ranges = {name: option['range'] for name, option in record['microarchitecture_options'].items()
+                      if 'range' in option}
+            values = changed_geometry(record, ranges)
+            bindings[key] = self.variant(path, **values)
+            original.update({name: geometry(record, ranges)[name] for name in values})
+            changed.update(values)
+        variant = self.root / 'tile.toml'
+        variant.write_text('name = "changed"\n' + ''.join(f'{key} = {json.dumps(str(path))}\n'
+                                                           for key, path in bindings.items()))
+
+        def edit(text, **keys):
+            for key, value in keys.items():
+                text, count = re.subn(rf'^{key} = .*$', f'{key} = {json.dumps(value)}', text, flags=re.M)
+                self.assertEqual(count, 1, key)
+            return text
+
+        array = edit(text, boot_service=False)
+        scalar = edit(array, tile=str(variant), fabric=str(fixture_input('scalar', 'fabric')), num_tiles=1)
+        soc = self.root / 'soc.toml'
+        spec = System((SoC('mcu', str(soc), 'cpu', 'cpu'),), (Clock('cpu'),))
+
+        def hardware(manifest, output, synthesis):
+            soc.write_text(manifest)
+            selected = SystemLayout(spec, output=output, synthesis=synthesis)
+            return '\n'.join(path.read_text() for path in selected.sources)
+
+        for synthesis in (False, True):
+            view = self.root / ('synthesis' if synthesis else 'simulation')
+            fresh = {manifest: hardware(manifest, view / name, synthesis)
+                     for name, manifest in (('array', array), ('scalar', scalar))}
+            # The marked trial adds a line to every header of earlier builds, so any
+            # header that a build reads without writing it shows up in the hardware.
+            for marked in (False, True):
+                output = view / f'switched-{marked}'
+                for step, (manifest, settings) in enumerate(((scalar, changed), (array, original), (scalar, changed))):
+                    with self.subTest(synthesis=synthesis, marked=marked, step=step):
+                        switched = hardware(manifest, output, synthesis)
+                        self.assertEqual(switched.count('STALE_HEADER'), 0)
+                        self.assertEqual({name: re.findall(rf"\b{name} = (?:32'sd)?(\d+)\s*;", switched)
+                                          for name in settings},
+                                         {name: [str(value)] for name, value in settings.items()})
+                        self.assertTrue(switched == fresh[manifest], 'hardware differs from a fresh build')
+                    if marked:
+                        for header in output.rglob('*.*vh'):
+                            header.write_text(header.read_text() + 'STALE_HEADER\n')
+
+
+if __name__ == '__main__':
+    unittest.main()

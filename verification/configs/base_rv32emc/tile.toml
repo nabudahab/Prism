@@ -1,0 +1,4 @@
+name = "base_rv32emc"
+core = "core.toml"
+instruction_cache = "../../../source/caches/instruction/component.toml"
+data_cache = "../../../source/caches/probed_data/component.toml"

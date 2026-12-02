@@ -1,0 +1,102 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "gpio"
+dependencies = ["../../contracts.toml"]
+include_dirs = ["rtl"]
+files = ["rtl/gpio.sv"]
+test_dirs = ["tb"]
+unit_tests = ["gpio_tb"]
+# Decoded register extent; the base must satisfy address_alignment below.
+register_bytes = 40
+address_alignment = 64
+# Pass the mapped base into this RTL parameter.
+base_parameter = "BASE_ADDRESS"
+
+[[bench_roles]]
+name = "gpio_a"
+pins = { gpio_in = "gpio_in", gpio_out = "gpio_out", gpio_oe = "gpio_oe" }
+
+[[bench_roles]]
+name = "gpio_b"
+pins = { gpio_in = "gpio_b_in", gpio_out = "gpio_b_out", gpio_oe = "gpio_b_oe" }
+
+[interfaces]
+mmio = "prism_mmio64_v1"
+software = "prism_gpio_registers_v1"
+
+[entrypoints.peripheral]
+top = "gpio"
+files = ["rtl/gpio.sv"]
+
+[ports.gpio_in]
+direction = "input"
+width = 8
+idle = 0
+asynchronous_input = true
+
+
+[ports.gpio_out]
+direction = "output"
+width = 8
+idle = 0
+
+
+[ports.gpio_oe]
+direction = "output"
+width = 8
+idle = 0
+
+
+[interrupt]
+interface = "prism_level_irq_v1"
+port = "irq"
+kind = "external"
+
+[[registers]]
+name = "input"
+offset = 0
+access = "ro"
+
+[[registers]]
+name = "output"
+offset = 4
+access = "rw"
+
+[[registers]]
+name = "output_enable"
+offset = 8
+access = "rw"
+
+[[registers]]
+name = "set"
+offset = 12
+access = "rw"
+
+[[registers]]
+name = "clear"
+offset = 16
+access = "rw"
+
+[[registers]]
+name = "toggle"
+offset = 20
+access = "rw"
+
+[[registers]]
+name = "irq_enable"
+offset = 24
+access = "rw"
+
+[[registers]]
+name = "irq_pending"
+offset = 28
+access = "rw"
+
+[[registers]]
+name = "irq_rise"
+offset = 32
+access = "rw"
+
+[[registers]]
+name = "irq_fall"
+offset = 36
+access = "rw"

@@ -1,0 +1,64 @@
+name = "system_composition"
+comparative = false
+[clocks]
+fast = 50
+slow = 71.42857142857143
+peripheral = 100
+
+[socs.soc0]
+manifest = "system_singlecycle_gpio.toml"
+clock = "fast"
+peripheral_clock = "peripheral"
+
+[socs.soc1]
+manifest = "system_hazard3_relocated.toml"
+clock = "slow"
+peripheral_clock = "peripheral"
+
+[socs.soc2]
+manifest = "system_singlecycle_gpio.toml"
+clock = "fast"
+peripheral_clock = "peripheral"
+
+[nets.shared_input]
+direction = "input"
+width = 8
+to = ["soc0.gpio_in", "soc1.gpio_in", "soc2.gpio_in"]
+
+[nets.output0]
+direction = "output"
+width = 8
+from = "soc0.gpio_out"
+
+[nets.enable0]
+direction = "output"
+width = 8
+from = "soc0.gpio_oe"
+
+[nets.output1]
+direction = "output"
+width = 8
+from = "soc1.gpio_out"
+
+[nets.enable1]
+direction = "output"
+width = 8
+from = "soc1.gpio_oe"
+
+[nets.output2]
+direction = "output"
+width = 8
+from = "soc2.gpio_out"
+
+[nets.enable2]
+direction = "output"
+width = 8
+from = "soc2.gpio_oe"
+
+[board]
+platform = "nexys_video"
+[board.pins]
+switches = { input = "shared_input" }
+ja = { output = "output0", enable = "enable0" }
+jb = { output = "output1", enable = "enable1" }
+jc = { output = "output2", enable = "enable2" }

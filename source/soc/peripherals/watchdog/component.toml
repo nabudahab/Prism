@@ -1,0 +1,152 @@
+# Bus-clock countdown; programming and reset-sequencer contract: docs/watchdog.md.
+name = "watchdog"
+dependencies = ["../../contracts.toml"]
+include_dirs = ["rtl"]
+files = ["rtl/watchdog.sv"]
+test_dirs = ["tb"]
+unit_tests = ["watchdog_tb"]
+# The installed decode spans the bank; the SoC map owns the larger reservation.
+register_bytes = 40
+address_alignment = 8
+base_parameter = "BASE_ADDRESS"
+
+[[bench_roles]]
+name = "watchdog"
+pins = { reset_request = "watchdog_reset_request" }
+
+[interfaces]
+mmio = "prism_mmio64_v1"
+software = "prism_watchdog32_registers_v1"
+
+[entrypoints.peripheral]
+top = "watchdog"
+files = ["rtl/watchdog.sv"]
+
+[reset_source]
+interface = "prism_soc_reset_v2"
+request_port = "reset_request"
+board_reset_port = "board_n_rst"
+acknowledge_port = "reset_acknowledge"
+exempt_port = "exempt"
+exempt_words_parameter = "EXEMPT_WORDS"
+exempt_mask_parameter = "EXEMPT_MASK"
+
+[exemptions]
+ineligible_regions = ["sysctrl", "irq", "watchdog"]
+reservation_bytes = 4096
+prefix_words = 9
+
+[ports.reset_request]
+# The board-domain request stays high until the sequencer acknowledges all resets.
+direction = "output"
+width = 1
+idle = 0
+
+[interrupt]
+# Both sticky events share the masked level routed to an external controller.
+interface = "prism_level_irq_v1"
+port = "irq"
+kind = "external"
+
+[capabilities]
+counter_bits = 32
+clock = "bus"
+timeout_unit = "clock_ticks"
+feed = "full_word_key"
+feed_key = 0x51f15eed
+pretimeout = true
+sticky_interrupts = true
+reset_request = "acknowledged_board_domain"
+windowed_feed = false
+
+[[registers]]
+# ENABLE loads TIMEOUT only when starting; disable zeroes COUNT and keeps pending.
+# RESET_ENABLE gates SoC reset requests. Both fields reset to 0.
+# With RESET_ENABLE clear, starting clears EXPIRED; reset-enabled expiry requires reset.
+name = "control"
+offset = 0
+access = "rw"
+[registers.fields]
+enable = { lsb = 0, width = 1 }
+reset_enable = { lsb = 1, width = 1 }
+
+[[registers]]
+# Resets to 1. Writable only while disabled; enabled bytes merge and a merged
+# zero errors.
+name = "timeout"
+offset = 4
+access = "rw"
+[registers.fields]
+ticks = { lsb = 0, width = 32 }
+
+[[registers]]
+# Resets to 0. Zero disables warning. Writable only while disabled; ENABLE
+# requires TICKS < TIMEOUT.TICKS.
+name = "pretimeout"
+offset = 8
+access = "rw"
+[registers.fields]
+ticks = { lsb = 0, width = 32 }
+
+[[registers]]
+# Counts following bus-clock edges to expiry; reads preserve the deadline.
+name = "count"
+offset = 12
+access = "ro"
+[registers.fields]
+ticks = { lsb = 0, width = 32 }
+
+[[registers]]
+# KEY 0x51f15eed with all four bytes enabled reloads an active timer, or clears
+# EXPIRED and restarts when RESET_ENABLE is clear. Reads return 0.
+name = "feed"
+offset = 16
+access = "wo"
+[registers.fields]
+key = { lsb = 0, width = 32 }
+
+[[registers]]
+# EXPIRED clears with counting-part reset or interrupt-only ENABLE/FEED rearm.
+name = "status"
+offset = 20
+access = "ro"
+[registers.fields]
+active = { lsb = 0, width = 1 }
+expired = { lsb = 1, width = 1 }
+
+[[registers]]
+# Byte 0 updates the output mask; events latch independently of that mask.
+name = "irq_enable"
+offset = 24
+access = "rw"
+[registers.fields]
+pretimeout = { lsb = 0, width = 1 }
+expiry = { lsb = 1, width = 1 }
+
+[[registers]]
+# Sticky W1C through byte 0; same-edge events win. Feed and disable preserve it.
+name = "irq_pending"
+offset = 28
+access = "rw"
+[registers.fields]
+pretimeout = { lsb = 0, width = 1 }
+expiry = { lsb = 1, width = 1 }
+
+[[registers]]
+# WATCHDOG records a reset request and survives SoC reset; board reset clears it.
+# A reset request wins byte-0 W1C.
+name = "reset_cause"
+offset = 32
+access = "rw"
+[registers.fields]
+watchdog = { lsb = 0, width = 1 }
+
+[[registers]]
+# EXEMPT0..EXEMPTn preserve installed blocks selected by the map; board reset clears
+# all words. Uninstalled bits read zero and ignore writes. Enabled bytes merge.
+name = "exempt"
+offset = 36
+access = "rw"
+count = "exempt_words"
+[registers.fields]
+blocks = { lsb = 0, width = 32 }

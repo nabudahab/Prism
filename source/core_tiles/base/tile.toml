@@ -1,0 +1,10 @@
+name = "base"
+core = "core.toml"
+instruction_cache = "../../caches/instruction/component.toml"
+data_cache = "../../caches/probed_data/component.toml"
+
+[capabilities]
+benchmark_profile_prefix = "PROFILE_BASE"
+
+[capabilities.benchmark_parameters]
+PROFILE_BASE = 1

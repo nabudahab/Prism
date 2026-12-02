@@ -1,0 +1,230 @@
+`ifndef PRISM_REGISTER_FILE_SV
+`define PRISM_REGISTER_FILE_SV
+`include "register_file_if.vh"
+
+// Multiport register storage. Match the interface's geometry to this module.
+// ADDRESS_WIDTH can carry a wider caller index without truncating it.
+// CONSTANT_MASK marks constant addresses. CONSTANT_VALUES[0] belongs to the
+// lowest set bit, and successive values follow ascending register addresses.
+// INIT_RAM_CONSTANTS keeps constants in write-protected RAM slots so their
+// reads use the same lookup as writable addresses. It requires one write port
+// and RESET_MODE="none".
+// Writes, reads, forwarding and n_rst follow register_file_if.vh.
+module register_file #(
+    parameter int REGISTER_COUNT = 32,
+    parameter int DATA_WIDTH = 32,
+    parameter int READ_PORTS = 2,
+    parameter int WRITE_PORTS = 1,
+    parameter int ADDRESS_WIDTH = REGISTER_COUNT > 1 ? $clog2(REGISTER_COUNT) : 1,
+    parameter string RESET_MODE = "async",
+    parameter bit FORWARD_WRITES = 1'b0,
+    parameter bit [REGISTER_COUNT-1:0] CONSTANT_MASK = '0,
+    // SystemVerilog arrays need at least one element. Mask zero leaves it unused.
+    parameter logic [($countones(CONSTANT_MASK) > 0 ? $countones(CONSTANT_MASK) : 1)-1:0]
+        [DATA_WIDTH-1:0] CONSTANT_VALUES = '0,
+    parameter bit INIT_RAM_CONSTANTS = 1'b0,
+    parameter bit WRITE_ENABLE_LOW_IN_RESET = 1'b0
+) (
+    input logic clk,
+    input logic n_rst,
+    register_file_if.file rfif
+);
+    localparam int INDEX_WIDTH = REGISTER_COUNT > 1 ? $clog2(REGISTER_COUNT) : 1;
+    localparam bit ALL_ADDRESSES_VALID = REGISTER_COUNT > 1 &&
+        ADDRESS_WIDTH == INDEX_WIDTH && (REGISTER_COUNT & (REGISTER_COUNT - 1)) == 0;
+    localparam bit CLEAR_ON_RESET = RESET_MODE != "none";
+    localparam bit USE_RAM = WRITE_PORTS == 1 && !CLEAR_ON_RESET &&
+        (INIT_RAM_CONSTANTS || (CONSTANT_MASK <= REGISTER_COUNT'(1) && CONSTANT_MASK != '1));
+    localparam bit RAM_HAS_ZERO_SLOT = USE_RAM && INIT_RAM_CONSTANTS &&
+        CONSTANT_MASK[0] && CONSTANT_VALUES[0] == '0;
+
+    wire [DATA_WIDTH-1:0] regs [REGISTER_COUNT-1:0]; // Address-ordered view of stored and constant values.
+    logic [READ_PORTS-1:0][DATA_WIDTH-1:0] stored_read;
+
+    if (REGISTER_COUNT < 1 || DATA_WIDTH < 1 || READ_PORTS < 1 || WRITE_PORTS < 1 ||
+            ADDRESS_WIDTH < INDEX_WIDTH) begin : invalid_geometry
+        $error("register_file requires positive dimensions and an address wide enough for every register");
+    end
+
+    if (RESET_MODE != "none" && RESET_MODE != "sync" && RESET_MODE != "async") begin : invalid_reset_mode
+        $error("RESET_MODE must be none, sync, or async");
+    end
+
+    if (INIT_RAM_CONSTANTS && (CLEAR_ON_RESET || WRITE_PORTS != 1)) begin : invalid_ram_mode
+        $error("INIT_RAM_CONSTANTS requires RESET_MODE=none and WRITE_PORTS=1");
+    end
+
+    function automatic logic [DATA_WIDTH-1:0] constant_value(input int address);
+        int value_index;
+        // The mask below this address counts its predecessors in CONSTANT_VALUES.
+        value_index = $countones(CONSTANT_MASK & ((REGISTER_COUNT'(1) << address) - REGISTER_COUNT'(1)));
+        return CONSTANT_VALUES[value_index];
+    endfunction
+
+`ifndef SYNTHESIS
+    initial begin
+        if ($bits(rfif.read_data[0]) != DATA_WIDTH || $bits(rfif.read_invalid) != READ_PORTS ||
+                $bits(rfif.write_data[0]) != DATA_WIDTH || $bits(rfif.write_enable) != WRITE_PORTS ||
+                $bits(rfif.read_address[0]) != ADDRESS_WIDTH || $bits(rfif.write_address[0]) != ADDRESS_WIDTH) begin
+            $fatal(1, "register_file and register_file_if geometry must match");
+        end
+    end
+`endif
+
+    for (genvar port_index = 0; port_index < WRITE_PORTS; port_index++) begin : write_port
+        if (ALL_ADDRESSES_VALID) begin : full_range
+            assign rfif.write_invalid[port_index] = 1'b0;
+        end
+        else begin : range_check
+            assign rfif.write_invalid[port_index] = rfif.write_enable[port_index] &&
+                rfif.write_address[port_index] > ADDRESS_WIDTH'(REGISTER_COUNT - 1);
+        end
+    end
+
+    if (USE_RAM) begin : single_write_bank
+        localparam int FIRST_RAM_ADDRESS = int'(CONSTANT_MASK[0] && !INIT_RAM_CONSTANTS);
+        logic [DATA_WIDTH-1:0] storage [REGISTER_COUNT-1:FIRST_RAM_ADDRESS];
+        logic write_allowed;
+
+        // A single addressed write and no storage reset allow LUT RAM inference.
+        initial begin
+            for (int index = FIRST_RAM_ADDRESS; index < REGISTER_COUNT; index++) begin
+                if (CONSTANT_MASK[index]) begin
+                    storage[index] = constant_value(index);
+                end
+                else begin
+                    storage[index] = '0;
+                end
+            end
+        end
+
+        assign write_allowed = rfif.write_enable[0] && !rfif.write_invalid[0] &&
+            !CONSTANT_MASK[INDEX_WIDTH'(rfif.write_address[0])];
+        always_ff @(posedge clk) begin
+            if (write_allowed) begin
+                storage[INDEX_WIDTH'(rfif.write_address[0])] <= rfif.write_data[0];
+            end
+        end
+
+        for (genvar port_index = 0; port_index < READ_PORTS; port_index++) begin : read_port
+            logic [INDEX_WIDTH-1:0] index;
+            // A protected zero word handles invalid reads within the address lookup.
+            assign index = RAM_HAS_ZERO_SLOT && rfif.read_invalid[port_index]
+                ? '0 : INDEX_WIDTH'(rfif.read_address[port_index]);
+            if (FIRST_RAM_ADDRESS != 0) begin : hardwired_first_word
+                assign stored_read[port_index] = index == '0 ? CONSTANT_VALUES[0] : storage[index];
+            end
+            else begin : all_addresses_in_ram
+                assign stored_read[port_index] = storage[index];
+            end
+        end
+
+        // Expose readback to the benches without adding a RAM read port per word.
+`ifndef SYNTHESIS
+        for (genvar index = 0; index < REGISTER_COUNT; index++) begin : word_view
+            if (index < FIRST_RAM_ADDRESS) begin : hardwired
+                assign regs[index] = CONSTANT_VALUES[0];
+            end
+            else begin : in_ram
+                assign regs[index] = storage[index];
+            end
+        end
+`endif
+    end
+    else begin : register_bank
+        for (genvar index = 0; index < REGISTER_COUNT; index++) begin : word
+            if (CONSTANT_MASK[index]) begin : hardwired
+                assign regs[index] = constant_value(index);
+            end
+            else begin : writable
+                logic [DATA_WIDTH-1:0] stored_data;
+                logic [WRITE_PORTS-1:0] selected;
+                logic [DATA_WIDTH-1:0] next_data;
+
+                for (genvar port_index = 0; port_index < WRITE_PORTS; port_index++) begin : write_port
+                    assign selected[port_index] = rfif.write_enable[port_index] &&
+                        rfif.write_address[port_index] == ADDRESS_WIDTH'(index);
+                end
+
+                // Later matches overwrite earlier matches. The same priority applies to forwarding.
+                always_comb begin
+                    next_data = rfif.write_data[0];
+                    for (int port_index = 1; port_index < WRITE_PORTS; port_index++) begin
+                        if (selected[port_index]) begin
+                            next_data = rfif.write_data[port_index];
+                        end
+                    end
+                end
+
+                if (RESET_MODE == "async") begin : asynchronous_clear
+                    always_ff @(posedge clk or negedge n_rst) begin
+                        if (!n_rst) begin
+                            stored_data <= '0;
+                        end
+                        else if (|selected) begin
+                            stored_data <= next_data;
+                        end
+                    end
+                end
+                else begin : clocked_storage
+                    if (!CLEAR_ON_RESET) begin : configuration_zero
+                        initial stored_data = '0;
+                    end
+
+                    always_ff @(posedge clk) begin
+                        if (CLEAR_ON_RESET && !n_rst) begin
+                            stored_data <= '0;
+                        end
+                        else if (|selected) begin
+                            stored_data <= next_data;
+                        end
+                    end
+                end
+
+                assign regs[index] = stored_data;
+            end
+        end
+
+        for (genvar port_index = 0; port_index < READ_PORTS; port_index++) begin : read_port
+            assign stored_read[port_index] = regs[INDEX_WIDTH'(rfif.read_address[port_index])];
+        end
+    end
+
+    if (FORWARD_WRITES) begin : write_forwarding
+        logic [WRITE_PORTS-1:0] forwardable;
+        for (genvar port_index = 0; port_index < WRITE_PORTS; port_index++) begin : write_port
+            assign forwardable[port_index] = (!CLEAR_ON_RESET || WRITE_ENABLE_LOW_IN_RESET || n_rst) &&
+                rfif.write_enable[port_index] && !rfif.write_invalid[port_index] &&
+                !CONSTANT_MASK[INDEX_WIDTH'(rfif.write_address[port_index])];
+        end
+
+        for (genvar port_index = 0; port_index < READ_PORTS; port_index++) begin : read_port
+            always_comb begin
+                rfif.read_data[port_index] = !RAM_HAS_ZERO_SLOT && rfif.read_invalid[port_index]
+                    ? '0 : stored_read[port_index];
+                for (int writer = 0; writer < WRITE_PORTS; writer++) begin
+                    if (forwardable[writer] && rfif.write_address[writer] == rfif.read_address[port_index]) begin
+                        rfif.read_data[port_index] = rfif.write_data[writer];
+                    end
+                end
+            end
+        end
+    end
+    else begin : stored_reads
+        for (genvar port_index = 0; port_index < READ_PORTS; port_index++) begin : read_port
+            assign rfif.read_data[port_index] = !RAM_HAS_ZERO_SLOT && rfif.read_invalid[port_index]
+                ? '0 : stored_read[port_index];
+        end
+    end
+
+    for (genvar port_index = 0; port_index < READ_PORTS; port_index++) begin : read_port
+        if (ALL_ADDRESSES_VALID) begin : full_range
+            assign rfif.read_invalid[port_index] = 1'b0;
+        end
+        else begin : range_check
+            assign rfif.read_invalid[port_index] = rfif.read_address[port_index] > ADDRESS_WIDTH'(REGISTER_COUNT - 1);
+        end
+    end
+endmodule
+
+`endif

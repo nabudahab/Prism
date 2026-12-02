@@ -1,0 +1,11 @@
+# Shared by the data caches that instantiate store_queue; each cache's package sets the depth.
+name = "store_queue"
+dependencies = ["../../contracts/component.toml"]
+include_dirs = ["rtl"]
+files = ["rtl/store_queue.sv"]
+test_dirs = ["tb"]
+unit_tests = ["store_queue_tb"]
+
+[entrypoints.component]
+top = "store_queue"
+files = ["rtl/store_queue.sv"]

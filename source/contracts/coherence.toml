@@ -1,0 +1,7 @@
+name = "prism_coherence_contracts"
+dependencies = ["component.toml"]
+include_dirs = ["interfaces", "packages"]
+files = ["interfaces/coherent_bus_if.vh", "packages/coherence_pkg.vh"]
+
+[interfaces]
+coherent = "prism_coherent_bus_v1"

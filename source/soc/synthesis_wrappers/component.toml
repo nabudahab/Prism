@@ -1,0 +1,15 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "synthesis_wrappers"
+include_dirs = ["rtl"]
+
+[entrypoints.tile]
+top = "tile_synthesis_top"
+files = ["rtl/tile_synthesis_top.sv"]
+
+[entrypoints.cpu]
+top = "cpu_synthesis_top"
+files = ["rtl/cpu_synthesis_top.sv"]
+
+[entrypoints.soc]
+top = "synthesis_top"
+files = ["rtl/synthesis_top.sv"]

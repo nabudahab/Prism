@@ -1,0 +1,254 @@
+# Find a test bench
+
+Use this lookup to find the bench that checks a module, the manifest that runs it and the guide that explains it.
+
+Each bench is named `<module>_tb.sv` after the module it tests. A module bench
+tests that one module. An integration bench, such as `core_tile_tb`, `system_tb`
+or `prism_system_tb`, tests an assembled core tile, SoC or system through its top
+module, so its cases also exercise the modules inside it. The "Run with" column
+names the manifest to pass to `make sim`; `make sim configs/duo.toml` also runs the
+benches of every component that SoC installs.
+[Simulation modes](build-system.md#simulation-modes) describes what each kind of manifest runs,
+and the [glossary](glossary.md) defines Prism's terms.
+
+To run one bench by itself, add its name:
+
+```sh
+make sim configs/duo.toml BENCH=ram_tb
+```
+
+To run a part's benches with the SoC cases tagged with it, use
+[`COVERS`](verification.md#2-test-the-part-you-changed).
+
+A bench with an adjacent `<bench>.toml` [case table](manifests.md#bench) runs every
+applicable case, and `CASE` runs one case by name. A
+[bench description](verification.md#change-a-case) sets other parameter values.
+
+## Core tiles
+
+Each core's `core_tile_tb.toml` runs the directed cases with terminal WFI and the
+shared [masked-WFI case](../source/contracts/interfaces/core_tile_tb_masked_wfi.svh)
+with ordinary WFI. The directed cases of Base and Singlecycle include one shared
+[compressed-fetch case](../source/contracts/interfaces/core_tile_tb_compressed_fetch.svh),
+which runs when the tile's ISA has [C](configuration.md#compressed-instructions).
+The Base and Singlecycle `datapath_tb.toml` and
+`core_tile_tb.toml` also include the program cases
+of [`verification/program_cases.toml`](../verification/program_cases.toml), which
+start each program at the SoC RAM base and [compare it with Spike](verification.md#how-the-spike-comparison-works) on one [hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts).
+The suite runs these benches with each distinct tile alone, so a tile array runs
+these cases too. The `assembly`, `lrsc` and `stress` names end with a program, as in
+`assembly_lat7/test_alu_fwd` and `stress_lat2/seed00`:
+
+| Case | Programs | Applies when |
+| --- | --- | --- |
+| `assembly_lat2`, `_lat7` | `verification/programs/single_core` and `verification/programs/hart_tile` except LR/SC, at RAM latencies 2 and 7 | The core publishes retirement records |
+| `lrsc_lat2`, `_lat7` | The three LR/SC programs | The same, with Zalrsc |
+| `rv32m_div_lat2`, `_lat7` | `verification/programs/rv32m_div.S` | The same, with I and M |
+| `zmmul_lat2`, `_lat7` | `verification/programs/zmmul.S` | The same, with I and Zmmul |
+| `stress_lat2`, `_lat7` | Eight 256-instruction stress programs, `seed00` to `seed07` | The core publishes retirement records |
+
+| Bench | Checks | Run with | Guide |
+| --- | --- | --- | --- |
+| `source/core_tiles/base/tb/units/amo_alu_tb.sv` | AMO add, logic, signed and unsigned minimum and maximum | `source/core_tiles/base/core.toml` | [Base atomics](cores.md#how-base-executes-atomics) |
+| `source/core_tiles/base/tb/units/branch_control_tb.sv` | Branch comparisons, jump actions, mismatch encodings | `source/core_tiles/base/core.toml` | [Base core](cores.md#modify-the-base-core) |
+| `source/core_tiles/base/tb/units/branch_pred_tb.sv` | Predictor targets, training delay, saturation, aliasing | `source/core_tiles/base/core.toml` | [Branch prediction](cores.md#branch-prediction) |
+| `source/core_tiles/base/tb/units/control_tb.sv` | Decode controls, malformed encodings, I/E operands, A encodings, IF source predecode | `source/core_tiles/base/core.toml` | [Test decode](cores.md#2-test-decode-and-execution) |
+| `source/core_tiles/base/tb/units/csr_file_tb.sv` | MISA, counters, interrupt eligibility, MWBERR, MSTATUS order | `source/core_tiles/base/core.toml` | [CSRs](cores.md#csrs) |
+| `source/core_tiles/base/tb/units/datapath_reporter_tb.sv` | Retirement records, SC and AMO accesses, subword lanes, trap entry, terminal WFI | `source/core_tiles/base/core.toml` | [Retirement report](interfaces.md#retirement-report) |
+| `source/core_tiles/base/tb/units/divider_tb.sv` | Division results and latency for `DIV_BITS` | `source/core_tiles/base/core.toml` | [Divider iterations](configuration.md#set-divider-iterations-and-amo-latency) |
+| `source/core_tiles/base/tb/units/forwarding_tb.sv` | Operand forwarding priority | `source/core_tiles/base/core.toml` | [Base core](cores.md#how-base-executes-an-instruction) |
+| `source/core_tiles/base/tb/units/hazard_tb.sv` | Load-use stall and bubble | `source/core_tiles/base/core.toml` | [Base core](cores.md#how-base-executes-an-instruction) |
+| `source/core_tiles/base/tb/units/multiplier_tb.sv` | Product halves and capture latency | `source/core_tiles/base/core.toml` | [Multiply and divide](cores.md#multiply-and-divide) |
+| `source/core_tiles/base/tb/units/pipeline_register_tb.sv` | Load, hold, invalidate and reset of a stage register | `source/core_tiles/base/core.toml` | [Base core](cores.md#how-base-executes-an-instruction) |
+| `source/core_tiles/base/tb/pipeline/datapath_tb.sv` | Traps, interrupts, WFI, M extension, CSR ordering, C sequencing and fetch faults | `source/core_tiles/base/core.toml` | [Test decode](cores.md#2-test-decode-and-execution) |
+| `source/core_tiles/base/tb/pipeline/core_tile_tb.sv` | FENCE.I, memory faults, MMIO byte lanes and read effects, timer IRQ, WFI, C fetch | `source/core_tiles/base/core.toml` | [Execute through the tile](cores.md#3-execute-nor-through-the-tile) |
+| `source/core_tiles/common/compressed_control/tb/compressed_control_tb.sv` | Every 16-bit parcel against its expansion, under I and E | `source/core_tiles/common/compressed_control/component.toml` or a Base or Singlecycle SoC | [Compressed instructions](configuration.md#compressed-instructions) |
+| `source/core_tiles/common/register_file/tb/register_file_tb.sv` | I/E and generic geometries, collisions, invalid indices, constants, reset | `source/core_tiles/common/register_file/component.toml` or a Base or Singlecycle SoC | [Register file](interfaces.md#register-file) |
+| `source/core_tiles/common/reservation_set/tb/reservation_set_tb.sv` | LR/SC reservation set sizes, lookup invalidation | `source/core_tiles/common/reservation_set/component.toml` or a Base or Singlecycle SoC | [Atomics](configuration.md#atomic-instructions) |
+| `source/core_tiles/singlecycle/tb/control_tb.sv` | Operand decode, atomic encodings, 16-bit rejection without C | `source/core_tiles/singlecycle/core.toml` | [Atomics](configuration.md#atomic-instructions) |
+| `source/core_tiles/singlecycle/tb/csr_file_tb.sv` | MISA integer base bit | `source/core_tiles/singlecycle/core.toml` | [Choose I or E](configuration.md#choose-i-or-e) |
+| `source/core_tiles/singlecycle/tb/datapath_tb.sv` | Traps, atomics with a modeled DMA write, C sequencing, counter order | `source/core_tiles/singlecycle/core.toml` | [Choose a core](cores.md#choose-a-core) |
+| `source/core_tiles/singlecycle/tb/core_tile_tb.sv` | Interrupts, rate, memory, FENCE.I, cache faults, atomics, C fetch | `source/core_tiles/singlecycle/core.toml` | [Choose a core](cores.md#choose-a-core) |
+| `source/core_tiles/singlecycle/checks/core_synthesis_top_tb.sv` | `atomics` case: LR/SC, AMOs and atomic traps through the flat core boundary | A Singlecycle SoC with A, this bench's path as `BENCH`, `CASE=atomics` | [Singlecycle atomics](cores.md#how-singlecycle-executes-atomics) |
+| `source/core_tiles/hazard3/tb/core_tile_tb.sv` | Masked WFI with selected caches | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
+| `source/core_tiles/hazard3/tb/ahb_to_blocking_tb.sv` | AHB phases, byte lanes, LR/SC, errors, backpressure | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
+| `source/core_tiles/hazard3/tb/cache_adapter_tb.sv` | Adapter contract, fence readiness and cache maintenance | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
+
+Hazard3's two adapter benches run on their own with the uncached transports and
+compile no upstream RTL. Its `core_tile_tb` prints `SKIP` until the
+[pinned source](hazard3.md#1-install-the-pinned-source) is installed.
+
+## Caches and fabrics
+
+A cache manifest's `test_tile` key supplies the tile its benches run in.
+
+| Bench | Checks | Run with | Guide |
+| --- | --- | --- | --- |
+| `source/caches/instruction/tb/icache_tb.sv` | Hits, faults, invalidation, reset | `source/caches/instruction/component.toml` | [Change caches](configuration.md#change-caches) |
+| `source/caches/probed_data/tb/dcache_tb.sv` | Accesses, errors, MMIO, queued stores, delayed probes, line locks and reservation invalidation under MSI/MESI | `source/caches/probed_data/component.toml` | [Caches and visibility](memory.md#caches-and-visibility) |
+| `source/caches/store_queue/tb/store_queue_tb.sv` | FIFO order, byte overlap and youngest-store forwarding through the final RV32 word | `source/caches/store_queue/component.toml` | [Store queue](memory.md#store-queue) |
+| `source/caches/uncached/tb/uncached_instruction_tb.sv` | Uncached fetch completion, redirects, faults, reset | `source/caches/uncached/component.toml` | [Change caches](configuration.md#change-caches) |
+| `source/caches/uncached/tb/uncached_data_tb.sv` | Uncached load/store lanes, faults, clean and halt | `source/caches/uncached/component.toml` | [Change caches](configuration.md#change-caches) |
+| `source/memory_fabrics/direct/tb/cache_fabric_tb.sv` | Data priority, fetch ownership, errors, reset | `source/memory_fabrics/direct/fabric.toml` | [Change the fabric](configuration.md#3-change-the-tile-count-or-fabric) |
+| `source/memory_fabrics/atomic_snoop/tb/atomic_snoop_bus_tb.sv` | Snooped and master beats, stages, line locks, holder diagnostics | `source/memory_fabrics/atomic_snoop/fabric.toml` | [Bus masters and coherence](memory.md#bus-masters-and-cache-coherence) |
+
+`source/caches/live_data/component.toml` has no bench of its own; `make sim` on
+it runs the context bench named by `test_tile_benches` with that cache installed.
+
+## SoC building blocks
+
+| Bench | Checks | Run with | Guide |
+| --- | --- | --- | --- |
+| `source/soc/memory/tb/ram_tb.sv` | Storage, transactions, latency, full-range debug loading | `source/soc/memory/bram.toml` | [RAM and ROM](memory.md#ram-and-rom) |
+| `source/soc/memory/tb/boot_rom_tb.sv` | Capture latency, adjacent reads, last ROM beat | `source/soc/memory/rom.toml` | [RAM and ROM](memory.md#ram-and-rom) |
+| `source/soc/buses/tb/address_decode_tb.sv` | Region edges and capacity limits | `source/soc/buses/blocking.toml` | [Memory map rules](memory.md#memory-map-rules) |
+| `source/soc/buses/tb/system_bus_tb.sv` | Routing, target isolation, exactly-once MMIO and same-edge RAM/ROM | `source/soc/buses/blocking.toml` | [System bus](interfaces.md#system-bus-and-targets) |
+| `source/soc/buses/tb/mmio_decode_bus_tb.sv` | Decode holes, registered responses, exactly-once writes | `source/soc/buses/mmio.toml` | [MMIO](interfaces.md#mmio-and-clock-crossing) |
+| `source/soc/buses/tb/mmio_cdc_tb.sv` | MMIO crossing at three clock ratios and a stopped clock | `source/soc/component.toml` | [MMIO](interfaces.md#mmio-and-clock-crossing) |
+| `source/soc/buses/tb/mmio_exempt_adapter_tb.sv` | Reset-exempt MMIO transport | `source/soc/component.toml` | [Reset exemptions](memory.md#watchdog-reset-exemptions) |
+| `testbench/soc/soc_reset_leaf_tb.sv` | Per-block reset: asynchronous assertion, third-edge release, witnesses | `source/soc/component.toml` | [Clocks and reset](interfaces.md#clocks-and-reset) |
+| `testbench/soc/soc_reset_controller_tb.sv` | Reset sequencer: minimum hold, witnesses, EXEMPT snapshot, ordered release | `source/soc/component.toml` | [SoC reset sources](interfaces.md#soc-reset-sources) |
+| `testbench/common/mmio_device_model_tb.sv` | The `system_tb` MMIO device model's register effects | `source/soc/component.toml` | [MMIO](interfaces.md#mmio-and-clock-crossing) |
+| `testbench/soc/soc_peripherals_tb.sv` | Generated peripheral bank: clock crossing, routes, interrupts, DMA reset | Your SoC manifest | [SoC cases](#soc-cases) |
+| `testbench/soc/system_tb.sv` | Complete SoC: boot, programs, applications, peripherals | Your SoC manifest | [SoC cases](#soc-cases) |
+
+`ram_tb`, `boot_rom_tb` and `address_decode_tb` run a second case at the
+[alternate capacity map](../testbench/soc/capacity_memory.toml): 96 KiB of RAM
+and 6 KiB of ROM, sizes that are not powers of two. `ram_tb` also runs at RAM
+latencies 1, 2, 15 and 16 beside its default of 7. A SoC suite that installs these
+components runs the same cases.
+
+## Peripherals
+
+| Bench | Checks | Run with | Guide |
+| --- | --- | --- | --- |
+| `source/soc/peripherals/timer/tb/timer_tb.sv` | Counting, byte writes, interrupt level, two bases | `source/soc/peripherals/timer/component.toml` | [Timer](peripherals.md#timer) |
+| `source/soc/peripherals/interrupt_controller/tb/irq_controller_tb.sv` | MSIP, claims, priorities, nested service | `source/soc/peripherals/interrupt_controller/component.toml` | [Interrupt controller](peripherals.md#interrupt-controller) |
+| `source/soc/peripherals/gpio/tb/gpio_tb.sv` | Registers, SET/CLEAR/TOGGLE, edge interrupts with and without input synchronizers, errors, reset | `source/soc/peripherals/gpio/component.toml` | [GPIO](peripherals.md#gpio) |
+| `source/soc/peripherals/uart/tb/uart_tb.sv` | Loopback, errors, IRQs, DMA request levels | `source/soc/peripherals/uart/component.toml` | [UART](peripherals.md#uart) |
+| `source/soc/peripherals/spi/tb/spi_tb.sv` | Frames and QSPI segments at two bases | `source/soc/peripherals/spi/component.toml` | [SPI](peripherals.md#spi) |
+| `source/soc/peripherals/pwm/tb/pwm_tb.sv` | Channels, periods, group commits, two bases | `source/soc/peripherals/pwm/component.toml` | [PWM](peripherals.md#pwm) |
+| `source/soc/peripherals/i2c/tb/i2c_tb.sv` | Bus timing, ACK/NACK, timeouts, recovery | `source/soc/peripherals/i2c/component.toml` | [I2C](i2c.md#test-it) |
+| `source/soc/peripherals/watchdog/tb/watchdog_tb.sv` | Feed, expiry, reset request, EXEMPT words | `source/soc/peripherals/watchdog/component.toml` | [Watchdog](watchdog.md#test-it) |
+| `source/soc/peripherals/adc/tb/adc_tb.sv` | Sample slots, channel IDs, IRQ masking | `source/soc/peripherals/adc/component.toml` | [ADC](adc.md#test-it) |
+| `source/soc/peripherals/dma/tb/dma_tb.sv` | Registers, transfers, pacing, channels, errors | `source/soc/peripherals/dma/component.toml` | [DMA](dma.md#test-it) |
+| `source/platform/nexys_video/adc/tb/nexys_video_adc_tb.sv` | XADC adapter at dividers 2, 4 and 255 | `source/platform/nexys_video/adc/component.toml` | [ADC](adc.md#test-it) |
+
+The SPI and I2C suites also compile their
+[C examples](manifests.md#shared-component-keys), which need the RISC-V GCC.
+
+## Systems and boards
+
+| Bench | Checks | Run with | Guide |
+| --- | --- | --- | --- |
+| `source/system/uart_bridge/tb/prism_uart_bridge_tb.sv` | Bridge packets, broadcast, restart, faults | `source/system/uart_bridge/component.toml` | [Bridge protocol](uart_upload.md#bridge-protocol) |
+| `testbench/system/prism_system_tb.sv` | Several SoCs: private memories, GPIO, uploads, bridge | Your system manifest | [System cases](#system-cases) |
+| `testbench/system/prism_system_fpga_tb.sv` | Board clocks, reset release and pads; needs Vivado | `source/platform/nexys_video/platform.toml`, whole suite only | [Board pins](fpga.md#4-connect-signals-to-board-pins) |
+
+## Gate-level benches
+
+`make gls` uses the simulation suite's case names and needs one tile on the
+direct fabric, so these commands use `configs/base.toml`. Each program view below
+runs the same program on RTL and on the netlist. Cases without a view print
+`SKIP` with a reason. See [Compare a netlist with RTL](verification.md#8-compare-a-netlist-with-rtl).
+
+| Simulation bench | Gate-level bench | Checks | Run with |
+| --- | --- | --- | --- |
+| `datapath_tb` | Core's `core_synthesis_top_tb` | Core requests and final memory | `make gls configs/base.toml BENCH=datapath_tb NETLIST=functional PLATFORM=nexys_video` |
+| `core_tile_tb` | `tile_synthesis_top_tb` | Tile requests and final memory | `make gls configs/base.toml BENCH=core_tile_tb NETLIST=routed PLATFORM=nexys_video` |
+| `system_tb` | `synthesis_top_tb` | SoC trace and full RAM readback | `make gls configs/base.toml BENCH=system_tb CASE=unchecked_memory NETLIST=functional PLATFORM=nexys_video` |
+
+## SoC cases
+
+`make sim configs/duo.toml` runs each case whose `when` conditions match that SoC
+and leaves out the others; add `CASE=<name>` to run one. The cases live
+in [`system_tb.toml`](../testbench/soc/system_tb.toml) and
+[`soc_peripherals_tb.toml`](../testbench/soc/soc_peripherals_tb.toml), and
+[Change a case](verification.md#change-a-case) explains how a case finds its devices.
+The "Applies when" column restates each case's `when` conditions. Names such as
+`trap_state_probe` are [core capabilities](manifests.md#core-capabilities) or data-cache
+capabilities that every tile must declare.
+"Controller" means the interrupt controller; "service controller" means one at
+the map's `irq` region, where the boot service's trap code finds it.
+The suite of `configs/duo.toml` leaves out cases that need one hart.
+`configs/base.toml` runs such a case when the rest of its row also holds; some
+cases need more hardware, such as a second GPIO bank, or another core.
+In a name, `<1,3>` lists the values to choose from, as in `dma_workload_ram1_async0`,
+and `<program>` is a program's file name without its extension, as in `trap_ecall_lat1`.
+
+| Case | Checks | Applies when |
+| --- | --- | --- |
+| `directed` | Address decode and ROM execution | Fabric without coherence |
+| `directed_array` | Fetch and retirement progress on every hart | Coherent fabric |
+| `boot`, `fpga` | ROM-to-RAM boot images and signatures; `fpga` repeats boot after a board reset | One hart, at least 4120 bytes of RAM |
+| `peripheral_<device>` | ADC, DMA, I2C, PWM, SPI (including quad-SPI) or watchdog through the SoC | That device and the controller, with the device's interrupt |
+| `peripheral_gpio` | Two GPIO banks through the SoC | GPIO A and GPIO B |
+| `peripheral_gpio_single` | One GPIO bank's registers and RAM routing | GPIO A |
+| `watchdog_exempt` | Retained devices across watchdog reset, 25- and 100-MHz CPU clocks | Watchdog and UART with their interrupts, GPIO A, timer, controller and a reset source; EXEMPT bits for GPIO A, UART and timer |
+| `watchdog_restart` | Three restarts of an uploaded application | One hart, boot service, service controller, watchdog, GPIO A, reset source, UART with an EXEMPT bit |
+| `coherent_parallel` | Six parallel kernels in `benchmarks/parallel.c` | Coherent workload requirements below, 1–4 harts |
+| `coherent_litmus` | [RVWMO litmus suite](verification.md#rvwmo-litmus-suite) | Coherent workload requirements, 1–4 harts. Tests needing more harts print `SKIP` |
+| `coherent_atomics`, `_ram1_async0` | [Atomics across harts](verification.md#atomics-across-harts); `_ram1_async0` at RAM latency 1 with the peripherals on the CPU clock | Coherent workload requirements, A and `shared_memory_atomics`, 1–4 harts |
+| `coherent_handoff` | [Shared reads and partial writes](verification.md#uncached-tiles) | Coherent workload requirements, 2 harts |
+| `dma_workload_ram<1,3>_async<0,1>` | [DMA program](dma.md#test-it) at two RAM latencies and two clock modes | Coherent workload requirements, 1–2 harts, DMA with its interrupt, UART RX and TX request routes |
+| `uart_loader_25`, `_50` | Serial upload with 25- and 50-MHz CPU clocks | Boot service, UART, controller |
+| `boot_hart` | Hart 0 handoff and secondary parking | One hart with `boot_hart_probe`, boot service, UART, GPIO output, controller |
+| `application_interrupts` | Timer, GPIO A, UART and SPI handlers called through the boot service | One hart without Xh3irq; boot service, timer, GPIO A, UART, SPI and controller, with their interrupts |
+| `application_interrupts_hazard3` | The same handlers with Xh3irq | One hart with Xh3irq; the same devices |
+| `hazard3_native` | MISA, AMOs and reservations in a ROM-loaded application | No retirement records; I, M, A, C and Zicsr; boot service, UART, controller |
+| `application_wfi` | Timer wake from WFI | One hart with `validated_timer_wfi_resume`, boot service, timer, UART, controller |
+| `code_visibility` | Uploaded code visible to fetch | Boot service, UART, controller |
+| `rv32e_runtime` | E runtime startup and interrupts | One hart with E; boot service, timer, GPIO, UART, controller |
+| `cache_fixtures/<program>` | `cache_smoke`, `dirty_eviction`, `final_set_flush` and `subword_eviction` in cacheable RAM, against Spike | One hart with retirement records |
+| `unchecked_memory` | `mcycle` replay and the final-RAM mask for `.unchecked` | One hart with Zicsr and retirement records |
+| `trap_replay` | ECALL and software-interrupt entry, cycle reads and MMIO against Spike | One hart with I, Zicsr and retirement records; controller |
+| `interrupt_schedule_lat<2,7>_seed<1,17,103>` | [Seeded interrupt entry and return](verification.md#check-scheduled-machine-interrupts), exactly-once service and priority | One hart with I, Zicsr and retirement records; GPIO A and B with interrupts, timer interrupt, controller, at least 2 KiB of RAM |
+| `multihart_memory` | Partial sums, completion flags and total in final RAM against Spike | Two or more harts with I, M and Zicsr |
+| `store_queue` | Retirement records and final RAM against Spike | One hart with I, Zifencei and retirement records; data cache with `store_queue` |
+| `store_queue_fault` | Store and load faults against Spike | One hart with I, Zifencei and retirement records; data cache with `allocates_lines = false`; at most 128 KiB of RAM |
+| `trap_<program>_lat1`, `_lat7` | [Base trap programs](../verification/programs/base/traps/README.md) at RAM latencies 1 and 7 | One hart with `trap_state_probe`, I and retirement records; `instruction_misaligned` needs no C; `c_handler` also needs the boot service |
+| `trap_stream/<program>`, `trap_stream_no_compressed` | Raw RAM-start trap programs against Spike | One hart with `validated_trap_programs`, I, Zicsr and retirement records; `trap_stream_no_compressed` needs no C |
+| `instruction_access_fault` | Fault CSRs for a peripheral PC and the first address past RAM | One hart with `validated_instruction_fault_isolation`; fabric without coherence |
+| `integration` | Each UART, GPIO, timer and controller through the production clock crossing, eight clock trials | Always |
+| `gpio_routes` | GPIO pins and interrupt claims for one or two banks | GPIO A with its interrupt, controller |
+| `peripheral_irq` | GPIO, UART, SPI and timer interrupts at the peripheral bank | GPIO A, UART, SPI, timer and controller, each with its interrupt |
+| `dma_reset_direct`, `_crossed` | DMA master reset during reads and writes | DMA with its interrupt, watchdog, controller, reset source |
+
+The coherent workloads require retirement records on every tile, a coherent
+fabric, the boot service, a UART, the service controller and at least 64 KiB of RAM.
+
+## System cases
+
+[`make sim` on a system manifest](verification.md#5-test-your-system-manifest)
+runs each `prism_system_tb` case that matches the system. Each SoC's own checks
+come from `make sim` on its SoC manifest.
+A system that matches none, such as `configs/system.toml`, runs `reset`.
+
+| Case | Checks | Tracked system manifest |
+| --- | --- | --- |
+| `composition` | Private ROM/RAM, shared GPIO input, outputs and reset | `verification/configs/system_composition.toml` |
+| `uart` | Independent uploads through two boot-service UARTs | `verification/configs/system_uart.toml` |
+| `bridge` | Broadcast upload, selected restart, warm retention | `verification/configs/system_uart_bridge.toml` |
+| `reset` | Aggregate halt outputs while every domain is in reset | `configs/system.toml` |
+
+`system_composition.toml` holds three SoCs, including a relocated Hazard3 SoC.
+The platform suite runs `prism_system_fpga_tb` on
+`verification/configs/system_board_raw.toml` and `system_board_six.toml`.
+
+## Runners
+
+A runner is a Python script that a component declares in `[[test_runners]]` for a
+check that needs another tool. The suite runs it after the component's benches.
+A missing optional tool prints `SKIP`; a missing required tool stops the run.
+
+| Runner | Checks | Declared in | Needs |
+| --- | --- | --- | --- |
+| `scripts/run_board_bench.py` | `prism_system_fpga_tb` on two board systems | `source/platform/nexys_video/platform.toml` | Verilator, Vivado |
+| `verification/check_system_netlist.py` | Ports, clock periods and storage primitives of the synthesized UART-bridge system | `source/platform/nexys_video/platform.toml` | Verilator, RISC-V GCC, Vivado |
+
+## Benches you create
+
+| Bench | Checks | Guide |
+| --- | --- | --- |
+| `source/soc/peripherals/pwm_lab/tb/pwm_lab_tb.sv` | Custom PWM registers and waveform | [Add a peripheral](integration.md#5-test-registers-waveform-and-interrupts) |
+| `source/memory_fabrics/lab/tb/lab_fabric_tb.sv` | Custom fabric arbitration | [Add a memory fabric](memory.md#4-test-arbitration-and-completion) |

@@ -1,0 +1,26 @@
+name = "live_data"
+test_tile = "../../core_tiles/base/tile.toml"
+test_tile_benches = ["core_tile_tb"]
+dependencies = ["../../contracts/coherence.toml", "../common/component.toml"]
+include_dirs = ["rtl"]
+files = ["rtl/dcache.sv", "rtl/dcache_uarch_pkg.vh"]
+verification = "../checks/registered_cache_boundary.toml"
+
+[interfaces]
+fabric = "prism_cache_fabric_v1"
+data = "prism_core_data_v1"
+
+[microarchitecture]
+DIDX_W = 3
+
+[microarchitecture_options.DIDX_W]
+# A 32-bit address leaves at least one tag bit after the index and 16-byte offset.
+range = [1, 27]
+
+[entrypoints.data_cache]
+top = "dcache"
+files = ["rtl/dcache.sv"]
+
+# The SoC program bench counts demand misses from dcache.capture_miss.
+[entrypoints.data_cache.integration]
+defines = ["PRISM_PROBE_DCACHE_CAPTURE_MISS"]

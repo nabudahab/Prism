@@ -1,0 +1,51 @@
+name = "probed_data"
+test_tile = "../../core_tiles/base/tile.toml"
+dependencies = ["../../contracts/coherence.toml", "../common/component.toml", "../store_queue/component.toml", "../../memory_fabrics/atomic_snoop/fabric.toml"]
+include_dirs = ["rtl", "tb"]
+files = ["rtl/dcache_word_bank.sv", "rtl/dcache.sv", "rtl/dcache_uarch_pkg.vh"]
+verification = "checks/registered_cache_boundary.toml"
+test_dirs = ["tb"]
+unit_tests = ["dcache_tb"]
+
+[interfaces]
+fabric = "prism_cache_fabric_v1"
+data = "prism_core_data_v1"
+coherent = "prism_coherent_bus_v1"
+
+[microarchitecture]
+COHERENCE_PROTOCOL = "MESI"
+DIDX_W = 3
+STORE_QUEUE_SIZE = 4
+
+[microarchitecture_options.COHERENCE_PROTOCOL]
+values = ["MSI", "MESI"]
+default = "MESI"
+
+[microarchitecture_options.DIDX_W]
+# A 32-bit address leaves at least one tag bit after the index and 16-byte offset.
+range = [1, 27]
+
+[microarchitecture_options.STORE_QUEUE_SIZE]
+# Zero bypasses the queue. The upper bound is the signed RTL parameter's
+# limit; each entry adds its own registers and address comparison.
+range = [0, 2147483647]
+
+[entrypoints.data_cache]
+dependencies = ["../../contracts/coherence.toml", "../common/component.toml", "../store_queue/component.toml"]
+top = "dcache"
+files = ["rtl/dcache_word_bank.sv", "rtl/dcache.sv"]
+
+# The SoC program bench counts demand misses from dcache.capture_miss.
+[entrypoints.data_cache.integration]
+defines = ["PRISM_PROBE_DCACHE_CAPTURE_MISS"]
+
+[capabilities]
+coherence = ["MSI", "MESI"]
+snoop_lookup = true
+ownership_upgrade = true
+dirty_peer_supply = true
+store_queue = true
+# LR, SC and AMO accesses arrive as ordinary dcache_if reads and writes. The
+# cache forwards the hart's line lock to the fabric and reports snooped
+# lines so the hart can clear its LR reservation.
+evidence = ["rtl/dcache.sv", "tb/dcache_tb.sv"]

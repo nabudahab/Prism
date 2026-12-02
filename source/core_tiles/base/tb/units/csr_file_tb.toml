@@ -1,0 +1,6 @@
+source = "csr_file_tb.sv"
+
+[runner.report]
+required_text = "CSR_SUMMARY|"
+line_prefix = "CSR_"
+title = "CSR Xsim results"

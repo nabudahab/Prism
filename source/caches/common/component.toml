@@ -1,0 +1,3 @@
+name = "dcache_types"
+include_dirs = ["rtl"]
+files = ["rtl/dcache_types.vh"]

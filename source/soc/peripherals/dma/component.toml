@@ -1,0 +1,152 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+# Register semantics and firmware obligations: docs/dma.md.
+name = "dma"
+dependencies = ["../../contracts.toml"]
+include_dirs = ["rtl"]
+files = ["rtl/dma.sv"]
+test_dirs = ["tb"]
+unit_tests = ["dma_tb"]
+# Decoded register extent; the base must satisfy address_alignment below.
+register_bytes = 72
+address_alignment = 128
+
+[[bench_roles]]
+name = "dma"
+pins = {}
+
+[interfaces]
+mmio = "prism_mmio64_v1"
+software = "prism_dma32_registers_v2"
+
+[entrypoints.peripheral]
+top = "dma"
+files = ["rtl/dma.sv"]
+
+[interrupt]
+interface = "prism_level_irq_v1"
+port = "irq"
+kind = "external"
+
+# The SoC's fabric must offer a master port with this interface.
+[bus_master]
+interface = "prism_mmio64_v1"
+port = "memory"
+
+[dma_controller]
+interface = "prism_dma_request_v1"
+requests_port = "requests"
+# Builder supplies the mask of routed requests, including ENABLE_SERIAL gating.
+present_parameter = "REQUEST_PRESENT"
+
+[capabilities]
+channels = 2
+unit_bytes = [1, 2, 4, 8]
+address_bits = 32
+count_bits = 32
+request_lines = 31
+bus_master = true
+# Coherence comes from the fabric, which snoops every master beat in a cacheable region.
+hardware_coherent = "fabric"
+interrupt = "per_channel_completion_and_error"
+evidence = ["rtl/dma.sv", "tb/dma_tb.sv"]
+
+[[registers]]
+name = "channel0_source"
+offset = 0
+access = "rw"
+[registers.fields]
+address = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "channel0_destination"
+offset = 4
+access = "rw"
+[registers.fields]
+address = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "channel0_count"
+offset = 8
+access = "rw"
+[registers.fields]
+units = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "channel0_control"
+offset = 12
+access = "rw"
+[registers.fields]
+enable = { lsb = 0, width = 1 }
+size = { lsb = 1, width = 2 }
+source_increment = { lsb = 3, width = 1 }
+destination_increment = { lsb = 4, width = 1 }
+request = { lsb = 8, width = 5 }
+
+[[registers]]
+name = "channel0_status"
+offset = 16
+# The rw schema encodes read/W1C access; BUSY is read-only.
+access = "rw"
+[registers.fields]
+busy = { lsb = 0, width = 1 }
+done = { lsb = 1, width = 1 }
+read_error = { lsb = 2, width = 1 }
+write_error = { lsb = 3, width = 1 }
+configuration_error = { lsb = 4, width = 1 }
+
+[[registers]]
+name = "channel1_source"
+offset = 32
+access = "rw"
+[registers.fields]
+address = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "channel1_destination"
+offset = 36
+access = "rw"
+[registers.fields]
+address = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "channel1_count"
+offset = 40
+access = "rw"
+[registers.fields]
+units = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "channel1_control"
+offset = 44
+access = "rw"
+[registers.fields]
+enable = { lsb = 0, width = 1 }
+size = { lsb = 1, width = 2 }
+source_increment = { lsb = 3, width = 1 }
+destination_increment = { lsb = 4, width = 1 }
+request = { lsb = 8, width = 5 }
+
+[[registers]]
+name = "channel1_status"
+offset = 48
+access = "rw"
+[registers.fields]
+busy = { lsb = 0, width = 1 }
+done = { lsb = 1, width = 1 }
+read_error = { lsb = 2, width = 1 }
+write_error = { lsb = 3, width = 1 }
+configuration_error = { lsb = 4, width = 1 }
+
+[[registers]]
+name = "irq_enable"
+offset = 64
+access = "rw"
+[registers.fields]
+channel = { lsb = 0, width = 2 }
+
+[[registers]]
+name = "irq_pending"
+offset = 68
+access = "ro"
+[registers.fields]
+channel = { lsb = 0, width = 2 }

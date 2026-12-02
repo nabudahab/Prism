@@ -1,0 +1,95 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "uart"
+dependencies = ["../../contracts.toml"]
+include_dirs = ["rtl"]
+files = ["rtl/uart.sv"]
+test_dirs = ["tb"]
+unit_tests = ["uart_tb"]
+# Decoded register extent; the base must satisfy address_alignment below.
+register_bytes = 24
+address_alignment = 32
+
+serial_enable = true
+
+[[bench_roles]]
+name = "uart"
+pins = { rx = "uart_rx", tx = "uart_tx" }
+
+[interfaces]
+mmio = "prism_mmio64_v1"
+software = "prism_uart_registers_v1"
+
+[entrypoints.peripheral]
+top = "uart"
+files = ["rtl/uart.sv"]
+
+[ports.rx]
+direction = "input"
+width = 1
+idle = 1
+asynchronous_input = true
+
+
+[ports.tx]
+direction = "output"
+width = 1
+idle = 1
+
+
+[interrupt]
+interface = "prism_level_irq_v1"
+port = "irq"
+kind = "external"
+
+[dma_requests.tx]
+interface = "prism_dma_request_v1"
+port = "tx_request"
+
+[dma_requests.rx]
+interface = "prism_dma_request_v1"
+port = "rx_request"
+
+[[registers]]
+name = "tx"
+offset = 0
+access = "wo"
+
+[[registers]]
+name = "rx"
+offset = 4
+access = "ro"
+
+[[registers]]
+name = "status"
+offset = 8
+access = "rw"
+[registers.fields]
+tx_ready = { lsb = 0, width = 1 }
+rx_valid = { lsb = 1, width = 1 }
+overrun = { lsb = 2, width = 1 }
+frame_error = { lsb = 3, width = 1 }
+
+[[registers]]
+name = "divider"
+offset = 12
+access = "rw"
+
+[[registers]]
+name = "irq_enable"
+offset = 16
+access = "rw"
+[registers.fields]
+rx_valid = { lsb = 0, width = 1 }
+tx_complete = { lsb = 1, width = 1 }
+overrun = { lsb = 2, width = 1 }
+frame_error = { lsb = 3, width = 1 }
+
+[[registers]]
+name = "irq_pending"
+offset = 20
+access = "rw"
+[registers.fields]
+rx_valid = { lsb = 0, width = 1 }
+tx_complete = { lsb = 1, width = 1 }
+overrun = { lsb = 2, width = 1 }
+frame_error = { lsb = 3, width = 1 }

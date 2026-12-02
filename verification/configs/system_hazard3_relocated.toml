@@ -1,0 +1,4 @@
+extends = "system_singlecycle_gpio.toml"
+name = "system_hazard3_relocated"
+tile = "../../source/core_tiles/hazard3/tile.toml"
+memory = "../../testbench/system/relocated_memory.toml"

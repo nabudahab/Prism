@@ -1,0 +1,201 @@
+name: Verification
+
+'on':
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verification-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONPATH: .:verification
+  PYTHONDONTWRITEBYTECODE: '1'
+  CXX: g++-13
+  SPIKE_REVISION: 982f078e65ab52d5d9a91248c2178f5399df7783
+
+jobs:
+  verify:
+    name: ${{ matrix.group }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [python, rtl, components, integration-1, integration-2, integration-3, reference]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The python group runs on the minimum supported Python; the other
+      # groups use the runner's Python 3.12.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: matrix.group == 'python'
+        with:
+          python-version: '3.11'
+
+      - name: Install host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends make g++-13 verilator python3-venv tcl curl ca-certificates
+          python3 -m venv "$RUNNER_TEMP/python"
+          "$RUNNER_TEMP/python/bin/pip" install platformio==6.1.18
+          echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
+          echo "PLATFORMIO_CORE_DIR=$RUNNER_TEMP/platformio" >> "$GITHUB_ENV"
+          echo "PRISM_VERIFY_ROOT=$GITHUB_WORKSPACE/build/verification" >> "$GITHUB_ENV"
+          echo "CROSS_COMPILE=$RUNNER_TEMP/xpack-riscv-none-elf-gcc-15.2.0-1/bin/riscv-none-elf-" >> "$GITHUB_ENV"
+
+      - name: Prepare firmware tools
+        run: |
+          archive=xpack-riscv-none-elf-gcc-15.2.0-1-linux-x64.tar.gz
+          release=https://github.com/xpack-dev-tools/riscv-none-elf-gcc-xpack/releases/download/v15.2.0-1
+          curl -fL "$release/$archive" -o "$RUNNER_TEMP/$archive"
+          curl -fL "$release/$archive.sha" -o "$RUNNER_TEMP/$archive.sha"
+          (cd "$RUNNER_TEMP" && sha256sum -c "$archive.sha")
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          python3 --version
+          verilator --version
+          "$CXX" --version
+          "${CROSS_COMPILE}gcc" --version
+
+      - name: Check whitespace and framework tests without optional upstream
+        if: matrix.group == 'python'
+        run: |
+          git show --format= --check HEAD
+          python3 -m unittest discover -s tests -p 'test_*.py'
+          python3 scripts/build/trap_defs.py --check
+
+      # make sdk installs PlatformIO's build tool into PLATFORMIO_CORE_DIR, which
+      # check_platformio.py copies into its isolated core.
+      - name: Build an SDK application, the PlatformIO example and the Make examples
+        if: matrix.group == 'python'
+        run: |
+          make sdk configs/duo.toml OUTPUT_DIR="$RUNNER_TEMP/sdk-application"
+          python3 tests/check_platformio.py --scons "$PLATFORMIO_CORE_DIR/packages/tool-scons"
+          make -C examples/pwm SOC=configs/duo.toml
+          make -C examples/gpio_leds SOC=configs/duo.toml
+
+      - name: Initialize the pinned Hazard3 submodule
+        if: matrix.group == 'rtl' || matrix.group == 'components' || startsWith(matrix.group, 'integration-')
+        run: git submodule update --init --depth 1 source/core_tiles/hazard3/upstream
+
+      - name: Validate and elaborate supplied configurations
+        if: matrix.group == 'rtl'
+        run: |
+          for manifest in configs/*.toml verification/configs/*.toml; do
+            make check "$manifest"
+            make lint "$manifest"
+          done
+
+      # The digest covers the runner image, install prefix, compilers, packages
+      # and this file, which holds the configure and build commands. Keep the
+      # digest last so that no cache key is a prefix of another.
+      - name: Identify the pinned Spike build
+        id: spike
+        if: matrix.group == 'components' || matrix.group == 'reference' || startsWith(matrix.group, 'integration-')
+        run: |
+          sudo apt-get install -y --no-install-recommends device-tree-compiler libboost-regex-dev libboost-system-dev
+          {
+            echo "${ImageOS:?} ${ImageVersion:?} ${RUNNER_TEMP:?}"
+            "$CXX" --version
+            gcc --version
+            dpkg-query -W
+            cat .github/workflows/verification.yml
+          } > "$RUNNER_TEMP/spike-inputs"
+          digest=$(sha256sum < "$RUNNER_TEMP/spike-inputs")
+          echo "key=spike-$SPIKE_REVISION-${digest%% *}" >> "$GITHUB_OUTPUT"
+          echo "SPIKE_ROOT=$RUNNER_TEMP/spike" >> "$GITHUB_ENV"
+          echo "SPIKE_LIB=$RUNNER_TEMP/spike/install/lib" >> "$GITHUB_ENV"
+
+      # The reference adapter reads headers from several source directories and
+      # the build directory. The restore and save paths must match.
+      - name: Restore the pinned Spike build
+        id: spike-cache
+        if: steps.spike.outputs.key
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/spike/**/*.h
+            ${{ runner.temp }}/spike/install/lib
+          key: ${{ steps.spike.outputs.key }}
+
+      - name: Build the pinned Spike reference
+        if: steps.spike.outputs.key && steps.spike-cache.outputs.cache-hit != 'true'
+        run: |
+          test ! -e "$RUNNER_TEMP/spike"
+          git init "$RUNNER_TEMP/spike"
+          git -C "$RUNNER_TEMP/spike" remote add origin https://github.com/riscv-software-src/riscv-isa-sim.git
+          git -C "$RUNNER_TEMP/spike" fetch --depth=1 origin "$SPIKE_REVISION"
+          git -C "$RUNNER_TEMP/spike" checkout --detach FETCH_HEAD
+          git -C "$RUNNER_TEMP/spike" submodule update --init --recursive
+          mkdir "$RUNNER_TEMP/spike/build"
+          cd "$RUNNER_TEMP/spike/build"
+          ../configure --prefix="$RUNNER_TEMP/spike/install"
+          make -j2
+          make install
+          # Keep only the cached files, so the check below sees what a later job restores.
+          find "$RUNNER_TEMP/spike" ! -type d ! -name '*.h' ! -path "$RUNNER_TEMP/spike/install/lib/*" -delete
+
+      # Component suites skip their Spike comparisons when spike_available fails.
+      # The test compiles, links and runs the reference adapter. A skip fails the step.
+      - name: Check the built or restored Spike files
+        if: steps.spike.outputs.key
+        run: |
+          check='import sys, unittest
+          from scripts.build.component_tests import spike_available
+          assert spike_available(), "incomplete Spike build"
+          test = "SpikeTrapObservationTests.test_trap_record_and_handler_observe_the_same_state"
+          suite = unittest.defaultTestLoader.loadTestsFromName("tests.test_spike_reference." + test)
+          result = unittest.TextTestRunner().run(suite)
+          sys.exit(bool(result.skipped) or not result.wasSuccessful())'
+          python3 -c "$check"
+
+      # Save before the tests run, so that a failing test keeps the checked build.
+      - name: Save the pinned Spike build
+        if: steps.spike.outputs.key && steps.spike-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/spike/**/*.h
+            ${{ runner.temp }}/spike/install/lib
+          key: ${{ steps.spike.outputs.key }}
+
+      # The python group skips the tests whose fixtures need the Hazard3 source.
+      - name: Run framework tests with the Hazard3 source
+        if: matrix.group == 'rtl'
+        run: python3 -m unittest discover -s tests -p 'test_*.py'
+
+      # tests/ci.toml lists the simulated manifests. The plan runs each SoC
+      # case once per covered part it has not run with, and each system case once.
+      - name: Run planned SoC and system integration
+        if: startsWith(matrix.group, 'integration-')
+        env:
+          GROUP: ${{ matrix.group }}
+        run: python3 tests/ci_plan.py run --shard "${GROUP#integration-}/3"
+
+      - name: Run declared component suites
+        if: matrix.group == 'components'
+        shell: bash
+        run: |
+          suites='import sys, tomllib
+          for path in sys.argv[1:]:
+              with open(path, "rb") as handle:
+                  if {"unit_tests", "test_tile_benches", "test_runners", "examples"} & tomllib.load(handle).keys():
+                      print(path)'
+          git ls-files -z -- 'source/*.toml' |
+            xargs -0 -r python3 -c "$suites" |
+            LC_ALL=C sort |
+            while IFS= read -r manifest; do
+              make sim "$manifest" < /dev/null
+            done
+
+      - name: Compare retirement and final RAM
+        if: matrix.group == 'reference'
+        run: |
+          python3 -m unittest tests.test_spike_reference
+          make sim configs/base.toml PROGRAM=benchmarks/binary_search.c MAX_CYCLES=5000000 MAX_INSTRUCTIONS=5000000

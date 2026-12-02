@@ -1,0 +1,14 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "boot_rom"
+dependencies = ["../contracts.toml"]
+files = ["rtl/boot_rom.sv"]
+
+test_dirs = ["tb"]
+unit_tests = ["boot_rom_tb"]
+
+[interfaces]
+memory = "prism_rom64_v2"
+
+[entrypoints.component]
+top = "boot_rom"
+files = ["rtl/boot_rom.sv"]

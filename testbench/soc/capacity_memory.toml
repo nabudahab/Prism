@@ -1,0 +1,75 @@
+# Key reference: docs/manifests.md.
+# Address/capacity input for RTL, linker regions, software headers and images.
+# *_bytes is installed storage; *_reserved_bytes is the decoded address window.
+rom_base = 0x00000000
+rom_bytes = 6144
+rom_reserved_bytes = 0x10000
+ram_base = 0x80000000
+ram_bytes = 98304
+ram_reserved_bytes = 0x20000000
+
+# External-controller source bit indices; claim/completion ID = source + 1.
+# SoC peripheral interrupt bindings select which sources drive these bits.
+[interrupts]
+gpio_a = 0
+gpio_b = 1
+uart = 2
+spi = 3
+pwm = 4
+i2c = 5
+watchdog = 6
+adc = 7
+dma = 8
+# WIP aggregated completion/error identities; see docs/roadmap.md.
+accelerator_0 = 16
+accelerator_1 = 17
+accelerator_2 = 18
+accelerator_3 = 19
+
+# DMA request numbers, the values of a channel's CONTROL.REQUEST; 0 means unpaced.
+# SoC peripheral dma_requests bindings select which outputs drive these lines.
+[dma_requests]
+uart_tx = 1
+uart_rx = 2
+
+# Each identity names one block at region + offset (default zero).
+# A set EXEMPT bit preserves device state across a watchdog reset.
+[exempt]
+gpio_a = { bit = 0, region = "gpio_a" }
+gpio_b = { bit = 1, region = "gpio_b" }
+uart = { bit = 2, region = "uart" }
+spi = { bit = 3, region = "spi" }
+pwm = { bit = 4, region = "pwm" }
+i2c = { bit = 5, region = "i2c" }
+adc = { bit = 7, region = "adc" }
+timer = { bit = 9, region = "timer" }
+
+[mmio]
+base = 0x40000000
+bytes = 0x10000000
+peripheral_stride = 0x1000
+
+# Address reservations supply BASE/BYTES and optional register-layout exports.
+# SoC [peripherals] entries install devices within these ranges.
+[mmio.regions]
+sysctrl = { base = 0x40000000, bytes = 0x1000 }
+timer = { base = 0x40001000, bytes = 0x1000, registers = "../../source/soc/peripherals/timer/component.toml" }
+irq = { base = 0x40002000, bytes = 0x1000, registers = "../../source/soc/peripherals/interrupt_controller/component.toml" }
+gpio_a = { base = 0x40010000, bytes = 0x1000, registers = "../../source/soc/peripherals/gpio/component.toml" }
+# Both GPIO banks use the same software register type.
+gpio_b = { base = 0x40011000, bytes = 0x1000, registers = "../../source/soc/peripherals/gpio/component.toml" }
+uart = { base = 0x40020000, bytes = 0x1000, registers = "../../source/soc/peripherals/uart/component.toml" }
+spi = { base = 0x40030000, bytes = 0x1000, registers = "../../source/soc/peripherals/spi/component.toml" }
+i2c = { base = 0x40040000, bytes = 0x1000, registers = "../../source/soc/peripherals/i2c/component.toml" }
+pwm = { base = 0x40050000, bytes = 0x1000, registers = "../../source/soc/peripherals/pwm/component.toml" }
+
+watchdog = { base = 0x40060000, bytes = 0x1000, registers = "../../source/soc/peripherals/watchdog/component.toml" }
+adc = { base = 0x40070000, bytes = 0x1000, registers = "../../source/soc/peripherals/adc/component.toml" }
+dma = { base = 0x40080000, bytes = 0x1000, registers = "../../source/soc/peripherals/dma/component.toml" }
+
+# WIP command/control reservations; see docs/roadmap.md for the accelerator concept.
+# These slots reserve addresses without installing devices or defining registers.
+accelerator_0 = { base = 0x40100000, bytes = 0x1000, status = "WIP", description = "Accelerator slot 0 command/control reservation; hardware and register contract are undefined." }
+accelerator_1 = { base = 0x40101000, bytes = 0x1000, status = "WIP", description = "Accelerator slot 1 command/control reservation; hardware and register contract are undefined." }
+accelerator_2 = { base = 0x40102000, bytes = 0x1000, status = "WIP", description = "Accelerator slot 2 command/control reservation; hardware and register contract are undefined." }
+accelerator_3 = { base = 0x40103000, bytes = 0x1000, status = "WIP", description = "Accelerator slot 3 command/control reservation; hardware and register contract are undefined." }

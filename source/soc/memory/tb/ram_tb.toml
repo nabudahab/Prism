@@ -1,0 +1,34 @@
+source = "ram_tb.sv"
+
+[[cases]]
+name = "default_capacity"
+case = ""
+
+[[cases]]
+name = "latency_1"
+case = ""
+[cases.parameters]
+LAT = 1
+
+[[cases]]
+name = "latency_2"
+case = ""
+[cases.parameters]
+LAT = 2
+
+[[cases]]
+name = "latency_15"
+case = ""
+[cases.parameters]
+LAT = 15
+
+[[cases]]
+name = "latency_16"
+case = ""
+[cases.parameters]
+LAT = 16
+
+[[cases]]
+name = "alternate_capacity"
+case = "capacity"
+memory = "../../../../testbench/soc/capacity_memory.toml"

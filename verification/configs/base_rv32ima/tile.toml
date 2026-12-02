@@ -1,0 +1,4 @@
+name = "base_rv32ima"
+core = "core.toml"
+instruction_cache = "../../../source/caches/instruction/component.toml"
+data_cache = "../../../source/caches/probed_data/component.toml"

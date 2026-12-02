@@ -1,0 +1,23 @@
+name = "instruction"
+test_tile = "../../core_tiles/base/tile.toml"
+dependencies = ["../../contracts/component.toml"]
+include_dirs = ["rtl"]
+files = ["rtl/icache_uarch_pkg.vh", "rtl/icache.sv"]
+verification = "../checks/registered_cache_boundary.toml"
+test_dirs = ["tb"]
+unit_tests = ["icache_tb"]
+
+[interfaces]
+fabric = "prism_cache_fabric_v1"
+instruction = "prism_core_instruction_v1"
+
+[microarchitecture]
+IIDX_W = 4
+
+[microarchitecture_options.IIDX_W]
+# A 32-bit address leaves at least one tag bit after the index and eight-byte offset.
+range = [1, 28]
+
+[entrypoints.instruction_cache]
+top = "icache"
+files = ["rtl/icache.sv"]

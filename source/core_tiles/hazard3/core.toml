@@ -1,0 +1,93 @@
+uarch = "rtl/packages/core_uarch_pkg.vh"
+isa = "rv32imac_zicsr_zifencei_zba_zbb_zbkb_zbs_zcb_zcmp"
+name = "hazard3"
+retirement_stream = false
+dependencies = ["../../contracts/coherence.toml"]
+unit_full_sources = true
+test_tile = "tile.toml"
+unit_tests = ["ahb_to_blocking_tb", "cache_adapter_tb", "core_tile_tb"]
+test_dirs = ["tb"]
+include_dirs = ["rtl", "rtl/packages"]
+files = ["rtl/hazard3_tile.sv", "rtl/ahb_to_blocking.sv", "rtl/cache_adapter.sv", "rtl/core_tile.sv", "rtl/packages/core_uarch_pkg.vh", "rtl/packages/ahb5_pkg.vh"]
+
+[vendor]
+submodule = "upstream"
+hdl = "hdl"
+file_list = "hazard3.f"
+include_dirs = [".", "arith"]
+
+[integration]
+defines = ["PRISM_NATIVE_HAZARD3"]
+
+[microarchitecture]
+# No RTL reads DIV_BITS here; MULDIV_UNROLL in rtl/packages/core_uarch_pkg.vh
+# sets the bits per clock of Hazard3's multiply/divide circuit.
+DIV_BITS = 3
+
+[interfaces]
+instruction = "prism_core_instruction_v1"
+data = "prism_core_data_v1"
+cache = "prism_cache_fabric_v1"
+coherent = "prism_coherent_bus_v1"
+report = "prism_retirement_v1"
+
+[entrypoints.tile]
+top = "core_tile"
+files = ["rtl/hazard3_tile.sv", "rtl/ahb_to_blocking.sv", "rtl/cache_adapter.sv", "rtl/core_tile.sv"]
+
+# Reviewed integrated-tile capabilities; not an ISA compliance certification.
+[capabilities]
+# Verified RAM code-visibility contract, independent of UART implementation.
+validated_execution_contracts = ["prism_ram_upload_v1"]
+status = "implemented"
+xlen = 32
+benchmark_counters = true
+privilege_modes = ["m", "u"]
+compiler_abi = "ilp32"
+interrupt_inputs = ["software", "timer", "external"]
+instruction_access_faults = true
+data_access_faults = true
+mmio = "implemented"
+evidence = [
+  "rtl/hazard3_tile.sv",
+  "rtl/core_tile.sv",
+  "rtl/ahb_to_blocking.sv",
+  "rtl/packages/core_uarch_pkg.vh",
+]
+limitations = [
+  "PMP provides eight programmable NAPOT entries with a 32-byte minimum region; TOR is unavailable.",
+  "Atomic reservations cover local installed cacheable RAM only, with a 16-byte granule and no external invalidation.",
+  "Native extension selection is RTL configuration evidence, not full ISA compliance verification.",
+  "Prism retirement reporting is inactive.",
+  "Selected D-cache writeback failures have no native CPU notification; MWBERR is unavailable.",
+]
+
+# Native core boundary; ports remain private to the owning tile/adapter.
+[entrypoints.core]
+top = "hazard3_tile"
+interface = "component_private"
+files = ["rtl/hazard3_tile.sv"]
+
+# Flat synthesis adapter for this component's native private boundary.
+[entrypoints.core_synthesis]
+top = "core_synthesis_top"
+files = ["rtl/hazard3_tile.sv", "checks/core_synthesis_top.sv"]
+
+# Core-scope gate-level bench (scripts/gate_level.py): core_synthesis_top
+# with this tile's RTL AHB adapters and the shared registered memory model.
+[entrypoints.core_gate_level]
+top = "core_synthesis_top_tb"
+boundary = "same_cycle"
+files = ["rtl/ahb_to_blocking.sv", "rtl/cache_adapter.sv", "checks/core_synthesis_top_tb.sv"]
+
+# Prism's AHB and cache adapters with modeled CPU ports. Their benches run on
+# their own, with the uncached transports, and compile no upstream CPU RTL.
+[entrypoints.ahb_to_blocking]
+top = "ahb_to_blocking"
+dependencies = ["../../soc/contracts.toml"]
+files = ["rtl/ahb_to_blocking.sv"]
+
+[entrypoints.cache_adapter]
+top = "cache_adapter"
+dependencies = ["../../soc/contracts.toml", "../../caches/uncached/component.toml"]
+files = ["rtl/ahb_to_blocking.sv", "rtl/cache_adapter.sv"]

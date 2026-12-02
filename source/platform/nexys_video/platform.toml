@@ -1,0 +1,136 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "nexys_video"
+part = "xc7a200tsbg484-1"
+
+# Static adapter generates requested rates as vco_hz / integer divider.
+# A divider of 10 uses the 100-MHz input directly; other domains consume MMCM outputs.
+[system_clock]
+input_port = "CLK_100MHZ"
+reset_port = "CPU_RESETN"
+input_hz = 100000000
+vco_hz = 1000000000
+vco_range_hz = [600000000, 1200000000]
+input_divider = 1
+feedback_multiplier_range = [2, 64]
+feedback_multiplier_step = 0.125
+max_generated_domains = 6
+min_divider = 8
+max_divider = 128
+primitive = "MMCME2_BASE"
+buffer = "BUFG"
+output_count = 7
+inverted_output_count = 4
+uncertainty_ns = "0.200"
+constraints = ["pins/clock_reset.xdc"]
+
+[pin_buffers]
+bidirectional = "IOBUF"
+output = "OBUF"
+
+[configuration_properties]
+CFGBVS = "VCCO"
+CONFIG_VOLTAGE = "3.3"
+
+[resources.switches]
+port = "sw"
+width = 8
+directions = ["input"]
+constraints = ["pins/sw.xdc"]
+
+# Bits 0..4 are left, right, up, down and center; pressed buttons read high.
+[resources.buttons]
+port = "btn"
+width = 5
+directions = ["input"]
+constraints = ["pins/buttons.xdc"]
+
+[resources.leds]
+port = "led"
+width = 8
+directions = ["output"]
+constraints = ["pins/led.xdc"]
+
+# enable permits per-bit tri-state output control through Board Pin bindings.
+[resources.ja]
+port = "ja"
+width = 8
+directions = ["input", "output", "enable"]
+constraints = ["pins/ja.xdc"]
+
+[resources.jb]
+port = "jb"
+width = 8
+directions = ["input", "output", "enable"]
+constraints = ["pins/jb.xdc"]
+
+[resources.jc]
+port = "jc"
+width = 8
+directions = ["input", "output", "enable"]
+constraints = ["pins/jc.xdc"]
+
+[resources.uart_rx]
+port = "uart_rx"
+width = 1
+directions = ["input"]
+constraints = ["pins/uart_rx.xdc"]
+
+# JXADC contacts 2/8 carry VAUX0 P/N; this resource belongs to the hard XADC.
+[resources.jxadc]
+port = "jxadc"
+width = 2
+directions = ["input"]
+constraints = ["pins/jxadc.xdc"]
+adapter = "adc/component.toml"
+
+[resources.uart_tx]
+port = "uart_tx"
+width = 1
+directions = ["output"]
+constraints = ["pins/uart_tx.xdc"]
+
+[resources.oled_dc]
+port = "oled_dc"
+width = 1
+directions = ["output"]
+constraints = ["pins/oled_dc.xdc"]
+
+[resources.oled_res]
+port = "oled_res"
+width = 1
+directions = ["output"]
+constraints = ["pins/oled_res.xdc"]
+
+[resources.oled_sclk]
+port = "oled_sclk"
+width = 1
+directions = ["output"]
+constraints = ["pins/oled_sclk.xdc"]
+
+[resources.oled_sdin]
+port = "oled_sdin"
+width = 1
+directions = ["output"]
+constraints = ["pins/oled_sdin.xdc"]
+
+[resources.oled_vbat]
+port = "oled_vbat"
+width = 1
+directions = ["output"]
+constraints = ["pins/oled_vbat.xdc"]
+
+[resources.oled_vdd]
+port = "oled_vdd"
+width = 1
+directions = ["output"]
+constraints = ["pins/oled_vdd.xdc"]
+
+[[test_runners]]
+script = "../../../scripts/run_board_bench.py"
+arguments = ["--trial", "raw", "verification/configs/system_board_raw.toml", "--trial", "six", "verification/configs/system_board_six.toml"]
+requires = ["verilator", "vivado"]
+
+[[test_runners]]
+script = "../../../verification/check_system_netlist.py"
+system = "../../../verification/configs/system_uart_bridge.toml"
+requires = ["verilator", "riscv-gcc", "vivado"]
