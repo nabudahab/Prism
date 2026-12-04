@@ -358,10 +358,12 @@ reports the utilization of a build.
 Instruction lines hold eight bytes; the RTL fixes data caches at two ways and
 sixteen-byte lines.
 
-The supplied benches derive their addresses from the selected geometry and run part
-of that range:
+The supplied benches derive their addresses from the selected geometry.
 
-- `icache_tb` needs `IIDX_W` of 12 or less.
+- `icache_tb` visits every line in caches of up to 4096 lines. For larger caches,
+  it visits the first and last indices and each index with one bit set or one bit clear.
+  `make sim` elaborates the instruction cache with `IIDX_W` up to 11; see
+  [known issues](roadmap.md#known-issues).
 - A `dcache_tb` case whose same-set addresses do not fit in the cacheable RAM
   window, the memory map's `ram_reserved_bytes`, prints a `SKIP` line with its
   reason. A case with a store queue also needs them within installed RAM,

@@ -11,14 +11,40 @@
 // requests and invalidates resident lines. Lines 2 GiB apart stay distinct, a
 // redirected successful refill installs only its saved line, a failed refill
 // over a resident conflicting line retries instead of hitting, and invalidation
-// of every line exposes rewritten memory.
-// Run: make sim configs/base.toml BENCH=icache_tb.sv
+// exposes rewritten memory at both words of each tested line. Walks visit every
+// index through 4096 lines. Larger caches use the first and last indices and
+// each index bit set alone and cleared alone.
+// Run: make sim source/caches/instruction/component.toml BENCH=icache_tb
 module icache_tb;
     import riscv_pkg::*;
-    localparam int LINE_BYTES = 1 << icache_uarch_pkg::IBYT_W;
-    localparam int LINES = 1 << icache_uarch_pkg::IIDX_W;
-    localparam int CAPACITY = LINES * LINE_BYTES;
-    localparam word_t MAINTENANCE_LINE = 2 * CAPACITY;
+    import icache_uarch_pkg::*;
+    localparam word_t LINES = 32'd1 << IIDX_W;
+    localparam int WALK_LINES = LINES <= 4096 ? LINES : 2 + 2 * IIDX_W;
+
+    function automatic word_t line_address(input word_t tag_value, input word_t index_value,
+                                           input bit upper_word = 0);
+        return {tag_value[ITAG_W-1:0], index_value[IIDX_W-1:0], upper_word, 2'b00};
+    endfunction
+
+    function automatic word_t walk_index(input int position);
+        word_t single_bit;
+        if (LINES <= 4096) begin
+            return word_t'(position);
+        end
+        if (position == 0) begin
+            return '0;
+        end
+        if (position == 1) begin
+            return LINES - 32'd1;
+        end
+        single_bit = 32'd1 << ((position - 2) / 2);
+        if (position % 2 == 0) begin
+            return single_bit;
+        end
+        return (LINES - 32'd1) ^ single_bit;
+    endfunction
+
+    localparam word_t BASE_LINE = line_address(0, 0);
     logic clk=0;
     logic n_rst=0;
     always #5 clk=~clk;
@@ -27,7 +53,8 @@ module icache_tb;
     icache DUT(clk,n_rst,fetch,bus);
     int age=0;
     int beats=0;
-    logic inject_fault = 1;
+    logic inject_fault = 0;
+    word_t fault_line;
     word_t active_address=0;
     word_t generation=0; // XORed into every memory word; a change models rewritten code
     function automatic word_t memory_word(input word_t addr, input word_t memory_generation);
@@ -36,7 +63,7 @@ module icache_tb;
     function automatic word_t instruction(input word_t addr);
         return memory_word(addr, generation);
     endfunction
-    assign bus.instruction_error = inject_fault && bus.instruction_address[31:28] == 4'h4;
+    assign bus.instruction_error = inject_fault && bus.instruction_address == fault_line;
     assign bus.instruction_wait=age<3;
     assign bus.instruction_data={memory_word(bus.instruction_address+4, generation),
         memory_word(bus.instruction_address, generation)} ^ {64{bus.instruction_error}};
@@ -85,45 +112,38 @@ module icache_tb;
     initial begin
         int before_reset_beats;
 
-        assert (LINE_BYTES == 8 && icache_uarch_pkg::IIDX_W >= 1 &&
-            icache_uarch_pkg::IIDX_W <= 12 && CAPACITY % LINE_BYTES == 0)
-        else begin
-            $fatal(1, "I-cache fixture supports 2..4096 eight-byte lines");
-        end
-        assert ((CAPACITY / LINE_BYTES) % LINES == 0 && CAPACITY != 0)
-        else begin
-            $fatal(1, "Conflict addresses must select the same set and distinct tags");
-        end
-        fetch.address=0;
+        fetch.address = BASE_LINE;
         fetch.read_enable=0;
         fetch.invalidate=0;
         repeat(2) begin
             @(negedge clk);
         end
         n_rst=1;
-        // Adjacent words share a refill. The reverse walk covers every resident
-        // line before a capacity-stride access replaces index zero.
-        for(int r=0;r<CAPACITY/4;r++) begin
-            read_instruction(word_t'(r*4));
+        // The second word shares the first refill. Reversing the walk checks
+        // residency before a different tag replaces index zero.
+        for (int pos = 0; pos < WALK_LINES; pos++) begin
+            read_instruction(line_address(0, walk_index(pos)));
+            read_instruction(line_address(0, walk_index(pos), 1));
         end
 
-        assert(beats==LINES)
+        assert(beats==WALK_LINES)
         else begin
             $fatal(1,"Expected one refill per line, got %0d",beats);
         end
 
-        for(int r=CAPACITY/4-1;r>=0;r--) begin
-            read_instruction(word_t'(r*4));
+        for (int pos = WALK_LINES - 1; pos >= 0; pos--) begin
+            read_instruction(line_address(0, walk_index(pos), 1));
+            read_instruction(line_address(0, walk_index(pos)));
         end
 
-        assert(beats==LINES)
+        assert(beats==WALK_LINES)
         else begin
             $fatal(1,"Resident cache missed");
         end
 
-        read_instruction(word_t'(CAPACITY));
-        read_instruction(0);
-        assert(beats==LINES+2)
+        read_instruction(line_address(1, 0));
+        read_instruction(BASE_LINE);
+        assert(beats==WALK_LINES+2)
         else begin
             $fatal(1,"Direct-map conflict/refill");
         end
@@ -131,7 +151,9 @@ module icache_tb;
         // An error is a completed request, never valid cache data. Retain it
         // through frontend backpressure without retrying the failed refill.
         @(negedge clk);
-        fetch.address=32'h40000004;
+        fault_line = line_address(1, 0);
+        inject_fault = 1;
+        fetch.address = line_address(1, 0, 1);
         fetch.read_enable=1;
         begin
             int timeout_cycles;
@@ -170,9 +192,9 @@ module icache_tb;
         // failed line faults without a retry refill, though memory now succeeds.
         inject_fault=0;
         @(negedge clk);
-        fetch.address=0;
+        fetch.address = BASE_LINE;
         @(negedge clk);
-        fetch.address=32'h40000004;
+        fetch.address = line_address(1, 0, 1);
         @(negedge clk);
         fetch.read_enable=1;
         repeat(3) begin
@@ -187,7 +209,7 @@ module icache_tb;
         inject_fault=1;
 
         // Redirect away from a failed fill: no stale exception on the new PC.
-        read_instruction(0);
+        read_instruction(BASE_LINE);
         assert(!fetch.access_fault)
         else begin
             $fatal(1,"Stale fault after redirect");
@@ -195,20 +217,21 @@ module icache_tb;
 
         @(negedge clk); // Allow the new resident request to release the fault.
         inject_fault=0;
-        read_instruction(32'h40000004);
+        read_instruction(line_address(1, 0, 1));
         assert(!fetch.access_fault)
         else begin
             $fatal(1,"Transient fault could not be retried");
         end
 
         inject_fault=1;
-        read_instruction(0);
+        read_instruction(BASE_LINE);
         // Redirect while a failed refill is outstanding. Complete the old bus
         // request, but neither install its payload nor fault the replacement PC.
         @(negedge clk);
-        fetch.address=32'h40000008;
+        fault_line = line_address(1, 1);
+        fetch.address = fault_line;
         @(negedge clk);
-        fetch.address=0;
+        fetch.address = BASE_LINE;
         repeat(8) begin
             @(negedge clk);
             #1;
@@ -217,7 +240,7 @@ module icache_tb;
                 $fatal(1,"Wrong-path response faulted new PC");
             end
         end
-        assert(fetch.hit && fetch.read_data==instruction(0))
+        assert(fetch.hit && fetch.read_data==instruction(BASE_LINE))
         else begin
             $fatal(1,"Redirected hit lost");
         end
@@ -232,7 +255,8 @@ module icache_tb;
         // Invalidation hides a held fault from its first cycle, then clears it:
         // the line refills after release.
         @(negedge clk);
-        fetch.address=32'h40000010;
+        fault_line = line_address(1, 0);
+        fetch.address = fault_line;
         fetch.read_enable=1;
         begin
             int cycles;
@@ -273,14 +297,13 @@ module icache_tb;
         fetch.read_enable=0;
         @(negedge clk);
         inject_fault=0;
-        read_instruction(32'h40000010);
+        read_instruction(fault_line);
         fetch.read_enable=0;
-        inject_fault=1;
 
         // Invalidation must drain a delayed old refill, then remove its line.
         // Keep read_enable high to prove maintenance suppresses new refills.
         @(negedge clk);
-        fetch.address=MAINTENANCE_LINE;
+        fetch.address=BASE_LINE;
         fetch.read_enable=1;
         @(negedge clk);
         #1;
@@ -333,7 +356,7 @@ module icache_tb;
             end
 
             before_beats=beats;
-            read_instruction(MAINTENANCE_LINE);
+            read_instruction(BASE_LINE);
             assert(beats==before_beats+1)
             else begin
                 $fatal(1,"Old in-flight refill survived invalidation");
@@ -358,10 +381,10 @@ module icache_tb;
             $fatal(1,"Repeated invalidate ack stuck");
         end
 
-        read_instruction(MAINTENANCE_LINE);
+        read_instruction(BASE_LINE);
         // Reset cancels both an in-flight refill and a maintenance request.
         @(negedge clk);
-        fetch.address=word_t'(3 * CAPACITY);
+        fetch.address=line_address(1, 0);
         @(negedge clk);
         fetch.invalidate=1;
         before_reset_beats = beats;
@@ -376,21 +399,22 @@ module icache_tb;
         fetch.invalidate=0;
         fetch.read_enable=0;
         n_rst=1;
-        read_instruction(MAINTENANCE_LINE);
+        read_instruction(BASE_LINE);
         assert (beats == before_reset_beats + 1)
         else begin
             $fatal(1, "Reset preserved a resident instruction line");
         end
 
-        // Addresses 2 GiB apart share every index and offset bit; bit 31 alone
-        // tells their tags apart, so each must refill and return its own word.
+        // An unsigned 32-bit shift sets only the top tag bit. The resulting
+        // addresses differ only at bit 31, so aliasing exposes a truncated tag.
         begin
+            localparam word_t TOP_TAG_BIT = 32'd1 << (ITAG_W - 1);
             int before_beats;
             before_beats=beats;
-            read_instruction(word_t'(LINE_BYTES));
-            read_instruction(32'h80000000 | word_t'(LINE_BYTES));
-            read_instruction(32'h80000000 | word_t'(LINE_BYTES + 4));
-            read_instruction(word_t'(LINE_BYTES));
+            read_instruction(line_address(0, 1));
+            read_instruction(line_address(TOP_TAG_BIT, 1));
+            read_instruction(line_address(TOP_TAG_BIT, 1, 1));
+            read_instruction(line_address(0, 1));
             assert(beats==before_beats+3)
             else begin
                 $fatal(1,"Lines 2 GiB apart aliased: %0d refills",beats-before_beats);
@@ -403,8 +427,8 @@ module icache_tb;
             int before_beats;
             int cycles;
             word_t fill_line;
-            fill_line=word_t'(CAPACITY + LINE_BYTES); // index 1, tag 1
-            read_instruction(0);
+            fill_line = line_address(1, 1);
+            read_instruction(BASE_LINE);
             before_beats=beats;
             @(negedge clk);
             fetch.address=fill_line;
@@ -415,7 +439,7 @@ module icache_tb;
             else begin
                 $fatal(1,"Expected a waiting refill before the redirect");
             end
-            fetch.address=0;
+            fetch.address = BASE_LINE;
             cycles=0;
             while(bus.instruction_read) begin
                 @(negedge clk);
@@ -427,7 +451,7 @@ module icache_tb;
                 end
             end
             repeat(3) begin
-                assert(fetch.hit && fetch.read_data==instruction(0) && !bus.instruction_read)
+                assert(fetch.hit && fetch.read_data==instruction(BASE_LINE) && !bus.instruction_read)
                 else begin
                     $fatal(1,"Redirected refill corrupted the resident line at index 0");
                 end
@@ -435,7 +459,7 @@ module icache_tb;
                 #1;
             end
             read_instruction(fill_line);
-            read_instruction(fill_line + 4);
+            read_instruction(line_address(1, 1, 1));
             assert(beats==before_beats+1)
             else begin
                 $fatal(1,"Redirected refill installed under the wrong line: %0d refills",
@@ -451,9 +475,11 @@ module icache_tb;
             int cycles;
             word_t resident_line;
             word_t failing_line;
-            resident_line=word_t'(LINE_BYTES); // index 1, tag 0
-            failing_line=32'h40000000 | word_t'(LINE_BYTES); // index 1, faulting tag
-            read_instruction(0);
+            resident_line = line_address(0, 1);
+            failing_line = line_address(1, 1);
+            fault_line = failing_line;
+            inject_fault = 1;
+            read_instruction(BASE_LINE);
             read_instruction(resident_line);
             before_beats=beats;
             @(negedge clk);
@@ -473,7 +499,7 @@ module icache_tb;
                     $fatal(1,"Conflicting refill error timed out");
                 end
             end
-            read_instruction(0);
+            read_instruction(BASE_LINE);
             @(negedge clk);
             fetch.address=failing_line;
             cycles=0;
@@ -499,21 +525,20 @@ module icache_tb;
             end
             read_instruction(resident_line);
             inject_fault=0;
-            read_instruction(failing_line + 4);
-            inject_fault=1;
+            read_instruction(line_address(1, 1, 1));
         end
 
-        // Rewrite memory behind every resident line. Invalidation addressed at
+        // Populate the tested lines before rewriting memory. Invalidation addressed at
         // index 0 must clear all of them, so every word returns the new code.
         begin
             int before_beats;
             int cycles;
-            for(int line=0;line<LINES;line++) begin
-                read_instruction(word_t'(line*LINE_BYTES));
+            for (int pos = 0; pos < WALK_LINES; pos++) begin
+                read_instruction(line_address(0, walk_index(pos)));
             end
             generation=32'h0a5a5a50;
             @(negedge clk);
-            fetch.address=0;
+            fetch.address = BASE_LINE;
             fetch.invalidate=1;
             cycles=0;
             #1;
@@ -529,12 +554,13 @@ module icache_tb;
             fetch.invalidate=0;
             fetch.read_enable=0;
             before_beats=beats;
-            for(int r=0;r<CAPACITY/4;r++) begin
-                read_instruction(word_t'(r*4));
+            for (int pos = 0; pos < WALK_LINES; pos++) begin
+                read_instruction(line_address(0, walk_index(pos)));
+                read_instruction(line_address(0, walk_index(pos), 1));
             end
-            assert(beats==before_beats+LINES)
+            assert(beats==before_beats+WALK_LINES)
             else begin
-                $fatal(1,"Invalidation left %0d lines resident",LINES-(beats-before_beats));
+                $fatal(1,"Invalidation left %0d lines resident",WALK_LINES-(beats-before_beats));
             end
         end
         $display("PASS: Base I-cache refill/fault handling, delayed-refill invalidation, repeated maintenance, reset, tag aliasing, redirected fills and full invalidation");
