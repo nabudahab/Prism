@@ -85,7 +85,7 @@ A cache manifest's `test_tile` key supplies the tile its benches run in.
 | Bench | Checks | Run with | Guide |
 | --- | --- | --- | --- |
 | `source/caches/instruction/tb/icache_tb.sv` | Hits, faults, invalidation, reset | `source/caches/instruction/component.toml` | [Change caches](configuration.md#change-caches) |
-| `source/caches/probed_data/tb/dcache_tb.sv` | Accesses, errors, MMIO, queued stores, delayed probes, line locks and reservation invalidation under MSI/MESI | `source/caches/probed_data/component.toml` | [Caches and visibility](memory.md#caches-and-visibility) |
+| `source/caches/probed_data/tb/dcache_tb.sv` | Accesses, errors, MMIO, queued stores, delayed probes, repeated probes during dirty snoop supply, line locks and reservation invalidation under MSI/MESI | `source/caches/probed_data/component.toml` | [Caches and visibility](memory.md#caches-and-visibility) |
 | `source/caches/store_queue/tb/store_queue_tb.sv` | FIFO order, byte overlap and youngest-store forwarding through the final RV32 word | `source/caches/store_queue/component.toml` | [Store queue](memory.md#store-queue) |
 | `source/caches/uncached/tb/uncached_instruction_tb.sv` | Uncached fetch completion, redirects, faults, reset | `source/caches/uncached/component.toml` | [Change caches](configuration.md#change-caches) |
 | `source/caches/uncached/tb/uncached_data_tb.sv` | Uncached load/store lanes, faults, clean and halt | `source/caches/uncached/component.toml` | [Change caches](configuration.md#change-caches) |

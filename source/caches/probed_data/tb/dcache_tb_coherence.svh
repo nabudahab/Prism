@@ -111,6 +111,8 @@
         logic [31:0] snoop_address[NUM_TILES];
         logic [NUM_TILES-1:0] abort_request;
         logic [NUM_TILES-1:0] snoop_lookup;
+        logic [NUM_TILES-1:0] snoop_request; // the registered command asks for a lookup
+        logic [NUM_TILES-1:0] probe_taken; // the hart probe prepares MEM's next access this edge
         logic [NUM_TILES-1:0] fetch_wait;
         dcache_state_t controller[NUM_TILES];
         cache_state_t frame_state[NUM_TILES][NUM_SETS][2];
@@ -221,6 +223,8 @@
             assign snoop_address[tile] = coherence[environment_index].tiles[tile].cache.snoop_address_r;
             assign abort_request[tile] = coherence[environment_index].tiles[tile].cache.snoop_abort;
             assign snoop_lookup[tile] = coherence[environment_index].tiles[tile].cache.snoop_lookup;
+            assign snoop_request[tile] = coherence[environment_index].tiles[tile].cache.snoop_request;
+            assign probe_taken[tile] = coherence[environment_index].tiles[tile].cache.probe_taken;
             assign controller[tile] = coherence[environment_index].tiles[tile].cache.state;
             assign coherence[environment_index].cache_bus[tile].instruction_address = BASE + 32'h6000 + 32'(tile * 8);
             assign fetch_wait[tile] = coherence[environment_index].cache_bus[tile].instruction_wait;
@@ -993,15 +997,16 @@
         // Mode 4: idle probe on the read-snoop edge of a MODIFIED line whose four
         // words all differ from memory; the probe holds the read port on the
         // lookup edge, and the peer's copy must still carry the supplied low half.
+        // Mode 5 repeats the idle probe on three edges after the dirty lookup, delaying the low-half read.
         task automatic snoop_edge_races;
             logic [31:0] a;
             int before0;
             int before1;
             int overlaps_before;
             a = line_address(6);
-            for (int mode = 0; mode < 5; mode++) begin
+            for (int mode = 0; mode < 6; mode++) begin
                 reset_environment();
-                if (mode == 4) begin
+                if (mode >= 4) begin
                     for (int word = 0; word < 4; word++) begin
                         access(0, a + 32'(4 * word), 1, 32'h5a00_0000 + 32'(word));
                     end
@@ -1013,22 +1018,24 @@
                 begin_trial(mode == 0 ? "probe_captured_on_invalidation_edge" :
                     (mode == 1 ? "held_load_hit_invalidated_before_completion" :
                     (mode == 2 ? "store_hit_on_invalidate_edge" :
-                    (mode == 3 ? "store_hit_on_read_snoop_edge" : "probe_captured_on_dirty_read_supply_edge"))));
+                    (mode == 3 ? "store_hit_on_read_snoop_edge" :
+                    (mode == 4 ? "probe_captured_on_dirty_read_supply_edge" :
+                    "probes_repeated_across_dirty_read_supply")))));
                 before0 = completed[0];
                 before1 = completed[1];
                 overlaps_before = supply_probe_overlaps;
-                if (mode != 0 && mode != 4) begin
+                if (mode != 0 && mode < 4) begin
                     prepare_access(0, a, mode >= 2, 32'h1234_5678);
                     @(negedge clk);
                     probe[0] = 0;
                 end
-                prepare_access(1, mode == 2 ? a + 32'd4 : a, mode != 3 && mode != 4, 32'h8765_4321);
+                prepare_access(1, mode == 2 ? a + 32'd4 : a, mode < 3, 32'h8765_4321);
                 @(negedge clk);
-                activate_access(1, mode != 3 && mode != 4);
+                activate_access(1, mode < 3);
                 while (snoop_command[0] != (mode >= 3 ? SNOOP_READ : SNOOP_INVALIDATE)) begin
                     @(negedge clk);
                 end
-                if (mode == 0 || mode == 4) begin
+                if (mode == 0 || mode >= 4) begin
                     prepare_access(0, a, 0);
                 end
                 else begin
@@ -1037,10 +1044,18 @@
                 #2;
                 check(!hit[0], "snoop lookup allows stale held hit to complete");
                 @(negedge clk);
-                if (mode == 0 || mode == 4) begin
+                if (mode == 5) begin
+                    repeat (3) begin
+                        @(posedge clk);
+                        check(snoop_request[0] && !snoop_lookup[0] && probe_taken[0],
+                            "expected a hart probe while the dirty read-snoop command is held after lookup");
+                        @(negedge clk);
+                    end
+                end
+                if (mode == 0 || mode >= 4) begin
                     activate_access(0, 0);
                 end
-                if (mode == 4) begin
+                if (mode >= 4) begin
                     check(supply_probe_overlaps == overlaps_before + 1,
                         "probe does not take the read port on the dirty supply's lookup edge");
                 end
@@ -1057,7 +1072,7 @@
                 end
                 // The scoreboard compares each load with the stored words, and the
                 // peer's clean copy with the whole line.
-                for (int word = 0; word < (mode == 4 ? 4 : 1); word++) begin
+                for (int word = 0; word < (mode >= 4 ? 4 : 1); word++) begin
                     access(1, a + 32'(4 * word));
                 end
                 end_trial();
