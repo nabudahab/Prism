@@ -368,10 +368,8 @@ requesters to uncached addresses are not looked up and do not end it.
 
 ## How Singlecycle executes atomics
 
-Use A on Singlecycle only in a one-tile SoC: its AMOs take no line lock, and
-`make check` rejects A on several Singlecycle tiles.
-While DMA runs, give the hart exclusive access to AMO operands, because DMA can
-access an operand between an AMO's read and write.
+Use A on Singlecycle only in a one-tile SoC: `make check` rejects A on several
+Singlecycle tiles.
 
 Singlecycle follows the address, alignment and fault rules in
 [How Base executes atomics](#how-base-executes-atomics). LR.W reads the word and
@@ -386,8 +384,9 @@ checks the reservation again under the lock and holds the lock until its write
 reaches the line. An SC.W without a reservation fails at once. Keep LR/SC data in
 cacheable RAM when DMA can write to it.
 
-An AMO reads the word, then writes the ALU result of the old value and rs2 as a
-second access, and writes the old value to rd. An interrupt waits until the AMO
+An AMO takes the line lock before reading the word. It writes the ALU result
+of the old value and rs2 as a second access, holds the lock until that write
+reaches the line, and writes the old value to rd. An interrupt waits until the AMO
 retires. The aq and rl bits need no action because each access completes before
 the next instruction starts. The [data-channel rules](interfaces.md#core-and-cache-channels)
 define the line lock.

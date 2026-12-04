@@ -1,5 +1,6 @@
 // The tile executes LR/SC and AMOs against two-edge data beats with A enabled. Check
-// results, final RAM and the boundary of an interrupt raised during an AMO read.
+// results, final RAM, a DMA write pending after an AMO read, and the boundary
+// of an interrupt raised during that read.
 // Run: make sim verification/configs/singlecycle.toml BENCH=core_tile_tb CASE=directed
 
             bit done = 0;
@@ -11,6 +12,12 @@
             logic irq_raised = 0;
             logic amo_retired = 0;
             logic handler_retired = 0;
+            logic lock_held = 0;
+            logic [31:0] lock_address;
+            logic dma_pending = 0;
+            logic dma_completed = 0;
+            localparam logic [31:0] DMA_ADDRESS = 32'h80000000;
+            localparam logic [31:0] DMA_WORD = 32'h12345678;
             int d_age = 0; // edges the held data beat has waited
             logic [31:0] d_address = 0;
             logic [1:0] d_operation = 0;
@@ -29,7 +36,7 @@
             coherent_bus_if coherent();
             assign coherent.shared = 1'b0;
             assign coherent.upgrade_wait = 1'b0;
-            assign coherent.lock_wait = 1'b0;
+            assign coherent.lock_wait = !lock_held;
             assign coherent.snoop_command = coherence_pkg::SNOOP_NONE;
             assign coherent.snoop_address = '0;
             core_tile DUT(.clk(clk),.n_rst(n_rst),.cache_bus(bus), .coherent(coherent),.report(report),
@@ -48,6 +55,24 @@
 
             always @(posedge clk) begin
                 if (n_rst) begin
+                    // The fabric grants a line lock on an edge and blocks
+                    // another master's beat to that line until release.
+                    lock_held <= coherent.lock;
+                    if (coherent.lock && !lock_held) begin
+                        lock_address <= coherent.lock_address;
+                    end
+
+                    if (DUT.core.pc == 32'h38 && bus.data_read && d_ready) begin
+                        dma_pending <= 1'b1;
+                    end
+
+                    if (dma_pending && !(lock_held &&
+                        lock_address[31:coherence_pkg::LINE_OFFSET_W] == DMA_ADDRESS[31:coherence_pkg::LINE_OFFSET_W])) begin
+                        ram[DMA_ADDRESS[8:3]][31:0] <= DMA_WORD;
+                        dma_pending <= 1'b0;
+                        dma_completed <= 1'b1;
+                    end
+
                     if (!(bus.data_read || bus.data_write) || d_ready) begin
                         d_age <= 0;
                     end
@@ -132,7 +157,7 @@
                                 $fatal(1, "Interrupt handler did not run before amoswap.w");
                             end
 
-                            check_record(report.retired[0], 12, 12, 4'hf, 12, 4'hf, 5);
+                            check_record(report.retired[0], 12, DMA_WORD, 4'hf, DMA_WORD, 4'hf, 5);
                         end
 
                         default: begin
@@ -170,10 +195,11 @@
                 wait (flushed);
                 @(negedge clk);
                 #2;
-                if (!amo_retired || ram[0][31:0] != 5) begin
-                    $fatal(1, "AMO retired=%b, final word %h", amo_retired, ram[0][31:0]);
+                if (!amo_retired || !dma_completed || ram[0][31:0] != 5) begin
+                    $fatal(1, "AMO retired=%b, DMA completed=%b, final word %h",
+                        amo_retired, dma_completed, ram[0][31:0]);
                 end
-                $display("CASE LR/SC and AMOs through the tile's data path, with an interrupt held off by an AMO");
+                $display("CASE LR/SC and AMOs through the tile's data path, with DMA and interrupt held off by an AMO");
                 done = 1'b1;
             end
 

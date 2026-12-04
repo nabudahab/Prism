@@ -1,5 +1,6 @@
 // Run LR, SC and every AMO with zero-wait memory under A. Model a DMA write
-// while an SC waits for its line lock. Check memory effects, retirement and faults.
+// while an SC waits for its line lock and after an AMO read completes. Check
+// memory effects, retirement and faults.
 // Run: make sim verification/configs/singlecycle.toml BENCH=datapath_tb CASE=directed
 
             typedef riscv_pkg::word_t word_t;
@@ -9,6 +10,7 @@
             localparam word_t TRAP_VALUES[TRAPS] = '{32'h0, 32'h402, 32'h402, 32'h402, 32'h4f0, 32'h4f4, 32'h4f4, 32'h4f0};
             localparam word_t SC_INVALIDATED_PC = 32'hbc; // SC after the DMA write takes the line.
             localparam word_t DMA_WORD = 32'h12345678; // Value written by the other requester.
+            localparam word_t DMA_AMO_PC = 32'hc8; // AMO raced by a pending DMA write.
             bit done = 0;
             logic clk = 0;
             logic n_rst = 0;
@@ -18,10 +20,14 @@
             word_t memory[0:63]; // data bytes 0x400-0x4ff
             logic access_done;
             logic access_is_atomic;
+            logic access_is_amo;
             logic retiring;
             logic lock_granted;
             logic locked_write_done;
             logic dma_completed;
+            logic amo_dma_pending;
+            logic amo_dma_completed;
+            logic amo_dma_write;
             word_t pc;
 
             // Stop this fixture after its checks while the other cases complete.
@@ -54,11 +60,15 @@
             assign data.writeback_failed = 0;
             assign data.writeback_failed_line = 0;
             assign data.lock_wait = !lock_granted || locked_write_done;
-            assign data.snooped = n_rst && pc == SC_INVALIDATED_PC && data.lock && !dma_completed;
+            assign amo_dma_write = amo_dma_pending && !(data.lock && lock_granted);
+            assign data.snooped = n_rst && ((pc == SC_INVALIDATED_PC && data.lock && !dma_completed) ||
+                amo_dma_write);
             assign data.snooped_address = 32'h400; // First word of the fixture's RAM.
             assign access_done = data.hit || data.access_fault;
             assign pc = DUT.pc;
             assign access_is_atomic = code[pc[8:2]][6:0] == 7'h2f;
+            assign access_is_amo = access_is_atomic && code[pc[8:2]][31:27] != 5'h02 &&
+                code[pc[8:2]][31:27] != 5'h03;
             assign retiring = n_rst && report.retired[0].valid && !report.retired[0].trap;
 
             // Expected effects keyed by PC; every instruction runs once.
@@ -94,15 +104,31 @@
                     lock_granted <= 1'b0;
                     locked_write_done <= 1'b0;
                     dma_completed <= 1'b0;
+                    amo_dma_pending <= 1'b0;
+                    amo_dma_completed <= 1'b0;
                 end
                 else begin
                     // The DMA write owns this line before the pending lock is granted.
                     lock_granted <= data.lock && !data.snooped;
                     locked_write_done <= data.lock && data.write_enable && data.hit;
-                    if (data.snooped) begin
+                    if (pc == DMA_AMO_PC && data.read_enable && data.hit) begin
+                        amo_dma_pending <= 1'b1;
+                    end
+
+                    if (amo_dma_write) begin
+                        memory[0] <= DMA_WORD;
+                        amo_dma_pending <= 1'b0;
+                        amo_dma_completed <= 1'b1;
+                    end
+                    else if (data.snooped) begin
                         memory[0] <= DMA_WORD;
                         dma_completed <= 1'b1;
                     end
+                end
+
+                if (n_rst && access_is_amo && (data.read_enable || data.write_enable) &&
+                    !(data.lock && !data.lock_wait)) begin
+                    $fatal(1, "PC %h: AMO access before the cache grants its lock", pc);
                 end
 
                 if (n_rst && access_done) begin
@@ -116,7 +142,7 @@
                         end
 
                         // An AMO's write follows its own completed read.
-                        if (access_is_atomic && code[pc[8:2]][31:27] != 5'h03 &&
+                        if (access_is_amo &&
                             (!reads.exists(pc) || reads[pc] != 1)) begin
                             $fatal(1, "PC %h: AMO write before its read", pc);
                         end
@@ -157,7 +183,7 @@
                         end
                     end
 
-                    if (at == 32'hc8) begin // jal x0,0 after the retry
+                    if (at == 32'hcc) begin // jal x0,0 after the AMO
                         foreach (expected[key]) begin
                             if (!retired.exists(key) && expected[key].rd != 5'd31) begin
                                 $fatal(1, "PC %h did not retire", key);
@@ -182,7 +208,12 @@
                             end
                         end
 
-                        if (!dma_completed || memory[0] != 5 || memory[1] != 3 || memory[60] != 0 ||
+                        if (!amo_dma_completed || memory[0] != DMA_WORD) begin
+                            $fatal(1, "DMA after AMO read: completed=%b final word %h expected %h",
+                                amo_dma_completed, memory[0], DMA_WORD);
+                        end
+
+                        if (!dma_completed || memory[1] != 3 || memory[60] != 0 ||
                             DUT.registerFile.regs[5] != 3 || DUT.registerFile.regs[6] != 1) begin
                             $fatal(1, "Final words %h/%h/%h x5=%h x6=%h", memory[0], memory[1], memory[60],
                                 DUT.registerFile.regs[5], DUT.registerFile.regs[6]);
@@ -256,7 +287,8 @@
                 code[47] = 32'h1870a1af; // sc.w x3,x7,(x1)
                 code[48] = 32'h1000a1af; // lr.w x3,(x1)
                 code[49] = 32'h1820a1af; // sc.w x3,x2,(x1)
-                code[50] = 32'h0000006f; // jal x0,0
+                code[50] = 32'h0070a42f; // amoadd.w x8,x7,(x1)
+                code[51] = 32'h0000006f; // jal x0,0
                 code[96]=32'h341026f3; // csrrs x13,mepc,x0
                 code[97]=32'h00468693; // addi x13,x13,4
                 code[98]=32'h34169073; // csrrw x0,mepc,x13
@@ -296,6 +328,7 @@
                 expect_memory(SC_INVALIDATED_PC, 32'h400, 3, 1, 0, 0, 0, 0, 0, 0); // sc.w loses its reservation
                 expect_memory(32'hc0, 32'h400, 3, DMA_WORD, 1, DMA_WORD, 0, 0, 1, 0); // retry lr.w sees DMA data
                 expect_memory(32'hc4, 32'h400, 3, 0, 0, 0, 1, 5, 0, 1); // retry sc.w succeeds
+                expect_memory(DMA_AMO_PC, 32'h400, 8, 5, 1, 5, 1, 8, 1, 1); // AMO precedes the DMA write
                 repeat (3) begin
                     @(negedge clk);
                 end

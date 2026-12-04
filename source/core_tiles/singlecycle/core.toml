@@ -66,9 +66,7 @@ evidence = [
   "tb/datapath_tb.sv",
   "tb/core_tile_tb.sv",
 ]
-limitations = [
-  "With A, an AMO reads and then writes its word without the D-cache line lock, so a DMA access to that word can fall between the two accesses.",
-]
+limitations = []
 
 # Native core boundary; ports remain private to the owning tile/adapter.
 [entrypoints.core]

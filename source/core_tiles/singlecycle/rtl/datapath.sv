@@ -16,7 +16,7 @@
 // halted latches on a FINISH_ON_WFI simulation stop until reset;
 // invalidate_instruction is high for the cycle in which FENCE.I retires.
 // With A_EXTENSION, LR/SC track cache snoops and SC checks its reservation under
-// a line lock. An AMO completes a read and then a write before retiring.
+// a line lock. An AMO holds that lock across its read and write.
 // report publishes the committed retirement or trap on the falling edge.
 module datapath #(
     parameter logic [31:0] PC_INIT = 0,
@@ -107,7 +107,7 @@ module datapath #(
     logic access_read; // the next access of this instruction reads
     logic access_write; // the next access of this instruction writes
     logic memory_access; // the instruction issues data accesses
-    logic memory_complete; // data.hit completes the instruction's last access
+    logic memory_complete; // The last access and any required lock drain complete.
     word_t memory_result; // rd value of a memory instruction before load extension
     logic load_reserved;
     logic store_conditional;
@@ -116,16 +116,18 @@ module datapath #(
     word_t amo_loaded; // the AMO's old memory value, written to rd at retirement
     logic reservation_match; // a valid reservation contains rs1, the atomic address
     logic store_conditional_fail; // SC without a reservation: no access, rd = 1
+    logic locked_atomic; // SC and AMO require a line lock for their accesses.
+    logic lock_ready; // The first locked access may be prepared.
     logic sc_check; // the cache holds the line and pending snoops have reached the reservation
-    // SC captures the address before requesting the lock, probes only after a
-    // successful check, then waits for the completed write to reach the line.
+    // Capture the address before requesting the lock, prepare accesses after
+    // the grant, and wait for the completed write to reach the line.
     typedef enum logic [1:0] {
-        SC_IDLE,
-        SC_LOCK,
-        SC_WRITE,
-        SC_DRAIN
-    } sc_state_t;
-    sc_state_t sc_state;
+        LOCK_IDLE,
+        LOCK_WAIT,
+        LOCK_ACCESS,
+        LOCK_DRAIN
+    } lock_state_t;
+    lock_state_t lock_state;
     typedef enum logic [2:0] {
         FENCE_IDLE,
         FENCE_CLEAN,
@@ -451,16 +453,17 @@ module datapath #(
     assign load_reserved = ctif.control.atomic && ctif.control.mem_read && !ctif.control.mem_write;
     assign store_conditional = ctif.control.atomic && ctif.control.mem_write && !ctif.control.mem_read;
     assign amo = ctif.control.atomic && ctif.control.mem_read && ctif.control.mem_write;
-    assign sc_check = sc_state == SC_LOCK && !data.lock_wait && !data.snooped;
-    assign store_conditional_fail = store_conditional && !reservation_match && (sc_state == SC_IDLE || sc_check);
+    assign locked_atomic = store_conditional || amo;
+    assign lock_ready = lock_state == LOCK_WAIT && !data.lock_wait;
+    assign sc_check = lock_ready && !data.snooped;
+    assign store_conditional_fail = store_conditional && !reservation_match && (lock_state == LOCK_IDLE || sc_check);
     assign memory_access = memory_op && !store_conditional_fail;
     assign access_address = ctif.control.atomic ? rfif.read_data[0] : aluif.port_out;
     // An AMO reads first and writes after amo_read_done; others use their decoded access.
     assign access_read = ctif.control.mem_read && !amo_read_done;
     assign access_write = ctif.control.mem_write && (!ctif.control.mem_read || amo_read_done);
     assign access_write_data = amo ? aluif.port_out : rfif.read_data[1];
-    assign memory_complete = store_conditional ? sc_state == SC_DRAIN && data.lock_wait :
-        data.hit && (!amo || amo_read_done);
+    assign memory_complete = locked_atomic ? lock_state == LOCK_DRAIN && data.lock_wait : data.hit;
 
     // Retired LRs reserve and retired SCs clear, whether or not they wrote.
     // The reservation survives traps and MRET. It compares rs1 rather than
@@ -506,11 +509,12 @@ module datapath #(
     assign data.address = memory_address;
     assign data.write_data = memory_write_data;
     assign data.size = memory_size;
-    assign data.lock = sc_state != SC_IDLE; // An SC only; an AMO never raises it.
+    assign data.lock = lock_state != LOCK_IDLE;
     assign data.probe_address = access_address;
     assign data.probe_size = ctif.control.size;
     assign data.probe_accept = access_allowed && memory_access && !memory_prepared &&
-        (!store_conditional || sc_check);
+        (!store_conditional || sc_check) &&
+        (!amo || lock_ready || (lock_state == LOCK_ACCESS && amo_read_done));
     assign data.halt = halted;
     assign fence_request = access_allowed && ctif.control.fence;
     assign data.clean = fence_state == FENCE_CLEAN;
@@ -520,25 +524,20 @@ module datapath #(
     // Held-instruction state. A data instruction or fence that passes
     // access_allowed and must wait holds its decode (instruction_held), which
     // also stops fetch. Retirement or trap entry clears instruction_held,
-    // memory_prepared, sc_state and amo_read_done; the captured payload
+    // memory_prepared, lock_state and amo_read_done; the captured payload
     // (held_instruction, memory_*, amo_loaded) keeps its value until
     // overwritten.
     //   load, store, LR  The probe edge (probe_accept) captures memory_* and
     //                    sets memory_prepared; data.hit completes the access.
-    //   AMO              Read: a probe edge, then the read's data.hit saves
-    //                    amo_loaded, sets amo_read_done and clears
-    //                    memory_prepared. Write: a second probe edge with the
-    //                    ALU result, then data.hit retires it. The AMO leaves
-    //                    data.lock low between its read and write
-    //                    (docs/cores.md#how-singlecycle-executes-atomics).
-    //   SC               Without a reservation it retires at once with rd = 1
-    //                    and no access. Otherwise it captures its address and
-    //                    enters SC_LOCK; data.lock is high from SC_LOCK through
-    //                    SC_DRAIN. SC_LOCK rechecks the reservation once the
-    //                    lock holds and no snoop is pending (sc_check): a lost
-    //                    reservation retires with rd = 1, a held one probes
-    //                    and enters SC_WRITE. The write's data.hit enters
-    //                    SC_DRAIN, which retires once lock_wait rises.
+    //   AMO, SC          Capture the address before entering LOCK_WAIT.
+    //                    Once granted, SC checks its reservation (sc_check);
+    //                    a failed check retires without an access. An SC
+    //                    without a reservation retires without taking a lock.
+    //                    LOCK_ACCESS holds the grant through the AMO's read
+    //                    and second probe, or the SC's sole write. The AMO
+    //                    read saves amo_loaded and sets amo_read_done.
+    //                    The write hit enters LOCK_DRAIN, which retires
+    //                    when lock_wait rises.
     //   FENCE, FENCE.I   fence_state runs the maintenance below; the fence
     //                    retires in FENCE_RELEASE.
     always_ff @(posedge clk or negedge n_rst) begin
@@ -551,22 +550,22 @@ module datapath #(
             memory_size <= ACCESS_WORD;
             memory_read <= 1'b0;
             memory_write <= 1'b0;
-            sc_state <= SC_IDLE;
+            lock_state <= LOCK_IDLE;
             amo_read_done <= 1'b0;
             amo_loaded <= '0;
         end
         else if (retire || csrfif.trap_enter) begin
             instruction_held <= 1'b0;
             memory_prepared <= 1'b0;
-            sc_state <= SC_IDLE;
+            lock_state <= LOCK_IDLE;
             amo_read_done <= 1'b0;
         end
         else if (access_allowed && (memory_access || ctif.control.fence)) begin
             held_instruction <= instruction;
             instruction_held <= 1'b1;
-            if (store_conditional && sc_state == SC_IDLE) begin
+            if (locked_atomic && lock_state == LOCK_IDLE) begin
                 memory_address <= access_address;
-                sc_state <= SC_LOCK;
+                lock_state <= LOCK_WAIT;
             end
             else if (data.probe_accept) begin
                 memory_prepared <= 1'b1;
@@ -575,15 +574,15 @@ module datapath #(
                 memory_size <= ctif.control.size;
                 memory_read <= access_read;
                 memory_write <= access_write;
-                if (store_conditional) begin
-                    sc_state <= SC_WRITE;
+                if (locked_atomic) begin
+                    lock_state <= LOCK_ACCESS;
                 end
             end
-            else if (sc_state == SC_WRITE && data.hit) begin
+            else if (lock_state == LOCK_ACCESS && data.write_enable && data.hit) begin
                 memory_prepared <= 1'b0;
-                sc_state <= SC_DRAIN;
+                lock_state <= LOCK_DRAIN;
             end
-            else if (amo && !amo_read_done && data.hit) begin
+            else if (amo && data.read_enable && data.hit) begin
                 memory_prepared <= 1'b0;
                 amo_read_done <= 1'b1;
                 amo_loaded <= data.read_data;
@@ -682,8 +681,8 @@ module datapath #(
         end
     end
 
-    // Data accesses wait for a probe and completion. A successful SC also waits
-    // for the locked write to reach the line. Fences wait for maintenance release.
+    // Data accesses wait for a probe and completion. AMOs and successful SCs
+    // wait for the locked write to reach the line. Fences wait for maintenance release.
     assign retire = instruction_valid && !exception_valid &&
         (!memory_access || memory_complete) && (!ctif.control.fence || fence_state == FENCE_RELEASE);
 
