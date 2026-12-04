@@ -38,6 +38,12 @@ package memory_map_pkg;
         return address - RAM_BASE <= RAM_LAST - RAM_BASE;
     endfunction
 
+    // Reservable addresses are exactly installed RAM, the first PRISM_RAM_BYTES
+    // of the RAM window. LR and SC elsewhere raise an access fault.
+    function automatic logic is_reservable(input logic [31:0] address);
+        return address - RAM_BASE < `PRISM_RAM_BYTES;
+    endfunction
+
     function automatic memory_target_t decode_target(input logic [31:0] address);
         if (is_cacheable(address)) begin
             return TARGET_RAM;

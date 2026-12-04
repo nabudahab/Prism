@@ -42,7 +42,7 @@ these cases too. The `assembly`, `lrsc` and `stress` names end with a program, a
 | Case | Programs | Applies when |
 | --- | --- | --- |
 | `assembly_lat2`, `_lat7` | `verification/programs/single_core` and `verification/programs/hart_tile` except LR/SC, at RAM latencies 2 and 7 | The core publishes retirement records |
-| `lrsc_lat2`, `_lat7` | The three LR/SC programs | The same, with Zalrsc |
+| `lrsc_lat2`, `_lat7` | The four LR/SC programs, including faults outside installed RAM | The same, with Zalrsc |
 | `rv32m_div_lat2`, `_lat7` | `verification/programs/rv32m_div.S` | The same, with I and M |
 | `zmmul_lat2`, `_lat7` | `verification/programs/zmmul.S` | The same, with I and Zmmul |
 | `stress_lat2`, `_lat7` | Eight 256-instruction stress programs, `seed00` to `seed07` | The core publishes retirement records |

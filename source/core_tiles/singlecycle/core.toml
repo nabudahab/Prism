@@ -1,7 +1,7 @@
 uarch = "rtl/packages/core_uarch_pkg.vh"
 isa = "rv32i_zicsr_zifencei"
 name = "singlecycle"
-dependencies = ["../../contracts/coherence.toml", "../common/register_file/component.toml", "../common/reservation_set/component.toml", "../common/compressed_control/component.toml"]
+dependencies = ["../../contracts/coherence.toml", "../../soc/contracts.toml", "../common/register_file/component.toml", "../common/reservation_set/component.toml", "../common/compressed_control/component.toml"]
 retirement_stream = true
 unit_full_sources = true
 test_tile = "tile.toml"

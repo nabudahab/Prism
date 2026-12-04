@@ -244,7 +244,7 @@ Base holds instructions between IF, ID, EX, MEM and WB. The
 | --- | --- |
 | IF | PC, instruction-cache lookup, 16-bit parcel alignment with C, branch prediction, source-register predecode |
 | ID | Decode of both instruction widths, register and CSR reads, hazard detection, forwarding selection, PC-relative target |
-| EX | ALU with forwarded operands, CSR write value, branch resolution, alignment faults, data-cache probe, divide, multiply product |
+| EX | ALU with forwarded operands, CSR write value, branch resolution, alignment and LR/SC address faults, data-cache probe, divide, multiply product |
 | MEM | Data-cache access or fence maintenance, multiply half selection, divide sign correction, trap entry, atomic line lock and AMO ALU |
 | WB | Register and CSR writes, and one retirement record per instruction, including MRET |
 
@@ -338,8 +338,12 @@ Use the [CSR file](../source/core_tiles/base/rtl/pipeline/units/csr_file.sv) for
 On both Base and Singlecycle, LR.W, SC.W and the AMOs take their address from rs1
 without an offset; it must be word aligned. A misaligned LR.W raises a
 load-misaligned trap and a misaligned SC.W or AMO raises a store-misaligned trap,
-before any access. An access error on LR.W's read raises a load access fault; one
-on SC.W's write or on either AMO access raises a store access fault.
+before any access. LR.W and SC.W also need an address in installed RAM, the first
+[`ram_bytes`](memory.md#memory-map-rules) bytes of the RAM window. Elsewhere LR.W
+raises a load access fault and SC.W raises a store access fault, whether or not
+the hart holds a reservation; both fault before any access and leave the
+reservation unchanged. AMOs accept any address. An access error on LR.W's read raises a load
+access fault; one on SC.W's write or on either AMO access raises a store access fault.
 
 Decode and EX treat them as loads and stores, and MEM performs them.
 LR.W reads the word and reserves its block when it leaves MEM. Like a load's result, an
@@ -363,8 +367,7 @@ The reservation covers the naturally aligned block of
 [`RESERVATION_BYTES`](configuration.md#atomic-instructions) bytes that holds the
 LR's word, one word by default. SC.W ends it whether or not it writes. Another
 requester's lookup of a line that overlaps the block, whether it reads or writes,
-also ends it. It survives this hart's own stores, traps and MRET. Writes by other
-requesters to uncached addresses are not looked up and do not end it.
+also ends it. It survives this hart's own stores, traps and MRET.
 
 ## How Singlecycle executes atomics
 
@@ -381,8 +384,7 @@ SC.W ends the reservation; the reservation survives this hart's stores, traps an
 On `atomic_snoop`, another requester's lookup of a cacheable line clears an
 overlapping reservation. An SC.W that holds a reservation takes the line lock,
 checks the reservation again under the lock and holds the lock until its write
-reaches the line. An SC.W without a reservation fails at once. Keep LR/SC data in
-cacheable RAM when DMA can write to it.
+reaches the line. An SC.W without a reservation fails at once.
 
 An AMO takes the line lock before reading the word. It writes the ALU result
 of the old value and rs2 as a second access, holds the lock until that write

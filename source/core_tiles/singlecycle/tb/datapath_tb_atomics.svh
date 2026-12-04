@@ -1,23 +1,34 @@
 // Run LR, SC and every AMO with zero-wait memory under A. Model a DMA write
-// while an SC waits for its line lock and after an AMO read completes. Check
-// memory effects, retirement and faults.
+// while an SC waits for its line lock and after an AMO read completes. Run LR,
+// SC and an AMO past installed RAM. Check memory effects, retirement and faults.
 // Run: make sim verification/configs/singlecycle.toml BENCH=datapath_tb CASE=directed
 
             typedef riscv_pkg::word_t word_t;
-            localparam int TRAPS = 8;
-            localparam word_t TRAP_PCS[TRAPS] = '{32'h58, 32'h8c, 32'h90, 32'h94, 32'h9c, 32'ha4, 32'ha8, 32'hb4};
-            localparam word_t TRAP_CAUSES[TRAPS] = '{32'd11, 32'd4, 32'd6, 32'd6, 32'd7, 32'd5, 32'd7, 32'd7};
-            localparam word_t TRAP_VALUES[TRAPS] = '{32'h0, 32'h402, 32'h402, 32'h402, 32'h4f0, 32'h4f4, 32'h4f4, 32'h4f0};
+            // DATA is the first 4 KiB page in installed RAM and OUTSIDE the
+            // first page past it, so one LUI loads either. The fixture memory
+            // decodes address bits 7:2, so OUTSIDE names DATA's words.
+            localparam word_t DATA = (memory_map_pkg::RAM_BASE + 32'hfff) & ~32'hfff;
+            localparam word_t OUTSIDE = (memory_map_pkg::RAM_BASE + `PRISM_RAM_BYTES + 32'hfff) & ~32'hfff;
+            localparam word_t LUI_X1_DATA = {DATA[31:12], 12'h0b7}; // lui x1,DATA[31:12]
+            localparam word_t LUI_X9_OUTSIDE = {OUTSIDE[31:12], 12'h4b7}; // lui x9,OUTSIDE[31:12]
+            localparam int TRAPS = 10;
+            localparam word_t TRAP_PCS[TRAPS] = '{32'h58, 32'h8c, 32'h90, 32'h94, 32'h9c, 32'ha4, 32'ha8, 32'hb4,
+                32'hd4, 32'hd8};
+            localparam word_t TRAP_CAUSES[TRAPS] = '{32'd11, 32'd4, 32'd6, 32'd6, 32'd7, 32'd5, 32'd7, 32'd7,
+                32'd5, 32'd7};
+            localparam word_t TRAP_VALUES[TRAPS] = '{32'h0, DATA + 32'h2, DATA + 32'h2, DATA + 32'h2,
+                DATA + 32'hf0, DATA + 32'hf4, DATA + 32'hf4, DATA + 32'hf0, OUTSIDE, OUTSIDE};
             localparam word_t SC_INVALIDATED_PC = 32'hbc; // SC after the DMA write takes the line.
             localparam word_t DMA_WORD = 32'h12345678; // Value written by the other requester.
             localparam word_t DMA_AMO_PC = 32'hc8; // AMO raced by a pending DMA write.
+            localparam word_t END_PC = 32'he4; // jal x0,0 that ends the program
             bit done = 0;
             logic clk = 0;
             logic n_rst = 0;
             logic halted;
             logic invalidate;
             logic [31:0] code[0:127];
-            word_t memory[0:63]; // data bytes 0x400-0x4ff
+            word_t memory[0:63]; // data bytes DATA to DATA+0xff
             logic access_done;
             logic access_is_atomic;
             logic access_is_amo;
@@ -42,11 +53,11 @@
             datapath DUT(.clk(clk),.n_rst(n_rst),.fetch(fetch),.data(data),.report(report),
                 .halted(halted),.invalidate_instruction(invalidate),.soft_irq(1'b0),.timer_irq(1'b0),.external_irq(1'b0));
 
-            // Zero-wait memory. Reads of 0x4f4 and writes of 0x4f0 complete
-            // with access_fault, so an AMO can fault in either access.
+            // Zero-wait memory. Reads of DATA+0xf4 and writes of DATA+0xf0
+            // complete with access_fault, so an AMO can fault in either access.
             logic data_fault;
-            assign data_fault = (data.read_enable && data.address == 32'h4f4) ||
-                (data.write_enable && data.address == 32'h4f0);
+            assign data_fault = (data.read_enable && data.address == DATA + 32'hf4) ||
+                (data.write_enable && data.address == DATA + 32'hf0);
             assign fetch.hit = fetch.read_enable;
             assign fetch.access_fault = 0;
             assign fetch.invalidate_done = fetch.invalidate;
@@ -63,7 +74,7 @@
             assign amo_dma_write = amo_dma_pending && !(data.lock && lock_granted);
             assign data.snooped = n_rst && ((pc == SC_INVALIDATED_PC && data.lock && !dma_completed) ||
                 amo_dma_write);
-            assign data.snooped_address = 32'h400; // First word of the fixture's RAM.
+            assign data.snooped_address = DATA;
             assign access_done = data.hit || data.access_fault;
             assign pc = DUT.pc;
             assign access_is_atomic = code[pc[8:2]][6:0] == 7'h2f;
@@ -183,7 +194,7 @@
                         end
                     end
 
-                    if (at == 32'hcc) begin // jal x0,0 after the AMO
+                    if (at == END_PC) begin
                         foreach (expected[key]) begin
                             if (!retired.exists(key) && expected[key].rd != 5'd31) begin
                                 $fatal(1, "PC %h did not retire", key);
@@ -230,6 +241,10 @@
                     $display("CASE atomic execution needs A; traps checks the illegal-instruction trap");
                     done = 1;
                 end
+                else if (!memory_map_pkg::is_reservable(DATA + 32'hfc) || memory_map_pkg::is_reservable(OUTSIDE)) begin
+                    $display("CASE atomic execution needs a 4 KiB-aligned 256-byte block in installed RAM");
+                    done = 1;
+                end
 
                 for (int i=0;i<128;i++) begin
                     code[i]=32'h0000006f; // jal x0,0
@@ -239,7 +254,7 @@
                 end
                 code[0]=32'h18000693; // addi x13,x0,384
                 code[1]=32'h30569073; // csrrw x0,mtvec,x13
-                code[2]=32'h40000093; // addi x1,x0,1024
+                code[2]=LUI_X1_DATA; // lui x1,DATA[31:12]
                 code[3]=32'h00500113; // addi x2,x0,5
                 code[4]=32'h0020a023; // sw x2,0(x1)
                 code[5]=32'h1000a1af; // lr.w x3,(x1)
@@ -266,9 +281,9 @@
                 code[26]=32'h1874a32f; // sc.w x6,x7,(x9)
                 code[27]=32'h1870a32f; // sc.w x6,x7,(x1)
                 code[28]=32'h1000a0af; // lr.w x1,(x1)
-                code[29]=32'h40000093; // addi x1,x0,1024
+                code[29]=LUI_X1_DATA; // lui x1,DATA[31:12]
                 code[30]=32'h1820a0af; // sc.w x1,x2,(x1)
-                code[31]=32'h40000093; // addi x1,x0,1024
+                code[31]=LUI_X1_DATA; // lui x1,DATA[31:12]
                 code[32]=32'h0074a02f; // amoadd.w x0,x7,(x9)
                 code[33]=32'h0004a583; // lw x11,0(x9)
                 code[34]=32'h00208493; // addi x9,x1,2
@@ -288,47 +303,58 @@
                 code[48] = 32'h1000a1af; // lr.w x3,(x1)
                 code[49] = 32'h1820a1af; // sc.w x3,x2,(x1)
                 code[50] = 32'h0070a42f; // amoadd.w x8,x7,(x1)
-                code[51] = 32'h0000006f; // jal x0,0
+                code[51] = LUI_X9_OUTSIDE; // lui x9,OUTSIDE[31:12]
+                code[52] = 32'h1000a52f; // lr.w x10,(x1)
+                code[53] = 32'h1004a2af; // lr.w x5,(x9)
+                code[54] = 32'h1874a32f; // sc.w x6,x7,(x9)
+                code[55] = 32'h4004a02f; // amoor.w x0,x0,(x9)
+                code[56] = 32'h18a0a5af; // sc.w x11,x10,(x1)
+                code[57] = 32'h0000006f; // jal x0,0
                 code[96]=32'h341026f3; // csrrs x13,mepc,x0
                 code[97]=32'h00468693; // addi x13,x13,4
                 code[98]=32'h34169073; // csrrw x0,mepc,x13
                 code[99]=32'h30200073; // mret
                 // Faulting instructions have no record; rd 31 marks expectations
                 // that check only their accesses.
-                expect_memory(32'h10, 32'h400, 0, 0, 0, 0, 1, 5, 0, 1); // sw: ordinary store
-                expect_memory(32'h14, 32'h400, 3, 5, 1, 5, 0, 0, 1, 0); // lr.w reserves 0x400
-                expect_memory(32'h1c, 32'h400, 5, 0, 0, 0, 1, 7, 0, 1); // sc.w succeeds
-                expect_memory(32'h20, 32'h400, 6, 1, 0, 0, 0, 0, 0, 0); // sc.w after sc.w fails without an access
-                expect_memory(32'h28, 32'h400, 8, 7, 1, 7, 1, 10, 1, 1); // amoadd.w
-                expect_memory(32'h2c, 32'h400, 9, 10, 1, 10, 1, 5, 1, 1); // amoswap.w
-                expect_memory(32'h34, 32'h400, 11, 5, 1, 5, 1, 32'hfffffffe, 1, 1); // amomin.w 5,-2
-                expect_memory(32'h38, 32'h400, 12, 32'hfffffffe, 1, 32'hfffffffe, 1, 32'hfffffffe, 1, 1); // amomaxu.w
-                expect_memory(32'h3c, 32'h400, 14, 32'hfffffffe, 1, 32'hfffffffe, 1, 5, 1, 1); // amomax.w -2,5
-                expect_memory(32'h40, 32'h400, 15, 5, 1, 5, 1, 5, 1, 1); // amominu.w 5,0xfffffffe
-                expect_memory(32'h44, 32'h400, 3, 5, 1, 5, 1, 6, 1, 1); // amoxor.w 5^3
-                expect_memory(32'h48, 32'h400, 3, 6, 1, 6, 1, 2, 1, 1); // amoand.w 6&3
-                expect_memory(32'h4c, 32'h400, 3, 2, 1, 2, 1, 7, 1, 1); // amoor.w 2|7
-                expect_memory(32'h54, 32'h400, 0, 0, 0, 0, 1, 5, 0, 1); // sw to the reserved word keeps the reservation
-                expect_memory(32'h5c, 32'h400, 6, 0, 0, 0, 1, 3, 0, 1); // sc.w succeeds after the store and an ECALL trap
-                expect_memory(32'h68, 32'h404, 6, 1, 0, 0, 0, 0, 0, 0); // sc.w to another word fails and clears
-                expect_memory(32'h6c, 32'h400, 6, 1, 0, 0, 0, 0, 0, 0); // sc.w after the clearing sc.w fails
-                expect_memory(32'h70, 32'h400, 1, 3, 1, 3, 0, 0, 1, 0); // lr.w x1,(x1) reserves the old x1 address
-                expect_memory(32'h78, 32'h400, 1, 0, 0, 0, 1, 5, 0, 1); // sc.w x1,x2,(x1) succeeds
-                expect_memory(32'h80, 32'h404, 0, 0, 1, 0, 1, 3, 1, 1); // amoadd.w to x0 still writes memory
-                expect_memory(32'h84, 32'h404, 11, 3, 1, 3, 0, 0, 1, 0); // lw sees the AMO result
-                expect_memory(32'h8c, 32'h402, 31, 0, 0, 0, 0, 0, 0, 0); // misaligned lr.w traps before any access
-                expect_memory(32'h90, 32'h402, 31, 0, 0, 0, 0, 0, 0, 0); // misaligned sc.w traps without a reservation
-                expect_memory(32'h94, 32'h402, 31, 0, 0, 0, 0, 0, 0, 0); // misaligned amoadd.w
-                expect_memory(32'h9c, 32'h4f0, 31, 0, 0, 0, 0, 0, 1, 1); // amoswap.w write fault after its read
-                expect_memory(32'ha4, 32'h4f4, 31, 0, 0, 0, 0, 0, 1, 0); // lr.w read fault
-                expect_memory(32'ha8, 32'h4f4, 31, 0, 0, 0, 0, 0, 1, 0); // amoor.w read fault
-                expect_memory(32'hb0, 32'h4f0, 3, 0, 1, 0, 0, 0, 1, 0); // lr.w can read the fault-test word
-                expect_memory(32'hb4, 32'h4f0, 31, 0, 0, 0, 0, 0, 0, 1); // locked sc.w traps on the write
-                expect_memory(32'hb8, 32'h400, 3, 5, 1, 5, 0, 0, 1, 0); // lr.w before DMA
-                expect_memory(SC_INVALIDATED_PC, 32'h400, 3, 1, 0, 0, 0, 0, 0, 0); // sc.w loses its reservation
-                expect_memory(32'hc0, 32'h400, 3, DMA_WORD, 1, DMA_WORD, 0, 0, 1, 0); // retry lr.w sees DMA data
-                expect_memory(32'hc4, 32'h400, 3, 0, 0, 0, 1, 5, 0, 1); // retry sc.w succeeds
-                expect_memory(DMA_AMO_PC, 32'h400, 8, 5, 1, 5, 1, 8, 1, 1); // AMO precedes the DMA write
+                expect_memory(32'h10, DATA, 0, 0, 0, 0, 1, 5, 0, 1); // sw: ordinary store
+                expect_memory(32'h14, DATA, 3, 5, 1, 5, 0, 0, 1, 0); // lr.w reserves DATA
+                expect_memory(32'h1c, DATA, 5, 0, 0, 0, 1, 7, 0, 1); // sc.w succeeds
+                expect_memory(32'h20, DATA, 6, 1, 0, 0, 0, 0, 0, 0); // sc.w after sc.w fails without an access
+                expect_memory(32'h28, DATA, 8, 7, 1, 7, 1, 10, 1, 1); // amoadd.w
+                expect_memory(32'h2c, DATA, 9, 10, 1, 10, 1, 5, 1, 1); // amoswap.w
+                expect_memory(32'h34, DATA, 11, 5, 1, 5, 1, 32'hfffffffe, 1, 1); // amomin.w 5,-2
+                expect_memory(32'h38, DATA, 12, 32'hfffffffe, 1, 32'hfffffffe, 1, 32'hfffffffe, 1, 1); // amomaxu.w
+                expect_memory(32'h3c, DATA, 14, 32'hfffffffe, 1, 32'hfffffffe, 1, 5, 1, 1); // amomax.w -2,5
+                expect_memory(32'h40, DATA, 15, 5, 1, 5, 1, 5, 1, 1); // amominu.w 5,0xfffffffe
+                expect_memory(32'h44, DATA, 3, 5, 1, 5, 1, 6, 1, 1); // amoxor.w 5^3
+                expect_memory(32'h48, DATA, 3, 6, 1, 6, 1, 2, 1, 1); // amoand.w 6&3
+                expect_memory(32'h4c, DATA, 3, 2, 1, 2, 1, 7, 1, 1); // amoor.w 2|7
+                expect_memory(32'h54, DATA, 0, 0, 0, 0, 1, 5, 0, 1); // sw to the reserved word keeps the reservation
+                expect_memory(32'h5c, DATA, 6, 0, 0, 0, 1, 3, 0, 1); // sc.w succeeds after the store and an ECALL trap
+                expect_memory(32'h68, DATA + 32'h4, 6, 1, 0, 0, 0, 0, 0, 0); // sc.w to another word fails and clears
+                expect_memory(32'h6c, DATA, 6, 1, 0, 0, 0, 0, 0, 0); // sc.w after the clearing sc.w fails
+                expect_memory(32'h70, DATA, 1, 3, 1, 3, 0, 0, 1, 0); // lr.w x1,(x1) reserves the old x1 address
+                expect_memory(32'h78, DATA, 1, 0, 0, 0, 1, 5, 0, 1); // sc.w x1,x2,(x1) succeeds
+                expect_memory(32'h80, DATA + 32'h4, 0, 0, 1, 0, 1, 3, 1, 1); // amoadd.w to x0 still writes memory
+                expect_memory(32'h84, DATA + 32'h4, 11, 3, 1, 3, 0, 0, 1, 0); // lw sees the AMO result
+                expect_memory(32'h8c, DATA + 32'h2, 31, 0, 0, 0, 0, 0, 0, 0); // misaligned lr.w traps before any access
+                expect_memory(32'h90, DATA + 32'h2, 31, 0, 0, 0, 0, 0, 0, 0); // misaligned sc.w traps without a reservation
+                expect_memory(32'h94, DATA + 32'h2, 31, 0, 0, 0, 0, 0, 0, 0); // misaligned amoadd.w
+                expect_memory(32'h9c, DATA + 32'hf0, 31, 0, 0, 0, 0, 0, 1, 1); // amoswap.w write fault after its read
+                expect_memory(32'ha4, DATA + 32'hf4, 31, 0, 0, 0, 0, 0, 1, 0); // lr.w read fault
+                expect_memory(32'ha8, DATA + 32'hf4, 31, 0, 0, 0, 0, 0, 1, 0); // amoor.w read fault
+                expect_memory(32'hb0, DATA + 32'hf0, 3, 0, 1, 0, 0, 0, 1, 0); // lr.w can read the fault-test word
+                expect_memory(32'hb4, DATA + 32'hf0, 31, 0, 0, 0, 0, 0, 0, 1); // locked sc.w traps on the write
+                expect_memory(32'hb8, DATA, 3, 5, 1, 5, 0, 0, 1, 0); // lr.w before DMA
+                expect_memory(SC_INVALIDATED_PC, DATA, 3, 1, 0, 0, 0, 0, 0, 0); // sc.w loses its reservation
+                expect_memory(32'hc0, DATA, 3, DMA_WORD, 1, DMA_WORD, 0, 0, 1, 0); // retry lr.w sees DMA data
+                expect_memory(32'hc4, DATA, 3, 0, 0, 0, 1, 5, 0, 1); // retry sc.w succeeds
+                expect_memory(DMA_AMO_PC, DATA, 8, 5, 1, 5, 1, 8, 1, 1); // AMO precedes the DMA write
+                expect_memory(32'hd0, DATA, 10, DMA_WORD, 1, DMA_WORD, 0, 0, 1, 0); // lr.w reserves DATA
+                expect_memory(32'hd4, OUTSIDE, 31, 0, 0, 0, 0, 0, 0, 0); // lr.w past installed RAM traps before any access
+                expect_memory(32'hd8, OUTSIDE, 31, 0, 0, 0, 0, 0, 0, 0); // sc.w past installed RAM traps before any access
+                expect_memory(32'hdc, OUTSIDE, 0, 0, 1, DMA_WORD, 1, DMA_WORD, 1, 1); // amoor.w accesses past installed RAM
+                expect_memory(32'he0, DATA, 11, 0, 0, 0, 1, DMA_WORD, 0, 1); // sc.w: the faults kept the reservation
                 repeat (3) begin
                     @(negedge clk);
                 end

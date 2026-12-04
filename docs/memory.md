@@ -475,7 +475,8 @@ git restore configs/base.toml
 ROM and RAM `*_bytes` give installed storage; `*_reserved_bytes` give their decoded
 address windows. The supplied map installs 4 KiB ROM and 64 KiB RAM. Each size
 is a positive multiple of eight; [change RAM or ROM size](configuration.md#4-change-ram-or-rom-size)
-resizes them.
+resizes them. LR.W and SC.W run only in installed RAM; elsewhere they raise
+[access faults](cores.md#how-base-executes-atomics).
 Keep all storage windows and the MMIO aperture disjoint. Keep
 [peripheral regions](glossary.md) aligned, disjoint and inside the aperture.
 The supplied [SoC assembly](glossary.md) requires 4 KiB regions named `sysctrl`,

@@ -8,7 +8,7 @@ This page lists work in progress, planned work and known issues. The
 
 | Area | Status | Evidence |
 | --- | --- | --- |
-| Base | Partial | [Base's core manifest](../source/core_tiles/base/core.toml) lists two limitations: a failed queued-store refill reports through MWBERR and interrupt 16 instead of a precise store access fault; other requesters' writes to uncached addresses leave an LR reservation in place |
+| Base | Partial | [Base's core manifest](../source/core_tiles/base/core.toml) lists one limitation: a failed queued-store refill reports through MWBERR and interrupt 16 instead of a precise store access fault |
 
 ## Command and manifest status
 
