@@ -1,5 +1,5 @@
 uarch = "rtl/packages/core_uarch_pkg.vh"
-isa = "rv32imac_zicsr_zifencei_zba_zbb_zbkb_zbs_zcb_zcmp"
+isa = "rv32imacb_zicsr_zifencei_zbkb_zcb_zcmp"
 name = "hazard3"
 retirement_stream = false
 dependencies = ["../../contracts/coherence.toml"]
@@ -23,6 +23,11 @@ defines = ["PRISM_NATIVE_HAZARD3"]
 # No RTL reads DIV_BITS here; MULDIV_UNROLL in rtl/packages/core_uarch_pkg.vh
 # sets the bits per clock of Hazard3's multiply/divide circuit.
 DIV_BITS = 3
+U_MODE = true
+XH3BEXTM = true
+XH3IRQ = true
+XH3PMPM = true
+XH3POWER = true
 
 [interfaces]
 instruction = "prism_core_instruction_v1"
@@ -43,7 +48,6 @@ status = "implemented"
 xlen = 32
 benchmark_counters = true
 privilege_modes = ["m", "u"]
-compiler_abi = "ilp32"
 interrupt_inputs = ["software", "timer", "external"]
 instruction_access_faults = true
 data_access_faults = true

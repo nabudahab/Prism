@@ -79,9 +79,9 @@ make sdk configs/base.toml OUTPUT_DIR=local/hazard3-app
 ```
 
 Expect `SDK:`, the application path and
-`(hazard3, rv32imac_zicsr_zifencei_zba_zbb_zbkb_zbs_zcb_zcmp)`. The ABI is `ilp32`.
-The `isa` line in `source/core_tiles/hazard3/core.toml` chooses the compiler
-profile; it requests the full native profile, including Zcb and Zcmp.
+`(hazard3, rv32imacb_zicsr_zifencei_zbkb_zcb_zcmp)`. The ABI is `ilp32`.
+The `isa` line in `source/core_tiles/hazard3/core.toml` sets the CPU
+extensions and compiler profile, including Zcb and Zcmp.
 
 To simulate an application on the complete CPU, replace
 `local/hazard3-app/main.c` with the greeting program from
@@ -176,17 +176,21 @@ git restore configs/duo.toml configs/system.toml
 
 ## Native CPU reference
 
-Prism runs the Hazard3 CPU with the profile in
-[`core_uarch_pkg.vh`](../source/core_tiles/hazard3/rtl/packages/core_uarch_pkg.vh):
-RV32IMAC with Zba, Zbb, Zbs, Zbkb, Zcb, Zcmp and Zifencei, machine CSRs and
-counters, U mode, eight PMP entries and the XH3 extensions. The
+The supplied [core manifest](../source/core_tiles/hazard3/core.toml) enables
+RV32IMACB with Zbkb, Zcb, Zcmp and Zifencei, U mode and the optional XH3
+extensions. B comprises Zba, Zbb and Zbs. The
+[`core_uarch_pkg.vh`](../source/core_tiles/hazard3/rtl/packages/core_uarch_pkg.vh)
+sets machine CSRs, counters, eight PMP entries and the other CPU parameters.
+[Change the ISA](configuration.md#configure-hazard3) describes the configurable
+extensions and privilege mode. The
 [Hazard3 documentation](https://github.com/Wren6991/Hazard3/tree/8af992930f71a69b0e06c38734c1094f41a05ca0/doc)
 at the pinned revision defines their behavior.
 
 The Prism tile adds these rules:
 
 - The SoC supplies the ROM base as the reset PC and the [hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts) ID as `mhartid`.
-- External interrupt input 0 needs `csr_write(0xbe0, 1u << 16)` before MEIE; the
+- With XH3IRQ enabled, external interrupt input 0 needs
+  `csr_write(0xbe0, 1u << 16)` before MEIE; the
   [firmware interrupt setup](firmware.md#3-handle-interrupts) includes this step.
 - FENCE waits for the data cache to clean; FENCE.I also invalidates instructions
   before the CPU redirects fetch. Hazard3's fence signals hold execute until the

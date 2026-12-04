@@ -363,8 +363,11 @@ to `PRISM_ISA_E`; use `rv32e` instead of `rv32i` for sixteen integer registers.
 Base and Singlecycle bind `A_EXTENSION` to `PRISM_ISA_A` and `C_EXTENSION` to
 `PRISM_ISA_C`; add `a` or `c` after the other extension letters, in the order
 `m`, `a`, `c`, for atomic or 16-bit instructions.
-Hazard3's package fixes its hardware extensions. A narrower supported `isa`
-selects the compiler profile for that hardware.
+Hazard3 binds its standard extension parameters to the ISA flags. B enables
+Zba, Zbb and Zbs together, and the native ISA reports B when all three are
+enabled. Its boolean `[microarchitecture]` settings `U_MODE`, `XH3BEXTM`,
+`XH3IRQ`, `XH3PMPM` and `XH3POWER` select U mode and the optional custom
+extensions. Keep `capabilities.privilege_modes` consistent with `U_MODE`.
 `[microarchitecture]` supplies values such as `DIV_BITS = 3`, Base's `AMO_ALU_CYCLES = 1` and the LR/SC
 reservation size `RESERVATION_BYTES = 4`. A package consumes a setting through its generated macro, such as
 
@@ -380,10 +383,11 @@ appropriate. Verilator also evaluates a package's `RESERVATION_BYTES`, when it
 declares one, so Prism's Spike comparison reserves the same block. A requested
 `isa` must be a subset of the elaborated native ISA, including implied extensions
 such as `zmmul` on a core with M. SDK compiler flags use the requested profile.
-Base uses the generated M flag to include or remove arithmetic units, and both
-cores use the C flag to include or remove 16-bit fetch and decode logic. Settings
-that a package does not consume have no hardware effect; Singlecycle and Hazard3
-accept `DIV_BITS` without changing their implementations. List exactly one
+Base and Hazard3 use the generated M flag to include or remove multiply and
+divide instruction support, and the three supplied cores use the C flag to
+select 16-bit fetch and decode logic. Settings that a package does not consume
+have no hardware effect; Singlecycle and Hazard3 accept `DIV_BITS` without
+changing their implementations. List exactly one
 `core_uarch_pkg.vh` in the source inventory and include paths; `uarch` must name
 it. Base rejects an `EXTENSIONS` override that differs from that package.
 

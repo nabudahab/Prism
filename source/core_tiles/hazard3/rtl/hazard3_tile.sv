@@ -28,6 +28,38 @@ module hazard3_tile #(
     output logic halted,
     output logic flushed
 );
+    import core_uarch_pkg::*;
+
+    // The pinned CPU configuration requires these extension and CSR dependencies.
+    if ((|EXTENSION_ZBKB) && !(|EXTENSION_ZBB)) begin : zbkb_requires_zbb
+        $error("Zbkb requires Zbb");
+    end
+    if ((|EXTENSION_ZCB) && !(|EXTENSION_C)) begin : zcb_requires_c
+        $error("Zcb requires C");
+    end
+    if ((|EXTENSION_ZCLSD) && !((|EXTENSION_ZILSD) && (|EXTENSION_C))) begin : zclsd_requires_zilsd_c
+        $error("Zclsd requires Zilsd and C");
+    end
+    if ((|EXTENSION_ZCMP) && !(|EXTENSION_C)) begin : zcmp_requires_c
+        $error("Zcmp requires C");
+    end
+    if ((|U_MODE) && !(|CSR_M_TRAP)) begin : user_requires_traps
+        $error("U_MODE requires CSR_M_TRAP");
+    end
+    if ((|DEBUG_SUPPORT) && !((|CSR_M_MANDATORY) && (|CSR_M_TRAP))) begin : debug_requires_csrs
+        $error("DEBUG_SUPPORT requires CSR_M_MANDATORY and CSR_M_TRAP");
+    end
+    if ((|BREAKPOINT_TRIGGERS) && !(|DEBUG_SUPPORT)) begin : triggers_require_debug
+        $error("BREAKPOINT_TRIGGERS requires DEBUG_SUPPORT");
+    end
+    // The upstream fast multiplier is instantiated only when MUL_FAST is set.
+    if (((|MUL_FASTER) || (|MULH_FAST)) && !(|MUL_FAST)) begin : fast_mul_required
+        $error("MUL_FASTER and MULH_FAST require MUL_FAST");
+    end
+    if ((|EXTENSION_XH3PMPM) && PMP_REGIONS <= 0) begin : xh3pmpm_requires_pmp
+        $error("XH3PMPM requires PMP_REGIONS > 0");
+    end
+
     assign instruction.hexcl = 1'b0;
     assign fault = 1'b0; // Architectural traps are handled by Hazard3.
     logic debug_halted;
@@ -62,6 +94,7 @@ module hazard3_tile #(
     hazard3_cpu_2port #(
         .EXTENSION_A(core_uarch_pkg::EXTENSION_A),
         .EXTENSION_C(core_uarch_pkg::EXTENSION_C),
+        .EXTENSION_E(core_uarch_pkg::EXTENSION_E),
         .EXTENSION_M(core_uarch_pkg::EXTENSION_M),
         .EXTENSION_ZBA(core_uarch_pkg::EXTENSION_ZBA),
         .EXTENSION_ZBB(core_uarch_pkg::EXTENSION_ZBB),
@@ -70,6 +103,9 @@ module hazard3_tile #(
         .EXTENSION_ZCB(core_uarch_pkg::EXTENSION_ZCB),
         .EXTENSION_ZCMP(core_uarch_pkg::EXTENSION_ZCMP),
         .EXTENSION_ZBKB(core_uarch_pkg::EXTENSION_ZBKB),
+        .EXTENSION_ZBKX(core_uarch_pkg::EXTENSION_ZBKX),
+        .EXTENSION_ZILSD(core_uarch_pkg::EXTENSION_ZILSD),
+        .EXTENSION_ZCLSD(core_uarch_pkg::EXTENSION_ZCLSD),
         .EXTENSION_ZIFENCEI(core_uarch_pkg::EXTENSION_ZIFENCEI),
         .EXTENSION_XH3BEXTM(core_uarch_pkg::EXTENSION_XH3BEXTM),
         .EXTENSION_XH3IRQ(core_uarch_pkg::EXTENSION_XH3IRQ),
@@ -83,6 +119,9 @@ module hazard3_tile #(
         .PMP_GRAIN(core_uarch_pkg::PMP_GRAIN),
         .PMP_MATCH_NAPOT(core_uarch_pkg::PMP_MATCH_NAPOT),
         .PMP_MATCH_TOR(core_uarch_pkg::PMP_MATCH_TOR),
+        .PMP_HARDWIRED(core_uarch_pkg::PMP_HARDWIRED),
+        .PMP_HARDWIRED_ADDR(core_uarch_pkg::PMP_HARDWIRED_ADDR),
+        .PMP_HARDWIRED_CFG(core_uarch_pkg::PMP_HARDWIRED_CFG),
         .DEBUG_SUPPORT(core_uarch_pkg::DEBUG_SUPPORT),
         .BREAKPOINT_TRIGGERS(core_uarch_pkg::BREAKPOINT_TRIGGERS),
         .NUM_IRQS(core_uarch_pkg::NUM_IRQS),

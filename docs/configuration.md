@@ -99,8 +99,7 @@ The SDK, the application build and Spike use the requested ISA. `make check`
 rejects a letter outside the native ISA that the core's package declares, and
 checks that its MISA bits agree with that ISA; it does not execute instructions.
 The SoC suite and the [Spike comparison](verification.md#6-compare-programs-with-spike)
-test what the core executes. Hazard3 can request a subset,
-such as `rv32i_zicsr_zifencei`, while its hardware keeps its other extensions.
+test what the core executes. For Hazard3, see [Configure Hazard3](#configure-hazard3).
 
 Every SoC with a Base tile, including `configs/base.toml`, reads this file, so
 each recipe in this section ends by restoring it. Rebuild firmware after an ISA
@@ -253,6 +252,63 @@ checks the results and latency for the new `DIV_BITS`. Restore the core manifest
 
 ```sh
 git restore source/core_tiles/base/core.toml
+```
+
+### Configure Hazard3
+
+In [step 2 of the Hazard3 guide](hazard3.md#2-test-the-connection), select the
+Hazard3 tile in `configs/base.toml`. Edit
+`source/core_tiles/hazard3/core.toml` to change the CPU and firmware ISA.
+For example, use:
+
+```toml
+isa = "rv32imac_zicsr_zifencei"
+```
+
+Under `[microarchitecture]`, set these values to select machine mode and
+omit the optional Hazard3 extensions:
+
+```toml
+U_MODE = false
+XH3BEXTM = false
+XH3IRQ = false
+XH3PMPM = false
+XH3POWER = false
+```
+
+Under `[capabilities]`, match `privilege_modes` to the requested CPU mode:
+
+```toml
+privilege_modes = ["m"]
+```
+
+Run:
+
+```sh
+make check configs/base.toml
+make lint configs/base.toml
+make sim source/core_tiles/hazard3/core.toml
+```
+
+Expect the checks and component benches to pass. The firmware profile is
+RV32IMAC with Zicsr and Zifencei; MISA reports M, A, C, I and X (Xh3misa
+is always present). With XH3IRQ disabled, enable external interrupts through
+the machine interrupt CSRs without programming the Hazard3 interrupt controller.
+
+The ISA can select `e` instead of `i`, `m`, `a`, `c`, `b`, and the named
+extensions Zba, Zbb, Zbs, Zbc, Zbkb, Zbkx, Zcb, Zcmp, Zilsd, Zclsd and Zifencei.
+B selects Zba, Zbb and Zbs as a group. Zbkb requires Zbb, Zcb and Zcmp require
+C, and Zclsd requires both Zilsd and C. Keep Zicsr for the machine CSRs.
+For firmware built with the [required GCC](getting-started.md#2-install-the-tools),
+leave Zilsd and Zclsd disabled. To enable U mode, set `U_MODE = true` and
+`privilege_modes = ["m", "u"]` together. See the
+[Hazard3 native CPU reference](hazard3.md#native-cpu-reference) for the pinned
+CPU's extension behavior.
+
+Restore the manifests:
+
+```sh
+git restore source/core_tiles/hazard3/core.toml configs/base.toml
 ```
 
 ## 2. Change the core

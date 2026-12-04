@@ -184,8 +184,8 @@ enable the device's event, its interrupt-controller source with
 `PRISM_IRQ_<NAME>_MASK`, `mie.MEIE` and `mstatus.MIE`.
 [Interrupts](peripherals.md#interrupts) explains the macros, and the
 [interrupt controller example](peripherals.md#interrupt-controller) toggles LEDs
-from GPIO A edges. On Hazard3, also run `csr_write(0xbe0, 1u << 16)` to enable
-its native external input 0.
+from GPIO A edges. On Hazard3 with XH3IRQ enabled, also run
+`csr_write(0xbe0, 1u << 16)` to enable its native external input 0.
 
 ## 4. Run code on both harts
 

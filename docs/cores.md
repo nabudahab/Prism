@@ -15,7 +15,7 @@ Choose a core for your SoC, then add a NOR instruction to the Base core.
 | --- | --- | --- | --- |
 | Base | Five-stage pipeline, single issue | RV32I or RV32E; optional M, A and C; Zicsr and Zifencei | Several tiles on `atomic_snoop`, or one tile on `direct` |
 | Singlecycle | One instruction at a time | RV32I or RV32E; optional A and C; Zicsr and Zifencei | Like Base; with A, [one tile](#how-singlecycle-executes-atomics) |
-| Hazard3 | Pinned upstream pipelined CPU with U mode and PMP | Subset of its native RV32IMAC profile and [Z extensions](hazard3.md#native-cpu-reference) | One tile on `direct`, with no DMA |
+| Hazard3 | Pinned upstream pipelined CPU with PMP and optional U mode | Configurable RV32I/E, M, A, C, B and [Z extensions](hazard3.md#native-cpu-reference) | One tile on `direct`, with no DMA |
 
 Each tile runs one [hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts); slot n is hart n.
 The interactive datapath pages show each core's structure:
