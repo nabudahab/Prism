@@ -54,7 +54,7 @@ these cases too. The `assembly`, `lrsc` and `stress` names end with a program, a
 | `source/core_tiles/base/tb/units/branch_pred_tb.sv` | Predictor targets, training delay, saturation, aliasing | `source/core_tiles/base/core.toml` | [Branch prediction](cores.md#branch-prediction) |
 | `source/core_tiles/base/tb/units/control_tb.sv` | Decode controls, malformed encodings, I/E operands, A encodings, IF source predecode | `source/core_tiles/base/core.toml` | [Test decode](cores.md#2-test-decode-and-execution) |
 | `source/core_tiles/base/tb/units/csr_file_tb.sv` | MISA, counters, interrupt eligibility, MWBERR, MSTATUS order | `source/core_tiles/base/core.toml` | [CSRs](cores.md#csrs) |
-| `source/core_tiles/base/tb/units/datapath_reporter_tb.sv` | Retirement records, SC and AMO accesses, subword lanes, trap entry, terminal WFI | `source/core_tiles/base/core.toml` | [Retirement report](interfaces.md#retirement-report) |
+| `source/core_tiles/base/tb/units/datapath_reporter_tb.sv` | Retirement records, SC and AMO accesses, subword lanes, discarded EX/MEM occupants, trap entry, terminal WFI | `source/core_tiles/base/core.toml` | [Retirement report](interfaces.md#retirement-report) |
 | `source/core_tiles/base/tb/units/divider_tb.sv` | Division results and latency for `DIV_BITS` | `source/core_tiles/base/core.toml` | [Divider iterations](configuration.md#set-divider-iterations-and-amo-latency) |
 | `source/core_tiles/base/tb/units/forwarding_tb.sv` | Operand forwarding priority | `source/core_tiles/base/core.toml` | [Base core](cores.md#how-base-executes-an-instruction) |
 | `source/core_tiles/base/tb/units/hazard_tb.sv` | Load-use stall and bubble | `source/core_tiles/base/core.toml` | [Base core](cores.md#how-base-executes-an-instruction) |

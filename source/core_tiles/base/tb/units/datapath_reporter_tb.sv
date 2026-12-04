@@ -8,6 +8,7 @@
 // Base retirement observer with an EX/MEM driver, registered WB model and cache responses.
 // Checks held-WB and bubble suppression, saved memory completion, failed-SC
 // and AMO read-then-write metadata, subword lanes, resolved branch targets,
+// completions of an EX/MEM occupant discarded without WB advance,
 // trap entry after a partial AMO and terminal WFI suppression.
 // Run: make sim configs/base.toml BENCH=source/core_tiles/base/tb/units/datapath_reporter_tb.sv
 module datapath_reporter_tb;
@@ -26,6 +27,7 @@ module datapath_reporter_tb;
     logic wb_fresh = 0;
     logic terminal_wfi = 0;
     logic trap_enter = 0;
+    logic discard = 0; // EX/MEM occupant leaves without WB advance or trap entry
     pipeline_packet_t exmem;
     pipeline_packet_t memwb;
     word_t data = 0;
@@ -35,7 +37,8 @@ module datapath_reporter_tb;
 
     datapath_reporter DUT (
         .clk(clk), .n_rst(n_rst), .wb_advance(advance), .wb_commit(wb_fresh && memwb.valid),
-        .trap_enter(trap_enter), .trap_pc(32'd36), .trap_instruction(exmem.instruction.encoding.raw),
+        .trap_enter(trap_enter), .exmem_release(advance || trap_enter || discard),
+        .trap_pc(32'd36), .trap_instruction(exmem.instruction.encoding.raw),
         .trap_target(32'h100), .trap_cause(STORE_ACCESS_FAULT),
         .exmem(exmem), .memwb(memwb),
         .memory_read_ready(read_ready), .memory_write_ready(write_ready), .memory_result(result),
@@ -265,6 +268,51 @@ module datapath_reporter_tb;
             $fatal(1, "Bubble created a record");
         end
 
+        // An EX/MEM occupant that leaves without WB advance or trap entry
+        // passes no completion to the next record. Trial key: a captured SC
+        // leaves before a bubble; a store's write completes, then it leaves
+        // as its replacement loads on the same edge.
+        for (int trial = 0; trial < 2; trial++) begin
+            #1;
+            advance = 0;
+            exmem = '0;
+            exmem.valid = 1;
+            exmem.result.alu_out = 32'h400;
+            exmem.control.memory.write = 1;
+            if (trial == 0) begin
+                exmem.instruction.encoding.raw = 32'h1815212f; // sc.w x2,x1,(x10)
+                exmem.control.memory.atomic = 1;
+            end
+            else begin
+                exmem.instruction.encoding.raw = 32'h00152023; // sw x1,0(x10)
+                write_data = 32'h12345678;
+                write_ready = 1;
+            end
+            @(posedge clk);
+            #1;
+            write_ready = 0;
+            discard = 1;
+            @(posedge clk);
+            #1;
+            discard = 0;
+            exmem = '0;
+            if (trial == 0) begin
+                @(posedge clk);
+                #1;
+            end
+            exmem.valid = 1;
+            exmem.instruction.pc = 32'(40 + 4*trial);
+            exmem.instruction.sequential_pc = 32'(44 + 4*trial);
+            exmem.instruction.encoding.raw = 32'h00000013; // addi x0,x0,0
+            advance = 1;
+            observe();
+            assert (retired.valid && retired.order == 64'(9 + trial) && !retired.memory_completed &&
+                retired.memory_address == 0 && retired.write_mask == 0)
+            else begin
+                $fatal(1, "Discarded EX/MEM completion reached the next record");
+            end
+        end
+
         #1;
         exmem = '0;
         exmem.valid = 1;
@@ -272,7 +320,7 @@ module datapath_reporter_tb;
         exmem.instruction.sequential_pc = 36;
         exmem.instruction.encoding.raw = 32'h30405073; // csrwi mie,0
         observe();
-        assert (retired.valid && retired.order == 9 && !retired.halt)
+        assert (retired.valid && retired.order == 11 && !retired.halt)
         else begin
             $fatal(1, "CSRWI retirement");
         end
@@ -289,7 +337,7 @@ module datapath_reporter_tb;
         trap_enter = 1;
         @(posedge clk);
         #1;
-        expected_trap = '{valid: 1'b1, order: 64'd10, pc: 32'd36,
+        expected_trap = '{valid: 1'b1, order: 64'd12, pc: 32'd36,
                           instruction: 32'h0015212f, pc_after: 32'h100,
                           trap: 1'b1, cause: STORE_ACCESS_FAULT, default: '0};
         assert (retired == expected_trap)
@@ -307,7 +355,7 @@ module datapath_reporter_tb;
         exmem.instruction.encoding.raw = 32'h10500073; // wfi
         terminal_wfi = 1;
         observe();
-        assert (retired.valid && retired.order == 11 && retired.halt && !retired.trap &&
+        assert (retired.valid && retired.order == 13 && retired.halt && !retired.trap &&
             retired.cause == '0 && !retired.memory_completed &&
             retired.instruction == 32'h10500073 && retired.pc_after == 32'h104)
         else begin

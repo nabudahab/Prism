@@ -10,9 +10,8 @@
 // wb_advance captures pre-edge EX/MEM metadata for the new MEM/WB packet;
 // wb_commit publishes the retiring WB occupant. trap_enter publishes the
 // CSR entry and PC redirect after WB drains and discards faulted MEM metadata.
-// The caller ends each occupied EX/MEM packet with wb_advance or trap_enter.
-// memory_saved holds that packet's captured completion until one of them, so
-// a packet dropped any other way passes its capture to the next occupant.
+// memory_saved holds the EX/MEM occupant's captured completion until
+// exmem_release, so each record carries only its own instruction's accesses.
 // Active-low n_rst clears records and restarts order numbering.
 module datapath_reporter (
     input logic clk,
@@ -20,6 +19,7 @@ module datapath_reporter (
     input logic wb_advance,
     input logic wb_commit,
     input logic trap_enter,
+    input logic exmem_release, // EX/MEM's occupant leaves on this edge, by any means
     input logic [31:0] trap_pc,
     input logic [31:0] trap_instruction,
     input logic [31:0] trap_target,
@@ -45,7 +45,7 @@ module datapath_reporter (
     import datapath_packets_pkg::*;
     import datapath_report_pkg::*;
 
-    retirement_t memory_saved; // Memory completion retained until the matching MEM/WB transfer.
+    retirement_t memory_saved; // EX/MEM occupant's completion, retained until it leaves.
     retirement_t memory_now; // Saved completion overlaid with the current EX/MEM response.
     retirement_t wb_metadata; // Completion and resolved next-PC fields aligned to the WB occupant.
     logic [63:0] next_order; // Contiguous publication sequence starting at zero after reset.
@@ -137,6 +137,9 @@ module datapath_reporter (
                 next_order <= next_order + 64'd1;
             end
 
+            // A trap discards the faulted occupant's capture; an advance moves
+            // it to WB. Either way, and on any other release, the next
+            // occupant starts with no completion.
             if (trap_enter) begin
                 memory_saved <= '0;
             end
@@ -149,6 +152,9 @@ module datapath_reporter (
                 else begin
                     wb_metadata.pc_after <= exmem.instruction.sequential_pc;
                 end
+            end
+            else if (exmem_release) begin
+                memory_saved <= '0;
             end
             else begin
                 memory_saved <= memory_now;

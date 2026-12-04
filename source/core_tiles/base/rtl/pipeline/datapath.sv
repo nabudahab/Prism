@@ -1899,7 +1899,7 @@ module datapath #(
     assign trap_report_instruction = trap_without_instruction ? 32'b0 : exmem_r.instruction.encoding.raw;
     datapath_reporter retirement_reporter (
         .clk(clk), .n_rst(n_rst), .wb_advance(memwb_en), .wb_commit(retire_fire),
-        .trap_enter(csrfif.trap_enter),
+        .trap_enter(csrfif.trap_enter), .exmem_release(exmem_action != STAGE_HOLD),
         .trap_pc({trap_request_pc[31:PC_ZERO_BITS], PC_ZERO_BITS'(0)}),
         .trap_instruction(trap_report_instruction), .trap_target(pc_load_value),
         .trap_cause(trap_request_cause),
