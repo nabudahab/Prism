@@ -143,10 +143,11 @@ Choose the value from where the diagnostics place the worst setup path:
   `The worst setup path (…) stays on the cpu clock.`, and the line of that clock
   includes `retry with cpu = <rate> in [clocks]`. Before you change `cpu`, confirm
   in `setup_paths.rpt` that both ends of the path lie in the CPU, fabric, RAM or
-  ROM and that the clock period sets its requirement. A fixed bound, such as the
-  8 ns on each [MMIO clock crossing](interfaces.md#mmio-and-clock-crossing),
-  stays the same at a lower clock. Then set `cpu` to that rate or another accepted
-  lower rate, as in [Change the CPU clock](configuration.md#6-change-the-cpu-clock).
+  ROM and that the clock period sets its requirement. An
+  [MMIO clock crossing](interfaces.md#mmio-and-clock-crossing) path takes the
+  shorter of the CPU and peripheral clock periods as its bound, so lowering
+  `cpu` below the peripheral clock's rate leaves that bound unchanged. Then set
+  `cpu` to that rate or another accepted lower rate, as in [Change the CPU clock](configuration.md#6-change-the-cpu-clock).
   A synthesis estimate helps choose a rate, but routing determines the final
   paths. When `cpu` and `peripheral` both run at the 100-MHz oscillator
   frequency, as in `configs/system.toml`, they use the oscillator clock directly:
@@ -362,9 +363,6 @@ replace each with your board's, from its reference manual and schematic.
    `part` names the exact device, package and speed grade; the VCO and divider
    limits come from that device's data sheet for its speed grade; and the
    `[configuration_properties]` values match the board's configuration bank.
-   Keep `input_hz` and `vco_hz / min_divider` at or below 125 MHz, because the
-   [MMIO clock crossing](interfaces.md#mmio-and-clock-crossing) constraint assumes
-   CPU and peripheral clock periods of at least 8 ns.
    [Platform keys](manifests.md#platforms) describe every key, and
    [Connect clocks and reset](architecture.md#4-connect-clocks-and-reset) gives the
    reset obligations.

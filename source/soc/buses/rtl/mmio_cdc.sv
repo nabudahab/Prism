@@ -29,7 +29,8 @@ module mmio_cdc (
     // Only the request/acknowledge toggles use two-flop synchronization. The
     // payload bundles settle while their toggles cross, then are captured as
     // a unit. scripts/vivado/mmio_cdc.tcl false-paths each toggle into its
-    // first stage and limits each payload path to 8 ns, datapath only.
+    // first stage and limits each payload path to the shorter of the two
+    // clock periods, datapath only.
     logic [104:0] request_payload; // CPU launch bundle; held until the next IDLE capture
     logic [64:0] response_payload; // peripheral completion bundle; held until the next completion
     logic [104:0] destination_request;

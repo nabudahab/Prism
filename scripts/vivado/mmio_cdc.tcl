@@ -2,6 +2,18 @@
 # Exempt the first-stage toggle captures. The handshake holds each request and
 # response bundle stable for its datapath-only max delay. Other paths between
 # the same clocks remain timed.
+
+# Shortest period, in ns, of the clocks reaching these registers' clock pins.
+proc mmio_cdc_period {cells label} {
+    set clocks [get_clocks -quiet -of_objects [get_pins -quiet -of_objects $cells -filter {IS_CLOCK}]]
+    if {![llength $clocks]} {error "Unclocked bundled-data registers: $label"}
+    set periods {}
+    foreach clock $clocks {
+        lappend periods [get_property PERIOD $clock]
+    }
+    return [tcl::mathfunc::min {*}$periods]
+}
+
 proc constrain_mmio_cdc {} {
     set bridges [get_cells -quiet -hier -filter {ORIG_REF_NAME =~ *mmio_cdc || REF_NAME =~ *mmio_cdc}]
     foreach bridge $bridges {
@@ -18,15 +30,13 @@ proc constrain_mmio_cdc {} {
             set launch [get_cells -hier -filter "NAME =~ ${path}/${source}_reg* && IS_SEQUENTIAL"]
             set capture [get_cells -hier -filter "NAME =~ ${path}/${receiver}_reg* && IS_SEQUENTIAL"]
             if {![llength $launch] || ![llength $capture]} {error "Missing bundled-data registers: $path/$source"}
-            # 8 ns is no longer than either clock period while both clocks run
-            # at 125 MHz or less. The Nexys Video grid tops out at 125 MHz
-            # (1000-MHz VCO / 8), and SoC synthesis times peripheral_clk at
-            # 100 MHz. A faster platform clock or target_clock_mhz needs a
-            # smaller bound here.
             # The receiver captures the payload at least two of its own clock
-            # edges after the toggle, which leaves margin past one period.
-            set_max_delay 8.000 -datapath_only -from $launch -to $capture
+            # edges after the toggle, so a bound no longer than either clock
+            # period leaves margin past one receiver period.
+            set bound [expr {min([mmio_cdc_period $launch $path/$source], [mmio_cdc_period $capture $path/$receiver])}]
+            set_max_delay [format %.3f $bound] -datapath_only -from $launch -to $capture
             set_false_path -hold -from $launch -to $capture
+            puts [format "MMIO_CDC: %s -> %s max delay %.3f ns" $path/$source $receiver $bound]
         }
     }
     puts "MMIO_CDC: constrained [llength $bridges] bridge(s)"
