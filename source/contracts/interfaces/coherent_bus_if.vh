@@ -66,7 +66,9 @@
 // Reset drives COHERENT_NONE/SNOOP_PENDING with lock low from allocating
 // caches and SNOOP_NONE from the bus, discarding pending transactions. Reset all tiles and the bus
 // together. Progress requires every snooped peer to answer and memory to
-// complete every beat; the bus determines arbitration order.
+// complete every beat; the bus determines arbitration order. The atomic_snoop
+// bus makes a fresh lock yield to requests kept waiting on its line by a held
+// lock. Waiting locks remain in the round-robin rotation.
 interface coherent_bus_if;
     import riscv_pkg::*;
     import memory_bus_pkg::*;

@@ -90,7 +90,7 @@ A cache manifest's `test_tile` key supplies the tile its benches run in.
 | `source/caches/uncached/tb/uncached_instruction_tb.sv` | Uncached fetch completion, redirects, faults, reset | `source/caches/uncached/component.toml` | [Change caches](configuration.md#change-caches) |
 | `source/caches/uncached/tb/uncached_data_tb.sv` | Uncached load/store lanes, faults, clean and halt | `source/caches/uncached/component.toml` | [Change caches](configuration.md#change-caches) |
 | `source/memory_fabrics/direct/tb/cache_fabric_tb.sv` | Data priority, fetch ownership, errors, reset | `source/memory_fabrics/direct/fabric.toml` | [Change the fabric](configuration.md#3-change-the-tile-count-or-fabric) |
-| `source/memory_fabrics/atomic_snoop/tb/atomic_snoop_bus_tb.sv` | Snooped and master beats, stages, line locks, holder diagnostics | `source/memory_fabrics/atomic_snoop/fabric.toml` | [Bus masters and coherence](memory.md#bus-masters-and-cache-coherence) |
+| `source/memory_fabrics/atomic_snoop/tb/atomic_snoop_bus_tb.sv` | Snooped and master beats, stages, line locks and handoffs, holder diagnostics | `source/memory_fabrics/atomic_snoop/fabric.toml` | [Bus masters and coherence](memory.md#bus-masters-and-cache-coherence) |
 
 `source/caches/live_data/component.toml` has no bench of its own; `make sim` on
 it runs the context bench named by `test_tile_benches` with that cache installed.

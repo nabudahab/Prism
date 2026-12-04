@@ -39,10 +39,12 @@
 // stage. Each takes line locks and checks that the first read after a grant
 // waits for every peer answer and returns the supplier's line, and that a peer can
 // write back its dirty line while the other tile holds a lock on it.
+// Lock handoff trials: a waiter on a line that another tile keeps
+// relocking is served within a bound, with mutual exclusion on every edge.
 // +trace prints sampled beats.
 // Stubs bound these checks to bus protocol/routing; dcache_tb checks cache behavior.
 // Case files beside this bench use atomic_snoop_bus_tb_<case>.svh.
-// Cases: holder_diagnostics, environments, lock.
+// Cases: holder_diagnostics, environments, lock, lock_handoff.
 // Run: make sim source/memory_fabrics/atomic_snoop/fabric.toml BENCH=atomic_snoop_bus_tb
 // Run: make sim configs/duo.toml BENCH=atomic_snoop_bus_tb.sv
 module atomic_snoop_bus_tb #(
@@ -65,8 +67,12 @@ module atomic_snoop_bus_tb #(
     wire [ENVIRONMENTS-1:0] environments_done;
     wire [7:0] diagnostic_done;
     wire [7:0] lock_done;
+    wire [11:0] lock_handoff_done;
     for (genvar diagnostic = 0; diagnostic < 8; diagnostic++) begin : holder_diagnostics
         `include "atomic_snoop_bus_tb_holder_diagnostics.svh"
+    end
+    for (genvar handoff = 0; handoff < 12; handoff++) begin : lock_handoff
+        `include "atomic_snoop_bus_tb_lock_handoff.svh"
     end
     for (genvar variant = 0; variant < 8; variant++) begin : lock_trials
         `include "atomic_snoop_bus_tb_lock.svh"
@@ -77,8 +83,8 @@ module atomic_snoop_bus_tb #(
     end
 
     initial begin
-        wait (&environments_done && &diagnostic_done && &lock_done);
-        $display("PASS atomic_snoop_bus_tb: all 48 environments, 8 holder diagnostics and 8 lock trials");
+        wait (&environments_done && &diagnostic_done && &lock_done && &lock_handoff_done);
+        $display("PASS atomic_snoop_bus_tb: all 48 environments, 8 holder diagnostics, 8 lock trials and 12 lock handoffs");
         $finish;
     end
 endmodule

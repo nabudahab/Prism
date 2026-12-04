@@ -25,7 +25,9 @@
 // with error and reaches no target. Beats outside cacheable regions reach
 // memory unsnooped.
 // Requesters are served round-robin, tiles in port order and then masters, a
-// tile's data request before its lock request and its fetch.
+// tile's eligible data request before its lock request and its fetch.
+// A tile's fresh lock request yields to requesters that a held lock has kept
+// waiting on that line.
 // A tile's lock (coherent_bus_if.vh) is granted through arbitration like a
 // transaction without beats, so no other transaction is in progress when it
 // takes effect. While it holds, arbitration skips every other requester's
@@ -116,6 +118,12 @@ module atomic_snoop_bus #(
     logic [NUM_TILES-1:0] lock_held; // Granted lock; clears on the edge after the tile drops lock.
     logic [NUM_TILES-1:0] locks; // coherent[].lock, flattened for variable indexing.
     logic [31:LINE_OFFSET_W] lock_lines[NUM_TILES];
+    logic [NUM_TILES-1:0] lock_pending;
+    logic [NUM_TILES-1:0] lock_covered;
+    logic [NUM_TILES-1:0] lock_waiting; // Pending lock previously blocked by another held lock.
+    logic [REQUESTERS-1:0] data_waiting; // Data transaction previously blocked by a held lock.
+    logic [REQUESTERS-1:0] waiting_data_pending; // Wait flag still matches the current request.
+    logic [31:LINE_OFFSET_W] waiting_data_lines[REQUESTERS];
     bus_request_t selected_request; // requests[selected], or BUS_IDLE when a lock blocks it.
 
     bus_request_t owner_request; // Captured at arbitration; requests[owner] holds it until the end.
@@ -338,15 +346,15 @@ module atomic_snoop_bus #(
 
         // Another tile's held lock on the same line keeps this tile from a
         // new lock there and from every data transaction except a write-back.
+        assign lock_pending[tile] = locks[tile] && !lock_held[tile];
         always_comb begin
-            logic lock_covered;
             logic data_covered;
-            lock_covered = 1'b0;
+            lock_covered[tile] = 1'b0;
             data_covered = 1'b0;
             for (int holder = 0; holder < NUM_TILES; holder++) begin
                 if (holder != tile && lock_held[holder]) begin
                     if (lock_lines[holder] == lock_lines[tile]) begin
-                        lock_covered = 1'b1;
+                        lock_covered[tile] = 1'b1;
                     end
 
                     if (lock_lines[holder] == addresses[tile][31:LINE_OFFSET_W]) begin
@@ -354,8 +362,28 @@ module atomic_snoop_bus #(
                     end
                 end
             end
-            lock_requested[tile] = locks[tile] && !lock_held[tile] && !lock_covered;
             data_blocked[tile] = data_covered && requests[tile] != BUS_WRITEBACK;
+        end
+        // A fetch can consume a waiter's round-robin turn while a lock holds
+        // its line. Preserve its opportunity after release by making fresh
+        // locks on that line yield. Waiters themselves use round-robin order.
+        always_comb begin
+            logic lock_yields;
+            lock_yields = 1'b0;
+            for (int waiter = 0; waiter < NUM_TILES; waiter++) begin
+                if (waiter != tile && lock_waiting[waiter] && lock_pending[waiter] &&
+                        lock_lines[waiter] == lock_lines[tile]) begin
+                    lock_yields = 1'b1;
+                end
+            end
+            for (int waiter = 0; waiter < REQUESTERS; waiter++) begin
+                if (waiter != tile && waiting_data_pending[waiter] &&
+                        waiting_data_lines[waiter] == lock_lines[tile]) begin
+                    lock_yields = 1'b1;
+                end
+            end
+            lock_requested[tile] = lock_pending[tile] && !lock_covered[tile] &&
+                (lock_waiting[tile] || !lock_yields);
         end
         assign active[tile] = (requests[tile] != BUS_IDLE && !data_blocked[tile]) || lock_requested[tile] ||
             fetch_requests[tile];
@@ -433,6 +461,13 @@ module atomic_snoop_bus #(
             assign masters[master].error = 1'b0;
             assign masters[master].read_data = '0;
         end
+    end
+
+    for (genvar requester = 0; requester < REQUESTERS; requester++) begin : waiting_data
+        // A cache can withdraw or replace a request while handling a snoop.
+        assign waiting_data_pending[requester] = data_waiting[requester] &&
+            requests[requester] != BUS_IDLE && requests[requester] != BUS_WRITEBACK &&
+            waiting_data_lines[requester] == addresses[requester][31:LINE_OFFSET_W];
     end
 
     assign owner_address = addresses[owner];
@@ -757,6 +792,11 @@ module atomic_snoop_bus #(
             supplier <= '0;
             strongest <= SNOOP_MISS;
             lock_held <= '0;
+            lock_waiting <= '0;
+            data_waiting <= '0;
+            for (int requester = 0; requester < REQUESTERS; requester++) begin
+                waiting_data_lines[requester] <= '0;
+            end
         end
         else begin
             state <= next_state;
@@ -770,6 +810,26 @@ module atomic_snoop_bus #(
             for (int tile = 0; tile < NUM_TILES; tile++) begin
                 lock_held[tile] <= locks[tile] &&
                     (lock_held[tile] || (state == LOCK && owner == requester_t'(tile)));
+
+                // Fetches and data transactions do not serve a waiting lock.
+                lock_waiting[tile] <= lock_pending[tile] &&
+                    (lock_covered[tile] || (lock_waiting[tile] &&
+                        !(state == IDLE && found && selected == requester_t'(tile) && first_state == LOCK)));
+            end
+
+            // Record only active, blocked data requests. Arbitration of that
+            // transaction clears its priority; an intervening fetch or lock
+            // grant leaves the data request waiting.
+            for (int requester = 0; requester < REQUESTERS; requester++) begin
+                if (data_blocked[requester] && requests[requester] != BUS_IDLE) begin
+                    data_waiting[requester] <= 1'b1;
+                    waiting_data_lines[requester] <= addresses[requester][31:LINE_OFFSET_W];
+                end
+                else begin
+                    data_waiting[requester] <= waiting_data_pending[requester] &&
+                        !(state == IDLE && found && selected == requester_t'(requester) &&
+                            !(first_state inside {FETCH, LOCK}));
+                end
             end
 
             if (state == SNOOP && all_answered) begin

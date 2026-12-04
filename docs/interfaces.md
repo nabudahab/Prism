@@ -149,7 +149,9 @@ The channels have no shared issue order.
 The direct fabric gives data priority when idle and holds its chosen channel until completion.
 Fetch progress requires gaps between data transactions and a completing target.
 `atomic_snoop` rotates among requesters and serves a tile's data request before
-its line lock and its fetch.
+its line lock and its fetch, among eligible requests.
+A fresh line lock yields to requesters that a held lock has kept waiting on
+that line. Waiting locks remain in the round-robin rotation.
 Every fabric holds the selected command and payload unchanged through downstream completion.
 The interface supplies no fairness, timeout, snoop or external reservation invalidation.
 
