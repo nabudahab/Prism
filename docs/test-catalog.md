@@ -36,13 +36,14 @@ The Base and Singlecycle `datapath_tb.toml` and
 of [`verification/program_cases.toml`](../verification/program_cases.toml), which
 start each program at the SoC RAM base and [compare it with Spike](verification.md#how-the-spike-comparison-works) on one [hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts).
 The suite runs these benches with each distinct tile alone, so a tile array runs
-these cases too. The `assembly`, `lrsc` and `stress` names end with a program, as in
+these cases too. The `assembly`, `lrsc`, `amo` and `stress` names end with a program, as in
 `assembly_lat7/test_alu_fwd` and `stress_lat2/seed00`:
 
 | Case | Programs | Applies when |
 | --- | --- | --- |
-| `assembly_lat2`, `_lat7` | `verification/programs/single_core` and `verification/programs/hart_tile` except LR/SC, at RAM latencies 2 and 7 | The core publishes retirement records |
+| `assembly_lat2`, `_lat7` | `verification/programs/single_core` and `verification/programs/hart_tile` except LR/SC and AMO, at RAM latencies 2 and 7 | The core publishes retirement records |
 | `lrsc_lat2`, `_lat7` | The four LR/SC programs, including faults outside installed RAM | The same, with Zalrsc |
+| `amo_lat2`, `_lat7` | `amo_outside_ram.asm`: AMO faults outside installed RAM | The same, with Zaamo |
 | `rv32m_div_lat2`, `_lat7` | `verification/programs/rv32m_div.S` | The same, with I and M |
 | `zmmul_lat2`, `_lat7` | `verification/programs/zmmul.S` | The same, with I and Zmmul |
 | `stress_lat2`, `_lat7` | Eight 256-instruction stress programs, `seed00` to `seed07` | The core publishes retirement records |

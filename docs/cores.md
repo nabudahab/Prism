@@ -338,11 +338,11 @@ Use the [CSR file](../source/core_tiles/base/rtl/pipeline/units/csr_file.sv) for
 On both Base and Singlecycle, LR.W, SC.W and the AMOs take their address from rs1
 without an offset; it must be word aligned. A misaligned LR.W raises a
 load-misaligned trap and a misaligned SC.W or AMO raises a store-misaligned trap,
-before any access. LR.W and SC.W also need an address in installed RAM, the first
-[`ram_bytes`](memory.md#memory-map-rules) bytes of the RAM window. Elsewhere LR.W
-raises a load access fault and SC.W raises a store access fault, whether or not
-the hart holds a reservation; both fault before any access and leave the
-reservation unchanged. AMOs accept any address. An access error on LR.W's read raises a load
+before any access. Every atomic also needs an address in installed RAM, the first
+[`ram_bytes`](memory.md#memory-map-rules) bytes of the RAM window. Elsewhere,
+including MMIO and ROM, LR.W raises a load access fault, and SC.W and the AMOs
+raise a store access fault, whether or not the hart holds a reservation; each
+faults before any access and leaves the reservation unchanged. An access error on LR.W's read raises a load
 access fault; one on SC.W's write or on either AMO access raises a store access fault.
 
 Decode and EX treat them as loads and stores, and MEM performs them.
@@ -356,7 +356,7 @@ fetches and traffic to other lines continue. An AMO then reads the word and writ
 combines the old word with rs2 for add, XOR, AND, OR, minimum and maximum, and
 AMOSWAP writes rs2 without it. rd receives the old word. SC.W writes rs2 only while
 the reservation covers its address after the lock takes effect, then writes 0 to rd;
-otherwise it makes no access and writes 1 to rd. On writable RAM an AMO or a
+otherwise it makes no access and writes 1 to rd. An AMO or a
 successful SC holds MEM until the cache completes the locked write. A later
 refill or write-back failure is reported through the [memory error path](memory.md#memory-errors).
 LR uses the ordinary load path. Older stores to unrelated words can still be

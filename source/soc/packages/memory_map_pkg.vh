@@ -39,7 +39,7 @@ package memory_map_pkg;
     endfunction
 
     // Reservable addresses are exactly installed RAM, the first PRISM_RAM_BYTES
-    // of the RAM window. LR and SC elsewhere raise an access fault.
+    // of the RAM window. LR, SC and AMOs elsewhere raise an access fault.
     function automatic logic is_reservable(input logic [31:0] address);
         return address - RAM_BASE < `PRISM_RAM_BYTES;
     endfunction

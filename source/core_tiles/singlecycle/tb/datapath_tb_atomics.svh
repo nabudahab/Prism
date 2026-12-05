@@ -1,23 +1,23 @@
 // Run LR, SC and every AMO with zero-wait memory under A. Model a DMA write
-// while an SC waits for its line lock and after an AMO read completes. Run LR,
-// SC and an AMO past installed RAM. Check memory effects, retirement and faults.
+// while an SC waits for its line lock and after an AMO read completes. Check
+// that LR, SC and an AMO past installed RAM fault before any access. Check
+// memory effects, retirement and faults.
 // Run: make sim verification/configs/singlecycle.toml BENCH=datapath_tb CASE=directed
 
             typedef riscv_pkg::word_t word_t;
             // DATA is the first 4 KiB page in installed RAM and OUTSIDE the
-            // first page past it, so one LUI loads either. The fixture memory
-            // decodes address bits 7:2, so OUTSIDE names DATA's words.
+            // first page past it, so one LUI loads either.
             localparam word_t DATA = (memory_map_pkg::RAM_BASE + 32'hfff) & ~32'hfff;
             localparam word_t OUTSIDE = (memory_map_pkg::RAM_BASE + `PRISM_RAM_BYTES + 32'hfff) & ~32'hfff;
             localparam word_t LUI_X1_DATA = {DATA[31:12], 12'h0b7}; // lui x1,DATA[31:12]
             localparam word_t LUI_X9_OUTSIDE = {OUTSIDE[31:12], 12'h4b7}; // lui x9,OUTSIDE[31:12]
-            localparam int TRAPS = 10;
+            localparam int TRAPS = 11;
             localparam word_t TRAP_PCS[TRAPS] = '{32'h58, 32'h8c, 32'h90, 32'h94, 32'h9c, 32'ha4, 32'ha8, 32'hb4,
-                32'hd4, 32'hd8};
+                32'hd4, 32'hd8, 32'hdc};
             localparam word_t TRAP_CAUSES[TRAPS] = '{32'd11, 32'd4, 32'd6, 32'd6, 32'd7, 32'd5, 32'd7, 32'd7,
-                32'd5, 32'd7};
+                32'd5, 32'd7, 32'd7};
             localparam word_t TRAP_VALUES[TRAPS] = '{32'h0, DATA + 32'h2, DATA + 32'h2, DATA + 32'h2,
-                DATA + 32'hf0, DATA + 32'hf4, DATA + 32'hf4, DATA + 32'hf0, OUTSIDE, OUTSIDE};
+                DATA + 32'hf0, DATA + 32'hf4, DATA + 32'hf4, DATA + 32'hf0, OUTSIDE, OUTSIDE, OUTSIDE};
             localparam word_t SC_INVALIDATED_PC = 32'hbc; // SC after the DMA write takes the line.
             localparam word_t DMA_WORD = 32'h12345678; // Value written by the other requester.
             localparam word_t DMA_AMO_PC = 32'hc8; // AMO raced by a pending DMA write.
@@ -353,7 +353,7 @@
                 expect_memory(32'hd0, DATA, 10, DMA_WORD, 1, DMA_WORD, 0, 0, 1, 0); // lr.w reserves DATA
                 expect_memory(32'hd4, OUTSIDE, 31, 0, 0, 0, 0, 0, 0, 0); // lr.w past installed RAM traps before any access
                 expect_memory(32'hd8, OUTSIDE, 31, 0, 0, 0, 0, 0, 0, 0); // sc.w past installed RAM traps before any access
-                expect_memory(32'hdc, OUTSIDE, 0, 0, 1, DMA_WORD, 1, DMA_WORD, 1, 1); // amoor.w accesses past installed RAM
+                expect_memory(32'hdc, OUTSIDE, 31, 0, 0, 0, 0, 0, 0, 0); // amoor.w past installed RAM traps before any access
                 expect_memory(32'he0, DATA, 11, 0, 0, 0, 1, DMA_WORD, 0, 1); // sc.w: the faults kept the reservation
                 repeat (3) begin
                     @(negedge clk);

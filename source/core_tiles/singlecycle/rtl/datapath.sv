@@ -493,7 +493,7 @@ module datapath #(
     logic decode_fault;
     logic target_fault;
     logic alignment_fault;
-    logic reservation_fault; // an LR or SC outside installed RAM
+    logic atomic_address_fault; // an LR, SC or AMO outside installed RAM
     logic access_allowed;
     assign decode_fault = ctif.control.illegal || (ctif.control.csr && csrfif.write_illegal);
     // With C every target is 2-byte aligned: JALR clears bit 0 and branch,
@@ -503,12 +503,12 @@ module datapath #(
     assign alignment_fault = memory_op &&
         ((ctif.control.size == ACCESS_HALF && access_address[0]) ||
         (ctif.control.size == ACCESS_WORD && access_address[1:0] != 0));
-    // LR and SC accept only installed RAM; AMOs accept any address. An SC
-    // outside it faults whether or not a reservation is held.
-    assign reservation_fault = (load_reserved || store_conditional) &&
+    // Atomics accept only installed RAM, where the line lock and snoops make
+    // them atomic. An SC outside it faults whether or not a reservation is held.
+    assign atomic_address_fault = (load_reserved || store_conditional || amo) &&
         !memory_map_pkg::is_reservable(rfif.read_data[0]);
     assign access_allowed = instruction_valid && !decode_fault && !target_fault && !alignment_fault &&
-        !reservation_fault;
+        !atomic_address_fault;
     // The probe edge captures the validated access. Its fabric request depends
     // only on held fields, so a shared bus response cannot feed back into decode.
     assign data.read_enable = memory_prepared && memory_read;
@@ -638,7 +638,7 @@ module datapath #(
     end
 
     // Priority is fetch fault, decode/CSR legality, ECALL, EBREAK, next-PC
-    // alignment, data alignment, LR/SC reservability, then data response
+    // alignment, data alignment, atomic address, then data response
     // fault. PC storage keeps pc instruction-aligned.
     // Pre-access checks suppress data enables; a backend fault arrives after
     // the issued request and suppresses architectural retirement instead.
@@ -678,7 +678,7 @@ module datapath #(
                     exception_cause = ctif.control.mem_write ? STORE_MISALIGNED : LOAD_MISALIGNED;
                     exception_value = access_address;
                 end
-                else if (reservation_fault) begin
+                else if (atomic_address_fault) begin
                     exception_valid = 1;
                     exception_cause = ctif.control.mem_write ? STORE_ACCESS_FAULT : LOAD_ACCESS_FAULT;
                     exception_value = access_address;

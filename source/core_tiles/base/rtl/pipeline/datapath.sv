@@ -92,7 +92,7 @@ module datapath #(
     //     grants, PC-relative target -> ID/EX. [compressed_decode,
     //     decode_csr_wait, build_idex]
     // EX: forwarded ALU results, CSR write value, branch resolution, alignment
-    //     and LR/SC reservability faults and tag probe; selected divide
+    //     and atomic address faults and tag probe; selected divide
     //     magnitude/sign -> EX/MEM packet, product -> multiplier register.
     //     [detect_execute_exception, zmmul, divide, calculate_write,
     //     predictor_feedback, build_exmem]
@@ -142,7 +142,7 @@ module datapath #(
     logic mem_fire_without_data; // mem_fire for an occupant without a data access, such as a fence or WFI.
     logic mem_stall; // MEM owns an unfinished data request or fence maintenance; observed by benches.
     exception_t fetch_fault; // The lookup at pc faults; its packet carries the fault to MEM.
-    exception_t execute_fault; // EX's fault for MEM: its packet's, an alignment fault or an LR/SC reservability fault.
+    exception_t execute_fault; // EX's fault for MEM: its packet's, an alignment fault or an atomic address fault.
     exception_t memory_fault; // The MEM occupant's data access completed with access_fault.
     exception_t exmem_exception; // EX/MEM packet exception, including memory_fault.
     logic memory_trap; // MEM's occupant carries a fault and waits for trap entry.
@@ -1002,7 +1002,7 @@ module datapath #(
     // Alignment needs only the low address bits, in parallel with the ALU.
     logic [1:0] address_sum_low;
     logic memory_alignment_fault;
-    logic reservation_fault; // EX holds an LR or SC outside installed RAM.
+    logic atomic_address_fault; // EX holds an LR, SC or AMO outside installed RAM.
     assign address_sum_low = resolved_operands.rs1_data[1:0] + idex_r.imm[1:0];
 
     always_comb begin
@@ -1026,15 +1026,14 @@ module datapath #(
     // With C every target is 2-byte aligned (detect_fetch_exception).
     assign branch_alignment_fault = !C_EXTENSION && bctif.taken &&
         (idex_r.control.is_jalr ? address_sum_low[1] : |idex_r.branch.target[1:0]);
-    // LR and SC accept only installed RAM; AMOs accept any address. imm_gen
-    // gives the atomic opcode a zero immediate, so rs1 is the address and the
-    // comparison bypasses the probe adder.
-    assign reservation_fault = A_EXTENSION && idex_r.control.memory.atomic &&
-        !(idex_r.control.memory.read && idex_r.control.memory.write) &&
+    // Atomics accept only installed RAM, where the D-cache lock and snoops
+    // make them atomic. imm_gen gives the atomic opcode a zero immediate, so
+    // rs1 is the address and the comparison bypasses the probe adder.
+    assign atomic_address_fault = A_EXTENSION && idex_r.control.memory.atomic &&
         !memory_map_pkg::is_reservable(resolved_operands.rs1_data);
 
     // A fault from fetch or decode passes through. Otherwise EX raises the
-    // data alignment fault, then the LR/SC reservability fault (Spike checks
+    // data alignment fault, then the atomic address fault (Spike checks
     // alignment first), then a branch's taken-target alignment fault. The
     // fault travels to MEM with the packet, so no comparison gates EX
     // readiness or recovery.
@@ -1050,7 +1049,7 @@ module datapath #(
                 // supplies the faulting address without the ALU selectors.
                 execute_fault.mtval = dcache.probe_address;
             end
-            else if (reservation_fault) begin
+            else if (atomic_address_fault) begin
                 execute_fault.valid = 1'b1;
                 execute_fault.cause = idex_r.control.memory.write
                     ? trap_causes_pkg::STORE_ACCESS_FAULT[7:0]
@@ -1759,11 +1758,11 @@ module datapath #(
     // dcache_if.vh: the cache takes a probe only when MEM's access, if any,
     // completes with hit. The probe is EX's advance in the case where MEM
     // leaves, so it needs neither dcache.hit nor mem_ready. A misaligned
-    // access, or an LR or SC outside installed RAM, traps in MEM without a
+    // access, or an atomic outside installed RAM, traps in MEM without a
     // request, so it prepares none.
     assign dcache.probe_accept = flow_cases[1].ex_fire && (mem_ready_without_hit || mem_ready_on_hit) &&
         (idex_r.control.memory.read || idex_r.control.memory.write) && !address_misaligned &&
-        !reservation_fault;
+        !atomic_address_fault;
 
     // The wide capture enables select on dcache.hit directly, between values
     // prepared for both hit results, so the hit reaches each register group

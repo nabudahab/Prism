@@ -164,14 +164,17 @@
                 check_fault(32'h00100193,1,8,1,0);      // addi x3,x0,1: fetch at PC 8 faults
                 check_fault(32'h10002183,5,256,0,1);    // lw x3,256(x0)
                 check_fault(32'h10002023,7,256,0,1);    // sw x0,256(x0)
-                // An AMO's faulting read reports the store cause.
                 if (core_uarch_pkg::A_EXTENSION) begin
-                    check_fault(32'h000021af,7,0,0,1);  // amoadd.w x3,x0,(x0)
-                end
-                // LR and SC outside installed RAM fault before any request.
-                if (core_uarch_pkg::A_EXTENSION && !memory_map_pkg::is_reservable(32'h0)) begin
-                    check_fault(32'h100021af,5,0);  // lr.w x3,(x0)
-                    check_fault(32'h180021af,7,0);  // sc.w x3,x0,(x0)
+                    if (memory_map_pkg::is_reservable(32'h0)) begin
+                        // An AMO's faulting read reports the store cause.
+                        check_fault(32'h000021af,7,0,0,1);  // amoadd.w x3,x0,(x0)
+                    end
+                    else begin
+                        // Atomics outside installed RAM fault before any request.
+                        check_fault(32'h100021af,5,0);  // lr.w x3,(x0)
+                        check_fault(32'h180021af,7,0);  // sc.w x3,x0,(x0)
+                        check_fault(32'h000021af,7,0);  // amoadd.w x3,x0,(x0)
+                    end
                 end
                 $display("CASE RV32I ECALL/EBREAK, strict decode, alignment, access faults, vectored-mode exception entry and precise MRET");
                 done = 1'b1;

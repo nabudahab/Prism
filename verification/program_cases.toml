@@ -18,7 +18,7 @@ retirement_stream = true
 [[cases.programs]]
 name = "program"
 sources = ["verification/programs/single_core/*.asm", "verification/programs/hart_tile/*.asm"]
-exclude = ["verification/programs/single_core/lrsc*.asm", "verification/programs/hart_tile/test_lrsc.asm"]
+exclude = ["verification/programs/single_core/lrsc*.asm", "verification/programs/single_core/amo*.asm", "verification/programs/hart_tile/test_lrsc.asm"]
 
 [[cases]]
 name = "lrsc_lat<lat>"
@@ -33,6 +33,20 @@ extensions = ["zalrsc"]
 [[cases.programs]]
 name = "program"
 sources = ["verification/programs/single_core/lrsc*.asm", "verification/programs/hart_tile/test_lrsc.asm"]
+
+[[cases]]
+name = "amo_lat<lat>"
+matrix = { lat = [2, 7] }
+memory_latency = "<lat>"
+max_cycles = 20000
+max_instructions = 10000
+[cases.when]
+max_harts = 1
+retirement_stream = true
+extensions = ["zaamo"]
+[[cases.programs]]
+name = "program"
+sources = ["verification/programs/single_core/amo*.asm"]
 
 [[cases]]
 name = "rv32m_div_lat<lat>"
