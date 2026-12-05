@@ -7,8 +7,8 @@ from tests.soc_inputs import (
     copy_sources,
     fixture_input,
     fixture_path,
-    require_core,
 )
+from tests.source_gate import require_core
 import shutil
 import struct
 import subprocess

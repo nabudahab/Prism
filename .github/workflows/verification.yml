@@ -165,10 +165,23 @@ jobs:
             ${{ runner.temp }}/spike/install/lib
           key: ${{ steps.spike.outputs.key }}
 
-      # The python group skips the tests whose fixtures need the Hazard3 source.
-      - name: Run framework tests with the Hazard3 source
+      # A test finds out that a submodule is missing from the vendor module or a
+      # core's vendor table. Select each test module that names vendor, or names
+      # a file in tests/ that does so directly or through other files there.
+      - name: Run the framework tests that depend on the Hazard3 source
         if: matrix.group == 'rtl'
-        run: python3 -m unittest discover -s tests -p 'test_*.py'
+        run: |
+          dependents='import pathlib, re
+          files = {path.stem: path.read_text() for path in pathlib.Path("tests").glob("*.py")}
+          names, found = set(), {"vendor"}
+          while found - names:
+              names |= found
+              pattern = re.compile(r"\b(" + "|".join(names) + r")\b")
+              found = {name for name, text in files.items() if pattern.search(text)}
+          print(*sorted("tests." + name for name in names if name.startswith("test_")))'
+          modules=$(python3 -c "$dependents")
+          echo "${modules:?no test module depends on the source}"
+          python3 -m unittest $modules
 
       # tests/ci.toml lists the simulated manifests. The plan runs each SoC
       # case once per covered part it has not run with, and each system case once.

@@ -2,7 +2,8 @@
 
 Run: PYTHONPATH=.:verification python3 -m unittest tests.test_core_scope"""
 from pathlib import Path
-from tests.soc_inputs import require_core, soc_config
+from tests.soc_inputs import soc_config
+from tests.source_gate import require_core
 import shutil
 import subprocess
 import tempfile

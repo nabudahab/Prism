@@ -24,7 +24,8 @@ from scripts import workflow
 from scripts.build import system_tests
 from scripts.build.layout import Layout
 from scripts.build.system import SystemLayout, load_system
-from tests.soc_inputs import fixture_bridge, fixture_path, require_socs
+from tests.soc_inputs import fixture_bridge, fixture_path
+from tests.source_gate import require_socs
 
 ROOT = Path(__file__).resolve().parents[1]
 

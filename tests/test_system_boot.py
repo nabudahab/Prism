@@ -14,9 +14,9 @@ from tests.soc_inputs import (
     fixture_path,
     fixture_tile,
     parked_soc,
-    require_socs,
     soc_config,
 )
+from tests.source_gate import require_socs
 import re
 import shutil
 import subprocess

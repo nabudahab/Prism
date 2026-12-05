@@ -7,10 +7,10 @@ from tests.soc_inputs import (
     fixture_path,
     fixture_tile,
     link_boot,
-    require_core,
     soc_config,
     soc_text,
 )
+from tests.source_gate import require_core
 import shutil
 import subprocess
 import tempfile

@@ -8,10 +8,8 @@ import json
 import shutil
 from pathlib import Path
 import tomllib
-import unittest
 
 from scripts.build import manifests
-from scripts.build.vendor import missing_for_socs
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / 'tests/inputs.toml'
@@ -114,16 +112,6 @@ def copy_sources(root):
             shutil.copytree(source, destination / source.name)
         else:
             (destination / source.name).symlink_to(source, target_is_directory=source.is_dir())
-
-
-def require_socs(*configs):
-    absent = missing_for_socs(configs)
-    if absent:
-        raise unittest.SkipTest('; '.join(absent))
-
-
-def require_core(name):
-    require_socs(soc_config(name))
 
 
 def _toml(value):
