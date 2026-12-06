@@ -1,5 +1,7 @@
 # Prism
 
+<img align="right" src="assets/prism-mark.svg" alt="Prism logo" width="128">
+
 Build an RV32 microcontroller, simulate it, run it on an FPGA and upload independently built firmware.
 Prism is a configurable SoC and microarchitecture framework in synthesizable SystemVerilog.
 

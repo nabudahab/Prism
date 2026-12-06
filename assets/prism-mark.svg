@@ -1,0 +1,29 @@
+<?xml version="1.0" ?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <title>Prism</title>
+  <defs>
+    <linearGradient id="fade" gradientUnits="userSpaceOnUse" x1="30.8" y1="65.5" x2="62.411764705882355" y2="65.25">
+      <stop stop-color="#F5F8FC" stop-opacity=".8"/>
+      <stop offset="1" stop-color="#F5F8FC" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#F8FBFE"/>
+      <stop offset="1" stop-color="#E5EEF6"/>
+    </linearGradient>
+  </defs>
+  <polygon points="49.000,20.000 87.000,105.000 15.000,105.000" fill="url(#glass)"/>
+  <g opacity="0.69">
+    <polygon points="31.520,63.700 62.412,50.000 76.047,80.500 30.080,67.300" fill="#8263E1"/>
+    <polygon points="31.520,63.700 62.412,50.000 72.638,72.875 30.440,66.400" fill="#139DB3"/>
+    <polygon points="31.520,63.700 62.412,50.000 69.229,65.250 30.800,65.500" fill="#DFA42E"/>
+    <polygon points="31.520,63.700 62.412,50.000 65.821,57.625 31.160,64.600" fill="#D94E6A"/>
+  </g>
+  <polygon points="31.520,63.700 62.412,50.000 76.047,80.500 30.080,67.300" fill="url(#fade)"/>
+  <path d="M62.412,50 L49,20 15,105 87,105 76.047,80.5" fill="none" stroke="#44566B" stroke-width="3.5" stroke-linejoin="miter" stroke-linecap="butt" stroke-miterlimit="6"/>
+  <path d="M59.9,48 L49.1,25.9 20.3,101.7 81.5,101.7 73.5,83.4" fill="none" stroke="#A8BED2" stroke-opacity=".8" stroke-width="1.05" stroke-linejoin="miter"/>
+  <path d="M5.000,75.500L30.800,65.500" fill="none" stroke="#8393A8" stroke-width="4.8" stroke-linecap="butt"/>
+  <polygon points="62.412,50.000 121.000,33.500 121.000,91.500 76.047,80.500" fill="#8263E1"/>
+  <polygon points="62.412,50.000 121.000,33.500 121.000,77.000 72.638,72.875" fill="#139DB3"/>
+  <polygon points="62.412,50.000 121.000,33.500 121.000,62.500 69.229,65.250" fill="#DFA42E"/>
+  <polygon points="62.412,50.000 121.000,33.500 121.000,48.000 65.821,57.625" fill="#D94E6A"/>
+</svg>
