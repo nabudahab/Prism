@@ -8,6 +8,11 @@
 // local RAM reservations; completion depends on the fabric releasing wait.
 // The manager issues an exclusive address only after the preceding exclusive
 // data phase completes, as required by AHB5 exclusive-transfer spacing.
+// prepare announces each access on the edge before read or write first
+// presents it, with its byte address and HSIZE, so a cache can start its
+// lookup during the AHB address phase. It may be high while an access waits;
+// the announcement holds only on an edge where no access is active or the
+// active one completes without error.
 module ahb_to_blocking #(
     parameter bit EXCLUSIVES = 0
 )(
@@ -15,6 +20,9 @@ module ahb_to_blocking #(
     input logic n_rst,
     input ahb5_pkg::ahb_request_t request,
     output ahb5_pkg::ahb_response_t response,
+    output logic prepare,
+    output logic [31:0] prepare_address, // byte address, meaningful with prepare
+    output logic [2:0] prepare_size, // HSIZE, meaningful with prepare
     output logic read,
     output logic write,
     output logic [31:0] address,
@@ -52,6 +60,8 @@ module ahb_to_blocking #(
     logic [27:0] effective_reservation;
     logic [2:0] effective_size;
     logic effective_priv;
+    logic read_offered; // a read address phase that issues on the next edge it is accepted
+    logic write_staged; // the captured write issues after this edge
 
     // Reject before issuing any downstream operation; supported accesses never
     // straddle a 32-bit AHB word or the containing 64-bit Prism beat.
@@ -64,6 +74,17 @@ module ahb_to_blocking #(
     assign failed_sc=command.hexcl && command.hwrite && !exclusive_ok;
     assign read = state == ACCESS && !command.hwrite;
     assign write = state == ACCESS && command.hwrite && !failed_sc;
+
+    // A read issues on the edge that accepts its address, which IDLE and
+    // ERROR_LAST do at once and ACCESS does on its completion edge. A write
+    // issues after WRITE_DATA, so it is announced there from the command.
+    // ERROR_FIRST and WRITE_DATA hold HREADY low and accept no address.
+    assign read_offered = request.htrans[1] && !request.hwrite && !malformed &&
+        (state == IDLE || state == ERROR_LAST || state == ACCESS);
+    assign write_staged = state == WRITE_DATA && !failed_sc;
+    assign prepare = read_offered || write_staged;
+    assign prepare_address = write_staged ? command.haddr : request.haddr;
+    assign prepare_size = write_staged ? command.hsize : request.hsize;
 
     // Prism addresses name an aligned 64-bit beat. Preserve AHB's byte-lane
     // placement within its 32-bit word, then select the lower/upper beat half.

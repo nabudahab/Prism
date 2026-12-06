@@ -26,7 +26,8 @@
 // overlaps the BUSY phase, and the LR's reservation survives for its SC. Trial
 // 0 completes that write without backpressure; trial 1 holds wait_request.
 // A failed SC completes while wait_request stays high, because a fabric
-// samples wait only with an active request.
+// samples wait only with an active request. Every fabric access must follow
+// a prepare announcement of its byte address and HSIZE on the edge before.
 // Run: make sim source/core_tiles/hazard3/core.toml BENCH=ahb_to_blocking_tb
 module ahb_to_blocking_tb;
     logic clk=0;
@@ -47,9 +48,37 @@ module ahb_to_blocking_tb;
     int reads=0;
     logic [31:0] last_write_address;
     logic [63:0] last_write_data;
+    logic prepare;
+    logic [31:0] prepare_address;
+    logic [2:0] prepare_size;
+    logic announced=0; // prepare held on the previous edge
+    logic [31:0] announced_address;
+    logic [2:0] announced_size;
+    logic access_waiting=0; // an access stays active after the previous edge
     assign read_data=64'h1122334455667788;
     assign error=(read || write) && (address==32'hdead0000 || inject_error);
     ahb_to_blocking #(.EXCLUSIVES(1)) DUT(.*);
+
+    // Every access is announced on the edge before its first cycle with the
+    // byte address and HSIZE it then issues; an announcement holds only on an
+    // edge with no active access or a completion without error.
+    always @(posedge clk) begin
+        if(!n_rst) begin
+            announced<=0;
+            access_waiting<=0;
+        end
+        else begin
+            if((read || write) && !access_waiting) begin
+                assert(announced && announced_address==DUT.command.haddr && announced_size==DUT.command.hsize)
+                    else $fatal(1,"Access %x issued without its announcement",DUT.command.haddr);
+            end
+            access_waiting<=(read || write) && wait_request;
+            announced<=prepare && (!(read || write) || (!wait_request && !error));
+            announced_address<=prepare_address;
+            announced_size<=prepare_size;
+        end
+    end
+
     always @(posedge clk) begin
         if(write && !wait_request && !error) begin
             writes++;

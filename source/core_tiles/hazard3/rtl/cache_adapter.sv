@@ -35,8 +35,14 @@ module cache_adapter (
     dcache_if access();
     cache_fabric_if pending();
     logic [7:0] fetch_mask;
-    logic data_prepared;
+    logic data_prepared; // The enabled access, or the next one, has taken its probe.
     logic data_active;
+    logic data_prepare;
+    logic [31:0] data_prepare_address;
+    logic [2:0] data_prepare_size; // HSIZE
+    access_size_t prepare_access_size;
+    logic late_probe;
+    logic access_enabled;
     logic [2:0] byte_offset;
     logic [7:0] access_mask;
     logic [63:0] store_payload;
@@ -49,12 +55,14 @@ module cache_adapter (
 
     ahb_to_blocking fetch_port (
         .clk(clk), .n_rst(n_rst), .request(instruction), .response(instruction_response),
+        .prepare(), .prepare_address(), .prepare_size(),
         .read(pending.instruction_read), .write(), .address(pending.instruction_address),
         .write_data(), .mask(fetch_mask), .read_data(pending.instruction_data),
         .wait_request(pending.instruction_wait), .error(pending.instruction_error)
     );
     ahb_to_blocking #(.EXCLUSIVES(1)) data_port (
         .clk(clk), .n_rst(n_rst), .request(data), .response(data_response),
+        .prepare(data_prepare), .prepare_address(data_prepare_address), .prepare_size(data_prepare_size),
         .read(pending.data_read), .write(pending.data_write), .address(pending.data_address),
         .write_data(pending.data_write_data), .mask(pending.data_mask),
         .read_data(pending.data_read_data), .wait_request(pending.data_wait), .error(pending.data_error)
@@ -120,17 +128,37 @@ module cache_adapter (
                 access.size = ACCESS_WORD;
             end
         endcase
+        case (data_prepare_size)
+            3'd0: begin
+                prepare_access_size = ACCESS_BYTE;
+            end
+
+            3'd1: begin
+                prepare_access_size = ACCESS_HALF;
+            end
+
+            default: begin
+                prepare_access_size = ACCESS_WORD;
+            end
+        endcase
     end
 
     assign access_mask = pending.data_mask >> byte_offset;
     assign store_payload = pending.data_write_data >> (8 * byte_offset);
     assign data_active = pending.data_read || pending.data_write;
     assign access.address = pending.data_address | {29'b0, byte_offset};
-    assign access.probe_address = access.address;
-    assign access.probe_size = access.size;
-    assign access.probe_accept = data_active && !data_prepared;
+    // The bridge's announcement is the probe, so an access starts enabled. An
+    // access that starts unprepared, because maintenance withheld its
+    // announcement, spends its first cycle on its own probe. The bridge
+    // admits only aligned accesses, so the announced HADDR equals the access
+    // byte address that access.address rebuilds from the mask.
+    assign late_probe = data_active && !data_prepared;
+    assign access.probe_accept = late_probe || (data_prepare && !access.clean && !access.halt);
+    assign access.probe_address = late_probe ? access.address : data_prepare_address;
+    assign access.probe_size = late_probe ? access.size : prepare_access_size;
     assign access.read_enable = pending.data_read && data_prepared;
     assign access.write_enable = pending.data_write && data_prepared;
+    assign access_enabled = access.read_enable || access.write_enable;
     assign access.write_data = store_payload[31:0];
     // The AHB bridge consumes exclusive qualifiers before cache lookup.
     assign access.lock = 1'b0;
@@ -152,11 +180,14 @@ module cache_adapter (
             fence_state <= IDLE;
         end
         else begin
-            if (access.probe_accept) begin
-                data_prepared <= 1'b1;
-            end
+            // A probe takes effect on an edge without an enabled access, or
+            // on the enabled access's hit edge (dcache_if.vh). A fault edge
+            // ignores it; the bridge then accepts no address until ERROR_LAST.
             if (data_active && !pending.data_wait) begin
-                data_prepared <= 1'b0;
+                data_prepared <= access.probe_accept && access.hit;
+            end
+            else if (access.probe_accept && !access_enabled) begin
+                data_prepared <= 1'b1;
             end
             case (fence_state)
                 IDLE: begin
