@@ -5,7 +5,7 @@
 // checks a refused start and independent W1C flags through the same MMIO CDC.
 // Run: make sim verification/configs/base_peripherals.toml BENCH=system_tb CASE=peripheral_dma
 
-task automatic run_scenario;
+task automatic run_dma;
     localparam logic [31:0] DMA_BASE = `BENCH_DMA_BASE;
     localparam logic [31:0] IRQ_BASE = `BENCH_IRQ_BASE;
     localparam logic [31:0] SOURCE_RAM = `PRISM_RAM_BASE;
@@ -29,7 +29,7 @@ task automatic run_scenario;
     expect32(SOURCE_RAM, 32'h12345678);
     expect32(DESTINATION_RAM, 32'hdeadbeef);
     expect32(IRQ_BASE, `BENCH_IRQ_DMA_MASK);
-    assert (system_tb.peripheral_dma.dut.core_external_irq)
+    assert (system_tb.peripheral.dut.core_external_irq)
     else begin
         $fatal(1, "DMA IRQ failed to reach the CPU domain");
     end
@@ -53,7 +53,7 @@ task automatic run_scenario;
     expect32(DMA_BASE + 32'h44, 0);
     expect32(DMA_BASE + 32'h14, 0, 1); // Hole between channel register blocks.
     expect32(DMA_BASE + 32'h48, 0, 1); // First address past the decoded registers.
-    assert (!system_tb.peripheral_dma.dut.core_external_irq)
+    assert (!system_tb.peripheral.dut.core_external_irq)
     else begin
         $fatal(1, "DMA IRQ remained active after source and controller completion");
     end

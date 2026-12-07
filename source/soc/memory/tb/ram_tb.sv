@@ -6,7 +6,7 @@
 `include "memory_map_pkg.vh"
 
 // Independent RAM fixtures use 100 MHz clocks and active-low asynchronous reset.
-// CASE="": initialized storage, captured commands and map-sized capacity run together.
+// CASE="" selects all three fixtures unless +case=<name> selects one.
 // CASE="storage": initialization word order, masks, neighbors, last beat and debug
 // reads held between sampling edges.
 // CASE="transactions": latency, captured-payload stability, same-address transfers and
@@ -29,6 +29,21 @@ module ram_tb #(
             end
         end
         return "ram_init.dat";
+    endfunction
+
+    function automatic string selected_case();
+        string runtime_case;
+        if (CASE != "") begin
+            return CASE;
+        end
+        if ($value$plusargs("case=%s", runtime_case)) begin
+            return runtime_case;
+        end
+        return "";
+    endfunction
+
+    function automatic bit case_selected(input string name);
+        return selected_case() == "" || selected_case() == name;
     endfunction
 
     wire [2:0] done;
@@ -54,13 +69,16 @@ module ram_tb #(
     end
 
     initial begin
-        assert (CASE == "" || CASE == "storage" || CASE == "transactions" || CASE == "capacity")
+        string selection;
+        selection = selected_case();
+        assert (selection == "" || selection == "storage" || selection == "transactions" ||
+            selection == "capacity")
             else begin
-                $fatal(1, "FAIL: unknown RAM CASE %s", CASE);
+                $fatal(1, "FAIL: unknown RAM CASE %s", selection);
             end
         wait (&done);
         $display("PASS: ram_tb CASE=%s LAT=%0d RAM=%0d",
-            CASE == "" ? "directed" : CASE, LAT, soc_config_pkg::RAM_BYTES);
+            selection == "" ? "directed" : selection, LAT, soc_config_pkg::RAM_BYTES);
         $finish;
     end
 endmodule

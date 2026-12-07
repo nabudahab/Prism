@@ -129,7 +129,7 @@ def compile_bench(manifest, bench, model, *, parameters=None, entrypoint=None, c
                '--Mdir', str(model), '-o', 'simulate', '-I' + str(generated),
                '-I' + str(bench_directory),
                *['-I' + str(path) for path in dict.fromkeys(includes)],
-               *[f'-G{name}={value}' for name, value in (parameters or {}).items()],
+               *[f'-G{name}={value}' for name, value in sorted((parameters or {}).items())],
                *map(str, dict.fromkeys(sources)), str(bench)]
     log = model.parent / f'{model.name}.compile.log'
     inputs = [*sources, *paths, *components.inherited_files, Path(__file__), ROOT / 'scripts/build/fabric.py',
@@ -183,7 +183,7 @@ def run_bench(manifest, name, output, action, components, *, selected=None,
         _run_bench(manifest, name, bench, output / case['name'], action, components,
                    entrypoint=entrypoint, parameters=parameters,
                    plusargs=case.get('plusargs', []), memory=case.get('memory'),
-                   timeout=case.get('timeout', 600))
+                   timeout=case.get('timeout', 600), model_root=output)
 
 
 def standalone_target(manifest, name, components, *, description=None):
@@ -203,9 +203,18 @@ def standalone_target(manifest, name, components, *, description=None):
 
 
 def _run_bench(manifest, name, bench, output, action, components, *, entrypoint=None,
-               parameters=None, plusargs=(), memory=None, timeout=600):
+               parameters=None, plusargs=(), memory=None, timeout=600, model_root=None):
     with artifacts.session() as budget:
-        model = budget.bind(output / 'models' / name, generated=True)
+        if model_root is None:
+            model_path = output / 'models' / name
+        else:
+            # Keep case results separate while sharing models with equal elaboration inputs.
+            # compile_model also checks the compiler, command and contents of these inputs.
+            selected_map = Path(memory or supplied_map()).resolve()
+            identity = [manifest, bench, entrypoint or '', selected_map,
+                        *(f'{key}={value}' for key, value in sorted((parameters or {}).items()))]
+            model_path = artifacts.model_directory(model_root, name, identity)
+        model = budget.bind(model_path, generated=True)
         simulator = compile_bench(manifest, bench, model, components=components, entrypoint=entrypoint,
                                   parameters=parameters, memory=memory)
         command = [str(simulator), *['+' + value.removeprefix('+') for value in plusargs]]
@@ -421,7 +430,7 @@ def run_tile_default(bench, layout, output, action, values):
     sources = private_sources or [path for path in layout.files if path.suffix in ('.sv', '.v')]
     command = [os.environ.get('VERILATOR', 'verilator'), '--binary', '--timing', '--assert',
                '-Wno-fatal', '--timescale-override', '1ns/1ps', '--build-jobs', str(artifacts.verilator_jobs()),
-               '-MAKEFLAGS', 'OPT_FAST=-O1', *artifacts.compiler_flags(),
+               *artifacts.compiler_flags(),
                *layout.verilator_flags(), '--top-module', top, '-I' + str(bench.source.parent),
                *[f'-G{key}={value}' for key, value in layout.bench_parameters(bench.source).items()],
                '-o', 'simulate', *sources, bench.source]

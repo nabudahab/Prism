@@ -19,7 +19,8 @@
 
 // Independent systems use 100 MHz CPU clocks and asynchronous active-low reset. PROGRAM
 // selects RAM-image execution. CASE selects the associated fixture in the adjacent
-// system_tb_*.svh files.
+// system_tb_*.svh files. CASE="peripheral" selects the shared debug-host DUT and
+// +case=<name> chooses its scenario.
 // Directed boot cases cover address decode, instruction fetch faults, loaded images, FPGA
 // reset and tile arrays. The application, UART loader and boot-hart
 // fixtures check ROM startup. Coherent program fixtures check shared memory across harts.
@@ -97,36 +98,17 @@ module system_tb #(
     if (CASE == "coherent_program") begin : coherent_program
 `include "system_tb_coherent_program.svh"
     end
-    else if (CASE == "peripheral_adc") begin : peripheral_adc
+    else if (CASE == "peripheral" || CASE == "peripheral_adc" || CASE == "peripheral_dma" ||
+        CASE == "peripheral_gpio_single" || CASE == "peripheral_gpio" || CASE == "peripheral_i2c" ||
+        CASE == "peripheral_pwm" || CASE == "peripheral_spi" || CASE == "peripheral_watchdog") begin : peripheral
         `include "system_tb_peripheral_host.svh"
         `include "system_tb_peripheral_adc.svh"
-    end
-    else if (CASE == "peripheral_dma") begin : peripheral_dma
-        `include "system_tb_peripheral_host.svh"
         `include "system_tb_peripheral_dma.svh"
-    end
-    else if (CASE == "peripheral_gpio_single") begin : peripheral_gpio_single
-        `include "system_tb_peripheral_host.svh"
         `include "system_tb_peripheral_gpio_single.svh"
-    end
-    else if (CASE == "peripheral_gpio") begin : peripheral_gpio
-        `include "system_tb_peripheral_host.svh"
         `include "system_tb_peripheral_gpio.svh"
-    end
-    else if (CASE == "peripheral_i2c") begin : peripheral_i2c
-        `include "system_tb_peripheral_host.svh"
         `include "system_tb_peripheral_i2c.svh"
-    end
-    else if (CASE == "peripheral_pwm") begin : peripheral_pwm
-        `include "system_tb_peripheral_host.svh"
         `include "system_tb_peripheral_pwm.svh"
-    end
-    else if (CASE == "peripheral_spi") begin : peripheral_spi
-        `include "system_tb_peripheral_host.svh"
         `include "system_tb_peripheral_spi.svh"
-    end
-    else if (CASE == "peripheral_watchdog") begin : peripheral_watchdog
-        `include "system_tb_peripheral_host.svh"
         `include "system_tb_peripheral_watchdog.svh"
     end
     else if (CASE == "watchdog_exempt") begin : watchdog_exempt

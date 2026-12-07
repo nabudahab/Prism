@@ -54,6 +54,6 @@ if (1) begin : gpio_registers
     endtask
 end
 
-task automatic run_scenario;
-    system_tb.peripheral_gpio.gpio_registers.check_registers();
+task automatic run_gpio;
+    system_tb.peripheral.gpio_registers.check_registers();
 endtask

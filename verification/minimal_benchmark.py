@@ -157,7 +157,7 @@ def build_model(layout, out, ram_latency=1):
                 '1ns/1ps',
                 '--build-jobs',  # parallel C++ compile jobs (JOBS)
                 str(verilator_jobs()),
-                *compiler_flags(),
+                *compiler_flags(opt_fast='-O1'),
                 *layout.verilator_flags(),
                 '--top-module',
                 'system_tb',

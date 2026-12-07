@@ -25,7 +25,7 @@ if (1) begin : pwm_registers
         write32(`BENCH_PWM_BASE + 8, 8);
         expect32(`BENCH_PWM_BASE + 20, 32'h80000000);
         expect32(`BENCH_IRQ_BASE, `BENCH_IRQ_PWM_MASK);
-        assert (system_tb.peripheral_pwm.dut.core_external_irq && pwm_out == 32'h80000000 && pwm_oe == 32'h80000000) else begin
+        assert (system_tb.peripheral.dut.core_external_irq && pwm_out == 32'h80000000 && pwm_oe == 32'h80000000) else begin
             $fatal(1, "PWM bit31/IRQ crossing");
         end
         expect32(`BENCH_IRQ_BASE + 24, `BENCH_IRQ_PWM_CLAIM_ID);
@@ -33,7 +33,7 @@ if (1) begin : pwm_registers
         write32(`BENCH_PWM_BASE + 28, 8);
         write32(`BENCH_IRQ_BASE + 24, `BENCH_IRQ_PWM_CLAIM_ID);
         expect32(`BENCH_IRQ_BASE, 0);
-        assert (!system_tb.peripheral_pwm.dut.core_external_irq) else begin
+        assert (!system_tb.peripheral.dut.core_external_irq) else begin
             $fatal(1, "PWM IRQ clear crossing");
         end
         $display("PASS: PWM/GPIO map, bit31 and wrap IRQ through production CDC");
@@ -41,6 +41,6 @@ if (1) begin : pwm_registers
     endtask
 end
 
-task automatic run_scenario;
-    system_tb.peripheral_pwm.pwm_registers.check_registers();
+task automatic run_pwm;
+    system_tb.peripheral.pwm_registers.check_registers();
 endtask

@@ -4,10 +4,12 @@ Run: PYTHONPATH=.:verification python3 -m unittest tests.test_artifact_models
 Synthetic compiler outputs isolate artifact policy from Verilator behavior.
 """
 import contextlib
+import hashlib
 import io
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -41,8 +43,13 @@ model = Path(sys.argv[-1])
 (model / 'Vtop.cpp').write_text('source')
 (model / 'Vtop__pch.h.fast.gch').write_bytes(b'p' * 1024 * 1024)
 (model / 'Vtop.mk').write_text('makefile')
+for name in ('stABC123', 'other.gch', 'other.o', 'other.a', 'other.cpp', 'other.h', 'other.mk', 'other.d', 'unknown'):
+    (model / name).write_bytes(b'p' * 1024)
+for name in ('.deps', 'obj_dir'):
+    (model / name).mkdir()
+    (model / name / 'artifact').touch()
 (model / 'Vtop__ver.d').write_text(f'{model}/Vtop.cpp : {model}/Vtop.mk')
-(model / 'simulate').write_text('linked binary')
+(model / 'simulate').write_text('#!/bin/sh\\nexit 0\\n')
 (model / 'simulate').chmod(0o755)
 (model / 'Vtop').write_text('default linked binary')
 (model / 'Vtop').chmod(0o755)
@@ -64,8 +71,127 @@ model = Path(sys.argv[-1])
             self.assertTrue((model / 'Vtop').is_file())
             # The dependency list decides later reuse, so compaction keeps it.
             self.assertTrue((model / 'Vtop__ver.d').is_file())
+            self.assertEqual({p.name for p in model.iterdir()},
+                             {'.binding.json', 'Vtop__ver.d', 'simulate', 'Vtop'})
+            self.assertEqual((model / 'simulate').read_text(), '#!/bin/sh\nexit 0\n')
+            subprocess.run([model / 'simulate'], check=True)
         self.assertEqual((output / 'summary.txt').read_text(), 'keep result')
         self.assertLess(artifacts.size(self.root / 'store'), 1024 * 1024)
+
+    def test_clear_model_preserves_caller_inputs_but_removes_build_outputs(self):
+        model = self.root / 'model'
+        model.mkdir()
+        preserved = {'inputs.sha256', 'build.stamp', 'build.log', 'report.json', 'caller.txt'}
+        for name in preserved | {'Vtop', 'custom-output', 'stABC123', 'other.gch', 'unknown'}:
+            (model / name).touch()
+        (model / 'generated').mkdir()
+        (model / 'generated' / 'settings.h').touch()
+        (model / 'obj_dir').mkdir()
+        artifacts.clear_model(model, ['verilator', '-o', 'custom-output'])
+        self.assertEqual({p.name for p in model.iterdir()}, preserved | {'generated'})
+        self.assertTrue((model / 'generated' / 'settings.h').is_file())
+
+    def test_failed_or_timed_out_build_discards_incomplete_models(self):
+        for keep in ('0', '1'):
+            for failure, suffix in ((RuntimeError, 'raise SystemExit(1)'),
+                                    (subprocess.TimeoutExpired, 'import time; time.sleep(30)')):
+                with self.subTest(keep=keep, failure=failure), \
+                        patch.dict(os.environ, PRISM_VERIFY_KEEP_MODELS=keep), artifacts.session() as budget:
+                    model = budget.bind(self.root / f'model-{keep}-{failure.__name__}', generated=True)
+                    command = self.compiler(model)
+                    command[2] += suffix + '\n'
+                    command[-2:-2] = ['-o', 'simulate']
+                    with self.assertRaises(failure):
+                        artifacts.execute(command, model / 'build.log', timeout=.5)
+                    self.assertTrue((model / 'build.log').is_file())
+                    for name in ('stABC123', 'other.gch', 'Vtop.cpp', 'simulate', 'Vtop__ver.d'):
+                        self.assertEqual((model / name).exists(), keep == '1')
+
+    @unittest.skipUnless(shutil.which('cc') and shutil.which('strip'), 'needs cc and strip')
+    def test_compaction_strips_elf_and_keeps_it_executable(self):
+        with artifacts.session() as budget:
+            model = budget.bind(self.root / 'model', generated=True)
+            source = self.root / 'fixture.c'
+            source.write_text('int main(void) { return 0; }\n')
+            binary = model / 'simulate'
+            subprocess.run(['cc', '-g', source, '-o', binary], check=True)
+            before = binary.stat().st_size
+            artifacts.compact_model(model)
+            self.assertLess(binary.stat().st_size, before)
+            subprocess.run([binary], check=True)
+
+    def test_deduplicated_binaries_count_once_and_blobs_follow_the_last_reference(self):
+        budget = artifacts.store()
+        models = [budget.root / 'outputs' / name for name in ('first', 'second')]
+        contents = b'fixture' * (1024 * 1024)
+        for model in models:
+            model.mkdir()
+            binary = model / 'simulate'
+            binary.write_bytes(contents)
+            binary.chmod(0o755)
+            artifacts.compact_model(model)
+        first, second = (model / 'simulate' for model in models)
+        blob = budget.root / 'blobs' / hashlib.sha256(contents).hexdigest()
+        self.assertTrue(first.samefile(second))
+        self.assertTrue(first.samefile(blob))
+        self.assertEqual(blob.stat().st_nlink, 3)
+        used, count = artifacts.measure(budget.root)
+        self.assertEqual(used, sum(Path(directory).stat().st_blocks * 512
+                                   for directory, _, _ in os.walk(budget.root)) + blob.stat().st_blocks * 512)
+        self.assertEqual(count, sum(1 + len(files) for _, _, files in os.walk(budget.root)))
+        # Removing one reference frees directory blocks, not the shared binary.
+        os.utime(models[0], (1, 1))
+        budget.target = used - blob.stat().st_blocks * 512 // 2
+        budget.check()
+        self.assertFalse(first.exists())
+        self.assertFalse(second.exists())
+        self.assertFalse(blob.exists())
+        self.assertLessEqual(artifacts.size(budget.root), budget.target)
+
+    def test_blob_collection_preserves_references_and_removes_orphans_without_eviction(self):
+        budget = artifacts.store()
+        models = [budget.root / 'outputs' / name for name in ('first', 'second')]
+        for model in models:
+            model.mkdir()
+            binary = model / 'simulate'
+            binary.write_text('#!/bin/sh\nexit 0\n')
+            binary.chmod(0o755)
+            artifacts.compact_model(model)
+        blob, = (budget.root / 'blobs').iterdir()
+        shutil.rmtree(models[0])
+        budget.check()
+        self.assertEqual(blob.stat().st_nlink, 2)
+        shutil.rmtree(models[1])
+        budget.check()
+        self.assertFalse(blob.exists())
+
+    def test_deduplication_falls_back_when_hardlinks_are_unavailable(self):
+        with artifacts.session() as budget:
+            model = budget.bind(self.root / 'model', generated=True)
+            binary = model / 'simulate'
+            binary.write_text('#!/bin/sh\nexit 0\n')
+            binary.chmod(0o755)
+            with patch.object(artifacts.os, 'link', side_effect=OSError('hardlinks unavailable')):
+                artifacts.compact_model(model)
+            subprocess.run([binary], check=True)
+            self.assertFalse(list((budget.root / 'blobs').iterdir()))
+
+    def test_compiler_flags_default_to_size_optimization_and_honor_overrides(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(artifacts.compiler_flags(), [
+                '-MAKEFLAGS', 'CXX=g++', '-MAKEFLAGS', 'LINK=g++',
+                '-MAKEFLAGS', 'OPT_FAST=-Os', '-MAKEFLAGS', 'OPT_SLOW=-Os',
+            ])
+            self.assertIn('OPT_FAST=-O1', artifacts.compiler_flags(opt_fast='-O1'))
+            with patch.dict(os.environ, OPT_FAST='-O3', OPT_SLOW=''):
+                flags = artifacts.compiler_flags()
+                self.assertIn('OPT_FAST=-O3', flags)
+                self.assertIn('OPT_SLOW=', flags)
+                self.assertNotIn('OPT_FAST=-Os', flags)
+            with patch.dict(os.environ, MAKEFLAGS='-- OPT_FAST=-O0 OPT_SLOW=-O2'):
+                flags = artifacts.compiler_flags()
+                self.assertEqual(flags, ['-MAKEFLAGS', 'CXX=g++', '-MAKEFLAGS', 'LINK=g++'])
+                self.assertEqual(artifacts.verilator_environment()['MAKEFLAGS'], '-- OPT_FAST=-O0 OPT_SLOW=-O2')
 
     def test_incremental_mode_retains_compile_inputs(self):
         with patch.dict(os.environ, PRISM_VERIFY_KEEP_MODELS='1'):
@@ -180,6 +306,7 @@ model = Path(sys.argv[-1])
 
         def compiled(*args, **kwargs):
             (directory / 'simulate').write_text('binary')
+            (directory / 'simulate').chmod(0o755)
             (directory / 'Vtop.mk').write_text('makefile')
             (directory / 'Vtop__ver.d').write_text(f'{directory}/Vtop.cpp : {bench}\n')
             artifacts.compact_model(directory)
@@ -272,10 +399,13 @@ model = Path(sys.argv[-1])
         for runner in self.RUNNERS:
             with self.subTest(runner=runner), contextlib.ExitStack() as fixtures, \
                     patch.dict(os.environ, MAKEFLAGS=flags, MFLAGS='-j2'):
+                os.environ.pop('OPT_FAST', None)
                 _, _, module, build, linked = self.runner_fixture(runner, fixtures)
                 with patch.object(module, 'execute', side_effect=linked) as compile_command:
                     build()
                 environment = compile_command.call_args.kwargs['env']
+                if runner != 'shared':
+                    self.assertIn('OPT_FAST=-O1', compile_command.call_args.args[0])
                 # --build-jobs (JOBS) alone sets the model's make job count.
                 self.assertEqual(environment['MAKEFLAGS'], '-- CXXFLAGS=-O2\\ -g')
                 self.assertNotIn('MFLAGS', environment)
@@ -435,17 +565,17 @@ model = Path(sys.argv[-1])
 
     def test_compiler_flag_variables_change_the_tool_identity(self):
         with patch.dict(os.environ):
-            for key in ('USER_CPPFLAGS', 'USER_LDFLAGS', 'USER_LDLIBS', 'MAKEFLAGS'):
+            for key in ('USER_CPPFLAGS', 'USER_LDFLAGS', 'USER_LDLIBS', 'MAKEFLAGS', 'OPT_FAST', 'OPT_SLOW'):
                 os.environ.pop(key, None)
             identities = {artifacts.tool_identity()}
             for key, value in (('USER_CPPFLAGS', '-O0'), ('USER_LDFLAGS', '-Wl,--as-needed'),
-                               ('USER_LDLIBS', '-lm')):
+                               ('USER_LDLIBS', '-lm'), ('OPT_FAST', '-O1'), ('OPT_SLOW', '-Os')):
                 os.environ[key] = value
                 identities.add(artifacts.tool_identity())
             for assignment in ('USER_CPPFLAGS=-O2', 'USER_LDFLAGS=-Wl,--no-as-needed', 'USER_LDLIBS=-lz'):
                 os.environ['MAKEFLAGS'] = ' -- ' + assignment
                 identities.add(artifacts.tool_identity())
-            self.assertEqual(len(identities), 7)
+            self.assertEqual(len(identities), 9)
             # Make's other flags and assignments leave it unchanged.
             os.environ['MAKEFLAGS'] = ' -j4 --jobserver-auth=3,4 -- USER_LDLIBS=-lz PROGRAM=a.S'
             self.assertIn(artifacts.tool_identity(), identities)

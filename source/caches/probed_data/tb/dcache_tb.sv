@@ -19,6 +19,7 @@
 // selected DIDX_W, and prints SKIP when they leave the cacheable RAM window or, for a
 // trial with a store queue, installed RAM. The final PASS line names the cases that
 // ran and those that printed SKIP.
+// The stores and coherence drivers select one parameter setting at a time.
 // ZERO_WAIT selects first-edge responses in accesses and stores. CASE=-1 runs
 // all coherence environments. Values 0 through 23 select one alongside the private cases.
 // +trace prints coherence traffic and +stress_only selects random coherence trials.
@@ -44,7 +45,7 @@ module dcache_tb #(
     endfunction
 
     // Cases compare their address spans with the window that is_cacheable accepts.
-    localparam longint CACHEABLE_BYTES = longint'(memory_map_pkg::RAM_LAST - memory_map_pkg::RAM_BASE) + 1;
+    localparam longint CACHEABLE_BYTES = longint'(memory_map_pkg::RAM_LAST) - longint'(memory_map_pkg::RAM_BASE) + 1;
     // A cache with a store queue completes a store to a line outside installed RAM
     // with access_fault, so its trials keep their spans within INSTALLED_BYTES.
     localparam longint INSTALLED_BYTES = longint'(`PRISM_RAM_BYTES);
@@ -70,20 +71,22 @@ module dcache_tb #(
         `include "dcache_tb_mmio.svh"
     end
 
-    for (genvar depth_index = 0; depth_index < STORE_TRIALS; depth_index++) begin : stores
+    if (1) begin : stores
         `include "dcache_tb_stores.svh"
     end
 
     wire [23:0] coherence_done;
     wire [23:0] coherence_skipped;
-    for (genvar slot = 0; slot < 24; slot++) begin : omitted_coherence_cases
-        if (CASE >= 0 && CASE != slot) begin
-            assign coherence_done[slot] = 1'b1;
-            assign coherence_skipped[slot] = 1'b0;
-        end
-    end
-    for (genvar environment_index = CASE < 0 ? 0 : CASE;
-            environment_index < (CASE < 0 ? 24 : CASE + 1); environment_index++) begin : coherence
+
+    // A cache's depth and protocol select one of four instances per tile.
+    function automatic int cache_variant(input int environment, input int tile);
+        int protocol;
+        protocol = (environment % 12) / 4;
+        return (environment < 12 ? 0 : 2) +
+            int'(protocol == 1 || (protocol == 2 && tile % 2 == 0));
+    endfunction
+
+    if (1) begin : coherence
         `include "dcache_tb_coherence.svh"
     end
 
@@ -141,9 +144,9 @@ module dcache_tb #(
         $finish;
     end
 
-    // Allow 100 maintenance scans per case; a store-depth trial runs about 55.
+    // Each shared driver runs its trials sequentially, with a per-trial timeout and a 10 ns handoff.
     initial begin
-        #(10000000 + 100 * SCAN_NS);
+        #((CASE < 0 ? 64'd24 : longint'(STORE_TRIALS)) * (10000000 + 100 * SCAN_NS + 10));
         $fatal(1, "D-cache store queue timeout");
     end
 endmodule

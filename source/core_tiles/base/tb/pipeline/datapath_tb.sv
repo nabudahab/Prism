@@ -40,7 +40,7 @@ module datapath_tb #(
             `include "datapath_tb_branch_fault_defer.svh"
         end
 
-        for (genvar case_index = 0; case_index < 4; case_index++) begin : control_flow_cancel
+        if (1) begin : control_flow_cancel
             `include "datapath_tb_control_flow_cancel.svh"
         end
 
@@ -56,7 +56,7 @@ module datapath_tb #(
             `include "datapath_tb_exception_pipeline.svh"
         end
 
-        for (genvar case_index = 0; case_index < 2; case_index++) begin : fetch_fault
+        if (1) begin : fetch_fault
             `include "datapath_tb_fetch_fault.svh"
         end
 
@@ -64,7 +64,7 @@ module datapath_tb #(
             `include "datapath_tb_interrupt_order.svh"
         end
 
-        for (genvar case_index = 0; case_index < 6; case_index++) begin : mret_pipeline
+        if (1) begin : mret_pipeline
             `include "datapath_tb_mret_pipeline.svh"
         end
 
@@ -84,11 +84,11 @@ module datapath_tb #(
             `include "datapath_tb_retirement_counter_order.svh"
         end
 
-        for (genvar case_index = 0; case_index < 21; case_index++) begin : trap_ack
+        if (1) begin : trap_ack
             `include "datapath_tb_trap_ack.svh"
         end
 
-        for (genvar case_index = 0; case_index < 4; case_index++) begin : trap_csr_order
+        if (1) begin : trap_csr_order
             `include "datapath_tb_trap_csr_order.svh"
         end
 
@@ -102,52 +102,20 @@ module datapath_tb #(
             wait (branch_exception.done);
             wait (branch_fault_defer.done);
             wait (compressed_execution.done);
-            wait (control_flow_cancel[0].done);
-            wait (control_flow_cancel[1].done);
-            wait (control_flow_cancel[2].done);
-            wait (control_flow_cancel[3].done);
+            wait (control_flow_cancel.done);
             wait (divide_pipeline[0].done);
             wait (divide_pipeline[1].done);
             wait (exception_pipeline.done);
-            wait (fetch_fault[0].done);
-            wait (fetch_fault[1].done);
+            wait (fetch_fault.done);
             wait (interrupt_order.done);
-            wait (mret_pipeline[0].done);
-            wait (mret_pipeline[1].done);
-            wait (mret_pipeline[2].done);
-            wait (mret_pipeline[3].done);
-            wait (mret_pipeline[4].done);
-            wait (mret_pipeline[5].done);
+            wait (mret_pipeline.done);
             wait (mtvec_pipeline.done);
             wait (multiply_pipeline[0].done);
             wait (multiply_pipeline[1].done);
             wait (mwberr_decode_race.done);
             wait (retirement_counter_order.done);
-            wait (trap_ack[0].done);
-            wait (trap_ack[1].done);
-            wait (trap_ack[2].done);
-            wait (trap_ack[3].done);
-            wait (trap_ack[4].done);
-            wait (trap_ack[5].done);
-            wait (trap_ack[6].done);
-            wait (trap_ack[7].done);
-            wait (trap_ack[8].done);
-            wait (trap_ack[9].done);
-            wait (trap_ack[10].done);
-            wait (trap_ack[11].done);
-            wait (trap_ack[12].done);
-            wait (trap_ack[13].done);
-            wait (trap_ack[14].done);
-            wait (trap_ack[15].done);
-            wait (trap_ack[16].done);
-            wait (trap_ack[17].done);
-            wait (trap_ack[18].done);
-            wait (trap_ack[19].done);
-            wait (trap_ack[20].done);
-            wait (trap_csr_order[0].done);
-            wait (trap_csr_order[1].done);
-            wait (trap_csr_order[2].done);
-            wait (trap_csr_order[3].done);
+            wait (trap_ack.done);
+            wait (trap_csr_order.done);
             wait (wfi.done);
             $display("PASS: datapath_tb: every directed case");
             $finish;

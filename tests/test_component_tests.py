@@ -243,6 +243,49 @@ class ComponentTestDispatchTests(unittest.TestCase):
             self.assertIn(f"`define PRISM_RAM_BYTES 32'h{sizes['ram_bytes']:08x}", header)
             self.assertIn(f"`define PRISM_BOOT_ROM_BYTES 32'h{sizes['rom_bytes']:08x}", header)
 
+    def test_standalone_runtime_cases_share_elaboration_but_keep_results_separate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / 'component.toml'
+            manifest.write_text('test_dirs = ["."]\n[entrypoints.device]\ntop = "device"\nfiles = ["device.sv"]\n')
+            (root / 'device.sv').write_text('module device; endmodule\n')
+            (root / 'device_tb.sv').write_text(
+                'module device_tb #(parameter string CASE = "", parameter int FIRST = 1, SECOND = 2); endmodule\n')
+            (root / 'device_tb.toml').write_text(
+                'source = "device_tb.sv"\n'
+                '[[cases]]\nname = "first"\ncase = ""\nplusargs = ["+case=first"]\n'
+                '[cases.parameters]\nFIRST = 1\nSECOND = 2\n'
+                '[[cases]]\nname = "second"\ncase = ""\nplusargs = ["case=second"]\n'
+                '[cases.parameters]\nSECOND = 2\nFIRST = 1\n'
+                '[[cases]]\nname = "changed"\ncase = ""\nplusargs = ["case=first"]\n'
+                '[cases.parameters]\nFIRST = 3\nSECOND = 2\n')
+            components = Components()
+            components.load(manifest)
+            action = SimpleNamespace(record={'commands': []})
+            output = root / 'results'
+
+            def compile_model(manifest, bench, model, **options):
+                return model / 'simulate'
+
+            def execute(command, log, **options):
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text('PASS ' + command[-1] + '\n')
+
+            with patch.dict(os.environ, PRISM_VERIFY_ROOT=str(root / 'store')), \
+                    patch.object(component_tests, 'compile_bench', side_effect=compile_model) as compiler, \
+                    patch.object(artifacts, 'execute', side_effect=execute):
+                component_tests.run_bench(manifest, 'device_tb', output, action, components)
+
+            models = [call.args[2] for call in compiler.call_args_list]
+            self.assertEqual(models[0], models[1])
+            self.assertNotEqual(models[0], models[2])
+            self.assertEqual(compiler.call_args_list[0].kwargs['parameters'], {'FIRST': 1, 'SECOND': 2})
+            for name, argument in (('first', '+case=first'), ('second', '+case=second'),
+                                   ('changed', '+case=first')):
+                self.assertEqual((output / name / 'device_tb.log').read_text(), f'PASS {argument}\n')
+            self.assertEqual([record['argv'][-1] for record in action.record['commands']],
+                             ['+case=first', '+case=second', '+case=first'])
+
     def test_standalone_description_without_cases_runs_its_parameters(self):
         from unittest.mock import Mock
         with tempfile.TemporaryDirectory() as directory:

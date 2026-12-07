@@ -13,17 +13,18 @@ attempt leaves the others. It stops at the first attempt that passes: timing
 met, Vivado exited successfully, post_route.dcp written and, when the caller
 exports a product such as a bitstream from it, that export succeeded.
 Otherwise it keeps the completed attempt with the best slack; an attempt whose
-tool failed is never kept. The kept attempt's files replace those an earlier run copied into
-the implementation directory, and effort.json records every attempt and the
-one kept.
+tool failed is never kept. The implementation directory links to the kept
+attempt's files (copies them if linking fails), and effort.json records every
+attempt and the one kept.
 
 A completed attempt's attempt.json records the fingerprint of everything it
 depends on (the caller's input files and settings, its strategy and its argv)
 and hashes of the files that decide its outcome. A later run at any EFFORT
-reuses an attempt whose fingerprint and files match, whether it met timing or
-not, and repeats only its export. An attempt whose tool failed keeps no record
-and runs again, because that failure can come from the host rather than the
-inputs.
+reuses an attempt whose fingerprint and files match. Non-winning attempts
+keep their reports and recorded outcomes but discard their checkpoints. If
+one must be selected or exported, its route runs again. An attempt whose tool
+failed keeps no record and runs again, because that failure can come from the
+host rather than the inputs.
 """
 from contextlib import contextmanager
 import fcntl
@@ -248,17 +249,19 @@ def score(timing, criterion):
 def classify(attempt, criterion):
     """Set an attempt record's met and status from its timing, return code and files.
 
-    passed: timing met, the tool exited 0 and the routed checkpoint exists.
+    passed: timing met, the tool exited 0 and the run produced a routed checkpoint.
     misses timing: routed, with slack that misses CRITERION, and an exit of 0
     or the timing assertion's exit: status ASSERTED, MISSED written and a
     negative slack.
-    tool failed: no routed checkpoint or usable timing.json, or any other
+    tool failed: no routed result or usable timing.json, or any other
     nonzero exit, such as a signal after MISSED or an error after timing.json.
+    A validated pruned record establishes that the run produced a checkpoint;
+    the caller must restore it before publishing or exporting that route.
     """
     target = Path(attempt['directory'])
     timing = attempt['timing']
     attempt['met'] = met(timing, criterion)
-    routed = timing is not None and (target / ROUTED).is_file()
+    routed = timing is not None and ((target / ROUTED).is_file() or attempt.get('pruned', False))
     negative = routed and any(timing[name] is not None and timing[name] < 0 for name in CRITERIA[criterion])
     # The timing assertion writes MISSED only after finding both worst paths.
     complete = timing is not None and all(timing[name] is not None for name in CRITERIA[criterion])
@@ -287,7 +290,7 @@ def outcome(attempt):
     return f'tool failed after timing analysis (exit {attempt["returncode"]})'
 
 
-def attempt_result(target, strategy, returncode, criterion):
+def attempt_result(target, strategy, returncode, criterion, *, pruned=False):
     """The classified record of the attempt in TARGET, with the slack its timing.json reports."""
     try:
         timing = json.loads((target / 'timing.json').read_text())
@@ -300,6 +303,8 @@ def attempt_result(target, strategy, returncode, criterion):
     if not isinstance(timing, dict) or not all(name in timing and usable(timing[name]) for name in CRITERIA[criterion]):
         timing = None
     attempt = {'strategy': strategy, 'directory': str(target), 'returncode': returncode, 'timing': timing}
+    if pruned:
+        attempt['pruned'] = True
     return classify(attempt, criterion)
 
 
@@ -309,17 +314,39 @@ def outcome_files(target):
             for name in (ROUTED, 'timing.json', MISSED) if (target / name).is_file()}
 
 
-def recorded(target, fingerprint):
-    """The return code TARGET's attempt.json holds for FINGERPRINT and its current files, else None."""
+def recorded(target, fingerprint=None):
+    """Return TARGET's record if its files and requested fingerprint match."""
     try:
         record = json.loads((target / 'attempt.json').read_text())
-        returncode = record['returncode']
-        if record['fingerprint'] == fingerprint and record['outputs'] == outcome_files(target) and \
-                type(returncode) is int:
-            return returncode
+        if (fingerprint is None or record['fingerprint'] == fingerprint) and \
+                isinstance(record['fingerprint'], str) and type(record['returncode']) is int and \
+                record['outputs'] == outcome_files(target) and type(record.get('pruned', False)) is bool and \
+                (not record.get('pruned') or (ROUTED not in record['outputs'] and 'timing.json' in record['outputs'])):
+            return record
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return None
+
+
+def write_attempt_record(target, record):
+    """Publish the record whole or not at all."""
+    staged = target / 'attempt.json.tmp'
+    staged.write_text(json.dumps(record) + '\n')
+    staged.replace(target / 'attempt.json')
+
+
+def prune_checkpoints(target, status):
+    """Discard checkpoints while preserving a matching completed attempt's outcome."""
+    if (target / ROUTED).is_file():
+        record = recorded(target)
+        (target / ROUTED).unlink()
+        if record is not None:
+            # Validate before deletion, so pruning cannot certify changed results.
+            record['outputs'].pop(ROUTED)
+            record['pruned'] = True
+            record['export_failed'] = status == 'export failed'
+            write_attempt_record(target, record)
+    (target / 'post_place.dcp').unlink(missing_ok=True)
 
 
 def implement(directory, effort, criterion, command, *, run, inputs, settings, export=None):
@@ -333,28 +360,35 @@ def implement(directory, effort, criterion, command, *, run, inputs, settings, e
     constrained path. INPUTS and SETTINGS are the files and values an attempt
     depends on that its argv and strategy do not show: the synthesis key, the
     checkpoint it opens, the scripts it sources and the Vivado identity.
-    export(attempt), when given, runs on each attempt that passes and returns
-    whether it wrote its product; after a failed export the attempt's status
-    is 'export failed' and the next strategy runs. Raises RuntimeError when no
-    attempt completes.
+    export(attempt), when given, returns whether an attempt that meets timing
+    wrote its product. A failed export advances to the next strategy; a pruned
+    export failure is reused until that attempt needs its checkpoint.
+    Raises RuntimeError when no attempt completes.
     """
     names = table()['effort'][effort]
     key = digest(inputs, settings)
     directory.mkdir(parents=True, exist_ok=True)
-    # Withdraw the copies an earlier run kept, so a failed run leaves none of
-    # them looking selected. Files of the caller's own stay.
-    copied = {path.name for path in directory.glob('attempts/*/*') if path.is_file()}
-    for name in copied | set(SELECTED):
+    # Withdraw published files before any attempt writes to their linked inodes,
+    # so a failed run leaves none looking selected. The caller's own files stay.
+    published = {path.name for path in directory.glob('attempts/*/*') if path.is_file()}
+    for name in published | set(SELECTED):
         (directory / name).unlink(missing_ok=True)
-    attempts = []
-    for name in names:
+
+    def run_attempt(name, *, reuse=True):
         target = directory / 'attempts' / name
         strategy = strategy_tcl(name)
         strategy_file = target / 'strategy.tcl'
         argv = [str(part) for part in command(target, strategy_file)]
         fingerprint = digest([], {'inputs': key, 'argv': argv, 'strategy': strategy})
-        returncode = recorded(target, fingerprint)
-        attempt = None if returncode is None else attempt_result(target, name, returncode, criterion)
+        record = recorded(target, fingerprint) if reuse else None
+        attempt = None if record is None else attempt_result(
+            target, name, record['returncode'], criterion, pruned=record.get('pruned', False))
+        if attempt is not None and attempt.get('pruned') and attempt['status'] == 'passed':
+            if export is not None and record.get('export_failed') is True:
+                attempt['status'] = 'export failed'
+            else:
+                # A passing route needs its checkpoint for selection or export.
+                attempt = None
         if attempt is not None and attempt['status'] != 'tool failed':
             print(f'Reusing strategy {name} in {target}', flush=True)
             attempt['reused'] = True
@@ -370,26 +404,42 @@ def implement(directory, effort, criterion, command, *, run, inputs, settings, e
             attempt = attempt_result(target, name, returncode, criterion)
             attempt['reused'] = False
             if attempt['status'] != 'tool failed':
-                # Rename publishes the record whole or not at all.
-                staged = target / 'attempt.json.tmp'
-                staged.write_text(json.dumps({'fingerprint': fingerprint, 'returncode': returncode,
-                                              'outputs': outcome_files(target)}) + '\n')
-                staged.replace(target / 'attempt.json')
+                write_attempt_record(target, {'fingerprint': fingerprint, 'returncode': returncode,
+                                              'outputs': outcome_files(target)})
         if attempt['status'] == 'passed' and export is not None and not export(attempt):
             attempt['status'] = 'export failed'
-        attempts.append(attempt)
         print(f'Strategy {name}: {outcome(attempt)}', flush=True)
+        return attempt
+
+    attempts = []
+    for name in names:
+        attempt = run_attempt(name)
+        attempts.append(attempt)
         if attempt['status'] == 'passed':
             break
-    completed = [attempt for attempt in attempts if attempt['status'] != 'tool failed']
-    if not completed:
-        raise RuntimeError('Implementation failed in every attempt; see ' +
-                           ', '.join(str(Path(attempt['directory']) / 'run.log') for attempt in attempts))
-    kept = next((attempt for attempt in completed if attempt['status'] == 'passed'), None) or \
-        max(completed, key=lambda attempt: score(attempt['timing'], criterion))
+    while True:
+        completed = [attempt for attempt in attempts if attempt['status'] != 'tool failed']
+        if not completed:
+            raise RuntimeError('Implementation failed in every attempt; see ' +
+                               ', '.join(str(Path(attempt['directory']) / 'run.log') for attempt in attempts))
+        kept = next((attempt for attempt in completed if attempt['status'] == 'passed'), None) or \
+            max(completed, key=lambda attempt: score(attempt['timing'], criterion))
+        if not kept.get('pruned'):
+            break
+        # Restore a pruned winner and rank its fresh result against the other attempts.
+        attempts[attempts.index(kept)] = run_attempt(kept['strategy'], reuse=False)
+    statuses = {attempt['strategy']: attempt['status'] for attempt in attempts}
+    for target in (directory / 'attempts').iterdir():
+        if target.is_dir() and target.name != kept['strategy']:
+            prune_checkpoints(target, statuses.get(target.name))
     for path in Path(kept['directory']).iterdir():
         if path.is_file():
-            shutil.copy2(path, directory / path.name)
+            destination = directory / path.name
+            destination.unlink(missing_ok=True)
+            try:
+                os.link(path, destination)
+            except OSError:
+                shutil.copy2(path, destination)
     record = {'effort': effort, 'criterion': criterion, 'kept': kept['strategy'], 'attempts': attempts}
     (directory / 'effort.json').write_text(json.dumps(record, indent=2) + '\n')
     return kept

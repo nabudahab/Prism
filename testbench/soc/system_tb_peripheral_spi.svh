@@ -59,7 +59,7 @@ task automatic wait_qspi_segment;
     end
 endtask
 
-task automatic run_scenario;
+task automatic run_spi;
     localparam logic [31:0] SPI = `BENCH_SPI_BASE;
     localparam logic [31:0] IC = `BENCH_IRQ_BASE;
     expect32(SPI + 32'h38, 15); // four implemented CAPABILITIES bits
@@ -75,7 +75,7 @@ task automatic run_scenario;
     write32(SPI + 32'h30, 1); // SEGMENT_COMMAND.START
     wait_qspi_segment();
     expect32(IC, `BENCH_IRQ_SPI_MASK);
-    assert (system_tb.peripheral_spi.dut.core_external_irq && observed_edges == 8) else begin
+    assert (system_tb.peripheral.dut.core_external_irq && observed_edges == 8) else begin
         $fatal(1, "Quad receive edges or CPU-domain IRQ");
     end
     expect32(IC + 24, `BENCH_IRQ_SPI_CLAIM_ID);

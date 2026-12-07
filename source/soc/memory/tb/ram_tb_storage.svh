@@ -9,7 +9,13 @@
         import memory_bus_pkg::*;
         logic clk = 0;
         logic n_rst = 0;
-        always #5 clk = !clk;
+        initial begin
+            if (case_selected("storage")) begin
+                forever #5 begin
+                    clk = !clk;
+                end
+            end
+        end
         memory_port_if ramif();
         logic [soc_config_pkg::RAM_DEBUG_ADDR_W-1:0] debug_address = 0;
         word_t debug_data;
@@ -54,7 +60,11 @@
             storage.ramif.operation = MEMORY_READ;
         endtask
 
-        initial begin
+        initial begin : stimulus
+            if (!case_selected("storage")) begin
+                case_done = 1;
+                disable stimulus;
+            end
             for (int i = 0; i < 16384; i++) begin
                 storage.DUT.poke_word(i, 0);
             end
@@ -131,7 +141,10 @@
 
             case_done = 1;
         end
-        initial begin
+        initial begin : timeout
+            if (!case_selected("storage")) begin
+                disable timeout;
+            end
             #10000;
             if (!case_done) begin
                 $fatal(1, "RAM test timeout");

@@ -4,7 +4,7 @@
 // preserving the board-domain cause until firmware W1C or board reset.
 // Run: make sim verification/configs/base_peripherals.toml BENCH=system_tb CASE=peripheral_watchdog
 
-task automatic run_scenario;
+task automatic run_watchdog;
     localparam logic [31:0] WD = `BENCH_WATCHDOG_BASE;
     localparam logic [31:0] IC = `BENCH_IRQ_BASE;
     logic [31:0] before_feed;
@@ -28,14 +28,14 @@ task automatic run_scenario;
     end
     expect32(WD + 28, 1); // IRQ_PENDING.PRETIMEOUT
     expect32(IC, `BENCH_IRQ_WATCHDOG_MASK);
-    assert (system_tb.peripheral_watchdog.dut.core_external_irq) else begin
+    assert (system_tb.peripheral.dut.core_external_irq) else begin
         $fatal(1, "Watchdog warning failed to reach the CPU domain");
     end
     expect32(IC + 24, `BENCH_IRQ_WATCHDOG_CLAIM_ID);
     write32(WD + 28, 1);
     write32(IC + 24, `BENCH_IRQ_WATCHDOG_CLAIM_ID);
-    wait (!system_tb.peripheral_watchdog.dut.cpu_n_rst);
-    wait (system_tb.peripheral_watchdog.dut.cpu_n_rst && system_tb.peripheral_watchdog.dut.device_n_rst);
+    wait (!system_tb.peripheral.dut.cpu_n_rst);
+    wait (system_tb.peripheral.dut.cpu_n_rst && system_tb.peripheral.dut.device_n_rst);
     repeat (4) begin
         @(negedge clk);
     end
@@ -55,7 +55,7 @@ task automatic run_scenario;
     debug_control = 1;
     n_rst = 1;
     expect32(WD + 20, 0);
-    assert (!watchdog_reset_request && !system_tb.peripheral_watchdog.dut.core_external_irq) else begin
+    assert (!watchdog_reset_request && !system_tb.peripheral.dut.core_external_irq) else begin
         $fatal(1, "Watchdog reset state or CPU IRQ crossing failed");
     end
 endtask

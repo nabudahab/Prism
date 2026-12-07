@@ -132,6 +132,41 @@ class BenchParameterTests(unittest.TestCase):
     def test_verilator_simulation_applies_overrides_and_rejects_other_names(self):
         self.check_simulator('verilator', 'compile')
 
+    def test_runtime_cases_reuse_model_across_case_runs(self):
+        self.source.write_text('''module parameter_probe_tb #(parameter string CASE = "", parameter int FIRST = 1, SECOND = 2);
+    initial begin
+        string selection;
+        selection = CASE;
+        if (CASE == "") begin
+            if (!$value$plusargs("case=%s", selection)) begin
+                $fatal(1, "Missing runtime case");
+            end
+        end
+        $display("PASS %s FIRST=%0d SECOND=%0d", selection, FIRST, SECOND);
+        $finish;
+    end
+endmodule
+''')
+        description = self.outside / 'runtime.toml'
+        description.write_text(
+            f'source = "{self.source.name}"\n'
+            '[[cases]]\nname = "first"\ncase = ""\nplusargs = ["+case=first"]\n'
+            '[cases.parameters]\nFIRST = 5\nSECOND = 6\n'
+            '[[cases]]\nname = "second"\ncase = ""\nplusargs = ["case=second"]\n'
+            '[cases.parameters]\nSECOND = 6\nFIRST = 5\n')
+        environment = {key: value for key, value in os.environ.items() if key not in workflow.MAKE_STATE}
+        for name in ('first', 'second'):
+            result = subprocess.run([sys.executable, 'scripts/workflow.py', 'sim', str(BASE),
+                                     f'BENCH={description}', f'CASE={name}',
+                                     f'OUTPUT={self.output / name}'],
+                                    cwd=ROOT, env=environment, capture_output=True, text=True, timeout=900)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(f'PASS {name} FIRST=5 SECOND=6', result.stdout)
+            if name == 'first':
+                self.assertIn('Building model ', result.stdout)
+            else:
+                self.assertNotIn('Building model ', result.stdout)
+
     def test_unconsumed_memory_latency_is_rejected_before_tools(self):
         description = self.outside / 'latency.toml'
         description.write_text(f'source = "{self.source}"\nmemory_latency = 7\n'

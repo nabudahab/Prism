@@ -13,7 +13,7 @@ task automatic offer_sample(input logic [4:0] tag, input logic [15:0] value);
     adc_sample_valid = 0;
 endtask
 
-task automatic run_scenario;
+task automatic run_adc;
     localparam logic [31:0] ADC = `BENCH_ADC_BASE;
     localparam logic [31:0] IC = `BENCH_IRQ_BASE;
     expect32(ADC + 12, 0); // empty SAMPLE completes immediately
@@ -29,7 +29,7 @@ task automatic run_scenario;
     offer_sample(16, 16'ha5a0);
     expect32(ADC + 8, 5); // STATUS.ENABLED and SAMPLE_VALID
     expect32(IC, `BENCH_IRQ_ADC_MASK);
-    assert (system_tb.peripheral_adc.dut.core_external_irq) else begin
+    assert (system_tb.peripheral.dut.core_external_irq) else begin
         $fatal(1, "ADC sample IRQ failed to reach the CPU domain");
     end
     expect32(IC + 24, `BENCH_IRQ_ADC_CLAIM_ID);

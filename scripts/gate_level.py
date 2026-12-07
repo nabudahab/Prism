@@ -34,6 +34,7 @@ and REPORT.md. Rerunning with the same output reuses unchanged implementations.
 """
 import argparse
 from contextlib import nullcontext
+import gzip
 import json
 import os
 from pathlib import Path
@@ -179,6 +180,11 @@ def slack(summary):
     return values
 
 
+def netlist_artifact(directory, name):
+    compressed = directory / (name + ".gz")
+    return compressed if compressed.is_file() else directory / name
+
+
 def implement(layout, scope, plan, args, work):
     """Synthesize, constrain, place/route and export the netlist; reuse when unchanged."""
     vivado = tool("VIVADO", "vivado")
@@ -197,15 +203,26 @@ def implement(layout, scope, plan, args, work):
     netlist_mode = "timing" if args.mode == "timing" else "functional"
     if stamp.is_file() and json.loads(stamp.read_text()).get("key") == key:
         result = json.loads(stamp.read_text())
-        if result.get("netlist_mode") == netlist_mode and (netlist_dir / "netlist.v").is_file():
+        checkpoint = Path(result["checkpoint"])
+        if "route" in result and checkpoint.is_file():
+            (Path(result["route"]) / "gate_level_constrained.dcp").unlink(missing_ok=True)
+        netlist = netlist_artifact(netlist_dir, "netlist.v")
+        sdf = netlist_artifact(netlist_dir, "netlist.sdf")
+        if (result.get("netlist_mode") == netlist_mode and netlist.is_file()
+                and (netlist_mode != "timing" or sdf.is_file())):
             print(f"Reusing implementation in {work}", flush=True)
+            if result.get("netlist") != str(netlist):
+                result["netlist"] = str(netlist)
+                stamp.write_text(json.dumps(result, indent=2) + "\n")
             return result
         # Timing and routed modes share one routed checkpoint; export the other netlist.
-        print(f"Reusing routed checkpoint in {work}", flush=True)
-        export_netlist(vivado, Path(result["checkpoint"]), netlist_dir, plan["wrapper"], netlist_mode)
-        result["netlist_mode"] = netlist_mode
-        stamp.write_text(json.dumps(result, indent=2) + "\n")
-        return result
+        if checkpoint.is_file():
+            print(f"Reusing checkpoint in {work}", flush=True)
+            stamp.unlink()
+            export_netlist(vivado, checkpoint, netlist_dir, plan["wrapper"], netlist_mode)
+            result.update(netlist=str(netlist_artifact(netlist_dir, "netlist.v")), netlist_mode=netlist_mode)
+            stamp.write_text(json.dumps(result, indent=2) + "\n")
+            return result
     stamp.unlink(missing_ok=True)
     generics = []
     if scope == "soc":
@@ -249,7 +266,12 @@ def implement(layout, scope, plan, args, work):
         checkpoint = route / "post_route.dcp"
         result.update(route=str(route), strategy=kept["strategy"], slack=slack(route / "summary.txt"))
     export_netlist(vivado, checkpoint, netlist_dir, plan["wrapper"], netlist_mode)
-    result.update(netlist=str(netlist_dir / "netlist.v"), checkpoint=str(checkpoint), netlist_mode=netlist_mode)
+    if args.mode in ("timing", "routed"):
+        # The route step fingerprints the constrained checkpoint before using
+        # it. A cache miss recreates it; a cache hit uses the selected route.
+        constrained.unlink(missing_ok=True)
+    result.update(netlist=str(netlist_artifact(netlist_dir, "netlist.v")), checkpoint=str(checkpoint),
+                  netlist_mode=netlist_mode)
     stamp.write_text(json.dumps(result, indent=2) + "\n")
     return result
 
@@ -259,6 +281,39 @@ def export_netlist(vivado, checkpoint, netlist_dir, top, mode):
     run_logged([vivado, "-mode", "batch", "-notrace", "-nojournal", "-log", "netlist.log",
          "-source", ROOT / "scripts/vivado/gate_level.tcl", "-tclargs", "netlist",
          checkpoint, netlist_dir, top, mode], cwd=netlist_dir, log=netlist_dir / "run.log", check=True)
+    names = ["netlist.v", "netlist.sdf"] if mode == "timing" else ["netlist.v"]
+    for name in names:
+        source = netlist_dir / name
+        target = netlist_dir / (name + ".gz")
+        staged = netlist_dir / (name + ".gz.tmp")
+        try:
+            with source.open("rb") as raw, gzip.open(staged, "wb", compresslevel=6) as compressed:
+                shutil.copyfileobj(raw, compressed)
+            staged.replace(target)
+            source.unlink()
+        finally:
+            staged.unlink(missing_ok=True)
+    if mode != "timing":
+        (netlist_dir / "netlist.sdf.gz").unlink(missing_ok=True)
+
+
+def materialize_netlist(source, directory, mode):
+    netlist = directory / "netlist.v"
+    opener = gzip.open if source.suffix == ".gz" else open
+    with opener(source, "rb") as raw, netlist.open("wb") as output:
+        if mode == "timing":
+            # Vivado embeds the export directory's absolute SDF path. Point
+            # the simulation copy at the SDF beside the compiled model.
+            for line in raw:
+                output.write(re.sub(rb'(\$sdf_annotate\s*\(\s*")[^"]+(")', rb'\g<1>netlist.sdf\g<2>', line))
+        else:
+            shutil.copyfileobj(raw, output)
+    if mode == "timing":
+        sdf = netlist_artifact(source.parent, "netlist.sdf")
+        opener = gzip.open if sdf.suffix == ".gz" else open
+        with opener(sdf, "rb") as raw, (directory / "netlist.sdf").open("wb") as output:
+            shutil.copyfileobj(raw, output)
+    return netlist
 
 
 def compile_view(layout, plan, mode, directory, view):
@@ -267,7 +322,7 @@ def compile_view(layout, plan, mode, directory, view):
     defines = []
     elaborate = [tool("XELAB", "xelab"), "-debug", "off", "--timescale", "1ns/1ps", "--relax"]
     if view == "netlist":
-        netlist = Path(plan["netlist"])
+        netlist = materialize_netlist(Path(plan["netlist"]), directory, mode)
         sources = [netlist, glbl_source(), *bench_sources]
         library = "simprims_ver" if mode == "timing" else "unisims_ver"
         elaborate += ["-L", library, "-L", "secureip"]
@@ -305,6 +360,7 @@ def simulate(layout, plan, args, directory, *, view, image, cycles=None):
     if key not in models:
         compile_view(layout, plan, args.mode, directory, view)
         models[key] = directory
+    getattr(args, 'case_models', set()).add(models[key])
     plusargs = [f"CLOCK_PERIOD_PS={round(1e6 / args.cpu_mhz)}", "PERIPHERAL_PERIOD_PS=10000",
                 f"TRACE={directory / 'trace.txt'}", f"DUMP={directory / 'dump.hex'}",
                 f"IMAGE={image}", f"LATENCY={args.latency}", f"MAX_CYCLES={args.max_cycles}"]
@@ -315,11 +371,12 @@ def simulate(layout, plan, args, directory, *, view, image, cycles=None):
     command = [tool("XSIM", "xsim"), "snapshot", "-R"]
     for plusarg in plusargs:
         command += ["-testplusarg", plusarg]
-    _, log = run_logged(command, cwd=models[key], log=directory / "simulate.log")
+    returncode, log = run_logged(command, cwd=models[key], log=directory / "simulate.log")
     failures = [line for line in log.splitlines() if re.match(r"^(Fatal|FATAL|Error|ERROR)\b", line)]
     windows = re.findall(r"GATE_LEVEL_WINDOW cycles=(\d+)", log)
-    if failures or len(windows) != 1:
-        raise RuntimeError(f"{view} simulation failed: " + (failures[0] if failures else "no window end") +
+    if returncode or failures or len(windows) != 1:
+        reason = failures[0] if failures else (f"exit {returncode}" if returncode else "no window end")
+        raise RuntimeError(f"{view} simulation failed: " + reason +
                            f"; see {directory / 'simulate.log'}")
     window_cycles = int(windows[0])
     if window_cycles < 1 or (cycles is not None and window_cycles != cycles):
@@ -465,6 +522,7 @@ def run_scope(layout, scope, args, output, *, bench=None, case=None):
               "part": args.part, "status": "failed"}
     if case is not None:
         report.update(bench=bench.top, case=case["name"])
+    args.case_models = set()
     try:
         plan = scope_plan(layout, scope)
         report["boundary"] = plan["profile"]
@@ -518,8 +576,9 @@ def run_scope(layout, scope, args, output, *, bench=None, case=None):
         if failures:
             raise RuntimeError("; ".join(failures))
         report["status"] = "passed"
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, EOFError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         report["error"] = str(error)
+        args.failed_models.update(args.case_models)
     write_report(work, report)
     return report
 
@@ -579,7 +638,7 @@ def run(layout, scope, output, *, mode='timing', cpu_mhz, part, threads=4, laten
     bench = Path(bench) if bench is not None else None
     options = argparse.Namespace(program=program, mode=mode, cpu_mhz=cpu_mhz, part=part, threads=threads,
                                  latency=latency, cycles=cycles, max_cycles=max_cycles or 2_000_000,
-                                 goal=goal, effort=effort, models={}, implementations={})
+                                 goal=goal, effort=effort, models={}, implementations={}, failed_models=set())
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     reports = []
@@ -618,9 +677,15 @@ def run(layout, scope, output, *, mode='timing', cpu_mhz, part, threads=4, laten
                     print(f"{'PASS' if report['status'] == 'passed' else 'FAIL'} {report_label(report)}", flush=True)
                 reports.append(report)
     finally:
-        for directory in options.models.values():
+        # Snapshots serve multiple cases, so defer cleanup until every case
+        # finishes. Keep any model a failed comparison used for debugging.
+        for directory in set(options.models.values()) - options.failed_models:
             for scratch in ("xsim.dir", ".Xil"):
                 shutil.rmtree(directory / scratch, ignore_errors=True)
+            (directory / "netlist.v").unlink(missing_ok=True)
+            for pattern in ("*.pb", "*.wdb", "*.sdf"):
+                for path in directory.glob(pattern):
+                    path.unlink()
     if scope is not None:
         for report in reports:
             if report["status"] == "skipped":
