@@ -49,3 +49,6 @@ store_queue = true
 # cache forwards the hart's line lock to the fabric and reports snooped
 # lines so the hart can clear its LR reservation.
 evidence = ["rtl/dcache.sv", "tb/dcache_tb.sv"]
+
+[covered_by]
+dcache_word_bank = "dcache_tb"

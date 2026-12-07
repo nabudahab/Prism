@@ -5,7 +5,7 @@ dependencies = ["../../contracts/coherence.toml", "../../soc/contracts.toml", ".
 retirement_stream = true
 unit_full_sources = true
 test_tile = "tile.toml"
-unit_tests = ["control_tb", "csr_file_tb", "datapath_tb", "core_tile_tb"]
+unit_tests = ["control_tb", "branch_control_tb", "csr_file_tb", "datapath_tb", "core_tile_tb"]
 include_dirs = ["rtl", "rtl/interfaces", "rtl/packages", "rtl/units", "tb"]
 files = [
   "rtl/datapath.sv",
@@ -85,3 +85,7 @@ files = ["rtl/datapath.sv", "rtl/units/alu.sv", "rtl/units/branch_control.sv", "
 top = "core_synthesis_top_tb"
 boundary = "same_cycle"
 files = ["checks/core_synthesis_top_tb.sv"]
+
+[covered_by]
+alu = "datapath_tb"
+imm_gen = "datapath_tb"

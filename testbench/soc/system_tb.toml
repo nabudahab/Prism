@@ -21,7 +21,7 @@ coherent = false
 [[cases]]
 name = "directed_array"
 case = ""
-covers = ["tile", "fabric", "rom"]
+covers = ["tile", "fabric", "rom", "system_bus"]
 plusargs = ["FINISH_ON_WFI"]
 [cases.when]
 coherent = true
@@ -500,7 +500,7 @@ parameter = "RAM_IMAGE"
 
 [[cases]]
 name = "code_visibility"
-covers = ["tile", "fabric", "ram"]
+covers = ["tile", "fabric", "ram", "system_bus"]
 case = "application"
 plusargs = ["EXPECT=VISIBILITY PASS", "TIMEOUT_MS=30"]
 [cases.parameters]

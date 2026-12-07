@@ -67,6 +67,7 @@ COMPONENT = fields('''name extends dependencies files include_dirs test_dirs ver
     bench_roles=[fields('name', pins=Named())],
     registers=[fields('name offset access count', fields=Named(fields('lsb width')))],
     test_runners=[fields('script arguments requires system')],
+    covered_by=Named(),
     protocol=fields('version baud max_targets max_payload'),
     peripheral_clock=fields('min_hz max_hz'),
     exemptions=fields('ineligible_regions reservation_bytes prefix_words'),

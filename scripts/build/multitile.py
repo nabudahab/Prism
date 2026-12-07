@@ -308,6 +308,7 @@ endmodule
     # Slot 0 supplies shared packages/interfaces and an unused native module
     # graph. Every active tile uses its isolated graph, including slot 0.
     layout.tile_sources = list(dict.fromkeys([contracts, *original_sources, *generated_sources, cluster]))
+    layout.cluster_modules = ('prism_tile_cluster', *(f'prism_tile_port_{slot}' for slot in range(count)))
     layout.files = [contracts, *[p for p in first.files if p != first.generated / 'soc_peripherals.sv']]
     layout.files += [*generated_sources, cluster, layout.generated / 'soc_peripherals.sv']
     layout.test_dirs = list(first.test_dirs)

@@ -249,6 +249,7 @@ A component may add any keys and TOML values to `[capabilities]`, including nest
 | `include_dirs` | No | Include search directories |
 | `test_dirs` | No | Bench search directories |
 | `unit_tests` | No | Bench modules in this component's `test_dirs` |
+| `covered_by` | No | Table mapping module names to the enclosing bench module that tests them |
 | `examples` | No | C files that the suite compiles |
 | `[[bench_roles]]` | No | Ordered [bench roles](glossary.md). Each has a unique lowercase identifier `name` and a `pins` table mapping component ports to bench signal names. Use `pins = {}` for a role without pins. |
 | `test_tile` | No | Tile manifest that supplies the core and cache context |

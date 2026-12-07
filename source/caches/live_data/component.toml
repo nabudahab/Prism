@@ -1,10 +1,12 @@
 name = "live_data"
 test_tile = "../../core_tiles/base/tile.toml"
-test_tile_benches = ["core_tile_tb"]
+test_tile_benches = ["dcache_tb", "core_tile_tb"]
 dependencies = ["../../contracts/coherence.toml", "../common/component.toml"]
 include_dirs = ["rtl"]
 files = ["rtl/dcache.sv", "rtl/dcache_uarch_pkg.vh"]
 verification = "../checks/registered_cache_boundary.toml"
+test_dirs = ["tb"]
+unit_tests = ["dcache_tb"]
 
 [interfaces]
 fabric = "prism_cache_fabric_v1"

@@ -80,3 +80,6 @@ entrypoint = "bus"
 interface_key = "bus"
 interface = "prism_mmio_decode_v1"
 define = "PRISM_PERIPHERAL_BUS_MODULE"
+
+[covered_by]
+cpu = "system_tb"

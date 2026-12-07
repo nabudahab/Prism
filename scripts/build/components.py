@@ -81,6 +81,11 @@ class Components:
         for name, interface in data.get('interfaces', {}).items():
             if not isinstance(interface, str) or not interface:
                 raise ValueError(f'{path}: interfaces.{name} must be a nonempty interface ID string')
+        for module, bench in data.get('covered_by', {}).items():
+            if not rtl_identifier(module):
+                raise ValueError(f'{path}: covered_by.{module} must be a valid module identifier')
+            if not rtl_identifier(bench):
+                raise ValueError(f'{path}: covered_by.{module} must name a valid bench module')
         for key in ('files', 'include_dirs', 'test_dirs'):
             path_list(data, key, path)
         for source in path_list(data.get('capabilities', {}), 'private_unit_sources', f'{path}: capabilities'):

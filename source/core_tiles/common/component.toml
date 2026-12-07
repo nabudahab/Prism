@@ -12,3 +12,7 @@ files = [
   "rtl/pipeline/units/branch_control.sv",
   "rtl/pipeline/units/pipeline_register.sv"
 ]
+
+[covered_by]
+alu = "datapath_tb"
+imm_gen = "datapath_tb"

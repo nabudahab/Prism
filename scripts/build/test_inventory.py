@@ -1,13 +1,14 @@
-"""Inventory dedicated module benches and declared SoC case coverage for make sim.
+"""Inventory module benches and declared SoC case coverage for make sim.
 
-A module has a dedicated bench when a bench named <module>_tb is among the
-benches that the SoC suite reaches. A system's inventory combines its SoCs'
-suites with its own benches. A part is covered when an applicable SoC case names
-it through covers or covers_interfaces tags. Both checks read names and tags,
-not run results, so a warning marks a missing dedicated bench or declaration,
-not an unexercised part. Verilator's
-elaborated cells exclude inactive generate branches and unused source modules.
-Warnings are advisory.
+A module is covered when a bench named <module>_tb or a bench declared in its
+component manifest's covered_by table is among the benches that the SoC suite
+reaches. Generated tile-cluster wrappers are covered by the SoC integration
+benches. A system's inventory combines its SoCs' suites with its own benches. A
+part is covered when an applicable SoC case names it through covers or
+covers_interfaces tags. Both checks read names and tags, not run results, so a
+warning marks a missing bench or declaration, not an unexercised part.
+Verilator's elaborated cells exclude inactive generate branches and unused
+source modules. Warnings are advisory.
 """
 import os
 import json
@@ -97,13 +98,34 @@ def elaborated_modules(xml):
     return sorted(result, key=lambda item: (str(item[1]), item[0]))
 
 
-def module_warnings(modules, benches):
+def covered_modules(layout):
+    """Map modules declared in component covered_by tables to their enclosing benches."""
+    components, paths = component_closure(layout)
+    covered = {}
+    records = [components.records[path] for path in paths]
+    wrapper = getattr(layout, 'wrapper_path', None)
+    if wrapper is not None:
+        records.append(components.load(wrapper))
+    for record in records:
+        for module, bench in record.get('covered_by', {}).items():
+            covered.setdefault(module, set()).add(bench)
+    cluster_modules = getattr(layout, 'cluster_modules', ())
+    if cluster_modules:
+        from scripts.build.bench_cases import integration_benches
+        soc_benches = {bench.source.stem for bench in integration_benches(layout)}
+        for module in cluster_modules:
+            covered.setdefault(module, set()).update(soc_benches)
+    return covered
+
+
+def module_warnings(modules, benches, covered_by=None):
     names = {path.stem for path in benches}
+    covered = covered_by or {}
     warnings = []
     thirdparty = {}
     for name, source in modules:
         shown = source.relative_to(ROOT) if source.is_relative_to(ROOT) else source
-        if name + '_tb' in names:
+        if name + '_tb' in names or (set(covered.get(name, ())) & names):
             continue
         # vendor.py copies each pinned upstream tree into generated/vendor/<core name>/.
         parts = source.parts
@@ -186,7 +208,8 @@ def report(layout, output):
         artifacts.execute(command, output / 'elaborate.log', timeout=300)
         modules = elaborated_modules(xml)
         write_modules(modules, output)
-        warnings = module_warnings(canonical_modules(layout, modules), reachable_benches(layout))
+        warnings = module_warnings(canonical_modules(layout, modules), reachable_benches(layout),
+                                   covered_modules(layout))
     except (OSError, RuntimeError, ET.ParseError) as error:
         warnings = [f'WARN module inventory unavailable for {layout.config_path}: {error}']
     warnings += soc_case_warnings(layout)
@@ -212,8 +235,11 @@ def report_system(selected, output):
                    for original, renamed in record['namespace'].items()}
         modules = []
         benches = {ROOT / 'testbench/system/prism_system_tb.sv'}
+        covered = {}
         for layout in selected.layouts.values():
             benches.update(reachable_benches(layout))
+            for module, enclosing in covered_modules(layout).items():
+                covered.setdefault(module, set()).update(enclosing)
         from scripts.build.component_tests import find_bench
         components = Components()
         for bridge in selected.uart_bridges.values():
@@ -231,7 +257,7 @@ def report_system(selected, output):
                 modules.append((original, source))
             else:
                 modules.append((name, source))
-        warnings = module_warnings(sorted(set(modules)), benches)
+        warnings = module_warnings(sorted(set(modules)), benches, covered)
     except (OSError, RuntimeError, ET.ParseError) as error:
         warnings = [f'WARN module inventory unavailable for prism_system: {error}']
     for warning in warnings:
