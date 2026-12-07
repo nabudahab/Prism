@@ -144,7 +144,7 @@ def verilator_design(layout, bench, top, parameters, includes, *, defines=(), ou
     """Return Verilator options shared by simulation, lint preflight and cached program models."""
     return [*layout.verilator_flags(), *defines, *(["-I" + str(output)] if output is not None else []),
             *['-I' + str(directory) for directory in dict.fromkeys([bench.parent, *includes])],
-            '--top-module', top, *[f'-G{k}={v}' for k, v in parameters.items()]]
+            '--top-module', top, *[f'-G{k}={v}' for k, v in sorted(parameters.items())]]
 
 
 def run(args, bench, top, name, overrides):

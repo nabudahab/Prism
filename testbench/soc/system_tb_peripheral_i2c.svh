@@ -15,7 +15,7 @@ task automatic wait_i2c_idle;
     end
 endtask
 
-task automatic run_scenario;
+task automatic run_i2c;
     localparam logic [31:0] I2C = `BENCH_I2C_BASE;
     localparam logic [31:0] IC = `BENCH_IRQ_BASE;
     write32(I2C + 16, 32'h01f401f4); // 500/500 bus clocks targets 100-kHz SCL
@@ -28,7 +28,7 @@ task automatic run_scenario;
     expect32(I2C + 28, 3); // DONE and NACK from an unattached target
     expect32(I2C + 12, 32'h38); // synchronized lines high, LAST_NACK, inactive
     expect32(IC, `BENCH_IRQ_I2C_MASK);
-    assert (system_tb.peripheral_i2c.dut.core_external_irq) else begin
+    assert (system_tb.peripheral.dut.core_external_irq) else begin
         $fatal(1, "I2C NACK IRQ failed to reach the CPU domain");
     end
     expect32(IC + 24, `BENCH_IRQ_I2C_CLAIM_ID);

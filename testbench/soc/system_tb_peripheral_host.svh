@@ -3,8 +3,8 @@
 // variables drive the SoC test_port (memory_port_if.vh), which the idle system_bus
 // router serves before CPU fabric requests. Device IRQ checks observe the CPU-domain
 // level.
-// system_tb.sv includes the case file after this fixture in the same scope; the case
-// defines run_scenario, which starts once the SoC's CPU and device resets release.
+// Each scenario supplies a task in this scope. Select one after the SoC's CPU and
+// device resets release; the remaining scenarios share this DUT but do not run.
 // Run: make sim verification/configs/base_peripherals.toml BENCH=system_tb
     logic clk = 1'b0;
     logic peripheral_clk = 1'b0;
@@ -172,6 +172,13 @@
     endtask
 
     initial begin
+        string selection;
+        selection = CASE;
+        if (CASE == "peripheral") begin
+            if (!$value$plusargs("case=%s", selection)) begin
+                $fatal(1, "Select a peripheral scenario with +case=<name>");
+            end
+        end
         debug_control = 1'b0;
         debug_read_enable = 1'b0;
         debug_write_enable = 1'b0;
@@ -183,8 +190,44 @@
         debug_control = 1'b1;
         n_rst = 1'b1;
         wait (dut.cpu_n_rst && dut.device_n_rst);
-        run_scenario();
-        $display("PASS system_tb CASE=%s", CASE);
+        case (selection)
+            "peripheral_adc": begin
+                run_adc();
+            end
+
+            "peripheral_dma": begin
+                run_dma();
+            end
+
+            "peripheral_gpio_single": begin
+                run_gpio_single();
+            end
+
+            "peripheral_gpio": begin
+                run_gpio();
+            end
+
+            "peripheral_i2c": begin
+                run_i2c();
+            end
+
+            "peripheral_pwm": begin
+                run_pwm();
+            end
+
+            "peripheral_spi": begin
+                run_spi();
+            end
+
+            "peripheral_watchdog": begin
+                run_watchdog();
+            end
+
+            default: begin
+                $fatal(1, "Unknown peripheral scenario %s", selection);
+            end
+        endcase
+        $display("PASS system_tb CASE=%s", selection);
         $finish;
     end
 

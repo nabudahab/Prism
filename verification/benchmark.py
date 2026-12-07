@@ -88,9 +88,7 @@ def build_model(output):
                 str(verilator_jobs()),
                 "--output-split-cfuncs",
                 "2000",  # split model functions around 2,000 statements
-                "-MAKEFLAGS",
-                "OPT_FAST=-O1",
-                *compiler_flags(),
+                *compiler_flags(opt_fast="-O1"),
                 *LAYOUT.verilator_flags(),
                 "--top-module",
                 "system_tb",

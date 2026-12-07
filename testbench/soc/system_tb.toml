@@ -75,6 +75,8 @@ parameter = "MEM_INIT_FILE"
 [[cases]]
 covers = ["adc"]
 name = "peripheral_adc"
+case = "peripheral"
+plusargs = ["+case=peripheral_adc"]
 [cases.when]
 devices = ["adc", "irq"]
 device_interrupts = ["adc"]
@@ -82,6 +84,8 @@ device_interrupts = ["adc"]
 [[cases]]
 covers = ["dma"]
 name = "peripheral_dma"
+case = "peripheral"
+plusargs = ["+case=peripheral_dma"]
 [cases.when]
 devices = ["dma", "irq"]
 device_interrupts = ["dma"]
@@ -89,12 +93,16 @@ device_interrupts = ["dma"]
 [[cases]]
 covers = ["gpio_a", "gpio_b"]
 name = "peripheral_gpio"
+case = "peripheral"
+plusargs = ["+case=peripheral_gpio"]
 [cases.when]
 devices = ["gpio_a", "gpio_b"]
 
 [[cases]]
 covers = ["i2c"]
 name = "peripheral_i2c"
+case = "peripheral"
+plusargs = ["+case=peripheral_i2c"]
 [cases.when]
 devices = ["i2c", "irq"]
 device_interrupts = ["i2c"]
@@ -102,6 +110,8 @@ device_interrupts = ["i2c"]
 [[cases]]
 covers = ["pwm"]
 name = "peripheral_pwm"
+case = "peripheral"
+plusargs = ["+case=peripheral_pwm"]
 [cases.when]
 devices = ["pwm", "irq"]
 device_interrupts = ["pwm"]
@@ -109,6 +119,8 @@ device_interrupts = ["pwm"]
 [[cases]]
 covers = ["spi"]
 name = "peripheral_spi"
+case = "peripheral"
+plusargs = ["+case=peripheral_spi"]
 [cases.when]
 devices = ["spi", "irq"]
 device_interrupts = ["spi"]
@@ -116,6 +128,8 @@ device_interrupts = ["spi"]
 [[cases]]
 covers = ["watchdog"]
 name = "peripheral_watchdog"
+case = "peripheral"
+plusargs = ["+case=peripheral_watchdog"]
 [cases.when]
 devices = ["watchdog", "irq"]
 device_interrupts = ["watchdog"]
@@ -329,6 +343,8 @@ defines = ["BENCH_DMA_BASE={dma.base}", "BENCH_DMA_IRQ_MASK={dma.irq_mask}", "BE
 [[cases]]
 covers = ["gpio_a"]
 name = "peripheral_gpio_single"
+case = "peripheral"
+plusargs = ["+case=peripheral_gpio_single"]
 [cases.when]
 devices = ["gpio_a"]
 

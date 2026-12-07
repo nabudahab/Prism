@@ -1,10 +1,14 @@
-// Four datapaths write MEPC, MCAUSE, MTVAL or MSTATUS before hardware trap entry. Check
-// that the older write commits before the trap state becomes visible.
+// Four sequential trials write MEPC, MCAUSE, MTVAL or MSTATUS before hardware trap entry.
+// Check that the older write commits before the trap state becomes visible.
 // Run: make sim source/core_tiles/base/core.toml BENCH=datapath_tb CASE=directed
 
             bit done = 1'b0;
-            localparam logic [11:0] ADDRESS = case_index == 0 ? 12'h341 : case_index == 1 ? 12'h342 :
-                case_index == 2 ? 12'h343 : 12'h300;
+            int case_index = 0;
+            logic [11:0] csr_address;
+            always_comb begin
+                csr_address = case_index == 0 ? 12'h341 : case_index == 1 ? 12'h342 :
+                    case_index == 2 ? 12'h343 : 12'h300;
+            end
             logic clk = 0;
             logic n_rst = 0;
             always #5 begin
@@ -32,7 +36,7 @@
                     end
 
                     12: begin
-                        fetch.read_data = {ADDRESS, 5'd3, 3'b001, 5'd0, 7'h73}; // csrrw x0,ADDRESS,x3
+                        fetch.read_data = {csr_address, 5'd3, 3'b001, 5'd0, 7'h73}; // csrrw x0,csr_address,x3
                     end
 
                     16: begin
@@ -40,7 +44,7 @@
                     end
 
                     'h100: begin
-                        fetch.read_data = {ADDRESS, 5'd0, 3'b010, 5'd10, 7'h73}; // csrrs x10,ADDRESS,x0
+                        fetch.read_data = {csr_address, 5'd0, 3'b010, 5'd10, 7'h73}; // csrrs x10,csr_address,x0
                     end
 
                     'h104: begin
@@ -72,7 +76,7 @@
             always_comb begin
                 // Expected hardware-entry values replace the older software write. The MSTATUS
                 // write sets MIE before entry, which copies it into MPIE and clears MIE.
-                case (ADDRESS)
+                case (csr_address)
                     CSR_MEPC: begin
                         expected = 16;
                     end
@@ -94,46 +98,55 @@
                     end
                 endcase
             end
-            always @(negedge clk) begin
-                if (n_rst) begin
+            always @(negedge clk or negedge n_rst) begin
+                if (!n_rst) begin
+                    captures <= 0;
+                    older_committed <= 1'b0;
+                    saw_read <= 1'b0;
+                end
+                else begin
                     if (DUT.csrfif.trap_enter) begin
-                        captures++;
+                        captures <= captures + 1;
                         assert (older_committed)
                         else begin
                             $fatal(1, "Entry overtook an older trap-state write");
                         end
                     end
                     if (DUT.retire_fire && DUT.memwb_r.instruction.pc == 12) begin
-                        older_committed = 1;
+                        older_committed <= 1'b1;
                     end
 
                     if (DUT.wb_write.enable && DUT.memwb_r.instruction.pc == 'h100) begin
-                        saw_read = 1;
+                        saw_read <= 1'b1;
                         assert (DUT.wb_write.value == expected)
                         else begin
-                            $fatal(1, "Older CSR write overwrote trap state address=%h expected=%h got=%h", ADDRESS, expected, DUT.wb_write.value);
+                            $fatal(1, "Older CSR write overwrote trap state address=%h expected=%h got=%h", csr_address, expected, DUT.wb_write.value);
                         end
                     end
                 end
             end
             initial begin
-                repeat (2) begin
+                for (int trial = 0; trial < 4; trial++) begin
+                    n_rst = 0;
+                    case_index = trial;
+                    repeat (2) begin
+                        @(negedge clk);
+                    end
+                    n_rst = 1;
+                    wait (data.halt);
                     @(negedge clk);
-                end
-                n_rst = 1;
-                wait (data.halt);
-                @(negedge clk);
-                #1;
-                assert (captures == 1 && older_committed && saw_read)
-                else begin
-                    $fatal(1, "Missing CSR ordering observations");
-                end
+                    #1;
+                    assert (captures == 1 && older_committed && saw_read)
+                    else begin
+                        $fatal(1, "Missing CSR ordering observations");
+                    end
 
-                $display("CASE: older CSR %h write commits before trap saves new state", ADDRESS);
+                    $display("CASE: older CSR %h write commits before trap saves new state", csr_address);
+                end
                 done = 1'b1;
             end
             initial begin
-                #3000;
+                #(3000 * 4);
                 if (!done) begin
                     $fatal(1, "CSR trap ordering timeout");
                 end

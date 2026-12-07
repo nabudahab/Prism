@@ -10,7 +10,13 @@
         import memory_bus_pkg::*;
         logic clk = 0;
         logic n_rst = 1;
-        always #5 clk = !clk;
+        initial begin
+            if (case_selected("transactions")) begin
+                forever #5 begin
+                    clk = !clk;
+                end
+            end
+        end
         memory_port_if bus();
         logic [soc_config_pkg::RAM_DEBUG_ADDR_W-1:0] debug_address = '0;
         logic debug_write = 1'b0;
@@ -314,7 +320,11 @@
             reset_watch = 1'b0;
         endtask
 
-        initial begin
+        initial begin : stimulus
+            if (!case_selected("transactions")) begin
+                case_done = 1;
+                disable stimulus;
+            end
             transactions.bus.valid = 1'b0;
             transactions.bus.operation = MEMORY_READ;
             transactions.bus.address = 0;
@@ -464,7 +474,10 @@
             $display("PASS: capture-edge reads/latency, clocked writes, same-address accesses, masks and reset sweep LAT=%0d trials=%0d", LAT, reset_trials);
             case_done = 1;
         end
-        initial begin
+        initial begin : timeout
+            if (!case_selected("transactions")) begin
+                disable timeout;
+            end
             #1000000;
             if (!case_done) begin
                 $fatal(1, "RAM transaction timeout LAT=%0d", LAT);

@@ -414,9 +414,13 @@ that the benchmark runner lists are unchanged. Directed bench cases
 and tile unit benches that elaborate alike share one model, kept with its
 `compile.log` in a `verify/models/` directory under the SoC's build directory.
 Program cases keep their models in the same `verify/models/` directory, each
-with a sibling `<model>.compile.log`. A standalone component bench keeps its
-model in `models/<bench>/` under its output directory, beside
-`models/<bench>.compile.log`. Set `PRISM_VERIFY_KEEP_MODELS=1` before building
+with a sibling `<model>.compile.log`. A standalone component bench keeps its model in `models/<bench>/` under its
+output directory, beside `models/<bench>.compile.log`; case-table standalone
+benches share a compiled model under `models/<bench>-<hash>/` whenever their
+entry point, memory map and elaboration parameters match, with separate
+per-case result directories. Identical compacted `simulate` executables in the
+verification store are deduplicated by hardlink under `blobs/`. Set
+`PRISM_VERIFY_KEEP_MODELS=1` before building
 when debugging generated C++ or compiler output. The artifact store owns model
 output directories. A relocated model output must be a fresh path, reused only
 with the same store; Prism rejects a directory that the store did not create.

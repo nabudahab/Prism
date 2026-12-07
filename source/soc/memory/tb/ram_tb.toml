@@ -28,6 +28,22 @@ case = ""
 [cases.parameters]
 LAT = 16
 
+# Select each fixture in the model shared with default_capacity.
+[[cases]]
+name = "storage"
+case = ""
+plusargs = ["+case=storage"]
+
+[[cases]]
+name = "transactions"
+case = ""
+plusargs = ["+case=transactions"]
+
+[[cases]]
+name = "capacity"
+case = ""
+plusargs = ["+case=capacity"]
+
 [[cases]]
 name = "alternate_capacity"
 case = "capacity"

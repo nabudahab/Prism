@@ -111,8 +111,8 @@ class ImplementTests(unittest.TestCase):
 
         timing is a dict for timing.json, a string written as it is, or None
         for no file. notes may hold 'no checkpoint' (no post_route.dcp) and
-        'asserted' (the timing assertion writes its miss file). export is
-        passed to implement().
+        'asserted' (the timing assertion writes its miss file), or 'place'
+        (a placed checkpoint and report). export is passed to implement().
         """
         def command(target, strategy):
             return ['vivado', str(target), str(strategy)]
@@ -125,6 +125,9 @@ class ImplementTests(unittest.TestCase):
                 (cwd / 'timing.json').write_text(timing if isinstance(timing, str) else json.dumps(timing))
             if 'no checkpoint' not in notes:
                 (cwd / 'post_route.dcp').write_text(name)
+            if 'place' in notes:
+                (cwd / 'post_place.dcp').write_text(name)
+                (cwd / 'timing_summary.rpt').write_text(name)
             if 'asserted' in notes:
                 (cwd / implementation.MISSED).write_text('timing did not close')
             log.write_text('')
@@ -140,11 +143,20 @@ class ImplementTests(unittest.TestCase):
         record = json.loads((self.directory / 'effort.json').read_text())
         return [(attempt['strategy'], attempt['status'], attempt['reused']) for attempt in record['attempts']]
 
-    def test_one_strategy_runs_in_its_attempt_directory_and_is_copied_up(self):
+    def test_one_strategy_runs_in_its_attempt_directory_and_is_linked(self):
         kept = self.implement('medium', {'default': (0, self.timing(-1.0))})
         self.assertEqual((kept['strategy'], kept['met'], kept['status']), ('default', False, 'misses timing'))
         self.assertEqual(kept['directory'], str(self.directory / 'attempts/default'))
         self.assertEqual((self.directory / 'post_route.dcp').read_text(), 'default')
+        self.assertTrue((self.directory / 'post_route.dcp').samefile(
+            self.directory / 'attempts/default/post_route.dcp'))
+
+    def test_publishing_copies_files_if_hardlinks_fail(self):
+        with patch.object(implementation.os, 'link', side_effect=OSError('link unavailable')):
+            self.implement('medium', {'default': (0, self.timing(0.1))})
+        published = self.directory / 'post_route.dcp'
+        self.assertEqual(published.read_text(), 'default')
+        self.assertFalse(published.samefile(self.directory / 'attempts/default/post_route.dcp'))
 
     def test_first_attempt_that_meets_timing_ends_the_run(self):
         kept = self.implement('max', {'default': (0, self.timing(-0.3)), 'explore': (0, self.timing(0.0))})
@@ -255,6 +267,72 @@ class ImplementTests(unittest.TestCase):
         self.assertEqual([reused for _, _, reused in self.statuses()], [True, True, True])
         self.assertEqual((self.directory / 'post_route.dcp').read_text(), 'extratiming')
 
+    def test_pruned_timing_miss_reuses_reports_until_selected(self):
+        results = {'default': (1, self.timing(-0.3), 'asserted', 'place'),
+                   'explore': (0, self.timing(0.1), 'place')}
+        default = self.directory / 'attempts/default'
+        explore = self.directory / 'attempts/explore'
+        self.implement('high', results, criterion='all')
+        for name in ('post_route.dcp', 'post_place.dcp'):
+            self.assertFalse((default / name).exists())
+            self.assertTrue((self.directory / name).samefile(explore / name))
+        record = json.loads((default / 'attempt.json').read_text())
+        self.assertTrue(record['pruned'])
+        self.assertNotIn('post_route.dcp', record['outputs'])
+        reports = {name: (default / name).read_bytes()
+                   for name in ('timing.json', 'timing_miss.txt', 'timing_summary.rpt', 'run.log')}
+        self.attempted.clear()
+        self.implement('high', results, criterion='all')
+        self.assertEqual(self.attempted, [])
+        self.assertEqual(self.statuses(), [('default', 'misses timing', True), ('explore', 'passed', True)])
+        for name, contents in reports.items():
+            self.assertEqual((default / name).read_bytes(), contents)
+        # Medium contains only default. Its checkpoint must exist even when timing misses.
+        kept = self.implement('medium', results, criterion='all')
+        self.assertEqual(self.attempted, ['default'])
+        self.assertEqual((kept['strategy'], kept['status'], kept['reused']), ('default', 'misses timing', False))
+        for name in ('post_route.dcp', 'post_place.dcp'):
+            self.assertTrue((self.directory / name).samefile(default / name))
+            self.assertFalse((explore / name).exists())
+        self.assertFalse(json.loads((default / 'attempt.json').read_text()).get('pruned', False))
+        # Explore's cached pass needs its checkpoint before it can win again.
+        self.implement('high', results, criterion='all')
+        self.assertEqual(self.attempted, ['default', 'explore'])
+
+    def test_pruned_result_with_changed_timing_routes_again(self):
+        results = {'default': (0, self.timing(-0.3)), 'explore': (0, self.timing(0.1))}
+        self.implement('high', results)
+        (self.directory / 'attempts/default/timing.json').write_text(json.dumps(self.timing(-0.2)))
+        self.attempted.clear()
+        self.implement('high', results)
+        self.assertEqual(self.attempted, ['default'])
+
+    def test_pruning_an_untried_attempt_does_not_certify_tampered_timing(self):
+        results = {'default': (0, self.timing(-0.3)), 'explore': (0, self.timing(0.1))}
+        self.implement('high', results)
+        explore = self.directory / 'attempts/explore'
+        (explore / 'timing.json').write_text(json.dumps(self.timing(-0.1)))
+        self.implement('medium', results)
+        self.assertFalse((explore / 'post_route.dcp').exists())
+        self.attempted.clear()
+        kept = self.implement('high', results)
+        self.assertEqual(self.attempted, ['explore'])
+        self.assertEqual((kept['strategy'], kept['status']), ('explore', 'passed'))
+
+    def test_pruned_best_miss_is_reranked_after_routing(self):
+        results = {'default': (0, self.timing(-0.2)), 'explore': (0, self.timing(-0.1))}
+        self.implement('high', results)
+        # The old winner loses its checkpoint. Its rebuilt route is worse than default's recorded slack,
+        # but default's rebuilt route fails, so explore is still the only completed attempt.
+        (self.directory / 'attempts/explore/post_route.dcp').unlink()
+        results['default'] = (1, None)
+        results['explore'] = (0, self.timing(-0.4))
+        self.attempted.clear()
+        kept = self.implement('high', results)
+        self.assertEqual(self.attempted, ['explore', 'default'])
+        self.assertEqual(kept['strategy'], 'explore')
+        self.assertTrue((self.directory / 'post_route.dcp').is_file())
+
     def test_changed_inputs_settings_strategies_or_failures_route_again(self):
         results = {'default': (0, self.timing(-0.3)), 'explore': (1, None)}
         self.implement('high', results)
@@ -282,11 +360,12 @@ class ImplementTests(unittest.TestCase):
         self.assertEqual(self.attempted, ['explore'])
 
 
-    def test_a_failed_export_moves_on_and_a_rerun_exports_again(self):
+    def test_a_failed_export_moves_on_and_a_rerun_exports_the_winner(self):
         results = {name: (0, self.timing(0.1)) for name in ('default', 'explore', 'extratiming')}
         exported = []
 
         def export(attempt):
+            self.assertTrue((Path(attempt['directory']) / 'post_route.dcp').is_file())
             exported.append(attempt['strategy'])
             return attempt['strategy'] not in failing
         failing = {'default'}
@@ -294,17 +373,33 @@ class ImplementTests(unittest.TestCase):
         self.assertEqual((self.attempted, exported), (['default', 'explore'], ['default', 'explore']))
         self.assertEqual((kept['strategy'], kept['status']), ('explore', 'passed'))
         self.assertEqual(self.statuses(), [('default', 'export failed', False), ('explore', 'passed', False)])
-        # The routes are reused, but a reused pass is final only after its
-        # own export succeeds again.
+        # The pruned export failure is reused, but a reused winning route
+        # is final only after its own export succeeds again.
         exported.clear()
         self.implement('max', results, export=export)
-        self.assertEqual((self.attempted, exported), (['default', 'explore'], ['default', 'explore']))
+        self.assertEqual((self.attempted, exported), (['default', 'explore'], ['explore']))
         # With every export failing, a completed route that met timing is kept.
         failing = set(results) | {'netdelay'}
         exported.clear()
         kept = self.implement('high', results, export=export)
         self.assertEqual((kept['strategy'], kept['status']), ('default', 'export failed'))
-        self.assertEqual(exported, ['default', 'explore'])
+        self.assertEqual(exported, ['explore', 'default'])
+        self.assertEqual(self.attempted, ['default', 'explore', 'default'])
+
+    def test_pruned_export_failure_routes_again_when_only_strategy(self):
+        results = {'default': (0, self.timing(0.1)), 'explore': (0, self.timing(0.1))}
+        kept = self.implement('high', results, export=lambda attempt: attempt['strategy'] == 'explore')
+        self.assertEqual(kept['strategy'], 'explore')
+        self.attempted.clear()
+
+        def export(attempt):
+            self.assertTrue((Path(attempt['directory']) / 'post_route.dcp').is_file())
+            return True
+
+        kept = self.implement('medium', results, export=export)
+        self.assertEqual(self.attempted, ['default'])
+        self.assertEqual((kept['strategy'], kept['status']), ('default', 'passed'))
+        self.assertTrue((self.directory / 'post_route.dcp').is_file())
 
     def test_an_incomplete_record_or_changed_outputs_route_again(self):
         results = {'default': (0, self.timing(-0.3))}

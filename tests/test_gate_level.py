@@ -5,6 +5,7 @@ Reset trials use Verilator, and pulse trials use Vivado's simulator.
 `make gls` exercises netlist comparisons; test_workflow covers command dispatch.
 """
 from contextlib import redirect_stdout
+import gzip
 import io
 from pathlib import Path
 import shutil
@@ -153,7 +154,11 @@ class TraceComparisonTests(unittest.TestCase):
         annotated = 'INFO: [XSIM 43-3452] SDF backannotation was successful for SDF file "n.sdf"\n'
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
-            plan = {"support": [], "bench": directory / "bench.sv", "netlist": directory / "netlist.v", "top": "top"}
+            cache = directory / "cache"
+            cache.mkdir()
+            (cache / "netlist.v").write_text('module top; endmodule\n')
+            (cache / "netlist.sdf").write_text("SDF\n")
+            plan = {"support": [], "bench": directory / "bench.sv", "netlist": cache / "netlist.v", "top": "top"}
             with patch.object(gate_level, "glbl_source", return_value=directory / "glbl.v"):
                 # The second run_logged call is the elaboration.
                 with patch.object(gate_level, "run_logged", side_effect=[(0, ""), (0, "")]):
@@ -526,6 +531,33 @@ class GateLevelModelTests(unittest.TestCase):
                 self.assertNotEqual(changed_threads['key'], changed_executable['key'])
                 self.assertEqual(build.call_count, 4)
 
+    def test_export_compresses_netlist_and_sdf_and_drops_stale_timing_artifacts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checkpoint = root / "post_route.dcp"
+            netlist_dir = root / "netlist"
+            netlist = b"module top; endmodule\n"
+            sdf = b"timing data\n"
+
+            def export(command, cwd, log, **options):
+                (cwd / "netlist.v").write_bytes(netlist)
+                if command[-1] == "timing":
+                    (cwd / "netlist.sdf").write_bytes(sdf)
+                return 0, ""
+
+            with patch.object(gate_level, "run_logged", side_effect=export):
+                for mode in ("timing", "functional"):
+                    with self.subTest(mode=mode):
+                        gate_level.export_netlist("vivado", checkpoint, netlist_dir, "top", mode)
+                        self.assertEqual(gzip.decompress((netlist_dir / "netlist.v.gz").read_bytes()), netlist)
+                        self.assertFalse((netlist_dir / "netlist.v").exists())
+                        self.assertFalse((netlist_dir / "netlist.sdf").exists())
+                        self.assertFalse(list(netlist_dir.glob("*.tmp")))
+                        if mode == "timing":
+                            self.assertEqual(gzip.decompress((netlist_dir / "netlist.sdf.gz").read_bytes()), sdf)
+                        else:
+                            self.assertFalse((netlist_dir / "netlist.sdf.gz").exists())
+
     def test_routed_core_scope_uses_shared_synthesis_and_creates_its_directories(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -561,6 +593,135 @@ class GateLevelModelTests(unittest.TestCase):
             self.assertEqual(result['synthesis'], str(root / 'build/synth/core'))
             self.assertEqual((result['strategy'], result['slack']), ('default', {'setup': 0.1, 'hold': 0.1}))
             self.assertTrue((work / 'route/post_route.dcp').is_file())
+            self.assertFalse((work / 'route/gate_level_constrained.dcp').exists())
+
+    def test_compressed_timing_netlist_reuses_route_and_cleans_passing_models(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "program.asm"
+            source.write_text("wfi\n")
+            manifest = root / "soc.toml"
+            manifest.write_text('name = "unit"\n')
+            layout = SimpleNamespace(name="unit", files=[source], manifests=[manifest], build_root=root / "build",
+                                     memory={"ram_bytes": 4}, core={"entrypoints": {"core_gate_level": {}}},
+                                     xsim_flags=lambda: [])
+            plan = {"rtl": [source], "profile": "registered", "peripheral_ports": [], "wrapper": "top",
+                    "top": "top", "support": [], "bench": source}
+            work = root / "gls/core"
+            cached = work / "implementation/netlist"
+            builds = []
+            violation = False
+
+            def process(command, cwd, log, **options):
+                if "prepare" in command:
+                    output = Path(command[-1])
+                    output.mkdir(exist_ok=True)
+                    (output / "image.hex").write_text("00000013\n")
+                elif any(str(word).endswith("synthesize.tcl") for word in command):
+                    builds.append("synthesis")
+                    (cwd / "post_synth.dcp").write_bytes(b"checkpoint")
+                elif "constrain" in command:
+                    builds.append("constrain")
+                    Path(command[command.index("constrain") + 2]).write_bytes(b"constrained")
+                elif any(str(word).endswith("implement_checkpoint.tcl") for word in command):
+                    builds.append("route")
+                    (cwd / "timing.json").write_text('{"setup": 0.1, "hold": 0.1}')
+                    (cwd / "summary.txt").write_text("Worst setup slack: 0.1 ns\nWorst hold slack: 0.1 ns\n")
+                    (cwd / "post_route.dcp").write_bytes(b"routed")
+                elif "netlist" in command:
+                    builds.append("export")
+                    (cwd / "netlist.v").write_text(f'$sdf_annotate("{cwd / "netlist.sdf"}",,,,"tool_control");\n')
+                    (cwd / "netlist.sdf").write_text("timing data\n")
+                elif command[0] == "xvlog":
+                    if cwd.name == "netlist":
+                        self.assertIn(cwd / "netlist.v", command)
+                        self.assertIn('$sdf_annotate("netlist.sdf"', (cwd / "netlist.v").read_text())
+                        self.assertEqual((cwd / "netlist.sdf").read_text(), "timing data\n")
+                    (cwd / "xvlog.pb").touch()
+                elif command[0] == "xelab":
+                    (cwd / "xsim.dir").mkdir()
+                    (cwd / ".Xil").mkdir()
+                    (cwd / "xelab.pb").touch()
+                    if cwd.name == "netlist":
+                        (cwd / "timing_netlist.sdf").write_text("timing data\n")
+                        log.write_text("SDF backannotation was successful\n")
+                        return 0, log.read_text()
+                elif command[0] == "xsim":
+                    self.assertTrue((cwd / "xsim.dir").is_dir())
+                    if cwd.name == "netlist":
+                        self.assertTrue((cwd / "netlist.sdf").is_file())
+                    (cwd / "snapshot.wdb").touch()
+                    for plusarg in command:
+                        if plusarg.startswith("TRACE="):
+                            Path(plusarg.split("=", 1)[1]).write_text("1 0\n")
+                        elif plusarg.startswith("DUMP="):
+                            Path(plusarg.split("=", 1)[1]).write_text("00000000\n")
+                    result = "GATE_LEVEL_WINDOW cycles=2\n"
+                    failed_case = any("/bad_case/" in str(word) for word in command)
+                    if cwd.name == "netlist" and (violation or failed_case):
+                        result += "WARNING: Timing violation\n"
+                    log.write_text(result)
+                    return 0, result
+                else:
+                    self.fail(f"Unexpected command: {command}")
+                log.write_text("")
+                return 0, ""
+
+            with patch.dict("os.environ", {"XVLOG": "xvlog", "XELAB": "xelab", "XSIM": "xsim"}), \
+                    patch.object(implementation, "vivado_identity", return_value={"version": "one"}), \
+                    patch.object(gate_level, "scope_plan", side_effect=lambda *args: plan.copy()), \
+                    patch.object(gate_level, "glbl_source", return_value=root / "glbl.v"), \
+                    patch.object(gate_level, "run_logged", side_effect=process):
+                for attempt in ("first", "reuse", "legacy", "missing_sdf", "failed"):
+                    with self.subTest(attempt=attempt):
+                        violation = attempt == "failed"
+                        if attempt == "legacy":
+                            for path in cached.glob("*.gz"):
+                                path.with_suffix("").write_bytes(gzip.decompress(path.read_bytes()))
+                                path.unlink()
+                            (work / "implementation/route/gate_level_constrained.dcp").touch()
+                        elif attempt == "missing_sdf":
+                            (cached / "netlist.sdf").unlink()
+                        reports = gate_level.run(layout, "core", root / "gls", mode="timing",
+                                                 cpu_mhz=50, part="test", cycles=2, program=source)
+                        expected_builds = ["synthesis", "constrain", "route", "export"]
+                        if attempt in ("missing_sdf", "failed"):
+                            expected_builds.append("export")
+                        self.assertEqual(builds, expected_builds)
+                        suffix = "" if attempt == "legacy" else ".gz"
+                        self.assertEqual(reports[0]["implementation"]["netlist"], str(cached / f"netlist.v{suffix}"))
+                        self.assertEqual(reports[0]["status"], "failed" if violation else "passed")
+                        self.assertFalse((work / "implementation/route/gate_level_constrained.dcp").exists())
+                        for name in ("netlist.v.gz", "netlist.sdf.gz"):
+                            self.assertEqual((cached / name).is_file(), attempt != "legacy")
+                            self.assertEqual((cached / name.removesuffix(".gz")).is_file(), attempt == "legacy")
+                        for name in ("REPORT.md", "gate_level.json", "image.hex"):
+                            self.assertTrue((work / name).is_file())
+                        for view in ("rtl", "netlist"):
+                            run = work / "runs" / view
+                            for name in ("xsim.dir", ".Xil", "xvlog.pb", "xelab.pb", "snapshot.wdb"):
+                                self.assertEqual((run / name).exists(), violation)
+                            for name in ("simulate.log", "compile.log", "dump.hex", "trace.txt"):
+                                self.assertTrue((run / name).is_file())
+                        for name in ("netlist.v", "netlist.sdf", "timing_netlist.sdf"):
+                            self.assertEqual((work / "runs/netlist" / name).exists(), violation)
+                violation = False
+                bench = SimpleNamespace(top="top", runner={"gls_scope": "core"}, memory_latency=2)
+                cases = [
+                    ("top", bench, {"name": name, "programs": [{"source": source}]})
+                    for name in ("good_case", "bad_case")
+                ]
+                with patch.object(gate_level, "selected_cases", return_value=cases), \
+                        patch.object(gate_level, "skip_reason", return_value=None), \
+                        patch.object(gate_level.bench_cases, "prepare", return_value=({}, [], source)):
+                    reports = gate_level.run(layout, None, root / "gls", mode="timing",
+                                             cpu_mhz=50, part="test", cycles=2)
+                self.assertEqual([report["status"] for report in reports], ["passed", "failed"])
+                # The failed case shares the successful case's model.
+                kept = root / "gls/top/good_case/runs/netlist"
+                self.assertTrue((kept / "xsim.dir").is_dir())
+                self.assertTrue((kept / "netlist.sdf").is_file())
+                self.assertTrue((root / "gls/top/bad_case/runs/netlist/simulate.log").is_file())
 
     def test_simulation_window_must_match_the_requested_cycle_count(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -576,6 +737,9 @@ class GateLevelModelTests(unittest.TestCase):
             with patch.object(gate_level, 'run_logged', return_value=(0, 'GATE_LEVEL_WINDOW cycles=10\n')):
                 result = gate_level.simulate(layout, plan, args, root / 'correct', view='rtl', image=source, cycles=10)
                 self.assertEqual(result['window_cycles'], 10)
+            with patch.object(gate_level, 'run_logged', return_value=(1, 'GATE_LEVEL_WINDOW cycles=10\n')):
+                with self.assertRaisesRegex(RuntimeError, 'simulation failed: exit 1'):
+                    gate_level.simulate(layout, plan, args, root / 'failed', view='rtl', image=source, cycles=10)
 
     def test_snapshot_is_reused_between_cases_with_distinct_images(self):
         with tempfile.TemporaryDirectory() as directory:

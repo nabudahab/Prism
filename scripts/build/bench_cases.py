@@ -752,7 +752,7 @@ def program_model(bench, layout, parameters):
     command = [os.environ.get('VERILATOR', 'verilator'), '--binary', '--timing', '--assert',
                '-Wno-fatal', '-Wno-WIDTH', '--timescale-override', '1ns/1ps',
                '--build-jobs', str(artifacts.verilator_jobs()), '--output-split-cfuncs', '2000',
-               '-MAKEFLAGS', 'OPT_FAST=-O1', *artifacts.compiler_flags(),
+               *artifacts.compiler_flags(),
                *run_sv_test.verilator_design(layout, bench.source, bench.top, parameters, includes),
                '--Mdir', str(model), '-o', 'simulate', *map(str, sources + helpers + [bench.source])]
     model.mkdir(parents=True, exist_ok=True)

@@ -3,7 +3,13 @@
 // Run: make sim source/core_tiles/base/core.toml BENCH=datapath_tb CASE=directed
 
             bit done = 1'b0;
-            localparam bit STALL = case_index != 0;
+            int case_index = 0;
+            bit stall;
+            word_t fault_pc;
+            always_comb begin
+                stall = case_index != 0;
+                fault_pc = stall ? 32'd16 : 32'd8;
+            end
             logic clk = 0;
             logic n_rst = 0;
             always #5 begin
@@ -14,14 +20,13 @@
             icache_if fetch();
             dcache_if data();
             datapath #(.EXTENSIONS(EXTENSIONS)) DUT(clk, n_rst, fetch, data, 1'b0, 1'b0, 1'b0);
-            localparam word_t FAULT_PC = STALL ? 16 : 8;
             logic allow_data = 0;
-            assign fetch.access_fault = n_rst && fetch.read_enable && fetch.address == FAULT_PC;
+            assign fetch.access_fault = n_rst && fetch.read_enable && fetch.address == fault_pc;
             assign fetch.hit = n_rst && fetch.read_enable && !fetch.access_fault;
             always_comb begin
                 case (fetch.address)
                     0: begin
-                        fetch.read_data = STALL ? 32'h20000093 : 32'h10000093; // addi x1,x0,512; addi x1,x0,256
+                        fetch.read_data = stall ? 32'h20000093 : 32'h10000093; // addi x1,x0,512; addi x1,x0,256
                     end
 
                     4: begin
@@ -68,10 +73,13 @@
             // carries the access fault and cleared controls, so its
             // deliberately illegal payload has no decode effect. The trap is
             // taken from MEM, after the older mtvec producer has committed.
-            always @(posedge clk) begin
-                if (n_rst) begin
-                    if (DUT.idex_r.valid && DUT.idex_r.instruction.pc == FAULT_PC) begin
-                        fault_packets++;
+            always @(posedge clk or negedge n_rst) begin
+                if (!n_rst) begin
+                    fault_packets <= 0;
+                end
+                else begin
+                    if (DUT.idex_r.valid && DUT.idex_r.instruction.pc == fault_pc) begin
+                        fault_packets <= fault_packets + 1;
                         assert (DUT.idex_r.control == '0 && DUT.idex_r.exception.valid &&
                             DUT.idex_r.exception.cause == trap_causes_pkg::INSTRUCTION_ACCESS_FAULT[7:0])
                         else begin
@@ -79,7 +87,7 @@
                         end
                     end
                     if (DUT.trap_accept) begin
-                        assert (DUT.exmem_r.instruction.pc == FAULT_PC && DUT.exmem_exception.mtval == FAULT_PC &&
+                        assert (DUT.exmem_r.instruction.pc == fault_pc && DUT.exmem_exception.mtval == fault_pc &&
                             DUT.exmem_exception.cause == trap_causes_pkg::INSTRUCTION_ACCESS_FAULT[7:0])
                         else begin
                             $fatal(1, "Trap accepted for the wrong packet");
@@ -91,65 +99,73 @@
                     end
                 end
             end
-            always @(negedge clk) begin
-                if (n_rst && DUT.csrfif.trap_enter) begin
-                    captures++;
+            always @(negedge clk or negedge n_rst) begin
+                if (!n_rst) begin
+                    captures <= 0;
+                end
+                else if (DUT.csrfif.trap_enter) begin
+                    captures <= captures + 1;
                     assert (DUT.csrfif.trap_cause == 1 && DUT.csrfif.mtvec_value == 'h100 &&
-                        DUT.csrfif.trap_pc == FAULT_PC && DUT.csrfif.trap_value == FAULT_PC)
+                        DUT.csrfif.trap_pc == fault_pc && DUT.csrfif.trap_value == fault_pc)
                     else begin
                         $fatal(1, "Bad fetch trap record or missed older mtvec writer");
                     end
                 end
             end
             initial begin
-                repeat (2) begin
-                    @(negedge clk);
-                end
-                n_rst = 1;
-                if (STALL) begin
-                    wait (fetch.access_fault && DUT.ifid_r.valid);
-                    repeat (4) begin
+                for (int trial = 0; trial < 2; trial++) begin
+                    n_rst = 0;
+                    case_index = trial;
+                    allow_data = 0;
+                    repeat (2) begin
                         @(negedge clk);
-                        #1;
-                        assert (DUT.pc == FAULT_PC && DUT.ifid_r.valid && !DUT.trap_request_valid)
-                        else begin
-                            $fatal(1, "Stalled older load must delay the fetch trap");
+                    end
+                    n_rst = 1;
+                    if (stall) begin
+                        wait (fetch.access_fault && DUT.ifid_r.valid);
+                        repeat (4) begin
+                            @(negedge clk);
+                            #1;
+                            assert (DUT.pc == fault_pc && DUT.ifid_r.valid && !DUT.trap_request_valid)
+                            else begin
+                                $fatal(1, "Stalled older load must delay the fetch trap");
+                            end
                         end
                     end
-                end
-                allow_data = 1;
-                wait (DUT.trap_request_valid);
-                @(negedge clk);
-                #1;
-                // The registered request precedes CSR capture and redirect by
-                // one rising edge.
-                assert (DUT.csrfif.mepc_value == 0)
-                else begin
-                    $fatal(1, "Fetch request changes CSR state before its commit edge");
-                end
-                @(posedge clk);
-                #1;
-                assert (DUT.pc == 'h100 && DUT.csrfif.mepc_value == FAULT_PC &&
-                    DUT.csrFile.state.mcause == 1 && DUT.csrFile.state.mtval == FAULT_PC &&
-                    !DUT.trap_request_valid && !DUT.ifid_r.valid && !DUT.idex_r.valid && !DUT.exmem_r.valid)
-                else begin
-                    $fatal(1, "Fetch fault CSR capture and redirect differ at the commit edge");
-                end
-                wait (data.halt);
-                @(negedge clk);
-                #1;
-                assert (captures == 1 && fault_packets > 0 &&
-                    DUT.csrfif.mepc_value == FAULT_PC && DUT.csrFile.state.mcause == 1 &&
-                    DUT.csrFile.state.mtval == FAULT_PC)
-                else begin
-                    $fatal(1, "Missing automatic fetch trap/handler observations");
-                end
+                    allow_data = 1;
+                    wait (DUT.trap_request_valid);
+                    @(negedge clk);
+                    #1;
+                    // The registered request precedes CSR capture and redirect by
+                    // one rising edge.
+                    assert (DUT.csrfif.mepc_value == 0)
+                    else begin
+                        $fatal(1, "Fetch request changes CSR state before its commit edge");
+                    end
+                    @(posedge clk);
+                    #1;
+                    assert (DUT.pc == 'h100 && DUT.csrfif.mepc_value == fault_pc &&
+                        DUT.csrFile.state.mcause == 1 && DUT.csrFile.state.mtval == fault_pc &&
+                        !DUT.trap_request_valid && !DUT.ifid_r.valid && !DUT.idex_r.valid && !DUT.exmem_r.valid)
+                    else begin
+                        $fatal(1, "Fetch fault CSR capture and redirect differ at the commit edge");
+                    end
+                    wait (data.halt);
+                    @(negedge clk);
+                    #1;
+                    assert (captures == 1 && fault_packets > 0 &&
+                        DUT.csrfif.mepc_value == fault_pc && DUT.csrFile.state.mcause == 1 &&
+                        DUT.csrFile.state.mtval == fault_pc)
+                    else begin
+                        $fatal(1, "Missing automatic fetch trap/handler observations");
+                    end
 
-                $display("CASE: fetch fault rides to MEM; older mtvec write commits before entry (stall=%0d)", STALL);
+                    $display("CASE: fetch fault rides to MEM; older mtvec write commits before entry (stall=%0d)", stall);
+                end
                 done = 1'b1;
             end
             initial begin
-                #3000;
+                #(3000 * 2);
                 if (!done) begin
                     $fatal(1, "Fetch fault timeout");
                 end

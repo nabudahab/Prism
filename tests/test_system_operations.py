@@ -153,10 +153,11 @@ class SystemOperationTests(unittest.TestCase):
         record = json.loads((implemented / 'effort.json').read_text())
         self.assertEqual([(attempt['strategy'], attempt['status']) for attempt in record['attempts']],
                          [('default', 'export failed'), ('explore', 'passed')])
-        # A rerun reuses both routes and keeps explore only after its export.
+        # A rerun reuses default's recorded export failure without re-exporting it
+        # and keeps explore after re-running explore's export.
         self.commands.clear()
         self.make('bitstream', 'EFFORT=high')
-        self.assertEqual(self.scripts(), ['bitstream.tcl', 'bitstream.tcl'])
+        self.assertEqual(self.scripts(), ['bitstream.tcl'])
         self.assertEqual(image.read_bytes(), b'bitstream of route explore')
         # When every export fails, no image or descriptor is left.
         self.unexportable = {'default', 'explore'}

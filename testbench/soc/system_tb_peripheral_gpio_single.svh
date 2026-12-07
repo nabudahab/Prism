@@ -3,7 +3,7 @@
 // register side effects, access errors and RAM routing.
 // Run: make sim configs/base.toml BENCH=system_tb CASE=peripheral_gpio_single
 
-task automatic run_scenario;
+task automatic run_gpio_single;
     assert ({value_a, enable_a} === 0) else begin
         $fatal(1, "GPIO reset output/enable");
     end

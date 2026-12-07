@@ -14,8 +14,12 @@
         logic [31:0] debug_payload = '0;
         logic [31:0] debug_data;
         memory_port_if data();
-        always #5 begin
-            clk = !clk;
+        initial begin
+            if (case_selected("capacity")) begin
+                forever #5 begin
+                    clk = !clk;
+                end
+            end
         end
         ram #(.LAT(LAT), .MEM_INIT_FILE("")) storage(
             .clk(clk), .n_rst(n_rst), .ramif(data),
@@ -63,7 +67,11 @@
             capacity.data.operation = MEMORY_READ;
         endtask
 
-        initial begin
+        initial begin : stimulus
+            if (!case_selected("capacity")) begin
+                case_done = 1;
+                disable stimulus;
+            end
             capacity.data.valid = 1'b0;
             capacity.data.operation = MEMORY_READ;
             repeat (2) begin
@@ -91,7 +99,10 @@
             case_done = 1;
         end
 
-        initial begin
+        initial begin : timeout
+            if (!case_selected("capacity")) begin
+                disable timeout;
+            end
             #10000;
             if (!case_done) begin
                 $fatal(1, "Memory capacity timeout");

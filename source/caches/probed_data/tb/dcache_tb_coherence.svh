@@ -1,4 +1,5 @@
-// Each cache group shares an atomic bus and RAM model. The commit scoreboard checks
+// Each environment selects caches and a bus by their parameters, then starts from
+// reset with its own RAM model and counters. The commit scoreboard checks
 // ownership, peer data and visibility across cache protocols and queue depths.
 // Hart models raise line locks and hold LR reservations that a snooped lookup of the
 // reserved line clears (dcache_if.vh). Lock trials check that a hart's lock takes effect
@@ -12,24 +13,42 @@
 // Trials 12..23 repeat the matrix with a four-entry store queue.
 // Run: make sim source/caches/probed_data/component.toml BENCH=dcache_tb
 
-        localparam int NUM_TILES = 2 + (environment_index % 4) / 2;
-        localparam bit CLEAN_LINE_SOURCE = 1'(environment_index % 2);
-        localparam int PROTOCOL_TRIAL = (environment_index % 12) / 4;
-        localparam int DEPTH = environment_index < 12 ? 0 : 4;
-        localparam string PROTOCOLS = PROTOCOL_TRIAL == 0 ? "MESI" :
-            (PROTOCOL_TRIAL == 1 ? "MSI" : "MSI/MESI");
+        localparam int FIRST_ENV = CASE < 0 ? 0 : CASE;
+        localparam int LAST_ENV = CASE < 0 ? 23 : CASE;
+        localparam int MAX_TILES = 3;
+        localparam int BUS_VARIANTS = 4;
+        localparam int CACHE_VARIANTS = 4;
         localparam int RANDOM_ACCESSES = 4000;
-        bit done = 0;
-        bit skipped = 0;
-        assign coherence_done[environment_index] = done;
-        assign coherence_skipped[environment_index] = skipped;
+        int environment_index = FIRST_ENV;
+        int num_tiles;
+        bit clean_line_source;
+        int protocol_trial;
+        int depth;
+        string protocols;
+        longint limit;
+        time environment_start;
+        logic [MAX_TILES-1:0] tile_mask;
+        assign coherence_done = finished;
+        assign coherence_skipped = skipped;
+        bit [23:0] finished;
+        wire running = !finished[environment_index];
+        bit [23:0] skipped;
+
+        int bus_index;
+        assign bus_index = environment_index % BUS_VARIANTS;
+        int cache_index[MAX_TILES];
+        for (genvar tile = 0; tile < MAX_TILES; tile++) begin : cache_selection
+            assign cache_index[tile] = cache_variant(environment_index, tile);
+        end
+
         import coherence_pkg::*;
         import memory_bus_pkg::*;
         import core_memory_pkg::*;
         import dcache_uarch_pkg::*;
         import atomic_snoop_uarch_pkg::*;
 
-        coherence_protocol_t cache_protocol[NUM_TILES];
+        coherence_protocol_t cache_protocol[MAX_TILES];
+        wire coherence_protocol_t variant_protocol[CACHE_VARIANTS][MAX_TILES];
 
         function automatic cache_state_t clean_owned_state(input int tile);
             return cache_protocol[tile] == MSI ? SHARED : EXCLUSIVE;
@@ -45,23 +64,26 @@
         // the six thrash lines, the other trials use the test lines, and the error
         // trials also reach two set strides past isolated line 12.
         localparam longint THRASH_SPAN = 2 * SET_STRIDE_BYTES + 2 * 16;
-        localparam longint TEST_LINES_SPAN = ISOLATED_BASE + (TEST_LINES - 6) * 16;
+        localparam longint TEST_LINES_SPAN = ISOLATED_BASE + (longint'(TEST_LINES) - 6) * 16;
         localparam longint ERROR_TRIALS_SPAN = ISOLATED_BASE + 6 * 16 + 2 * SET_STRIDE_BYTES + 16;
-        localparam longint LIMIT = DEPTH > 0 ? INSTALLED_BYTES : CACHEABLE_BYTES; // bytes from RAM_BASE the span may reach
 
-        typedef enum int {
-            B_IDLE,
-            B_FETCH,
-            B_UNCACHED,
-            B_WB_LOW,
-            B_WB_HIGH,
-            B_SNOOP,
-            B_READ_LOW,
-            B_READ_HIGH,
-            B_FLUSH_LOW,
-            B_FLUSH_HIGH,
-            B_TRANSFER_LOW,
-            B_TRANSFER_HIGH
+        // Mirror the bus phase encoding and names for transaction counts and diagnostics.
+        typedef enum logic [3:0] {
+            IDLE,
+            FETCH,
+            UNCACHED,
+            WRITEBACK_LOW,
+            WRITEBACK_HIGH,
+            SNOOP,
+            READ_LOW,
+            READ_HIGH,
+            FLUSH_LOW,
+            FLUSH_HIGH,
+            TRANSFER_LOW,
+            TRANSFER_HIGH,
+            DRAIN_LOW,
+            DRAIN_HIGH,
+            LOCK
         } bus_phase_t;
 
         logic clk = 1'b0;
@@ -70,73 +92,193 @@
             clk = !clk;
         end
 
-        cache_fabric_if cache_bus[NUM_TILES]();
-        coherent_bus_if coherent[NUM_TILES]();
-        dcache_if hart[NUM_TILES]();
-        memory_port_if ramif();
-        mmio_if masters[1](); // The bus has no master; its one port stays idle.
-        assign masters[0].valid = 1'b0;
-        atomic_snoop_bus #(.NUM_TILES(NUM_TILES),
-            .CLEAN_LINE_SOURCE(clean_line_source_t'(CLEAN_LINE_SOURCE)))
-            bus(clk, n_rst, cache_bus, coherent, masters, ramif);
+        memory_port_if model_ram();
+        bus_phase_t bus_state;
+        int bus_owner;
+        wire bus_phase_t variant_bus_state[BUS_VARIANTS];
+        wire int variant_bus_owner[BUS_VARIANTS];
 
-        logic [NUM_TILES-1:0] probe;
-        logic [NUM_TILES-1:0][31:0] probe_address;
-        access_size_t [NUM_TILES-1:0] probe_size;
-        logic [NUM_TILES-1:0] reading;
-        logic [NUM_TILES-1:0] writing;
-        logic [NUM_TILES-1:0][31:0] address;
-        logic [NUM_TILES-1:0][31:0] write_data;
-        access_size_t [NUM_TILES-1:0] size;
-        logic [NUM_TILES-1:0] halt;
-        logic [NUM_TILES-1:0] clean;
-        logic [NUM_TILES-1:0] locking; // Hart lock; address holds the locked word meanwhile.
-        logic [NUM_TILES-1:0] lock_wait;
-        coherent_request_t line_request[NUM_TILES];
-        logic [NUM_TILES-1:0] snooped;
-        logic [31:0] snooped_address[NUM_TILES];
-        logic [NUM_TILES-1:0] fetching;
-        logic [NUM_TILES-1:0] hit;
-        logic [NUM_TILES-1:0] fault;
-        logic [NUM_TILES-1:0] flushed;
-        logic [NUM_TILES-1:0] clean_done;
-        logic [NUM_TILES-1:0] writeback_failed;
-        logic [31:0] failed_line[NUM_TILES];
-        logic [31:0] read_data[NUM_TILES];
-        bus_request_t request[NUM_TILES];
-        logic [31:0] request_address[NUM_TILES];
-        logic [NUM_TILES-1:0] request_wait;
-        logic [NUM_TILES-1:0] request_error;
-        snoop_command_t snoop_command[NUM_TILES];
-        logic [31:0] snoop_address[NUM_TILES];
-        logic [NUM_TILES-1:0] abort_request;
-        logic [NUM_TILES-1:0] snoop_lookup;
-        logic [NUM_TILES-1:0] snoop_request; // the registered command asks for a lookup
-        logic [NUM_TILES-1:0] probe_taken; // the hart probe prepares MEM's next access this edge
-        logic [NUM_TILES-1:0] fetch_wait;
-        dcache_state_t controller[NUM_TILES];
-        cache_state_t frame_state[NUM_TILES][NUM_SETS][2];
-        logic [DTAG_W-1:0] frame_tag[NUM_TILES][NUM_SETS][2];
-        logic [127:0] frame_data[NUM_TILES][NUM_SETS][2];
-        logic partial_fill[NUM_TILES][NUM_SETS][2];
-        logic [NUM_TILES-1:0] queue_push;
-        logic [NUM_TILES-1:0] queue_pop;
-        logic [NUM_TILES-1:0] queue_empty;
-        logic [NUM_TILES-1:0] forwarding;
-        logic [NUM_TILES-1:0] draining;
-        logic [NUM_TILES-1:0] drain_done;
-        logic [NUM_TILES-1:0] beat_failed;
-        logic [NUM_TILES-1:0] visible_store;
-        logic [NUM_TILES-1:0][31:0] visible_address;
-        logic [NUM_TILES-1:0][31:0] visible_data;
-        access_size_t visible_size[NUM_TILES];
+        assign bus_state = variant_bus_state[bus_index];
+        assign bus_owner = variant_bus_owner[bus_index];
+        wire bus_ram_valid[BUS_VARIANTS];
+        assign coherence.model_ram.valid = bus_ram_valid[bus_index];
+        wire memory_operation_t bus_ram_operation[BUS_VARIANTS];
+        assign coherence.model_ram.operation = bus_ram_operation[bus_index];
+        wire word_t bus_ram_address[BUS_VARIANTS];
+        assign coherence.model_ram.address = bus_ram_address[bus_index];
+        wire byte_mask_t bus_ram_byte_enable[BUS_VARIANTS];
+        assign coherence.model_ram.byte_enable = bus_ram_byte_enable[bus_index];
+        wire beat_t bus_ram_write_data[BUS_VARIANTS];
+        assign coherence.model_ram.write_data = bus_ram_write_data[bus_index];
+
+        logic [MAX_TILES-1:0] probe;
+        logic [MAX_TILES-1:0] driven_probe;
+        logic [MAX_TILES-1:0][31:0] probe_address;
+        logic [MAX_TILES-1:0][31:0] driven_probe_address;
+        access_size_t [MAX_TILES-1:0] probe_size;
+        access_size_t [MAX_TILES-1:0] driven_probe_size;
+        logic [MAX_TILES-1:0] reading;
+        logic [MAX_TILES-1:0] driven_reading;
+        logic [MAX_TILES-1:0] writing;
+        logic [MAX_TILES-1:0] driven_writing;
+        logic [MAX_TILES-1:0][31:0] address;
+        logic [MAX_TILES-1:0][31:0] driven_address;
+        logic [MAX_TILES-1:0][31:0] write_data;
+        logic [MAX_TILES-1:0][31:0] driven_write_data;
+        access_size_t [MAX_TILES-1:0] size;
+        access_size_t [MAX_TILES-1:0] driven_size;
+        logic [MAX_TILES-1:0] halt;
+        logic [MAX_TILES-1:0] driven_halt;
+        logic [MAX_TILES-1:0] clean;
+        logic [MAX_TILES-1:0] driven_clean;
+        logic [MAX_TILES-1:0] locking; // Hart lock; address holds the locked word meanwhile.
+        logic [MAX_TILES-1:0] driven_locking;
+        logic [MAX_TILES-1:0] lock_wait;
+        wire [MAX_TILES-1:0] cache_lock_wait[CACHE_VARIANTS];
+        coherent_request_t line_request[MAX_TILES];
+        wire coherent_request_t cache_line_request[CACHE_VARIANTS][MAX_TILES];
+        logic [MAX_TILES-1:0] snooped;
+        wire [MAX_TILES-1:0] cache_snooped[CACHE_VARIANTS];
+        logic [31:0] snooped_address[MAX_TILES];
+        wire [31:0] cache_snooped_address[CACHE_VARIANTS][MAX_TILES];
+        logic [MAX_TILES-1:0] fetching;
+        logic [MAX_TILES-1:0] driven_fetching;
+        logic [MAX_TILES-1:0] hit;
+        wire [MAX_TILES-1:0] cache_hit[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0] fault;
+        wire [MAX_TILES-1:0] cache_fault[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0] flushed;
+        wire [MAX_TILES-1:0] cache_flushed[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0] clean_done;
+        wire [MAX_TILES-1:0] cache_clean_done[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0] writeback_failed;
+        wire [MAX_TILES-1:0] cache_writeback_failed[CACHE_VARIANTS];
+        logic [31:0] failed_line[MAX_TILES];
+        wire [31:0] cache_failed_line[CACHE_VARIANTS][MAX_TILES];
+        logic [31:0] read_data[MAX_TILES];
+        wire [31:0] cache_read_data[CACHE_VARIANTS][MAX_TILES];
+        bus_request_t request[MAX_TILES];
+        wire bus_request_t bus_request[BUS_VARIANTS][MAX_TILES];
+        assign request = bus_request[bus_index];
+        logic [31:0] request_address[MAX_TILES];
+        wire [31:0] cache_request_address[CACHE_VARIANTS][MAX_TILES];
+        logic [MAX_TILES-1:0] request_wait;
+        wire [MAX_TILES-1:0] bus_request_wait[BUS_VARIANTS];
+        assign request_wait = bus_request_wait[bus_index];
+        logic [MAX_TILES-1:0] request_error;
+        wire [MAX_TILES-1:0] bus_request_error[BUS_VARIANTS];
+        assign request_error = bus_request_error[bus_index];
+        snoop_command_t snoop_command[MAX_TILES];
+        wire snoop_command_t cache_snoop_command[CACHE_VARIANTS][MAX_TILES];
+        logic [31:0] snoop_address[MAX_TILES];
+        wire [31:0] cache_snoop_address[CACHE_VARIANTS][MAX_TILES];
+        logic [MAX_TILES-1:0] abort_request;
+        wire [MAX_TILES-1:0] cache_abort_request[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0] snoop_lookup;
+        wire [MAX_TILES-1:0] cache_snoop_lookup[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0] snoop_request; // the registered command asks for a lookup
+        wire [MAX_TILES-1:0] cache_snoop_request[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0] probe_taken; // the hart probe prepares MEM's next access this edge
+        wire [MAX_TILES-1:0] cache_probe_taken[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0] fetch_wait;
+        wire [MAX_TILES-1:0] bus_fetch_wait[BUS_VARIANTS];
+        assign fetch_wait = bus_fetch_wait[bus_index];
+        dcache_state_t controller[MAX_TILES];
+        wire dcache_state_t cache_controller[CACHE_VARIANTS][MAX_TILES];
+        cache_state_t frame_state[MAX_TILES][NUM_SETS][2];
+        wire cache_state_t cache_frame_state[CACHE_VARIANTS][MAX_TILES][NUM_SETS][2];
+        logic [DTAG_W-1:0] frame_tag[MAX_TILES][NUM_SETS][2];
+        wire [DTAG_W-1:0] cache_frame_tag[CACHE_VARIANTS][MAX_TILES][NUM_SETS][2];
+        logic [127:0] frame_data[MAX_TILES][NUM_SETS][2];
+        wire [127:0] cache_frame_data[CACHE_VARIANTS][MAX_TILES][NUM_SETS][2];
+        logic partial_fill[MAX_TILES][NUM_SETS][2];
+        wire cache_partial_fill[CACHE_VARIANTS][MAX_TILES][NUM_SETS][2];
+        logic [MAX_TILES-1:0] queue_push;
+        wire [MAX_TILES-1:0] cache_queue_push[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0] queue_pop;
+        wire [MAX_TILES-1:0] cache_queue_pop[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0] queue_empty;
+        wire [MAX_TILES-1:0] cache_queue_empty[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0] forwarding;
+        wire [MAX_TILES-1:0] cache_forwarding[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0] draining;
+        wire [MAX_TILES-1:0] cache_draining[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0] drain_done;
+        wire [MAX_TILES-1:0] cache_drain_done[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0] beat_failed;
+        wire [MAX_TILES-1:0] cache_beat_failed[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0] visible_store;
+        wire [MAX_TILES-1:0] cache_visible_store[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0][31:0] visible_address;
+        wire [MAX_TILES-1:0][31:0] cache_visible_address[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0][31:0] visible_data;
+        wire [MAX_TILES-1:0][31:0] cache_visible_data[CACHE_VARIANTS];
+        access_size_t visible_size[MAX_TILES];
+        wire access_size_t cache_visible_size[CACHE_VARIANTS][MAX_TILES];
+        logic [MAX_TILES-1:0] queued_upgrade;
+        wire [MAX_TILES-1:0] cache_queued_upgrade[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0] drain_abort;
+        wire [MAX_TILES-1:0] cache_drain_abort[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0] refill_probe_repair;
+        wire [MAX_TILES-1:0] cache_refill_probe_repair[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0] snoop_probe_repair;
+        wire [MAX_TILES-1:0] cache_snoop_probe_repair[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0] supply_probe_overlap;
+        wire [MAX_TILES-1:0] cache_supply_probe_overlap[CACHE_VARIANTS];
+        logic [MAX_TILES-1:0] upgrade_complete;
+        wire [MAX_TILES-1:0] cache_upgrade_complete[CACHE_VARIANTS];
+        // The unused third position contributes no completion bits in two-tile trials.
+        for (genvar tile = 0; tile < MAX_TILES; tile++) begin : selected_observations
+            assign cache_protocol[tile] = variant_protocol[cache_index[tile]][tile];
+            assign lock_wait[tile] = tile_mask[tile] ? cache_lock_wait[cache_index[tile]][tile] : '0;
+            assign line_request[tile] = cache_line_request[cache_index[tile]][tile];
+            assign snooped[tile] = tile_mask[tile] ? cache_snooped[cache_index[tile]][tile] : '0;
+            assign snooped_address[tile] = cache_snooped_address[cache_index[tile]][tile];
+            assign hit[tile] = tile_mask[tile] ? cache_hit[cache_index[tile]][tile] : '0;
+            assign fault[tile] = tile_mask[tile] ? cache_fault[cache_index[tile]][tile] : '0;
+            assign flushed[tile] = tile_mask[tile] ? cache_flushed[cache_index[tile]][tile] : '0;
+            assign clean_done[tile] = tile_mask[tile] ? cache_clean_done[cache_index[tile]][tile] : '0;
+            assign writeback_failed[tile] = tile_mask[tile] ? cache_writeback_failed[cache_index[tile]][tile] : '0;
+            assign failed_line[tile] = cache_failed_line[cache_index[tile]][tile];
+            assign read_data[tile] = cache_read_data[cache_index[tile]][tile];
+            assign request_address[tile] = cache_request_address[cache_index[tile]][tile];
+            assign snoop_command[tile] = cache_snoop_command[cache_index[tile]][tile];
+            assign snoop_address[tile] = cache_snoop_address[cache_index[tile]][tile];
+            assign abort_request[tile] = tile_mask[tile] ? cache_abort_request[cache_index[tile]][tile] : '0;
+            assign snoop_lookup[tile] = tile_mask[tile] ? cache_snoop_lookup[cache_index[tile]][tile] : '0;
+            assign snoop_request[tile] = tile_mask[tile] ? cache_snoop_request[cache_index[tile]][tile] : '0;
+            assign probe_taken[tile] = tile_mask[tile] ? cache_probe_taken[cache_index[tile]][tile] : '0;
+            assign controller[tile] = cache_controller[cache_index[tile]][tile];
+            assign frame_state[tile] = cache_frame_state[cache_index[tile]][tile];
+            assign frame_tag[tile] = cache_frame_tag[cache_index[tile]][tile];
+            assign frame_data[tile] = cache_frame_data[cache_index[tile]][tile];
+            assign partial_fill[tile] = cache_partial_fill[cache_index[tile]][tile];
+            assign queue_push[tile] = tile_mask[tile] ? cache_queue_push[cache_index[tile]][tile] : '0;
+            assign queue_pop[tile] = tile_mask[tile] ? cache_queue_pop[cache_index[tile]][tile] : '0;
+            assign queue_empty[tile] = tile_mask[tile] ? cache_queue_empty[cache_index[tile]][tile] : '0;
+            assign forwarding[tile] = tile_mask[tile] ? cache_forwarding[cache_index[tile]][tile] : '0;
+            assign draining[tile] = tile_mask[tile] ? cache_draining[cache_index[tile]][tile] : '0;
+            assign drain_done[tile] = tile_mask[tile] ? cache_drain_done[cache_index[tile]][tile] : '0;
+            assign beat_failed[tile] = tile_mask[tile] ? cache_beat_failed[cache_index[tile]][tile] : '0;
+            assign visible_store[tile] = tile_mask[tile] ? cache_visible_store[cache_index[tile]][tile] : '0;
+            assign visible_address[tile] = tile_mask[tile] ? cache_visible_address[cache_index[tile]][tile] : '0;
+            assign visible_data[tile] = tile_mask[tile] ? cache_visible_data[cache_index[tile]][tile] : '0;
+            assign visible_size[tile] = cache_visible_size[cache_index[tile]][tile];
+            assign queued_upgrade[tile] = tile_mask[tile] ? cache_queued_upgrade[cache_index[tile]][tile] : '0;
+            assign drain_abort[tile] = tile_mask[tile] ? cache_drain_abort[cache_index[tile]][tile] : '0;
+            assign refill_probe_repair[tile] = tile_mask[tile] ? cache_refill_probe_repair[cache_index[tile]][tile] : '0;
+            assign snoop_probe_repair[tile] = tile_mask[tile] ? cache_snoop_probe_repair[cache_index[tile]][tile] : '0;
+            assign supply_probe_overlap[tile] = tile_mask[tile] ? cache_supply_probe_overlap[cache_index[tile]][tile] : '0;
+            assign upgrade_complete[tile] = tile_mask[tile] ? cache_upgrade_complete[cache_index[tile]][tile] : '0;
+        end
+
         typedef struct packed {
             logic [31:0] address;
             logic [31:0] data;
             access_size_t size;
         } queued_store_t;
-        queued_store_t private_stores[NUM_TILES][4];
-        int private_count[NUM_TILES];
+        queued_store_t private_stores[MAX_TILES][4];
+        int private_count[MAX_TILES];
         int queued_upgrades = 0;
         int drain_aborts = 0;
         int forwarding_peer_writes = 0;
@@ -144,97 +286,244 @@
         int snoop_probe_repairs = 0;
         int supply_probe_overlaps = 0; // Supplying lookup edges whose read port serves a hart probe.
 
-        for (genvar tile = 0; tile < NUM_TILES; tile++) begin : tiles
-            localparam coherence_protocol_t PROTOCOL = PROTOCOL_TRIAL == 1 ||
-                (PROTOCOL_TRIAL == 2 && tile % 2 == 0) ? MSI : MESI;
-            assign cache_protocol[tile] = PROTOCOL;
-            assign queue_push[tile] = cache.queue_push;
-            assign queue_pop[tile] = cache.queue_pop;
-            assign queue_empty[tile] = cache.queue_empty;
-            assign forwarding[tile] = cache.forward_load;
-            assign draining[tile] = cache.draining;
-            assign drain_done[tile] = cache.drain_done;
-            assign beat_failed[tile] = cache.failed_fill || cache.failed_writeback;
-            assign visible_store[tile] = cache.store_write || (cache.drain_done && !cache.failed_fill) ||
-                (hart[tile].hit && hart[tile].write_enable && cache.uncached);
-            assign visible_address[tile] = cache.drain_hit || cache.upgrade_merge || cache.draining ? 32'(cache.head_addr) : address[tile];
-            assign visible_data[tile] = cache.drain_hit || cache.upgrade_merge || cache.draining ? cache.head_data : write_data[tile];
-            assign visible_size[tile] = cache.drain_hit || cache.upgrade_merge || cache.draining ? cache.head_size : size[tile];
-            always @(posedge clk) begin
-                if (n_rst) begin
-                    queued_upgrades += int'(DEPTH > 0 && cache.capture_upgrade);
-                    drain_aborts += int'(cache.draining && cache.snoop_abort);
-                    refill_probe_repairs += int'(cache.drain_done && hart[tile].probe_accept &&
-                        cache.probe_addr.idx == cache.miss_addr.idx);
-                    snoop_probe_repairs += int'(cache.snoop_drop && hart[tile].probe_accept &&
-                        cache.probe_addr.idx == cache.snoop_addr.idx);
-                    supply_probe_overlaps += int'(cache.snoop_supply && cache.probe_taken);
+        // Select the bus and cache variants independently. The mux introduces
+        // no additional sampling edge between the cache and fabric interfaces.
+        wire cache_to_bus_data_read[CACHE_VARIANTS][MAX_TILES];
+        wire cache_to_bus_data_write[CACHE_VARIANTS][MAX_TILES];
+        wire word_t cache_to_bus_data_address[CACHE_VARIANTS][MAX_TILES];
+        wire byte_mask_t cache_to_bus_data_mask[CACHE_VARIANTS][MAX_TILES];
+        wire beat_t cache_to_bus_data_write_data[CACHE_VARIANTS][MAX_TILES];
+        wire coherent_request_t cache_to_bus_request[CACHE_VARIANTS][MAX_TILES];
+        wire snoop_response_t cache_to_bus_snoop_response[CACHE_VARIANTS][MAX_TILES];
+        wire beat_t [LINE_BEATS-1:0] cache_to_bus_snoop_line[CACHE_VARIANTS][MAX_TILES];
+        wire cache_to_bus_lock[CACHE_VARIANTS][MAX_TILES];
+        wire word_t cache_to_bus_lock_address[CACHE_VARIANTS][MAX_TILES];
+        wire bus_to_cache_data_wait[BUS_VARIANTS][MAX_TILES];
+        wire bus_to_cache_data_error[BUS_VARIANTS][MAX_TILES];
+        wire beat_t bus_to_cache_data_read_data[BUS_VARIANTS][MAX_TILES];
+        wire bus_to_cache_shared[BUS_VARIANTS][MAX_TILES];
+        wire bus_to_cache_upgrade_wait[BUS_VARIANTS][MAX_TILES];
+        wire snoop_command_t bus_to_cache_snoop_command[BUS_VARIANTS][MAX_TILES];
+        wire word_t bus_to_cache_snoop_address[BUS_VARIANTS][MAX_TILES];
+        wire bus_to_cache_lock_wait[BUS_VARIANTS][MAX_TILES];
+
+        // One bus for each tile count and clean-line source.
+        for (genvar variant = 0; variant < BUS_VARIANTS; variant++) begin : buses
+            localparam int NUM_TILES = 2 + variant / 2;
+            localparam bit CLEAN_LINE_SOURCE = 1'(variant % 2);
+            if (CASE < 0 || CASE % BUS_VARIANTS == variant) begin : device
+                wire selected = bus_index == variant && running;
+                wire bus_clk = clk && selected;
+                wire bus_n_rst = n_rst && selected;
+                cache_fabric_if cache_bus[NUM_TILES]();
+                coherent_bus_if coherent[NUM_TILES]();
+                memory_port_if ramif();
+                mmio_if masters[1](); // The bus has no master; its one port stays idle.
+                assign masters[0].valid = 1'b0;
+                atomic_snoop_bus #(.NUM_TILES(NUM_TILES),
+                    .CLEAN_LINE_SOURCE(clean_line_source_t'(CLEAN_LINE_SOURCE)))
+                    bus(bus_clk, bus_n_rst, cache_bus, coherent, masters, ramif);
+
+                assign variant_bus_state[variant] = bus_phase_t'(bus.state);
+                assign variant_bus_owner[variant] = int'(bus.owner);
+                assign bus_ram_valid[variant] = ramif.valid;
+                assign bus_ram_operation[variant] = ramif.operation;
+                assign bus_ram_address[variant] = ramif.address;
+                assign bus_ram_byte_enable[variant] = ramif.byte_enable;
+                assign bus_ram_write_data[variant] = ramif.write_data;
+                assign ramif.read_data = selected ? coherence.model_ram.read_data : '0;
+                assign ramif.complete = selected ? coherence.model_ram.complete : '0;
+                assign ramif.error = selected ? coherence.model_ram.error : '0;
+
+                for (genvar tile = 0; tile < MAX_TILES; tile++) begin : tiles
+                    if (tile < NUM_TILES) begin : attached
+                        assign cache_bus[tile].data_read = selected ? cache_to_bus_data_read[cache_index[tile]][tile] : '0;
+                        assign cache_bus[tile].data_write = selected ? cache_to_bus_data_write[cache_index[tile]][tile] : '0;
+                        assign cache_bus[tile].data_address = selected ? cache_to_bus_data_address[cache_index[tile]][tile] : '0;
+                        assign cache_bus[tile].data_mask = selected ? cache_to_bus_data_mask[cache_index[tile]][tile] : '0;
+                        assign cache_bus[tile].data_write_data = selected ? cache_to_bus_data_write_data[cache_index[tile]][tile] : '0;
+                        assign coherent[tile].request = selected ? cache_to_bus_request[cache_index[tile]][tile] : COHERENT_NONE;
+                        assign coherent[tile].snoop_response = selected ? cache_to_bus_snoop_response[cache_index[tile]][tile] : SNOOP_PENDING;
+                        assign coherent[tile].snoop_line = selected ? cache_to_bus_snoop_line[cache_index[tile]][tile] : '0;
+                        assign coherent[tile].lock = selected ? cache_to_bus_lock[cache_index[tile]][tile] : '0;
+                        assign coherent[tile].lock_address = selected ? cache_to_bus_lock_address[cache_index[tile]][tile] : '0;
+                        assign bus_to_cache_data_wait[variant][tile] = cache_bus[tile].data_wait;
+                        assign bus_to_cache_data_error[variant][tile] = cache_bus[tile].data_error;
+                        assign bus_to_cache_data_read_data[variant][tile] = cache_bus[tile].data_read_data;
+                        assign bus_to_cache_shared[variant][tile] = coherent[tile].shared;
+                        assign bus_to_cache_upgrade_wait[variant][tile] = coherent[tile].upgrade_wait;
+                        assign bus_to_cache_snoop_command[variant][tile] = coherent[tile].snoop_command;
+                        assign bus_to_cache_snoop_address[variant][tile] = coherent[tile].snoop_address;
+                        assign bus_to_cache_lock_wait[variant][tile] = coherent[tile].lock_wait;
+
+                        assign cache_bus[tile].instruction_read = selected && driven_fetching[tile];
+                        assign cache_bus[tile].instruction_address = BASE + 32'h6000 + 32'(tile * 8);
+                        assign bus_request[variant][tile] = bus.requests[tile];
+                        assign bus_request_wait[variant][tile] = bus.requests[tile] == BUS_UPGRADE ?
+                            coherent[tile].upgrade_wait : cache_bus[tile].data_wait;
+                        assign bus_request_error[variant][tile] = cache_bus[tile].data_error;
+                        assign bus_fetch_wait[variant][tile] = cache_bus[tile].instruction_wait;
+                    end
+                    else begin : absent
+                        assign bus_to_cache_data_wait[variant][tile] = '0;
+                        assign bus_to_cache_data_error[variant][tile] = '0;
+                        assign bus_to_cache_data_read_data[variant][tile] = '0;
+                        assign bus_to_cache_shared[variant][tile] = '0;
+                        assign bus_to_cache_upgrade_wait[variant][tile] = '0;
+                        assign bus_to_cache_snoop_command[variant][tile] = SNOOP_NONE;
+                        assign bus_to_cache_snoop_address[variant][tile] = '0;
+                        assign bus_to_cache_lock_wait[variant][tile] = '0;
+
+                        assign bus_request[variant][tile] = BUS_IDLE;
+                        assign bus_request_wait[variant][tile] = 0;
+                        assign bus_request_error[variant][tile] = 0;
+                        assign bus_fetch_wait[variant][tile] = 0;
+                    end
                 end
             end
-            dcache #(.STORE_QUEUE_SIZE(DEPTH), .COHERENCE_PROTOCOL(PROTOCOL))
-                cache(clk, n_rst, hart[tile], cache_bus[tile], coherent[tile]);
-            `DCACHE_QUEUE_CHECK(cache, hart[tile], DEPTH, clk, n_rst)
-            // The cache acquires a granted line on the edge after the grant.
-            logic [31:0] granted_line;
-            always @(posedge clk) begin
-                if (n_rst && request[tile] == BUS_UPGRADE && !request_wait[tile]) begin
-                    granted_line = request_address[tile];
+        end
+
+        // One cache for each queue depth and protocol at each tile position.
+        // CASE elaborates only the settings used by the selected environment.
+        for (genvar variant = 0; variant < CACHE_VARIANTS; variant++) begin : caches
+            localparam int DEPTH = variant < 2 ? 0 : 4;
+            localparam coherence_protocol_t PROTOCOL = variant % 2 == 0 ? MESI : MSI;
+            for (genvar tile = 0; tile < MAX_TILES; tile++) begin : tiles
+                if (CASE < 0 || (tile < 2 + (CASE % 4) / 2 && cache_variant(CASE, tile) == variant)) begin : device
+                    wire selected = cache_index[tile] == variant && tile_mask[tile] && running;
+                    wire cache_clk = clk && selected;
+                    wire cache_n_rst = n_rst && selected;
+                    cache_fabric_if cache_bus();
+                    coherent_bus_if coherent();
+                    dcache_if hart();
+                    dcache #(.STORE_QUEUE_SIZE(DEPTH), .COHERENCE_PROTOCOL(PROTOCOL))
+                        cache(cache_clk, cache_n_rst, hart, cache_bus, coherent);
+                    `DCACHE_QUEUE_CHECK(cache, hart, DEPTH, cache_clk, cache_n_rst)
+
+                    assign variant_protocol[variant][tile] = PROTOCOL;
+                    assign cache_queue_push[variant][tile] = cache.queue_push;
+                    assign cache_queue_pop[variant][tile] = cache.queue_pop;
+                    assign cache_queue_empty[variant][tile] = cache.queue_empty;
+                    assign cache_forwarding[variant][tile] = cache.forward_load;
+                    assign cache_draining[variant][tile] = cache.draining;
+                    assign cache_drain_done[variant][tile] = cache.drain_done;
+                    assign cache_beat_failed[variant][tile] = cache.failed_fill || cache.failed_writeback;
+                    assign cache_visible_store[variant][tile] = cache.store_write || (cache.drain_done && !cache.failed_fill) ||
+                        (hart.hit && hart.write_enable && cache.uncached);
+                    assign cache_visible_address[variant][tile] = cache.drain_hit || cache.upgrade_merge || cache.draining ? 32'(cache.head_addr) : (selected ? address[tile] : '0);
+                    assign cache_visible_data[variant][tile] = cache.drain_hit || cache.upgrade_merge || cache.draining ? cache.head_data : (selected ? write_data[tile] : '0);
+                    assign cache_visible_size[variant][tile] = cache.drain_hit || cache.upgrade_merge || cache.draining ? cache.head_size : (selected ? size[tile] : ACCESS_WORD);
+                    assign cache_queued_upgrade[variant][tile] = DEPTH > 0 && cache.capture_upgrade;
+                    assign cache_drain_abort[variant][tile] = cache.draining && cache.snoop_abort;
+                    assign cache_refill_probe_repair[variant][tile] = cache.drain_done && hart.probe_accept &&
+                        cache.probe_addr.idx == cache.miss_addr.idx;
+                    assign cache_snoop_probe_repair[variant][tile] = cache.snoop_drop && hart.probe_accept &&
+                        cache.probe_addr.idx == cache.snoop_addr.idx;
+                    assign cache_supply_probe_overlap[variant][tile] = cache.snoop_supply && cache.probe_taken;
+                    assign cache_upgrade_complete[variant][tile] = cache.upgrade_complete;
+                    assign hart.probe_accept = selected ? driven_probe[tile] : '0;
+                    assign hart.probe_address = selected ? driven_probe_address[tile] : '0;
+                    assign hart.probe_size = selected ? driven_probe_size[tile] : ACCESS_WORD;
+                    assign hart.read_enable = selected ? driven_reading[tile] : '0;
+                    assign hart.write_enable = selected ? driven_writing[tile] : '0;
+                    assign hart.lock = selected ? driven_locking[tile] : '0;
+                    assign hart.size = selected ? driven_size[tile] : ACCESS_WORD;
+                    assign hart.address = selected ? driven_address[tile] : '0;
+                    assign hart.write_data = selected ? driven_write_data[tile] : '0;
+                    assign hart.halt = selected ? driven_halt[tile] : '0;
+                    assign hart.clean = selected ? driven_clean[tile] : '0;
+                    assign cache_hit[variant][tile] = hart.hit;
+                    assign cache_fault[variant][tile] = hart.access_fault;
+                    assign cache_read_data[variant][tile] = hart.read_data;
+                    assign cache_flushed[variant][tile] = hart.flushed;
+                    assign cache_clean_done[variant][tile] = hart.clean_done;
+                    assign cache_writeback_failed[variant][tile] = hart.writeback_failed;
+                    assign cache_failed_line[variant][tile] = hart.writeback_failed_line;
+                    assign cache_lock_wait[variant][tile] = hart.lock_wait;
+                    assign cache_line_request[variant][tile] = coherent.request;
+                    assign cache_snooped[variant][tile] = hart.snooped;
+                    assign cache_snooped_address[variant][tile] = hart.snooped_address;
+                    assign cache_request_address[variant][tile] = cache_bus.data_address;
+                    // The cache registers each bus command and acts on it one edge later.
+                    assign cache_snoop_command[variant][tile] = cache.snoop_command_r;
+                    assign cache_snoop_address[variant][tile] = cache.snoop_address_r;
+                    assign cache_abort_request[variant][tile] = cache.snoop_abort;
+                    assign cache_snoop_lookup[variant][tile] = cache.snoop_lookup;
+                    assign cache_snoop_request[variant][tile] = cache.snoop_request;
+                    assign cache_probe_taken[variant][tile] = cache.probe_taken;
+                    assign cache_controller[variant][tile] = cache.state;
+                    assign cache_to_bus_data_read[variant][tile] = cache_bus.data_read;
+                    assign cache_to_bus_data_write[variant][tile] = cache_bus.data_write;
+                    assign cache_to_bus_data_address[variant][tile] = cache_bus.data_address;
+                    assign cache_to_bus_data_mask[variant][tile] = cache_bus.data_mask;
+                    assign cache_to_bus_data_write_data[variant][tile] = cache_bus.data_write_data;
+                    assign cache_to_bus_request[variant][tile] = coherent.request;
+                    assign cache_to_bus_snoop_response[variant][tile] = coherent.snoop_response;
+                    assign cache_to_bus_snoop_line[variant][tile] = coherent.snoop_line;
+                    assign cache_to_bus_lock[variant][tile] = coherent.lock;
+                    assign cache_to_bus_lock_address[variant][tile] = coherent.lock_address;
+                    assign cache_bus.data_wait = selected ? bus_to_cache_data_wait[bus_index][tile] : '0;
+                    assign cache_bus.data_error = selected ? bus_to_cache_data_error[bus_index][tile] : '0;
+                    assign cache_bus.data_read_data = selected ? bus_to_cache_data_read_data[bus_index][tile] : '0;
+                    assign coherent.shared = selected ? bus_to_cache_shared[bus_index][tile] : '0;
+                    assign coherent.upgrade_wait = selected ? bus_to_cache_upgrade_wait[bus_index][tile] : '0;
+                    assign coherent.snoop_command = selected ? bus_to_cache_snoop_command[bus_index][tile] : SNOOP_NONE;
+                    assign coherent.snoop_address = selected ? bus_to_cache_snoop_address[bus_index][tile] : '0;
+                    assign coherent.lock_wait = selected ? bus_to_cache_lock_wait[bus_index][tile] : '0;
+
+                    for (genvar set_index = 0; set_index < NUM_SETS; set_index++) begin : sets
+                        for (genvar way = 0; way < 2; way++) begin : ways
+                            assign cache_frame_state[variant][tile][set_index][way] = cache.cache[set_index].frames[way].state;
+                            assign cache_frame_tag[variant][tile][set_index][way] = cache.cache[set_index].frames[way].tag;
+                            assign cache_frame_data[variant][tile][set_index][way] = cache.cache[set_index].frames[way].data;
+                            assign cache_partial_fill[variant][tile][set_index][way] = cache.state == DCACHE_FILL_HIGH &&
+                                cache.miss_addr.idx == set_index && cache.victim_way == way;
+                        end
+                    end
                 end
-                if (n_rst && cache.upgrade_complete) begin
+            end
+        end
+
+        // Drive after falling-edge stimulus, before the next sampling edge.
+        always @(negedge clk) begin
+            #1;
+            driven_probe = probe;
+            driven_probe_address = probe_address;
+            driven_probe_size = probe_size;
+            driven_reading = reading;
+            driven_writing = writing;
+            driven_locking = locking;
+            driven_size = size;
+            driven_address = address;
+            driven_write_data = write_data;
+            driven_halt = halt;
+            driven_clean = clean;
+            driven_fetching = fetching;
+        end
+
+        logic [31:0] granted_line[MAX_TILES];
+        always @(posedge clk) begin
+            logic [MAX_TILES-1:0] completed_upgrades;
+            if (n_rst) begin
+                for (int tile = 0; tile < num_tiles; tile++) begin
+                    queued_upgrades += int'(queued_upgrade[tile]);
+                    drain_aborts += int'(drain_abort[tile]);
+                    refill_probe_repairs += int'(refill_probe_repair[tile]);
+                    snoop_probe_repairs += int'(snoop_probe_repair[tile]);
+                    supply_probe_overlaps += int'(supply_probe_overlap[tile]);
+                    if (request[tile] == BUS_UPGRADE && !request_wait[tile]) begin
+                        granted_line[tile] = request_address[tile];
+                    end
+                end
+                completed_upgrades = upgrade_complete;
+                if (|completed_upgrades) begin
+                    // The cache acquires a granted line on the edge after the grant.
                     #1;
-                    expect_state(tile, granted_line, DEPTH > 0 || cache_protocol[tile] == MSI ? MODIFIED : EXCLUSIVE);
-                end
-            end
-            // Drive after falling-edge stimulus, before the next sampling edge.
-            always @(negedge clk) begin
-                #1;
-                coherence[environment_index].hart[tile].probe_accept = probe[tile];
-                coherence[environment_index].hart[tile].probe_address = probe_address[tile];
-                coherence[environment_index].hart[tile].probe_size = probe_size[tile];
-                coherence[environment_index].hart[tile].read_enable = reading[tile];
-                coherence[environment_index].hart[tile].write_enable = writing[tile];
-                coherence[environment_index].hart[tile].lock = locking[tile];
-                coherence[environment_index].hart[tile].size = size[tile];
-                coherence[environment_index].hart[tile].address = address[tile];
-                coherence[environment_index].hart[tile].write_data = write_data[tile];
-                coherence[environment_index].hart[tile].halt = halt[tile];
-                coherence[environment_index].hart[tile].clean = clean[tile];
-                coherence[environment_index].cache_bus[tile].instruction_read = fetching[tile];
-            end
-            assign hit[tile] = coherence[environment_index].hart[tile].hit;
-            assign fault[tile] = coherence[environment_index].hart[tile].access_fault;
-            assign read_data[tile] = coherence[environment_index].hart[tile].read_data;
-            assign flushed[tile] = coherence[environment_index].hart[tile].flushed;
-            assign clean_done[tile] = coherence[environment_index].hart[tile].clean_done;
-            assign writeback_failed[tile] = coherence[environment_index].hart[tile].writeback_failed;
-            assign failed_line[tile] = coherence[environment_index].hart[tile].writeback_failed_line;
-            assign lock_wait[tile] = coherence[environment_index].hart[tile].lock_wait;
-            assign line_request[tile] = coherence[environment_index].coherent[tile].request;
-            assign snooped[tile] = coherence[environment_index].hart[tile].snooped;
-            assign snooped_address[tile] = coherence[environment_index].hart[tile].snooped_address;
-            assign request[tile] = coherence[environment_index].bus.requests[tile];
-            assign request_address[tile] = coherence[environment_index].cache_bus[tile].data_address;
-            assign request_wait[tile] = request[tile] == BUS_UPGRADE
-                ? coherence[environment_index].coherent[tile].upgrade_wait
-                : coherence[environment_index].cache_bus[tile].data_wait;
-            assign request_error[tile] = coherence[environment_index].cache_bus[tile].data_error;
-            // The cache registers each bus command and acts on it one edge later.
-            assign snoop_command[tile] = coherence[environment_index].tiles[tile].cache.snoop_command_r;
-            assign snoop_address[tile] = coherence[environment_index].tiles[tile].cache.snoop_address_r;
-            assign abort_request[tile] = coherence[environment_index].tiles[tile].cache.snoop_abort;
-            assign snoop_lookup[tile] = coherence[environment_index].tiles[tile].cache.snoop_lookup;
-            assign snoop_request[tile] = coherence[environment_index].tiles[tile].cache.snoop_request;
-            assign probe_taken[tile] = coherence[environment_index].tiles[tile].cache.probe_taken;
-            assign controller[tile] = coherence[environment_index].tiles[tile].cache.state;
-            assign coherence[environment_index].cache_bus[tile].instruction_address = BASE + 32'h6000 + 32'(tile * 8);
-            assign fetch_wait[tile] = coherence[environment_index].cache_bus[tile].instruction_wait;
-            for (genvar set_index = 0; set_index < NUM_SETS; set_index++) begin : sets
-                for (genvar way = 0; way < 2; way++) begin : ways
-                    assign frame_state[tile][set_index][way] = coherence[environment_index].tiles[tile].cache.cache[set_index].frames[way].state;
-                    assign frame_tag[tile][set_index][way] = coherence[environment_index].tiles[tile].cache.cache[set_index].frames[way].tag;
-                    assign frame_data[tile][set_index][way] = coherence[environment_index].tiles[tile].cache.cache[set_index].frames[way].data;
-                    assign partial_fill[tile][set_index][way] = coherence[environment_index].tiles[tile].cache.state == DCACHE_FILL_HIGH &&
-                        coherence[environment_index].tiles[tile].cache.miss_addr.idx == set_index && coherence[environment_index].tiles[tile].cache.victim_way == way;
+                    for (int tile = 0; tile < num_tiles; tile++) begin
+                        if (completed_upgrades[tile]) begin
+                            expect_state(tile, granted_line[tile], depth > 0 || cache_protocol[tile] == MSI ? MODIFIED : EXCLUSIVE);
+                        end
+                    end
                 end
             end
         end
@@ -265,16 +554,16 @@
         int memory_writes = 0;
         int failed_writes = 0;
         int failed_reads = 0;
-        int completed[NUM_TILES];
-        int faults[NUM_TILES];
-        int reports[NUM_TILES];
-        int withdrawals[NUM_TILES];
-        int consecutive_withdrawals[NUM_TILES];
-        bit grant_waiting_access[NUM_TILES];
-        bit previous_report[NUM_TILES];
-        bit expected_loss[NUM_TILES];
-        logic [31:0] expected_loss_line[NUM_TILES];
-        bit expect_fault[NUM_TILES];
+        int completed[MAX_TILES];
+        int faults[MAX_TILES];
+        int reports[MAX_TILES];
+        int withdrawals[MAX_TILES];
+        int consecutive_withdrawals[MAX_TILES];
+        bit grant_waiting_access[MAX_TILES];
+        bit previous_report[MAX_TILES];
+        bit expected_loss[MAX_TILES];
+        logic [31:0] expected_loss_line[MAX_TILES];
+        bit expect_fault[MAX_TILES];
         int transactions[8];
         int beats[8];
         int flushes = 0;
@@ -282,7 +571,7 @@
         int fetches = 0;
         int cleaning_snoops = 0;
         int halted_snoops = 0;
-        logic [NUM_TILES-1:0] fetch_completed;
+        logic [MAX_TILES-1:0] fetch_completed;
         int total_completed = 0;
         int trial_start_transactions[8];
         int trial_start_beats[8];
@@ -291,7 +580,7 @@
         int trial_start_completed;
         int trial_start_withdrawals;
         int trial_count = 0;
-        int previous_bus_state = B_IDLE;
+        bus_phase_t previous_bus_state = IDLE;
         bit strict_withdrawals = 0;
         string trial = "initialization";
 
@@ -302,22 +591,22 @@
         // LOCK_CYCLES bounds each wait at this fixture's memory latencies.
         localparam int LOCK_CYCLES = 2000;
         localparam int LOCK_WINDOW = 64; // Cycles a peer holds a lock that blocks this hart's store.
-        bit awaiting_service[NUM_TILES]; // A retired store to service_line still needs the fabric.
-        logic [31:0] service_line[NUM_TILES];
-        bit reserved[NUM_TILES];
-        logic [31:0] reserved_address[NUM_TILES]; // Meaningful with reserved.
-        logic [31:0] loaded[NUM_TILES]; // read_data of the hart's last completed load.
-        logic [31:0] atomic_old[NUM_TILES]; // Load result of the hart's last AMO.
+        bit awaiting_service[MAX_TILES]; // A retired store to service_line still needs the fabric.
+        logic [31:0] service_line[MAX_TILES];
+        bit reserved[MAX_TILES];
+        logic [31:0] reserved_address[MAX_TILES]; // Meaningful with reserved.
+        logic [31:0] loaded[MAX_TILES]; // read_data of the hart's last completed load.
+        logic [31:0] atomic_old[MAX_TILES]; // Load result of the hart's last AMO.
 
         function automatic beat_t memory_at(input logic [31:0] a);
-            if (memory.exists(a[31:3])) begin
+            if (memory.exists(a[31:3]) != 0) begin
                 return memory[a[31:3]];
             end
             return {initial_word(a + 32'd4), initial_word(a)};
         endfunction
 
         function automatic logic [31:0] golden_word(input logic [31:0] a);
-            if (golden.exists(a[31:2])) begin
+            if (golden.exists(a[31:2]) != 0) begin
                 return golden[a[31:2]];
             end
             return initial_word(a);
@@ -376,57 +665,64 @@
             return INVALID;
         endfunction
 
+        function automatic string tile_bits(input logic [MAX_TILES-1:0] bits);
+            if (num_tiles == 2) begin
+                return $sformatf("%b", bits[1:0]);
+            end
+            return $sformatf("%b", bits);
+        endfunction
+
         task automatic check(input bit condition,
             input string message);
             assert (condition)
             else begin
                 $fatal(1, "environment=%0d protocols=%s trial=%s t=%0t tiles=%0d source=%0d bus=%s owner=%0d: %s",
-                    environment_index, PROTOCOLS, trial, $time, NUM_TILES, CLEAN_LINE_SOURCE,
-                    coherence[environment_index].bus.state.name(), coherence[environment_index].bus.owner, message);
+                    environment_index, protocols, trial, $time, num_tiles, clean_line_source,
+                    bus_state.name(), bus_owner, message);
             end
         endtask
 
-        assign coherence[environment_index].ramif.read_data = memory_at(coherence[environment_index].ramif.address);
-        assign coherence[environment_index].ramif.complete = coherence[environment_index].ramif.valid &&
+        assign coherence.model_ram.read_data = memory_at(coherence.model_ram.address);
+        assign coherence.model_ram.complete = coherence.model_ram.valid &&
             memory_age >= latency;
-        assign coherence[environment_index].ramif.error = coherence[environment_index].ramif.complete &&
-            ((coherence[environment_index].ramif.operation == MEMORY_WRITE && reject_writes &&
-              coherence[environment_index].ramif.address[31:4] == rejected_line[31:4] &&
-              (rejected_write_half < 0 || int'(coherence[environment_index].ramif.address[3]) == rejected_write_half)) ||
-             (coherence[environment_index].ramif.operation != MEMORY_WRITE && reject_reads &&
-              coherence[environment_index].ramif.address == rejected_read_beat));
+        assign coherence.model_ram.error = coherence.model_ram.complete &&
+            ((coherence.model_ram.operation == MEMORY_WRITE && reject_writes &&
+              coherence.model_ram.address[31:4] == rejected_line[31:4] &&
+              (rejected_write_half < 0 || int'(coherence.model_ram.address[3]) == rejected_write_half)) ||
+             (coherence.model_ram.operation != MEMORY_WRITE && reject_reads &&
+              coherence.model_ram.address == rejected_read_beat));
 
         always @(posedge clk) begin
-            if (!n_rst || !coherence[environment_index].ramif.valid || coherence[environment_index].ramif.complete) begin
+            if (!n_rst || !coherence.model_ram.valid || coherence.model_ram.complete) begin
                 memory_age <= 0;
             end
             else begin
                 memory_age <= memory_age + 1;
             end
-            if (n_rst && coherence[environment_index].ramif.complete) begin
+            if (n_rst && coherence.model_ram.complete) begin
                 if (random_latency) begin
                     latency <= $urandom_range(0, 5);
                 end
-                if ((coherence[environment_index].ramif.valid && coherence[environment_index].ramif.operation != MEMORY_WRITE)) begin
+                if ((coherence.model_ram.valid && coherence.model_ram.operation != MEMORY_WRITE)) begin
                     memory_reads++;
-                    if (coherence[environment_index].ramif.error) begin
+                    if (coherence.model_ram.error) begin
                         failed_reads++;
                     end
                 end
-                if ((coherence[environment_index].ramif.valid && coherence[environment_index].ramif.operation == MEMORY_WRITE)) begin
+                if ((coherence.model_ram.valid && coherence.model_ram.operation == MEMORY_WRITE)) begin
                     beat_t merged;
                     memory_writes++;
-                    if (coherence[environment_index].ramif.error) begin
+                    if (coherence.model_ram.error) begin
                         failed_writes++;
                     end
                     else begin
-                        merged = memory_at(coherence[environment_index].ramif.address);
+                        merged = memory_at(coherence.model_ram.address);
                         for (int lane = 0; lane < 8; lane++) begin
-                            if (coherence[environment_index].ramif.byte_enable[lane]) begin
-                                merged[8*lane +: 8] = coherence[environment_index].ramif.write_data[8*lane +: 8];
+                            if (coherence.model_ram.byte_enable[lane]) begin
+                                merged[8*lane +: 8] = coherence.model_ram.write_data[8*lane +: 8];
                             end
                         end
-                        memory[coherence[environment_index].ramif.address[31:3]] = merged;
+                        memory[coherence.model_ram.address[31:3]] = merged;
                     end
                 end
             end
@@ -436,9 +732,9 @@
         // drain merges them. A loss report restores the beats memory accepted.
         always @(posedge clk) begin
             if (!n_rst) begin
-                previous_bus_state = B_IDLE;
+                previous_bus_state = IDLE;
                 fetch_completed = '0;
-                for (int tile = 0; tile < NUM_TILES; tile++) begin
+                for (int tile = 0; tile < num_tiles; tile++) begin
                     grant_waiting_access[tile] = 0;
                     previous_report[tile] = 0;
                     expected_loss[tile] = 0;
@@ -449,27 +745,27 @@
             end
             else begin
                 fetch_completed = '0;
-                for (int tile = 0; tile < NUM_TILES; tile++) begin
+                for (int tile = 0; tile < num_tiles; tile++) begin
                     fetch_completed[tile] = fetching[tile] && !fetch_wait[tile];
                 end
-                if (previous_bus_state == B_IDLE && coherence[environment_index].bus.state != B_IDLE) begin
-                    if (coherence[environment_index].bus.state == B_FETCH) begin
+                if (previous_bus_state == IDLE && bus_state != IDLE) begin
+                    if (bus_state == FETCH) begin
                         fetches++;
                     end
                     else begin
-                        transactions[int'(request[int'(coherence[environment_index].bus.owner)])]++;
+                        transactions[int'(request[int'(bus_owner)])]++;
                     end
                 end
-                previous_bus_state = int'(coherence[environment_index].bus.state);
-                if (coherence[environment_index].bus.state == B_FLUSH_LOW && coherence[environment_index].ramif.complete) begin
+                previous_bus_state = bus_state;
+                if (bus_state == FLUSH_LOW && coherence.model_ram.complete) begin
                     flushes++;
                 end
-                if (coherence[environment_index].bus.state == B_TRANSFER_LOW) begin
+                if (bus_state == TRANSFER_LOW) begin
                     transfers++;
                 end
                 // Ownership makes merged stores visible in the reference memory.
                 // Update every hart's visible writes before comparing loads.
-                for (int tile = 0; tile < NUM_TILES; tile++) begin
+                for (int tile = 0; tile < num_tiles; tile++) begin
                     if (visible_store[tile]) begin
                         logic [31:0] mask;
                         mask = visible_size[tile] == ACCESS_BYTE ? 32'hff :
@@ -479,7 +775,7 @@
                             ((visible_data[tile] << (8 * visible_address[tile][1:0])) & mask);
                     end
                 end
-                for (int tile = 0; tile < NUM_TILES; tile++) begin
+                for (int tile = 0; tile < num_tiles; tile++) begin
                     check(writeback_failed[tile] == expected_loss[tile], "loss report differs from preceding failed transfer");
                     if (writeback_failed[tile]) begin
                         beat_t low_beat;
@@ -528,7 +824,7 @@
                         if (request[tile] == BUS_UPGRADE ||
                             (request[tile] inside {BUS_READ, BUS_READ_EXCLUSIVE} && request_address[tile][3])) begin
                             grant_waiting_access[tile] = !request_error[tile] && !draining[tile] &&
-                                (DEPTH == 0 || request[tile] != BUS_UPGRADE);
+                                (depth == 0 || request[tile] != BUS_UPGRADE);
                         end
                     end
                     if (queue_pop[tile]) begin
@@ -555,14 +851,14 @@
                     if (hit[tile]) begin
                         check(!expect_fault[tile], "access succeeds when an error is expected");
                         if (queue_push[tile]) begin
-                            check(private_count[tile] < DEPTH, "reference queue overflow");
+                            check(private_count[tile] < depth, "reference queue overflow");
                             private_stores[tile][private_count[tile]] = '{address: address[tile],
                                 data: write_data[tile], size: size[tile]};
                             private_count[tile]++;
                         end
                         if (reading[tile]) begin
                             if (forwarding[tile]) begin
-                                for (int peer = 0; peer < NUM_TILES; peer++) begin
+                                for (int peer = 0; peer < num_tiles; peer++) begin
                                     forwarding_peer_writes += int'(peer != tile &&
                                         resident_state(peer, address[tile]) == MODIFIED);
                                 end
@@ -577,10 +873,10 @@
                         consecutive_withdrawals[tile] = 0;
                     end
                 end
-                if ($test$plusargs("trace") && coherence[environment_index].bus.state != B_IDLE) begin
-                    $display("COHERENCE trial=%s t=%0t bus=%s owner=%0d request=%s a=%08x mem=%b%b response=%s hit=%b fault=%b",
-                        trial, $time, coherence[environment_index].bus.state.name(), coherence[environment_index].bus.owner, request[int'(coherence[environment_index].bus.owner)].name(),
-                        coherence[environment_index].ramif.address, (coherence[environment_index].ramif.valid && coherence[environment_index].ramif.operation != MEMORY_WRITE), (coherence[environment_index].ramif.valid && coherence[environment_index].ramif.operation == MEMORY_WRITE), coherence[environment_index].ramif.complete, hit, fault);
+                if ($test$plusargs("trace") && bus_state != IDLE) begin
+                    $display("COHERENCE trial=%s t=%0t bus=%s owner=%0d request=%s a=%08x mem=%b%b response=%s hit=%s fault=%s",
+                        trial, $time, bus_state.name(), bus_owner, request[int'(bus_owner)].name(),
+                        coherence.model_ram.address, (coherence.model_ram.valid && coherence.model_ram.operation != MEMORY_WRITE), (coherence.model_ram.valid && coherence.model_ram.operation == MEMORY_WRITE), coherence.model_ram.complete, tile_bits(hit), tile_bits(fault));
                 end
             end
         end
@@ -588,7 +884,7 @@
         always @(negedge clk) begin
             #2;
             if (n_rst) begin
-                for (int tile = 0; tile < NUM_TILES; tile++) begin
+                for (int tile = 0; tile < num_tiles; tile++) begin
                     for (int set_index = 0; set_index < NUM_SETS; set_index++) begin
                         for (int way = 0; way < 2; way++) begin
                             logic [31:0] line;
@@ -599,7 +895,7 @@
                                 check(state_value != EXCLUSIVE, $sformatf("MSI tile=%0d holds EXCLUSIVE", tile));
                             end
                             if (state_value inside {EXCLUSIVE, MODIFIED}) begin
-                                for (int peer = 0; peer < NUM_TILES; peer++) begin
+                                for (int peer = 0; peer < num_tiles; peer++) begin
                                     if (peer != tile) begin
                                         check(resident_state(peer, line) == INVALID,
                                             $sformatf("sole ownership line=%08x tile=%0d state=%s peer=%0d holds=%s",
@@ -620,7 +916,7 @@
 
         always @(posedge clk) begin
             if (n_rst) begin
-                for (int tile = 0; tile < NUM_TILES; tile++) begin
+                for (int tile = 0; tile < num_tiles; tile++) begin
                     if (hit[tile] && reading[tile]) begin
                         loaded[tile] = read_data[tile];
                     end
@@ -648,8 +944,8 @@
                 end
                 // A lock is in effect from lock_wait falling until it rises
                 // again; two on one line would let their atomics interleave.
-                for (int first = 0; first < NUM_TILES; first++) begin
-                    for (int second = first + 1; second < NUM_TILES; second++) begin
+                for (int first = 0; first < num_tiles; first++) begin
+                    for (int second = first + 1; second < num_tiles; second++) begin
                         if (locking[first] && !lock_wait[first] && locking[second] && !lock_wait[second]) begin
                             check(address[first][31:4] != address[second][31:4],
                                 $sformatf("tiles %0d and %0d hold locks on line %08x together", first, second,
@@ -670,7 +966,7 @@
             trial_start_writes = memory_writes;
             trial_start_completed = total_completed;
             trial_start_withdrawals = 0;
-            for (int tile = 0; tile < NUM_TILES; tile++) begin
+            for (int tile = 0; tile < num_tiles; tile++) begin
                 trial_start_withdrawals += withdrawals[tile];
             end
         endtask
@@ -678,15 +974,15 @@
         task automatic end_trial;
             int withdrawn;
             withdrawn = 0;
-            for (int tile = 0; tile < NUM_TILES; tile++) begin
+            for (int tile = 0; tile < num_tiles; tile++) begin
                 withdrawn += withdrawals[tile];
             end
             trial_count++;
             $display("PASS pair environment=%0d protocols=%s trial=%s accesses=%0d read=%0d read_exclusive=%0d upgrades=%0d writebacks=%0d mem_reads=%0d mem_writes=%0d withdrawals=%0d",
-                environment_index, PROTOCOLS, trial, total_completed - trial_start_completed, transactions[BUS_READ] - trial_start_transactions[BUS_READ],
-                transactions[BUS_READ_EXCLUSIVE] - trial_start_transactions[BUS_READ_EXCLUSIVE],
-                transactions[BUS_UPGRADE] - trial_start_transactions[BUS_UPGRADE],
-                transactions[BUS_WRITEBACK] - trial_start_transactions[BUS_WRITEBACK],
+                environment_index, protocols, trial, total_completed - trial_start_completed, transactions[int'(BUS_READ)] - trial_start_transactions[int'(BUS_READ)],
+                transactions[int'(BUS_READ_EXCLUSIVE)] - trial_start_transactions[int'(BUS_READ_EXCLUSIVE)],
+                transactions[int'(BUS_UPGRADE)] - trial_start_transactions[int'(BUS_UPGRADE)],
+                transactions[int'(BUS_WRITEBACK)] - trial_start_transactions[int'(BUS_WRITEBACK)],
                 memory_reads - trial_start_reads, memory_writes - trial_start_writes, withdrawn - trial_start_withdrawals);
         endtask
 
@@ -708,7 +1004,7 @@
             latency = 0;
             memory.delete();
             golden.delete();
-            for (int tile = 0; tile < NUM_TILES; tile++) begin
+            for (int tile = 0; tile < num_tiles; tile++) begin
                 address[tile] = BASE;
                 probe_address[tile] = BASE;
                 write_data[tile] = '0;
@@ -808,20 +1104,20 @@
             input int writebacks,
             input int mem_reads,
             input int mem_writes);
-            check(transactions[BUS_READ] - trial_start_transactions[BUS_READ] == reads, "BUS_READ count");
-            check(transactions[BUS_READ_EXCLUSIVE] - trial_start_transactions[BUS_READ_EXCLUSIVE] == exclusive_reads,
+            check(transactions[int'(BUS_READ)] - trial_start_transactions[int'(BUS_READ)] == reads, "BUS_READ count");
+            check(transactions[int'(BUS_READ_EXCLUSIVE)] - trial_start_transactions[int'(BUS_READ_EXCLUSIVE)] == exclusive_reads,
                 "BUS_READ_EXCLUSIVE count");
-            check(transactions[BUS_UPGRADE] - trial_start_transactions[BUS_UPGRADE] == upgrades, "BUS_UPGRADE count");
-            check(transactions[BUS_WRITEBACK] - trial_start_transactions[BUS_WRITEBACK] == writebacks, "BUS_WRITEBACK count");
+            check(transactions[int'(BUS_UPGRADE)] - trial_start_transactions[int'(BUS_UPGRADE)] == upgrades, "BUS_UPGRADE count");
+            check(transactions[int'(BUS_WRITEBACK)] - trial_start_transactions[int'(BUS_WRITEBACK)] == writebacks, "BUS_WRITEBACK count");
             check(memory_reads - trial_start_reads == mem_reads, "memory read beat count");
             check(memory_writes - trial_start_writes == mem_writes, "memory write beat count");
-            check(transactions[BUS_UNCACHED_READ] == trial_start_transactions[BUS_UNCACHED_READ] &&
-                transactions[BUS_UNCACHED_WRITE] == trial_start_transactions[BUS_UNCACHED_WRITE], "unexpected uncached traffic");
-            check(beats[BUS_READ] - trial_start_beats[BUS_READ] == reads * 2, "read completion count");
-            check(beats[BUS_READ_EXCLUSIVE] - trial_start_beats[BUS_READ_EXCLUSIVE] == exclusive_reads * 2,
+            check(transactions[int'(BUS_UNCACHED_READ)] == trial_start_transactions[int'(BUS_UNCACHED_READ)] &&
+                transactions[int'(BUS_UNCACHED_WRITE)] == trial_start_transactions[int'(BUS_UNCACHED_WRITE)], "unexpected uncached traffic");
+            check(beats[int'(BUS_READ)] - trial_start_beats[int'(BUS_READ)] == reads * 2, "read completion count");
+            check(beats[int'(BUS_READ_EXCLUSIVE)] - trial_start_beats[int'(BUS_READ_EXCLUSIVE)] == exclusive_reads * 2,
                 "read-exclusive completion count");
-            check(beats[BUS_UPGRADE] - trial_start_beats[BUS_UPGRADE] == upgrades, "upgrade completion count");
-            check(beats[BUS_WRITEBACK] - trial_start_beats[BUS_WRITEBACK] == writebacks * 2, "writeback completion count");
+            check(beats[int'(BUS_UPGRADE)] - trial_start_beats[int'(BUS_UPGRADE)] == upgrades, "upgrade completion count");
+            check(beats[int'(BUS_WRITEBACK)] - trial_start_beats[int'(BUS_WRITEBACK)] == writebacks * 2, "writeback completion count");
         endtask
 
         task automatic transitions;
@@ -839,9 +1135,9 @@
             access(1, a);
             expect_state(0, a, SHARED);
             expect_state(1, a, SHARED);
-            expect_traffic(1, 0, 0, 0, CLEAN_LINE_SOURCE ? 0 : 2, 0);
+            expect_traffic(1, 0, 0, 0, clean_line_source ? 0 : 2, 0);
             end_trial();
-            if (NUM_TILES == 3) begin
+            if (num_tiles == 3) begin
                 access(2, a);
                 expect_state(2, a, SHARED);
             end
@@ -867,7 +1163,7 @@
             access(0, a, 1, 32'h5566_7788);
             expect_state(0, a, MODIFIED);
             expect_state(1, a, INVALID);
-            if (NUM_TILES == 3) begin
+            if (num_tiles == 3) begin
                 expect_state(2, a, INVALID);
             end
             expect_traffic(0, 0, 1, 0, 0, 0);
@@ -894,7 +1190,7 @@
             access(0, a, 1, 32'h7654_3210);
             expect_state(1, a, INVALID);
             expect_state(0, a, MODIFIED);
-            expect_traffic(0, 1, 0, 0, CLEAN_LINE_SOURCE ? 0 : 2, 0);
+            expect_traffic(0, 1, 0, 0, clean_line_source ? 0 : 2, 0);
             end_trial();
             begin_trial("I_to_M_store_miss_all_peers_absent");
             access(1, line_address(8), 1, 32'h1020_3040);
@@ -941,9 +1237,9 @@
                 access(1, a + 32'd4);
             end
             check(withdrawals[0] + withdrawals[1] > before_abort, "simultaneous stores never withdraw an upgrade");
-            check(transactions[BUS_UPGRADE] - trial_start_transactions[BUS_UPGRADE] == 16,
+            check(transactions[int'(BUS_UPGRADE)] - trial_start_transactions[int'(BUS_UPGRADE)] == 16,
                 "one winning upgrade per shared-store collision");
-            check(transactions[BUS_READ_EXCLUSIVE] - trial_start_transactions[BUS_READ_EXCLUSIVE] == 16,
+            check(transactions[int'(BUS_READ_EXCLUSIVE)] - trial_start_transactions[int'(BUS_READ_EXCLUSIVE)] == 16,
                 "one losing upgrade becomes read-exclusive per collision");
             strict_withdrawals = 0;
             end_trial();
@@ -981,7 +1277,7 @@
                 end
             end
             check(withdrawals[0] == before_abort + 1, "victim writeback not withdrawn");
-            check(transactions[BUS_WRITEBACK] == trial_start_transactions[BUS_WRITEBACK], "withdrawn victim writeback reaches bus");
+            check(transactions[int'(BUS_WRITEBACK)] == trial_start_transactions[int'(BUS_WRITEBACK)], "withdrawn victim writeback reaches bus");
             check(memory_writes == before_writes + 2, "victim flush must write exactly two beats");
             maintain(1);
             check(32'(memory_at(a)) == 32'hbbbb_0002, "memory loses newer peer store after withdrawn writeback");
@@ -1239,9 +1535,9 @@
         task automatic drain_all;
             int cycles;
             cycles = 0;
-            while (queue_empty != {NUM_TILES{1'b1}} ||
+            while (queue_empty != tile_mask ||
                     controller[0] != DCACHE_IDLE || controller[1] != DCACHE_IDLE ||
-                    coherence[environment_index].bus.state != B_IDLE) begin
+                    bus_state != IDLE) begin
                 @(negedge clk);
                 cycles++;
                 check(cycles < 2000, "queue drain timeout");
@@ -1898,8 +2194,8 @@
                 D_PROBE,
                 D_ACCESS
             } driver_state_t;
-            driver_state_t driver_state[NUM_TILES];
-            int before_count[NUM_TILES];
+            driver_state_t driver_state[MAX_TILES];
+            int before_count[MAX_TILES];
             int target;
             int cycles;
             int failed_writes_before;
@@ -1921,11 +2217,11 @@
             transfers_before = transfers;
             target = total_completed + RANDOM_ACCESSES;
             cycles = 0;
-            for (int tile = 0; tile < NUM_TILES; tile++) begin
+            for (int tile = 0; tile < num_tiles; tile++) begin
                 driver_state[tile] = D_IDLE;
             end
             while (total_completed < target) begin
-                for (int tile = 0; tile < NUM_TILES; tile++) begin
+                for (int tile = 0; tile < num_tiles; tile++) begin
                     case (driver_state[tile])
                         D_IDLE: begin
                             if ($urandom_range(0, 3) != 0) begin
@@ -1981,7 +2277,7 @@
                 check(cycles < RANDOM_ACCESSES * 100, "random stress progress timeout");
             end
             // Finish each in-flight access before terminal cleanup.
-            for (int tile = 0; tile < NUM_TILES; tile++) begin
+            for (int tile = 0; tile < num_tiles; tile++) begin
                 if (driver_state[tile] == D_PROBE) begin
                     activate_access(tile, random_store[tile]);
                     driver_state[tile] = D_ACCESS;
@@ -1993,7 +2289,7 @@
             end
             while ((reading | writing) != '0) begin
                 @(negedge clk);
-                for (int tile = 0; tile < NUM_TILES; tile++) begin
+                for (int tile = 0; tile < num_tiles; tile++) begin
                     if (completed[tile] != before_count[tile]) begin
                         reading[tile] = 0;
                         writing[tile] = 0;
@@ -2002,7 +2298,7 @@
             end
             fetching = '0;
             halt = '1;
-            while (flushed != {NUM_TILES{1'b1}}) begin
+            while (flushed != tile_mask) begin
                 @(negedge clk);
             end
             repeat (3) begin
@@ -2014,42 +2310,81 @@
                 check({memory_at(a + 32'd8), memory_at(a)} === golden_line(a),
                     $sformatf("final flushed RAM differs line=%08x", a));
             end
-            for (int tile = 0; tile < NUM_TILES; tile++) begin
+            for (int tile = 0; tile < num_tiles; tile++) begin
                 logic [31:0] a;
                 a = IO_BASE + 32'(tile * 16);
                 check({memory_at(a + 32'd8), memory_at(a)} === golden_line(a), "final device memory differs");
             end
             check(failed_writes > failed_writes_before, "random stress never writes the read-only line");
             withdrawn = 0;
-            for (int tile = 0; tile < NUM_TILES; tile++) begin
+            for (int tile = 0; tile < num_tiles; tile++) begin
                 withdrawn += withdrawals[tile];
             end
             $display("COVER random upgrades=%0d flushes=%0d transfers=%0d withdrawn_requests=%0d failed_writes=%0d",
-                transactions[BUS_UPGRADE] - trial_start_transactions[BUS_UPGRADE], flushes - flushes_before,
+                transactions[int'(BUS_UPGRADE)] - trial_start_transactions[int'(BUS_UPGRADE)], flushes - flushes_before,
                 transfers - transfers_before, withdrawn - trial_start_withdrawals, failed_writes - failed_writes_before);
             end_trial();
         endtask
 
-        bit random_store[NUM_TILES];
-        initial begin : run_coherence
+        bit random_store[MAX_TILES];
+        // Each environment starts with its own scoreboard and memory history.
+        task automatic run_environment;
             bit directed;
             longint span;
+            queued_upgrades = 0;
+            drain_aborts = 0;
+            forwarding_peer_writes = 0;
+            refill_probe_repairs = 0;
+            snoop_probe_repairs = 0;
+            supply_probe_overlaps = 0;
+            memory_age = 0;
+            latency = 0;
+            random_latency = 0;
+            reject_writes = 0;
+            reject_reads = 0;
+            rejected_write_half = -1;
+            memory_reads = 0;
+            memory_writes = 0;
+            failed_writes = 0;
+            failed_reads = 0;
+            flushes = 0;
+            transfers = 0;
+            fetches = 0;
+            cleaning_snoops = 0;
+            halted_snoops = 0;
+            total_completed = 0;
+            trial_count = 0;
+            previous_bus_state = IDLE;
+            strict_withdrawals = 0;
+            trial = "initialization";
+            completed = '{default: '0};
+            faults = '{default: '0};
+            reports = '{default: '0};
+            withdrawals = '{default: '0};
+            transactions = '{default: '0};
+            beats = '{default: '0};
+            loaded = '{default: '0};
+            atomic_old = '{default: '0};
+            granted_line = '{default: '0};
+            random_store = '{default: '0};
+            reserved_address = '{default: '0};
+            service_line = '{default: '0};
+            private_count = '{default: '0};
             directed = !$test$plusargs("stress_only");
             span = THRASH_SPAN;
-            if (directed || DEPTH > 0) begin
+            if (directed || depth > 0) begin
                 span = TEST_LINES_SPAN;
             end
-            if (directed && DEPTH == 0 && ERROR_TRIALS_SPAN > span) begin
+            if (directed && depth == 0 && ERROR_TRIALS_SPAN > span) begin
                 span = ERROR_TRIALS_SPAN;
             end
-            if (span > LIMIT) begin
+            if (span > limit) begin
                 $display("SKIP: coherence environment=%0d: %0d sets need %0d bytes of %s; it holds %0d",
-                    environment_index, NUM_SETS, span, limit_name(DEPTH > 0), LIMIT);
-                skipped = 1;
-                done = 1;
-                disable run_coherence;
+                    environment_index, NUM_SETS, span, limit_name(depth > 0), limit);
+                skipped[environment_index] = 1;
+                return;
             end
-            if (DEPTH == 0 && !$test$plusargs("stress_only")) begin
+            if (depth == 0 && !$test$plusargs("stress_only")) begin
                 transitions();
                 simultaneous_stores();
                 victim_race();
@@ -2057,20 +2392,20 @@
                 subwords_and_maintenance();
                 error_trials();
             end
-            if (DEPTH > 0) begin
+            if (depth > 0) begin
                 queued_trials();
                 queued_publication();
             end
             if (!$test$plusargs("stress_only")) begin
                 crossed_lock_trials();
                 evicted_reservation_trials();
-                if (DEPTH > 0) begin
+                if (depth > 0) begin
                     failed_locked_drain_trials();
                     lock_behind_blocked_store_trials();
                 end
             end
             random_stress();
-            if (DEPTH > 0) begin
+            if (depth > 0) begin
                 check(queued_upgrades > 0 && drain_aborts > 0 && forwarding_peer_writes > 0 &&
                     refill_probe_repairs > 0 && snoop_probe_repairs > 0, "queued coherence coverage");
                 $display("COVER queue environment=%0d upgrades=%0d drain_aborts=%0d forwarding_peer_writes=%0d refill_probes=%0d snoop_probes=%0d",
@@ -2078,9 +2413,9 @@
                     refill_probe_repairs, snoop_probe_repairs);
             end
             $display("CASE coherence environment=%0d protocols=%s tiles=%0d source=%0d trials=%0d accesses=%0d upgrades=%0d flushes=%0d transfers=%0d fetches=%0d failed_writes=%0d failed_reads=%0d",
-                environment_index, PROTOCOLS, NUM_TILES, CLEAN_LINE_SOURCE, trial_count, total_completed, transactions[BUS_UPGRADE],
+                environment_index, protocols, num_tiles, clean_line_source, trial_count, total_completed, transactions[int'(BUS_UPGRADE)],
                 flushes, transfers, fetches, failed_writes, failed_reads);
-            for (int tile = 0; tile < NUM_TILES; tile++) begin
+            for (int tile = 0; tile < num_tiles; tile++) begin
                 $display("COVER pair environment=%0d tile=%0d protocol=%s completed=%0d faults=%0d withdrawn_requests=%0d loss_reports=%0d",
                     environment_index, tile, cache_protocol[tile].name(), completed[tile], faults[tile], withdrawals[tile], reports[tile]);
             end
@@ -2089,14 +2424,36 @@
                 $display("COVER pair environment=%0d request_kind=%0d transactions=%0d beats=%0d",
                     environment_index, kind, transactions[kind], beats[kind]);
             end
-            done = 1;
+        endtask
+
+        initial begin
+            finished = '1;
+            for (int slot = FIRST_ENV; slot <= LAST_ENV; slot++) begin
+                finished[slot] = 0;
+            end
+            for (int slot = FIRST_ENV; slot <= LAST_ENV; slot++) begin
+                environment_index = slot;
+                num_tiles = 2 + (slot % 4) / 2;
+                clean_line_source = 1'(slot % 2);
+                protocol_trial = (slot % 12) / 4;
+                depth = slot < 12 ? 0 : 4;
+                protocols = protocol_trial == 0 ? "MESI" :
+                    (protocol_trial == 1 ? "MSI" : "MSI/MESI");
+                limit = depth > 0 ? INSTALLED_BYTES : CACHEABLE_BYTES;
+                tile_mask = num_tiles == 2 ? 3'b011 : 3'b111;
+                environment_start = $time;
+                run_environment();
+                // Finish the last scoreboard edge before resetting the bundle.
+                n_rst = 0;
+                finished[slot] = 1;
+                @(negedge clk);
+            end
         end
 
-        // Allow 100 maintenance scans; an environment runs about 40.
-        initial begin
-            #(20000000 + 100 * SCAN_NS);
-            if (!done) begin
+        // Allow 100 maintenance scans per environment; an environment runs about 40.
+        always @(negedge clk) begin
+            if (running && $time - environment_start >= 10000000 + 100 * SCAN_NS) begin
                 $fatal(1, "coherence timeout tiles=%0d source=%0d trial=%s completed=%0d",
-                    NUM_TILES, CLEAN_LINE_SOURCE, trial, total_completed);
+                    num_tiles, clean_line_source, trial, total_completed);
             end
         end

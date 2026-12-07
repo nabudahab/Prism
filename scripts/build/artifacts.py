@@ -46,6 +46,7 @@ class BudgetExceeded(RuntimeError):
 def measure(path):
     total = 0
     count = 0
+    seen = set()
     for directory, _, files in os.walk(path, followlinks=False):
         count += 1 + len(files)
         try:
@@ -56,7 +57,11 @@ def measure(path):
             try:
                 p = Path(directory) / name
                 if not p.is_symlink():
-                    total += p.stat().st_blocks * 512
+                    status = p.stat()
+                    key = (status.st_dev, status.st_ino)
+                    if key not in seen:
+                        seen.add(key)
+                        total += status.st_blocks * 512
             except FileNotFoundError:
                 pass
     return total, count
@@ -188,7 +193,7 @@ class ArtifactStore:
         self.last_check = 0.
         self.target = self.limit - 64 * 1024  # Leave room for final diagnostics/accounting.
         self.root.mkdir(parents=True, exist_ok=True)
-        for name in ('outputs', 'cache', 'tmp', 'active'):
+        for name in ('outputs', 'cache', 'tmp', 'active', 'blobs'):
             (self.root / name).mkdir(exist_ok=True)
 
     def protected(self, root=None):
@@ -210,16 +215,16 @@ class ArtifactStore:
         also bounds the number of entries."""
         protected = self.protected()
         entries = [p for kind in ('outputs', 'cache') for p in (self.root / kind).iterdir() if p.is_dir()]
+        self.collect_blobs()
         used, files = measure(self.root)
         for p in sorted(entries, key=lambda p: p.stat().st_mtime_ns):
             if used <= self.target and files <= FILE_COUNT_LIMIT:
                 break
             if str(p) in protected:
                 continue
-            removed_size, removed_files = measure(p)
-            used -= removed_size
-            files -= removed_files
             self.remove(p)
+            # Another model may still reference a removed model's binary.
+            used, files = measure(self.root)
         if used > self.target:
             raise BudgetExceeded(f'Verification exceeded its {self.limit // 1024**2} MiB disk budget; '
                                  'active work stopped. Increase PRISM_VERIFY_BUDGET_MIB to retry.')
@@ -242,6 +247,37 @@ class ArtifactStore:
                         break
                     parent = parent.parent
         shutil.rmtree(path)
+        self.collect_blobs()
+
+    def collect_blobs(self):
+        """Discard canonical binaries once no model references them."""
+        for blob in (self.root / 'blobs').iterdir():
+            if blob.stat().st_nlink == 1:
+                blob.unlink()
+
+    def deduplicate(self, binary):
+        """Replace a managed model binary with a link to its content-addressed copy."""
+        if not binary.resolve().is_relative_to(self.root):
+            return
+        temporary = binary.with_name(f'st{uuid.uuid4().hex}')
+        try:
+            with (self.root / '.metadata.lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                with binary.open('rb') as stream:
+                    digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+                blob = self.root / 'blobs' / digest
+                try:
+                    os.link(binary, blob)
+                except FileExistsError:
+                    if not binary.samefile(blob) and binary.stat().st_mode == blob.stat().st_mode:
+                        try:
+                            os.link(blob, temporary)
+                            os.replace(temporary, binary)
+                        finally:
+                            temporary.unlink(missing_ok=True)
+        except OSError:
+            # The binary remains usable on filesystems without hardlink support.
+            pass
 
     def bind(self, path, *, generated=False):
         """Bind an output alias and protect its active entry.
@@ -312,6 +348,7 @@ class ArtifactStore:
         for name in ('tmp',):
             shutil.rmtree(self.root / name, ignore_errors=True)
             (self.root / name).mkdir()
+        self.collect_blobs()
         entries = sorted([p for kind in ('outputs', 'cache') for p in (self.root / kind).iterdir()],
                        key=lambda p: p.stat().st_mtime_ns)
         for p in entries:
@@ -408,38 +445,50 @@ def execute(command, log, *, cwd=ROOT, timeout=180, env=None, live=False, check_
     A Verilator --binary build into --Mdir starts from a directory without the
     files an earlier build generated there (clear_model) and ends compacted."""
     budget = store()
-    keep_models()
-    model = Path(command[command.index('--Mdir') + 1]) if '--binary' in command and '--Mdir' in command else None
-    if model is not None:
-        clear_model(model, command)
-    budget.check()
-    process = subprocess.Popen(list(map(str, command)), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-    tail = TailLog(process.stdout, log, live=live)
+    keep = keep_models()
+    model = None
+    if '--binary' in command and '--Mdir' in command:
+        model = Path(cwd) / command[command.index('--Mdir') + 1]
+    completed = False
     try:
-        deadline = time.monotonic() + timeout
-        while process.poll() is None:
-            budget.check(interval=.1)
-            if time.monotonic() > deadline:
-                raise subprocess.TimeoutExpired(command, timeout)
-            time.sleep(.1)
+        if model is not None:
+            clear_model(model, command)
+        budget.check()
+        process = subprocess.Popen(list(map(str, command)), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        tail = None
+        try:
+            tail = TailLog(process.stdout, log, live=live)
+            deadline = time.monotonic() + timeout
+            while process.poll() is None:
+                budget.check(interval=.1)
+                if time.monotonic() > deadline:
+                    raise subprocess.TimeoutExpired(command, timeout)
+                time.sleep(.1)
+        finally:
+            terminate(process)
+            if tail is not None:
+                tail.finish()
+            else:
+                process.stdout.close()
+        if process.returncode:
+            gcc = os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'
+            if Path(command[0]).name == Path(gcc).name:
+                from scripts.firmware import compiler_diagnostic
+                message = compiler_diagnostic(command[0], Path(log).read_text(errors='replace'), log)
+                if message:
+                    raise ValueError(message)
+            raise RuntimeError(f'Command failed ({process.returncode}); see {log}')
+        if check_output and Path(command[0]).name == 'simulate' and tail.error_seen:
+            raise RuntimeError(f'Simulator reported a failure; see {log}')
+        if model is not None:
+            compact_model(model, command)
+        budget.check()
+        completed = True
+        return tail
     finally:
-        terminate(process)
-        tail.finish()
-    if process.returncode:
-        gcc = os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'
-        if Path(command[0]).name == Path(gcc).name:
-            from scripts.firmware import compiler_diagnostic
-            message = compiler_diagnostic(command[0], Path(log).read_text(errors='replace'), log)
-            if message:
-                raise ValueError(message)
-        raise RuntimeError(f'Command failed ({process.returncode}); see {log}')
-    budget.check()
-    if check_output and Path(command[0]).name == 'simulate' and tail.error_seen:
-        raise RuntimeError(f'Simulator reported a failure; see {log}')
-    if model is not None:
-        compact_model(model)
-    return tail
+        if model is not None and not completed and not keep:
+            clear_model(model, command)
 
 
 def keep_models():
@@ -450,40 +499,59 @@ def keep_models():
     return keep == '1'
 
 
-def clear_model(directory, command):
-    """Remove what an earlier Verilator build generated in directory: V* and
-    verilated* files other than logs, .deps, obj_dir and the -o executable.
+def retained_model_input(path):
+    """Preserve caller diagnostics, freshness markers and generated HDL inputs."""
+    return (path.name == 'generated' or path.suffix in ('.log', '.json', '.sha256', '.stamp')
+            or (path.suffix == '.txt' and not path.name.startswith(('V', 'verilated', 'st'))))
 
-    make would otherwise keep objects compiled with earlier compiler flags.
-    Logs, the store's marker files and a caller's other files stay."""
+
+def clear_model(directory, command):
+    """Clear a model's owned build directory before compiling with the requested flags."""
     if not directory.is_dir():
         return
     words = list(map(str, command))
     executable = words[words.index('-o') + 1] if '-o' in words else None
     for p in directory.iterdir():
-        if p.is_symlink():
+        if p.name != executable and retained_model_input(p):
             continue
-        if p.is_dir():
-            if p.name in ('.deps', 'obj_dir'):
-                shutil.rmtree(p)
-        elif p.name == executable or (p.name.startswith(('V', 'verilated')) and p.suffix != '.log'):
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p)
+        else:
             p.unlink()
 
 
-def compact_model(directory):
-    """Keep linked executables and the V<top>__ver.d dependency list; retain
-    compile inputs when PRISM_VERIFY_KEEP_MODELS selects them."""
+def compact_model(directory, command=()):
+    """Keep linked executables, the Verilator dependency list and caller inputs."""
     if keep_models():
         return
+    words = list(map(str, command))
+    executable = words[words.index('-o') + 1] if '-o' in words else None
+    binaries = []
     for p in directory.iterdir():
-        if p.is_symlink():
+        if retained_model_input(p) or p.name.endswith('__ver.d'):
             continue
-        if p.is_dir():
-            if p.name in ('.deps', 'obj_dir'):
-                shutil.rmtree(p)
-        elif (p.name.startswith(('V', 'verilated')) and p.suffix != '.log' and not p.name.endswith('__ver.d')
-              and not p.stat().st_mode & 0o111):
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p)
+        elif (not p.is_symlink() and p.is_file() and p.stat().st_mode & 0o111
+              and (p.name == executable or (not p.name.startswith(('st', 'verilated'))
+                   and p.suffix not in ('.gch', '.o', '.a', '.cpp', '.h', '.mk', '.d')))):
+            binaries.append(p)
+        else:
             p.unlink()
+    strip = shutil.which('strip')
+    for binary in binaries:
+        # A canonical hardlink is immutable; strip before sharing its inode.
+        if strip and binary.stat().st_nlink == 1:
+            try:
+                with binary.open('rb') as stream:
+                    elf = stream.read(4) == b'\x7fELF'
+                if elf:
+                    subprocess.run([strip, '--strip-unneeded', binary], check=False,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
+        if binary.name == 'simulate':
+            store().deduplicate(binary)
 
 
 def verilator_jobs():
@@ -650,14 +718,16 @@ def compile_model(command, log, *, inputs=(), timeout=900):
     return True
 
 
-def compiler_flags():
-    """Verilator build options that compile and link the model with CXX.
-
-    Verilator's generated makefile assigns its own compiler, so an exported CXX
-    reaches the model build only through these make arguments.
-    """
+def compiler_flags(opt_fast='-Os', opt_slow='-Os'):
+    """Pass the compiler and optimization macros through the generated makefile."""
     compiler = os.environ.get('CXX', 'g++')
-    return ['-MAKEFLAGS', f'CXX={compiler}', '-MAKEFLAGS', f'LINK={compiler}']
+    flags = ['-MAKEFLAGS', f'CXX={compiler}', '-MAKEFLAGS', f'LINK={compiler}']
+    assigned = {word.split('=', 1)[0] for word in compiler_assignments()}
+    for key, default in (('OPT_FAST', opt_fast), ('OPT_SLOW', opt_slow)):
+        if key not in assigned:
+            # A makefile assignment overrides an exported variable, so propagate it explicitly.
+            flags.extend(['-MAKEFLAGS', f'{key}={os.environ.get(key, default)}'])
+    return flags
 
 
 def make_flag_words(flags):
