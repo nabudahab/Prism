@@ -212,7 +212,7 @@
 
 `ifdef PRISM_HAS_ICACHE
                 for(int line=0;line<ICACHE_LINES;line++) begin
-                    cache_valid_before[line]=DUT.instruction_cache.icache[line].valid;
+                    cache_valid_before[line]=DUT.instruction_cache.line_valid[line];
                 end
 `endif
 
@@ -229,7 +229,7 @@
 `ifdef PRISM_HAS_ICACHE
                     for(int line=0;line<ICACHE_LINES;line++) begin
                         if(cache_valid_before[line]) begin
-                            assert(DUT.instruction_cache.icache[line].valid)
+                            assert(DUT.instruction_cache.line_valid[line])
                             else begin
                                 $fatal(1,"WFI invalidated I-cache");
                             end

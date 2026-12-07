@@ -123,13 +123,5 @@ module icache (
             endcase
         end
     end
-`ifndef SYNTHESIS
-    // Tile benches inspect installed lines through this simulation-only view.
-    iline_t icache[(1 << IIDX_W)-1:0];
-    for (genvar line = 0; line < (1 << IIDX_W); line++) begin : inspection_lines
-        assign icache[line] = '{valid: line_valid[line],
-            tag: records[line].tag, data: records[line].data};
-    end
-`endif
 endmodule
 `endif

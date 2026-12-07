@@ -227,23 +227,23 @@ module verification_env #(
 `endif
 `ifdef PRISM_HAS_ICACHE
                         for (int set_idx = 0; set_idx < (1 << IIDX_W); set_idx++) begin
-                            if (DUT.instruction_cache.icache[set_idx].valid) begin
+                            if (DUT.instruction_cache.line_valid[set_idx]) begin
                                 for (int word_idx = 0; word_idx < 2; word_idx++) begin
-                                    address = (32'(DUT.instruction_cache.icache[set_idx].tag) <<
+                                    address = (32'(DUT.instruction_cache.records[set_idx].tag) <<
                                         (IIDX_W + IBYT_W)) | (set_idx << IBYT_W) | (word_idx << 2);
                                     assert (word_index(address) < WORDS)
                                     else begin
                                         $fatal(1, "I-cache tag outside RAM");
                                     end
 
-                                    assert (DUT.instruction_cache.icache[set_idx].data[word_idx] ==
+                                    assert (DUT.instruction_cache.records[set_idx].data[word_idx] ==
                                         initial_memory[word_index(address)])
                                     else begin
                                         $fatal(1, "I-cache content differs from program image at %08x", address);
                                     end
 
                                     $fdisplay(file_handle, "I,%0d,0,%08x,%08x", set_idx, address,
-                                        DUT.instruction_cache.icache[set_idx].data[word_idx]);
+                                        DUT.instruction_cache.records[set_idx].data[word_idx]);
                                 end
                             end
                         end
