@@ -22,7 +22,7 @@
 // system_tb_*.svh files. CASE="peripheral" selects the shared debug-host DUT and
 // +case=<name> chooses its scenario.
 // Directed boot cases cover address decode, instruction fetch faults, loaded images, FPGA
-// reset and tile arrays. The application, UART loader and boot-hart
+// reset, ROM restart overlay timing and tile arrays. The application, UART loader and boot-hart
 // fixtures check ROM startup. Coherent program fixtures check shared memory across harts.
 // Peripheral cases drive ADC, DMA, GPIO, I2C, PWM, QSPI and watchdog transactions.
 // Watchdog reset cases check exemption and restart. Base assembly trap cases check trap
@@ -161,7 +161,12 @@ module system_tb #(
             assign done[4] = 1;
         end
 
-        assign done[5] = 1;
+        if (CASE == "" || CASE == "restart_overlay") begin : restart_overlay
+            `include "system_tb_restart_overlay.svh"
+        end
+        else begin : restart_overlay_inactive
+            assign done[5] = 1;
+        end
 
         if (COHERENT_ARRAY && CASE == "") begin : tile_array
             `include "system_tb_tile_array.svh"
@@ -174,7 +179,8 @@ module system_tb #(
 
         initial begin
             assert (CASE == "" || CASE == "address" || CASE == "instruction_access_fault" ||
-                CASE == "boot" || CASE == "fpga" || CASE == "assembly_trap")
+                CASE == "boot" || CASE == "fpga" || CASE == "assembly_trap" ||
+                CASE == "restart_overlay")
                 else begin
                     $fatal(1, "FAIL: unknown system CASE %s", CASE);
                 end

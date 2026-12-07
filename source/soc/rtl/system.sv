@@ -296,16 +296,10 @@ module system #(
     assign romif.complete = rom_storageif.complete;
     assign romif.error = rom_storageif.error;
 
-    // Capture the overlay choice with ROM data, including its first beat.
-    always_ff @(posedge clk or negedge n_rst) begin
-        if (!n_rst) begin
-            restart_response_selected <= 1'b0;
-        end
-        else begin
-            restart_response_selected <= restart_redirect_active &&
-                romif.valid && romif.address == 0;
-        end
-    end
+    // Select the overlay from the presented request so both same-edge and
+    // multi-cycle ROM targets return the restart jump at completion.
+    assign restart_response_selected = restart_redirect_active &&
+        romif.valid && romif.address == 0;
 
     assign romif.read_data = restart_response_selected ?
         {RESTART_JALR, RESTART_LUI} : rom_storageif.read_data;
