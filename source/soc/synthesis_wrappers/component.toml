@@ -13,3 +13,6 @@ files = ["rtl/cpu_synthesis_top.sv"]
 [entrypoints.soc]
 top = "synthesis_top"
 files = ["rtl/synthesis_top.sv"]
+
+[covered_by]
+synthesis_top = "system_tb"

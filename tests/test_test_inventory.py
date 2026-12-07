@@ -94,17 +94,51 @@ class TestInventoryTests(unittest.TestCase):
             self.assertTrue(any('tile 0' in warning for warning in warnings))
             self.assertNotIn('WARN no applicable SoC case declares coverage of ram', warnings)
 
+    def test_covered_by_suppresses_warning_only_when_enclosing_bench_is_reachable(self):
+        modules = [('leaf', ROOT / 'source/leaf.sv')]
+        self.assertEqual(
+            test_inventory.module_warnings(modules, {Path('/benches/enclosing_tb.sv')}, {'leaf': {'enclosing_tb'}}),
+            [],
+        )
+        warnings = test_inventory.module_warnings(modules, {Path('/benches/other_tb.sv')}, {'leaf': {'enclosing_tb'}})
+        self.assertEqual(warnings, ['WARN no dedicated bench for module leaf (source/leaf.sv)'])
+
+    def test_canonical_modules_resolves_non_zero_slot_origins(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            slot0_src = root / 'slot0_core.sv'
+            slot1_src = root / 'slot1_core.sv'
+            gen_tile1 = root / 'tile_1.sv'
+            slot0_src.write_text('module alpha; endmodule\n')
+            slot1_src.write_text('module beta; endmodule\n')
+            gen_tile1.write_text('module prism_slot1_beta; endmodule\n')
+            layout = SimpleNamespace(
+                multitile=True,
+                files=[slot0_src, gen_tile1],
+                tiles=[SimpleNamespace(files=[slot0_src]), SimpleNamespace(files=[slot1_src])],
+            )
+            result = test_inventory.canonical_modules(layout, [('prism_slot1_beta', gen_tile1)])
+            self.assertEqual(result, [('beta', slot1_src)])
+
+    def test_invalid_covered_by_entries_are_rejected(self):
+        for body in ('[covered_by]\nleaf = 123\n', '[covered_by]\n"bad-name" = "ok_tb"\n', '[covered_by]\nleaf = "bad-bench"\n'):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as directory:
+                manifest = Path(directory) / 'component.toml'
+                manifest.write_text('name = "sample"\n' + body)
+                with self.assertRaisesRegex(ValueError, 'covered_by'):
+                    Components().load(manifest)
+
     @unittest.skipUnless(shutil.which('verilator'), 'Verilator XML frontend unavailable')
     def test_base_inventory_reports_reachable_benches_and_selected_cases(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / 'local') as directory:
-            output = Path(directory)
-            layout = Layout(fixture_path('scalar'), build_root=output / 'layout')
-            warnings = test_inventory.report(layout, output / 'inventory')
-            self.assertTrue((output / 'inventory/modules.txt').read_text().strip())
-            self.assertTrue(all(warning.startswith('WARN ') for warning in warnings))
-            self.assertFalse(any('inventory unavailable' in warning for warning in warnings))
-            self.assertIn(f'WARN inventory: {len(warnings)} warning(s)',
-                          (output / 'inventory/warnings.txt').read_text())
+        for fixture in ('scalar', 'coherent_pair'):
+            with self.subTest(fixture=fixture), tempfile.TemporaryDirectory(dir=ROOT / 'local') as directory:
+                output = Path(directory)
+                layout = Layout(fixture_path(fixture), build_root=output / 'layout')
+                warnings = test_inventory.report(layout, output / 'inventory')
+                self.assertTrue((output / 'inventory/modules.txt').read_text().strip())
+                self.assertEqual(warnings, [])
+                self.assertIn('WARN inventory: 0 warning(s)',
+                              (output / 'inventory/warnings.txt').read_text())
 
     def test_system_inventory_includes_generated_wrappers(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -75,13 +75,10 @@ Here the four skips are [litmus tests](#rvwmo-litmus-suite) that need more harts
 `PASS sim` means every bench and case that ran passed. Coverage warnings never fail the suite.
 
 The inventory elaborates your SoC's synthesis top, prints the path of `modules.txt`, then one line per gap, and ends with `WARN inventory: <n> warning(s)`. `warnings.txt` beside `modules.txt` repeats them.
-It checks names and tags, not what a test exercises or whether it passed: a module counts as covered when a bench named after it is in the suite inventory, and a part counts as covered when an applicable case tags the part or its software interface.
+It checks names and tags, not what a test exercises or whether it passed: a module counts as covered when a bench named after it, or an enclosing bench declared in its component's `covered_by` table, is in the suite inventory, and a part counts as covered when an applicable case tags the part or its software interface.
 
-- `WARN no dedicated bench for module <name> (<source>)`: the suite inventory has no bench named `<name>_tb`. The module can still be exercised by an enclosing module's bench. Modules from the pinned Hazard3 source share one line.
+- `WARN no dedicated bench for module <name> (<source>)`: the suite inventory has no bench named `<name>_tb` and no reachable bench declared in `covered_by` for `<name>`. Modules from the pinned Hazard3 source share one line.
 - `WARN no applicable SoC case declares coverage of <part>`: no case that applies to your SoC names that peripheral, component slot, fabric or tile in its `covers` tags, or the peripheral's software interface in its `covers_interfaces` tags.
-
-The warnings on `configs/duo.toml` are expected. All but one name modules, such as `alu` and the generated tile-cluster modules, that can be exercised by the benches of their enclosing modules (Bench coverage in [known issues](roadmap.md#known-issues)).
-The last is `WARN no applicable SoC case declares coverage of system_bus`: the cases that cover the system bus apply only without a coherent fabric.
 
 ## 4. Run one bench or case
 

@@ -338,6 +338,7 @@ endmodule
     # Every active tile uses its isolated graph, including slot 0.
     layout.tile_sources = list(dict.fromkeys([*vendor_files, contracts, *original_sources,
                                               *generated_sources, cluster]))
+    layout.cluster_modules = ('prism_tile_cluster', *(f'prism_tile_port_{slot}' for slot in range(count)))
     layout.files = [*vendor_files, contracts,
                     *[p for p in first.files if p != first.generated / 'soc_peripherals.sv' and p not in first.vendor_files]]
     layout.files += [*generated_sources, cluster, layout.generated / 'soc_peripherals.sv']

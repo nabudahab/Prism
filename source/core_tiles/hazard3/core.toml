@@ -105,3 +105,6 @@ files = ["rtl/ahb_to_blocking.sv"]
 top = "cache_adapter"
 dependencies = ["../../soc/contracts.toml", "../../contracts/coherence.toml", "../../caches/uncached/component.toml"]
 files = ["rtl/ahb_to_blocking.sv", "rtl/cache_adapter.sv"]
+
+[covered_by]
+hazard3_tile = "core_tile_tb"
