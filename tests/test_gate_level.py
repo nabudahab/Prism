@@ -16,8 +16,9 @@ import unittest
 from unittest.mock import patch
 
 from scripts import gate_level
-from scripts.build import implementation
-from tests.soc_inputs import fixture_path
+from scripts.build import implementation, layout as layout_module
+from scripts.build.soc import gls_peripheral_outputs
+from tests.soc_inputs import copy_configs, fixture_input, fixture_path, soc_text
 from scripts.build.layout import Layout
 
 
@@ -754,6 +755,118 @@ class GateLevelModelTests(unittest.TestCase):
             self.assertEqual([call.kwargs['cwd'] for call in run.call_args_list], [root / 'one'] * 2)
             self.assertIn(f'IMAGE={root / "two.hex"}', run.call_args.args[0])
             self.assertEqual(run.call_args.kwargs['log'], root / 'two' / 'simulate.log')
+
+
+class SocObservationTests(unittest.TestCase):
+    """Verify manifest-derived GLS SoC observation headers, connections and nibble counts."""
+
+    def _check_headers(self, soc_layout):
+        ports = soc_layout.assembly['peripheral_ports']
+        slices, output_bits, nibbles = gls_peripheral_outputs(ports)
+        observation = (soc_layout.generated / 'soc_gls_observation.vh').read_text()
+        connections = (soc_layout.generated / 'soc_gls_connections.vh').read_text()
+        self.assertIn(f'localparam int GLS_PERIPHERAL_OUTPUT_BITS = {output_bits};', observation)
+        self.assertIn(f'localparam int GLS_PERIPHERAL_NIBBLES = {nibbles};', observation)
+        self.assertIn(f'localparam int GLS_PERIPHERAL_TRACE_BITS = {nibbles * 4};', observation)
+        if output_bits:
+            self.assertIn('`define PRISM_GLS_HAS_PERIPHERAL_OUTPUTS', observation)
+        else:
+            self.assertNotIn('PRISM_GLS_HAS_PERIPHERAL_OUTPUTS', observation)
+            self.assertNotIn('peripheral_output_wires', connections)
+        for name, port in ports.items():
+            if port['direction'] == 'input':
+                self.assertIn(f".{name}({port['width']}'d{port['idle']}),", connections)
+        for name, offset, width in slices:
+            target = (f'peripheral_output_wires[{offset + width - 1}:{offset}]' if width > 1
+                      else f'peripheral_output_wires[{offset}]')
+            self.assertIn(f'.{name}({target}),', connections)
+        plan = gate_level.scope_plan(soc_layout, 'soc')
+        self.assertEqual(plan['peripheral_nibbles'], nibbles)
+        if not soc_layout.multitile:
+            self.assertEqual(gate_level.scope_plan(soc_layout, 'tile')['peripheral_nibbles'], 0)
+        return output_bits, nibbles
+
+    def _lint_synthesis_top_tb(self, soc_layout):
+        verilator = shutil.which('verilator')
+        if verilator is None:
+            self.skipTest('verilator is not on PATH')
+        plan = gate_level.scope_plan(soc_layout, 'soc')
+        sources = [path for path in (*plan['rtl'], *gate_level.SUPPORT, plan['bench'])
+                   if path.suffix in ('.sv', '.v')]
+        command = [
+            verilator, '--lint-only', '--timing', '-DPRISM_GATE_LEVEL_RTL',
+            '-Wno-DECLFILENAME', '-Wno-UNUSEDSIGNAL', '-Wno-UNDRIVEN',
+            '-Wno-UNUSEDPARAM', '-Wno-WIDTH', '-Wno-PINCONNECTEMPTY',
+            '-Wno-PINMISSING', '-Wno-INITIALDLY', '-Wno-BLKSEQ',
+            '--timescale-override', '1ns/1ps',
+            *['-Wno-' + w for w in soc_layout.core.get('lint_waivers', [])],
+            *soc_layout.verilator_flags(),
+            f'-I{gate_level.BENCHES}',
+            '--top-module', plan['top'],
+            *map(str, sources),
+        ]
+        result = subprocess.run(command, cwd=soc_layout.root, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr or result.stdout)
+
+    def _temp_soc(self, root, name, peripherals_block):
+        base_text = soc_text(fixture_path('scalar'))
+        header = base_text.split('\n[peripherals.', 1)[0]
+        # Replace boot_service in place at top level so missing console devices do not fail validation.
+        lines = ['boot_service = false' if line.startswith('boot_service =') else line
+                 for line in header.splitlines()]
+        lines.append(peripherals_block)
+        manifest = root / 'configs' / f'{name}.toml'
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text('\n'.join(lines) + '\n')
+        return manifest
+
+    def test_scalar_and_extended_socs_observe_all_peripheral_outputs(self):
+        scalar = Layout(fixture_path('scalar'))
+        scalar_bits, scalar_nibbles = self._check_headers(scalar)
+        self.assertGreater(scalar_bits, 4)
+        self.assertEqual(scalar_nibbles, (scalar_bits + 3) // 4)
+        self._lint_synthesis_top_tb(scalar)
+
+        extended = Layout(fixture_path('extended_devices'))
+        extended_bits, extended_nibbles = self._check_headers(extended)
+        self.assertGreater(extended_bits, scalar_bits)
+        self.assertEqual(extended_nibbles, (extended_bits + 3) // 4)
+
+    def test_zero_and_unaligned_peripheral_outputs_elaborate_cleanly(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            copy_configs(root)
+            for name in ('source', 'verification', 'testbench', 'scripts'):
+                (root / name).symlink_to(gate_level.ROOT / name, target_is_directory=True)
+            with patch.object(layout_module, 'ROOT', root):
+                empty_manifest = self._temp_soc(root, 'zero_outputs', '')
+                empty_layout = Layout(empty_manifest)
+                empty_bits, empty_nibbles = self._check_headers(empty_layout)
+                self.assertEqual((empty_bits, empty_nibbles), (0, 0))
+                self._lint_synthesis_top_tb(empty_layout)
+
+                # Keep only the first peripheral with an odd (non-nibble-aligned) output width.
+                scalar = Layout(fixture_path('scalar'))
+                one_bit_device = next(
+                    device for device in scalar.peripherals
+                    if sum(device['data']['ports'][pin]['width']
+                           for pin in device['connections']
+                           if device['data']['ports'][pin]['direction'] == 'output') % 4 != 0
+                )
+                connections = ', '.join(f'{pin} = "{sig}"' for pin, sig in one_bit_device['connections'].items())
+                block = (
+                    f"\n[peripherals.{one_bit_device['name']}]\n"
+                    f'component = "{one_bit_device["path"]}"\n'
+                    f'region = "{one_bit_device["region"]}"\n'
+                    f'interrupt = false\n'
+                    f'connections = {{ {connections} }}\n'
+                )
+                odd_manifest = self._temp_soc(root, 'odd_outputs', block)
+                odd_layout = Layout(odd_manifest)
+                odd_bits, odd_nibbles = self._check_headers(odd_layout)
+                self.assertNotEqual(odd_bits % 4, 0)
+                self.assertEqual(odd_nibbles, (odd_bits + 3) // 4)
+                self._lint_synthesis_top_tb(odd_layout)
 
 
 if __name__ == "__main__":

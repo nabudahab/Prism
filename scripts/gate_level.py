@@ -48,6 +48,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.build import implementation
 from scripts.build.implementation import digest, run_logged
 from scripts.build import bench_cases
+from scripts.build.soc import gls_peripheral_outputs
 
 BENCHES = ROOT / "verification/gate_level"
 SUPPORT = [BENCHES / "gate_level_harness.sv", BENCHES / "gate_level_memory.sv"]
@@ -75,11 +76,12 @@ def scope_plan(layout, scope):
     """Bench, sources and boundary profile for one scope of the selected SoC."""
     if scope in ("soc", "tile"):
         top = layout.synthesis_top(scope) + "_tb"
+        peripheral_ports = layout.assembly["peripheral_ports"] if scope == "soc" else {}
+        _, _, peripheral_nibbles = gls_peripheral_outputs(peripheral_ports)
         return {"bench": BENCHES / f"{top}.sv", "top": top,
                 "support": [], "profile": "registered",
-                "peripheral_ports": list(layout.assembly["peripheral_ports"]) if scope == "soc" else [],
-                # synthesis_top_tb.sv traces the four UART/SPI outputs in the last digit.
-                "peripheral_nibbles": 1 if scope == "soc" else 0,
+                "peripheral_ports": list(peripheral_ports),
+                "peripheral_nibbles": peripheral_nibbles,
                 "wrapper": layout.synthesis_top(scope), "rtl": layout.synthesis_sources(scope)}
     if scope != "core":
         raise ValueError(f"Unknown gate-level scope {scope}")

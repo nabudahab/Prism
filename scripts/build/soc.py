@@ -487,9 +487,25 @@ def configure(layout):
     return defines
 
 
+def gls_peripheral_outputs(ports):
+    """Return observed peripheral output slices, total bit width and trace nibble count."""
+    slices = []
+    offset = 0
+    for name, port in ports.items():
+        if port['direction'] != 'output':
+            continue
+        width = port['width']
+        slices.append((name, offset, width))
+        offset += width
+    nibbles = (offset + 3) // 4
+    return slices, offset, nibbles
+
+
 def emit_ports(layout, ports):
     """Share one generated pin list across the SoC and its flat wrappers."""
-    declarations, connections, defaults = [], [], []
+    declarations, connections, defaults, gls_connections = [], [], [], []
+    slices, output_bits, nibbles = gls_peripheral_outputs(ports)
+    output_slices = {name: (offset, width) for name, offset, width in slices}
     for name, port in ports.items():
         width = f"[{port['width'] - 1}:0] " if port['width'] > 1 else ''
         kind = 'wire'
@@ -501,8 +517,31 @@ def emit_ports(layout, ports):
         defaults.extend([f'`ifdef PRISM_CONNECT_{name}\n',
                          f'        .{name}(`PRISM_CONNECT_{name}),\n', '`else\n',
                          f'        .{name}({idle}),\n', '`endif\n'])
+        if port['direction'] == 'input':
+            gls_connections.append(f'        .{name}({idle}),\n')
+        else:
+            offset, bits = output_slices[name]
+            target = (f'peripheral_output_wires[{offset + bits - 1}:{offset}]' if bits > 1
+                      else f'peripheral_output_wires[{offset}]')
+            gls_connections.append(f'        .{name}({target}),\n')
+    observation = []
+    if output_bits:
+        observation.append('// Observed SoC peripheral outputs, packed from LSB in manifest order:\n')
+        for name, offset, bits in slices:
+            span = f'[{offset + bits - 1}:{offset}]' if bits > 1 else f'[{offset}]'
+            observation.append(f'//   {span} {name}\n')
+        observation.append('`define PRISM_GLS_HAS_PERIPHERAL_OUTPUTS\n')
+    else:
+        observation.append('// No SoC peripheral outputs to observe.\n')
+    observation.extend([
+        f'localparam int GLS_PERIPHERAL_OUTPUT_BITS = {output_bits};\n',
+        f'localparam int GLS_PERIPHERAL_NIBBLES = {nibbles};\n',
+        f'localparam int GLS_PERIPHERAL_TRACE_BITS = {nibbles * 4};\n',
+    ])
     for filename, lines in (('soc_ports.vh', declarations), ('soc_connections.vh', connections),
-                            ('soc_default_connections.vh', defaults)):
+                            ('soc_default_connections.vh', defaults),
+                            ('soc_gls_observation.vh', observation),
+                            ('soc_gls_connections.vh', gls_connections)):
         layout._write_generated(layout.generated / filename, ''.join(lines))
 
 

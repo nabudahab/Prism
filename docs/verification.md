@@ -332,14 +332,13 @@ Each gate-level bench records a trace of the signals below on every CPU cycle. P
 
 | Bench | Traced signals |
 | --- | --- |
-| SoC, `synthesis_top_tb` | `halted`, the RAM word that the debug port reads as it steps through RAM one word per cycle, and the outputs named `uart_tx`, `spi_mosi`, `spi_sck` and `spi_cs_n` |
+| SoC, `synthesis_top_tb` | `halted`, the RAM word that the debug port reads as it steps through RAM one word per cycle, and every peripheral output port declared by your SoC manifest |
 | Tile, `tile_synthesis_top_tb` | Instruction and data requests with their addresses, write data and masks while enabled, halt and flush, and retirement records |
 | Core, `core_synthesis_top_tb` | The core's memory requests and controls while enabled, and retirement records when the core publishes them |
 
 Prism compares the traces and RAM images one hexadecimal digit at a time. A digit that is `x` or `z` in the RTL run matches any netlist value; an unknown netlist digit where the RTL value is known is a mismatch.
-Those four UART and SPI outputs run on the peripheral clock, so they are compared as a sequence of values: the same initial value, the same values in the same order and the same number of changes. The first change can come at any cycle offset, and each later change can shift from the previous offset by up to four CPU cycles. Every other traced signal must match on every cycle.
+Peripheral outputs run on the peripheral clock, so they are compared as a sequence of values: the same initial value, the same values in the same order and the same number of changes. The first change can come at any cycle offset, and each later change can shift from the previous offset by up to four CPU cycles. Every other traced signal must match on every cycle.
 
-The SoC trace leaves out every other output, such as GPIO, PWM, QSPI pads and outputs under other names, so GLS does not compare them directly; a netlist difference behind them can still show in a traced signal or in final RAM.
 A pass shows that the netlist matches RTL for this program and these signals. `NETLIST=functional` and `NETLIST=routed` simulate without delays; `NETLIST=timing` adds the routed delays.
 
 ### Run the suite or your program
