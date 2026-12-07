@@ -253,23 +253,28 @@
             end
         endtask
 
-        task automatic malformed(input logic [31:0] address, input logic [2:0] size);
+        // A malformed transfer, or an exclusive one outside installed RAM,
+        // receives a two-cycle ERROR without a probe or fabric access.
+        task automatic refused(input logic [31:0] address, input logic [2:0] size,
+                               input bit write = 0, input bit exclusive = 0);
             int completed_before;
+            int probed_before;
             completed_before = completions;
-            address_phase(address, size, 0);
+            probed_before = probes;
+            address_phase(address, size, write, exclusive);
             assert (data_response.hresp && !data_response.hready && !contract.memory.data_read && !contract.memory.data_write)
             else begin
-                $fatal(1, "Malformed address must enter the first error cycle before issuing");
+                $fatal(1, "Refused address must enter the first error cycle before issuing");
             end
             cycle();
             assert (data_response.hresp && data_response.hready)
             else begin
-                $fatal(1, "Malformed address requires a completing second error cycle");
+                $fatal(1, "Refused address requires a completing second error cycle");
             end
             cycle();
-            assert (completions == completed_before)
+            assert (completions == completed_before && probes == probed_before)
             else begin
-                $fatal(1, "Malformed address reached the fabric");
+                $fatal(1, "Refused address reached the cache or fabric");
             end
         endtask
 
@@ -290,9 +295,9 @@
                     transfer(memory_map_pkg::RAM_BASE + 32'(offset), 3'(size), 1);
                 end
             end
-            malformed(memory_map_pkg::RAM_BASE + 1, 1);
-            malformed(memory_map_pkg::RAM_BASE + 2, 2);
-            malformed(memory_map_pkg::RAM_BASE, 3);
+            refused(memory_map_pkg::RAM_BASE + 1, 1);
+            refused(memory_map_pkg::RAM_BASE + 2, 2);
+            refused(memory_map_pkg::RAM_BASE, 3);
             transfer(memory_map_pkg::RAM_BASE, 2, 0, 0, 0, 1);
             transfer(memory_map_pkg::RAM_BASE, 2, 1, 0, 0, 1);
 
@@ -312,8 +317,14 @@
             transfer(memory_map_pkg::RAM_BASE, 2, 0, 1, 1);
             transfer(memory_map_pkg::RAM_BASE, 2, 0, 0, 0, 1);
             failed_store(memory_map_pkg::RAM_BASE);
-            transfer(memory_map_pkg::RAM_BASE + soc_config_pkg::RAM_BYTES, 2, 0, 1, 0);
-            failed_store(memory_map_pkg::RAM_BASE + soc_config_pkg::RAM_BYTES);
+            // LR and SC outside installed RAM: beyond it, at the MMIO base and
+            // at the ROM base.
+            refused(memory_map_pkg::RAM_BASE + soc_config_pkg::RAM_BYTES, 2, 0, 1);
+            refused(memory_map_pkg::RAM_BASE + soc_config_pkg::RAM_BYTES, 2, 1, 1);
+            refused(memory_map_pkg::MMIO_BASE, 2, 0, 1);
+            refused(memory_map_pkg::MMIO_BASE, 2, 1, 1);
+            refused(memory_map_pkg::BOOT_ROM_BASE, 2, 0, 1);
+            refused(memory_map_pkg::BOOT_ROM_BASE, 2, 1, 1);
 
             // The store addresses share/differ from the completing LR's granule.
             // The last two trials replace an older, different-granule reservation.

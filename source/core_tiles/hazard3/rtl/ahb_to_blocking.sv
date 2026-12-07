@@ -1,11 +1,12 @@
 `include "ahb5_pkg.vh"
 `include "memory_map_pkg.vh"
-`include "soc_config_pkg.vh"
 
 // AHB5 address/data phases to one cache_fabric_if.vh blocking channel.
 // One transfer is held at a time on clk; n_rst asynchronously clears the
 // command and reservation and suppresses fabric requests. EXCLUSIVES enables
 // local RAM reservations; completion depends on the fabric releasing wait.
+// An exclusive transfer outside installed RAM receives an ERROR response
+// without reaching the fabric.
 // The manager issues an exclusive address only after the preceding exclusive
 // data phase completes, as required by AHB5 exclusive-transfer spacing.
 // prepare announces each access on the edge before read or write first
@@ -55,6 +56,7 @@ module ahb_to_blocking #(
     logic failed_sc; // exclusive store rejected before issuing fabric work
     logic completed;
     logic malformed;
+    logic refused; // address phase answered with ERROR, never issued to the fabric
     logic lr_completing;
     logic effective_reserved;
     logic [27:0] effective_reservation;
@@ -68,9 +70,13 @@ module ahb_to_blocking #(
     assign malformed=request.hsize>2 ||
         (request.hsize==2 && request.haddr[1:0]!=0) ||
         (request.hsize==1 && request.haddr[0]);
-    // With EXCLUSIVES=0, LR reads normally with HEXOKAY low; SC completes
-    // unsuccessfully without a fabric write. Enabled reservations are local
-    // to this adapter and require external writers to be excluded by callers.
+    // Hazard3 turns the ERROR into a load access fault for LR.W and a store
+    // access fault for SC.W and the AMOs. An AMO's read is its first exclusive
+    // transfer, so it never reaches a device.
+    assign refused=malformed || (request.hexcl && !memory_map_pkg::is_reservable(request.haddr));
+    // With EXCLUSIVES=0, LR in installed RAM reads with HEXOKAY low; SC there
+    // completes unsuccessfully without a fabric write. Enabled reservations are
+    // local to this adapter and require external writers to be excluded by callers.
     assign failed_sc=command.hexcl && command.hwrite && !exclusive_ok;
     assign read = state == ACCESS && !command.hwrite;
     assign write = state == ACCESS && command.hwrite && !failed_sc;
@@ -79,7 +85,7 @@ module ahb_to_blocking #(
     // ERROR_LAST do at once and ACCESS does on its completion edge. A write
     // issues after WRITE_DATA, so it is announced there from the command.
     // ERROR_FIRST and WRITE_DATA hold HREADY low and accept no address.
-    assign read_offered = request.htrans[1] && !request.hwrite && !malformed &&
+    assign read_offered = request.htrans[1] && !request.hwrite && !refused &&
         (state == IDLE || state == ERROR_LAST || state == ACCESS);
     assign write_staged = state == WRITE_DATA && !failed_sc;
     assign prepare = read_offered || write_staged;
@@ -169,11 +175,9 @@ module ahb_to_blocking #(
                 if(request.htrans[1]) begin
                     command<=request;
 
-                    // Eligibility requires both the mapped RAM region and the
-                    // installed RAM capacity; MMIO/ROM cannot reserve storage.
+                    // Only exclusives in installed RAM reach ACCESS, so
+                    // eligibility depends on the reservation alone.
                     exclusive_ok<=EXCLUSIVES && request.hexcl &&
-                        memory_map_pkg::is_cacheable(request.haddr) &&
-                        request.haddr-memory_map_pkg::RAM_BASE<soc_config_pkg::RAM_BYTES &&
                         (!request.hwrite || (effective_reserved && effective_reservation==request.haddr[31:4] &&
                         effective_size==request.hsize && effective_priv==request.hprot[1]));
 
@@ -185,7 +189,7 @@ module ahb_to_blocking #(
                         reserved<=0;
                     end
 
-                    state<=malformed ? ERROR_FIRST:(request.hwrite ? WRITE_DATA:ACCESS);
+                    state<=refused ? ERROR_FIRST:(request.hwrite ? WRITE_DATA:ACCESS);
                 end
             end
         end

@@ -72,7 +72,7 @@ these cases too. The `assembly`, `lrsc`, `amo` and `stress` names end with a pro
 | `source/core_tiles/singlecycle/tb/core_tile_tb.sv` | Interrupts, rate, memory, FENCE.I, cache faults, atomics with modeled DMA, C fetch | `source/core_tiles/singlecycle/core.toml` | [Choose a core](cores.md#choose-a-core) |
 | `source/core_tiles/singlecycle/checks/core_synthesis_top_tb.sv` | `atomics` case: LR/SC, AMOs and atomic traps through the flat core boundary | A Singlecycle SoC with A, this bench's path as `BENCH`, `CASE=atomics` | [Singlecycle atomics](cores.md#how-singlecycle-executes-atomics) |
 | `source/core_tiles/hazard3/tb/core_tile_tb.sv` | Masked WFI with selected caches | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
-| `source/core_tiles/hazard3/tb/ahb_to_blocking_tb.sv` | AHB phases, byte lanes, LR/SC, errors, backpressure | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
+| `source/core_tiles/hazard3/tb/ahb_to_blocking_tb.sv` | AHB phases, byte lanes, LR/SC, exclusives outside installed RAM, errors, backpressure | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
 | `source/core_tiles/hazard3/tb/cache_adapter_tb.sv` | Adapter contract, fence readiness and cache maintenance | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
 
 Hazard3's two adapter benches run on their own with the uncached transports and
@@ -196,7 +196,7 @@ and `<program>` is a program's file name without its extension, as in `trap_ecal
 | `boot_hart` | Hart 0 handoff and secondary parking | One hart with `boot_hart_probe`, boot service, UART, GPIO output, controller |
 | `application_interrupts` | Timer, GPIO A, UART and SPI handlers called through the boot service | One hart without Xh3irq; boot service, timer, GPIO A, UART, SPI and controller, with their interrupts |
 | `application_interrupts_hazard3` | The same handlers with Xh3irq | One hart with Xh3irq; the same devices |
-| `hazard3_native` | MISA, AMOs and reservations in a ROM-loaded application | No retirement records; I, M, A, C and Zicsr; boot service, UART, controller |
+| `hazard3_native` | MISA, AMOs and reservations in a ROM-loaded application; atomic faults outside installed RAM | No retirement records; I, M, A, C and Zicsr; boot service, UART, controller |
 | `application_wfi` | Timer wake from WFI | One hart with `validated_timer_wfi_resume`, boot service, timer, UART, controller |
 | `code_visibility` | Uploaded code visible to fetch | Boot service, UART, controller |
 | `rv32e_runtime` | E runtime startup and interrupts | One hart with E; boot service, timer, GPIO, UART, controller |

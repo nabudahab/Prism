@@ -202,4 +202,9 @@ The Prism tile adds these rules:
   through [memory errors](memory.md#memory-errors). The supplied RAM accepts every write-back.
 - An LR/SC reservation covers a 16-byte granule of installed cacheable RAM, and
   writes from outside the CPU leave it in place. Keep LR/SC data away from other writers.
+- LR.W and the AMOs need an address in installed RAM. Elsewhere, including MMIO
+  and ROM, LR.W raises a load access fault and an AMO raises a store access
+  fault, before any access reaches memory or a device. SC.W there raises a store
+  access fault while the hart holds a reservation; without one it fails without
+  an access, as it does at any address. `mtval` reads 0.
 - The tile ties the CPU's debug request inputs inactive.

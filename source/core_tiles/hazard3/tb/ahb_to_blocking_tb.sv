@@ -18,8 +18,10 @@
 // (write, then read) check that each SEQ address phase issues its own fabric
 // access. An SC fails without a write when its HPROT[1] privilege differs from
 // the LR's, and after a failed SC to another granule, which consumes the
-// reservation. The last installed RAM word reserves; the first byte beyond
-// installed RAM does not. HEXOKAY stays low on every ERROR completion edge;
+// reservation. The last installed RAM word reserves. An LR or SC beyond
+// installed RAM, at the MMIO base or at the ROM base receives an ERROR without
+// a fabric access, though the fabric model would complete those addresses
+// without error. HEXOKAY stays low on every ERROR completion edge;
 // during an errored fabric beat HREADY is low, so HEXOKAY is unsampled there.
 // An undefined-length INCR write burst ends with BUSY at the reserved granule,
 // then IDLE: the NONSEQ write keeps the HWDATA of its data phase, which
@@ -142,6 +144,7 @@ module ahb_to_blocking_tb;
         int reads_mark;
         logic [31:0] ram_last_word;
         logic [31:0] ram_beyond;
+        logic [31:0] outside[3]; // exclusive addresses outside installed RAM
         request='0;
         repeat(3) begin
             @(negedge clk);
@@ -433,19 +436,25 @@ module ahb_to_blocking_tb;
         beat(1,'h80000060,'h7777,2,0,1,0); // SC to the LR address fails
         assert(writes==writes_mark)
             else $fatal(1,"SC after a failed SC to another granule wrote data");
-        // Reservations cover installed RAM only. The fabric model completes the
-        // access beyond installed RAM without an error, so only eligibility
-        // can withhold HEXOKAY there.
+        // Exclusives run only in installed RAM. The fabric model completes the
+        // other addresses without an error, so the ERROR comes from the bridge.
         ram_last_word=memory_map_pkg::RAM_BASE+soc_config_pkg::RAM_BYTES-4;
         ram_beyond=memory_map_pkg::RAM_BASE+soc_config_pkg::RAM_BYTES;
         beat(0,ram_last_word,0,2,0,1,1); // LR of the last installed word
         beat(1,ram_last_word,'h8888,2,0,1,1); // SC succeeds
         assert(writes==writes_mark+1)
             else $fatal(1,"SC to the last installed RAM word did not write");
-        beat(0,ram_beyond,0,2,0,1,0); // LR beyond installed RAM
-        beat(1,ram_beyond,'h9999,2,0,1,0); // SC fails
-        assert(writes==writes_mark+1)
-            else $fatal(1,"SC beyond installed RAM wrote data");
+        reads_mark=reads;
+        outside[0]=ram_beyond;
+        outside[1]=memory_map_pkg::MMIO_BASE;
+        outside[2]=memory_map_pkg::BOOT_ROM_BASE;
+        foreach(outside[i]) begin
+            beat(0,outside[i],0,2,1,1); // LR: ERROR
+            beat(1,outside[i],'h9999,2,1,1); // SC: ERROR
+        end
+
+        assert(writes==writes_mark+1 && reads==reads_mark)
+            else $fatal(1,"Exclusive outside installed RAM reached the fabric");
         // Trial 0: no backpressure; trial 1: wait_request holds the write.
         for(int trial=0; trial<2; trial++) begin
             bit stalled;
