@@ -76,6 +76,6 @@ Expect no output and exit status 0. A stale file prints `Stale <file>; run pytho
 ## 6. Describe the result
 
 In the description of your change, list the areas you changed and each command you ran with its result.
-List failed, skipped and unrun checks separately; the suite summary repeats every `SKIP` line the suite printed, with its reason. [Known issues](https://github.com/nabudahab/Prism/blob/main/docs/roadmap.md#known-issues) lists the skips it leaves out.
+List failed, skipped and unrun checks separately; the suite summary repeats every `SKIP` line the suite printed, with its reason.
 For a defect, give the exact command that reproduces it, and check [known issues](https://github.com/nabudahab/Prism/blob/main/docs/roadmap.md#known-issues) before you report it.
 Update the guide that owns a behavior or workflow in the same change; [README](https://github.com/nabudahab/Prism/blob/main/README.md) lists the guides.
