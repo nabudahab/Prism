@@ -10,11 +10,15 @@
             localparam bit ALLOCATING_DATA = 1;
             localparam int LINE_BYTES = 1 << (dcache_uarch_pkg::DBLK_W + dcache_uarch_pkg::DBYT_W);
             localparam int SET_STRIDE = dcache_uarch_pkg::NUM_SETS * LINE_BYTES;
+            // Each clean or halt scan spends one more edge on every set beyond the
+            // baseline eight-set cache; FENCE runs two scans and the other scenarios one.
+            localparam int EXTRA_SCAN_EDGES = dcache_uarch_pkg::NUM_SETS > 8 ? dcache_uarch_pkg::NUM_SETS - 8 : 0;
 `else
             localparam bit ALLOCATING_DATA = 0;
             // Sizes the RAM model and the unused line-loss programs.
             localparam int LINE_BYTES = 16;
             localparam int SET_STRIDE = 64;
+            localparam int EXTRA_SCAN_EDGES = 0;
 `endif
             localparam int MODEL_WORDS = 4 * SET_STRIDE / 4;
             logic clk = 0;
@@ -294,7 +298,7 @@
                 while (!flushed) begin
                     @(negedge clk);
                     cycles++;
-                    assert (cycles < 2000)
+                    assert (cycles < 2000 + (scenario == FENCE ? 2 : 1) * EXTRA_SCAN_EDGES)
                     else begin
                         $fatal(1, "Scenario %s did not finish: pc=%h", scenario.name(), core_tile_tb.directed.memory_fault.DUT.core.pc);
                     end
@@ -442,7 +446,8 @@
             end
 
             initial begin
-                #2000000;
+                // Twelve scenarios perform 13 clean/halt scans at 10 ns per edge.
+                #(2000000 + 13 * 10 * longint'(EXTRA_SCAN_EDGES));
                 if (!done) begin
                     $fatal(1, "memory_fault timeout");
                 end

@@ -26,6 +26,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from scripts.build import dcache
 from scripts.build.layout import Layout
 from program_io import (
     execute,
@@ -194,16 +195,17 @@ def main():
     parser.add_argument("--output", type=Path)
     # The RTL ceiling counts CPU cycles. The comparison ceiling counts
     # architectural events, including trap entries.
-    parser.add_argument("--max-cycles", type=int, default=5_000_000)
+    parser.add_argument("--max-cycles", type=int)
     parser.add_argument("--max-instructions", type=int, default=5_000_000)
     parser.add_argument(
         "--counters", action="store_true", help="use the common minimal-system CSR counter runner"
     )
     args = parser.parse_args()
-    if min(args.max_cycles, args.max_instructions) < 1:
+    if (args.max_cycles is not None and args.max_cycles < 1) or args.max_instructions < 1:
         parser.error("limits must be positive")
 
     LAYOUT = Layout()
+    args.max_cycles = dcache.cycle_limit(5_000_000, LAYOUT, explicit=args.max_cycles)
     if args.output is None:
         args.output = LAYOUT.verify_dir.parent / "benchmark"
     output = args.output.resolve()

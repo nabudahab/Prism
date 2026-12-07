@@ -428,10 +428,9 @@ The supplied benches derive their addresses from the selected geometry.
   are in `benches/dcache_tb/test.log` under the directory that the `Output:` line
   of `make sim source/caches/probed_data/component.toml` names.
 - A data cache clean or halt visits every set, at least one clock cycle per set.
-  The Base `core_tile_tb` `wfi_cache` case raises its cycle limits with the set
-  count. Other directed cases keep fixed cycle limits, and program cases stop at
-  their `max_cycles` or at `MAX_CYCLES`. Neither grows with the set count, so a
-  larger `DIDX_W` can exceed them.
+  Base `core_tile_tb` directed cases and the tile and SoC program runners add
+  the extra scan cycles above the eight-set baseline to their default cycle
+  limits. An explicit `MAX_CYCLES` override uses the value you pass.
 
 Change a value, then run the SoC checks. Expect `make check` to pass for every value
 in the range. Compare a `make sim` failure or `SKIP` with the limits above before

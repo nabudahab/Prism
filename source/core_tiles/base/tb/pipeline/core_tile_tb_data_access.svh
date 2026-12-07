@@ -17,10 +17,14 @@
             localparam longint SET_STRIDE = longint'(dcache_uarch_pkg::NUM_SETS) * LINE_BYTES;
             localparam bit CONFLICTS = RAM_BYTES >= 2 * SET_STRIDE + LINE_BYTES;
             localparam word_t LINE_STRIDE = CONFLICTS ? word_t'(SET_STRIDE) : word_t'(LINE_BYTES);
+            // The cycle limits cover a terminal scan of eight sets; the scan spends one
+            // more edge on each further set.
+            localparam int EXTRA_SCAN_EDGES = dcache_uarch_pkg::NUM_SETS > 8 ? dcache_uarch_pkg::NUM_SETS - 8 : 0;
 `else
             // Each pair of beats gets its own address in the uncached memory model.
             localparam int LINE_BYTES = 16;
             localparam word_t LINE_STRIDE = LINE_BYTES;
+            localparam int EXTRA_SCAN_EDGES = 0;
 `endif
             localparam int DELAY = 2; // waiting cycles before each data beat completes
             localparam word_t LINE_A = memory_map_pkg::RAM_BASE;
@@ -319,7 +323,7 @@
                     while (!flushed) begin
                         @(negedge clk);
                         cycles++;
-                        assert (cycles < 4000)
+                        assert (cycles < 4000 + EXTRA_SCAN_EDGES)
                         else begin
                             $fatal(1, "data_access did not finish after %0d report records", records.size());
                         end
@@ -383,7 +387,7 @@
             end
 
             initial begin
-                #2000000;
+                #(2000000 + 10 * longint'(EXTRA_SCAN_EDGES)); // 10 ns per edge
                 if (!done) begin
                     $fatal(1, "data_access timeout");
                 end

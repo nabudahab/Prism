@@ -47,7 +47,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.build import implementation
 from scripts.build.implementation import digest, run_logged
-from scripts.build import bench_cases
+from scripts.build import bench_cases, dcache
 from scripts.build.soc import gls_peripheral_outputs
 
 BENCHES = ROOT / "verification/gate_level"
@@ -639,7 +639,8 @@ def run(layout, scope, output, *, mode='timing', cpu_mhz, part, threads=4, laten
     program = Path(program) if program is not None else None
     bench = Path(bench) if bench is not None else None
     options = argparse.Namespace(program=program, mode=mode, cpu_mhz=cpu_mhz, part=part, threads=threads,
-                                 latency=latency, cycles=cycles, max_cycles=max_cycles or 2_000_000,
+                                 latency=latency, cycles=cycles,
+                                 max_cycles=dcache.cycle_limit(2_000_000, layout, explicit=max_cycles),
                                  goal=goal, effort=effort, models={}, implementations={}, failed_models=set())
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -671,7 +672,8 @@ def run(layout, scope, output, *, mode='timing', cpu_mhz, part, threads=4, laten
                     boundary = description.runner['gls_scope']
                     selected = argparse.Namespace(**vars(options))
                     selected.latency = case.get("memory_latency", description.memory_latency or latency)
-                    selected.max_cycles = max_cycles or case.get("max_cycles", 5_000_000)
+                    selected.max_cycles = dcache.cycle_limit(case.get("max_cycles", 5_000_000), layout,
+                                                             explicit=max_cycles)
                     report = run_scope(layout, boundary, selected, output, bench=description, case=case)
                 if report["status"] == "skipped":
                     print(f"SKIP {report_label(report)}: {reason}", flush=True)

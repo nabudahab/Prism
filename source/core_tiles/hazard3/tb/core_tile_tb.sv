@@ -3,6 +3,9 @@
 `include "cache_fabric_if.vh"
 `include "coherent_bus_if.vh"
 `include "datapath_report_if.vh"
+`ifdef PRISM_HAS_DCACHE
+`include "dcache_uarch_pkg.vh"
+`endif
 
 // Hazard3 core_tile with selected caches and a delayed local ROM/RAM model.
 // masked_wfi: timer wake, ordinary masked wait and opt-in terminal cleanup.

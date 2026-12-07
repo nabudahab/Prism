@@ -5,6 +5,13 @@
             bit done = 1'b0;
             localparam int INSTRUCTION_WAIT = case_index == 0 ? 3 : 12;
             localparam int DATA_WAIT = case_index == 0 ? 12 : 3;
+`ifdef PRISM_HAS_DCACHE
+            // The cycle limits cover a terminal scan of eight sets; the scan spends one
+            // more edge on each further set.
+            localparam int EXTRA_SCAN_EDGES = dcache_uarch_pkg::NUM_SETS > 8 ? dcache_uarch_pkg::NUM_SETS - 8 : 0;
+`else
+            localparam int EXTRA_SCAN_EDGES = 0;
+`endif
             logic clk = 0;
             logic n_rst = 0;
             always #5 begin
@@ -164,7 +171,7 @@
                         awaiting_resume = 1;
                         entries++;
                     end
-                    assert(cycles < 15000)
+                    assert (cycles < 15000 + EXTRA_SCAN_EDGES)
                     else begin
                         $fatal(1, "Real timer timeout entries=%0d pc=%h expected=%h mtime=%h mtimecmp=%h",
                             entries, DUT.core.pc, expected_pc, timer_device.mtime, timer_device.mtimecmp);
@@ -301,7 +308,7 @@
                 n_rst = 1;
             end
             initial begin
-                #2000000;
+                #(2000000 + 10 * longint'(EXTRA_SCAN_EDGES)); // 10 ns per edge
                 if (!done) begin
                     $fatal(1, "Real timer test timeout");
                 end

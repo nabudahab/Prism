@@ -29,6 +29,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.build.layout import Layout
+from scripts.build import dcache
 from scripts.build.bench_cases import bench_instantiates
 from scripts.build.objects import Bench, simulation_bench
 from scripts.build.artifacts import (compile_model, compiler_flags, execute, model_directory, session, store,
@@ -51,7 +52,7 @@ def arguments(argv=None, *, layout=None):
     parser.add_argument("--output", type=Path)
     parser.add_argument("--image", type=Path)
     parser.add_argument("--latency", type=int)
-    parser.add_argument("--max-cycles", type=int, default=50000)
+    parser.add_argument("--max-cycles", type=int)
     parser.add_argument("--timeout", type=int, default=180,
                         help="host seconds allowed for each compile or simulation stage")
     parser.add_argument("--num-harts", type=int, default=1)
@@ -65,7 +66,9 @@ def arguments(argv=None, *, layout=None):
     parser.add_argument("--simulator", choices=("xsim", "verilator"),
                         default=os.environ.get("SIMULATOR", "verilator"))
     args = parser.parse_args(argv)
-    if (args.latency is not None and args.latency < 1) or args.max_cycles < 1 or args.num_harts < 1 or args.timeout < 1:
+    if ((args.latency is not None and args.latency < 1) or
+            (args.max_cycles is not None and args.max_cycles < 1) or
+            args.num_harts < 1 or args.timeout < 1):
         parser.error("latency, max-cycles, num-harts, and timeout must be positive")
     if args.file.suffix != ".sv":
         parser.error("select a .sv file")
@@ -75,6 +78,7 @@ def arguments(argv=None, *, layout=None):
     except ValueError as error:
         parser.error(str(error))
     args.layout = layout
+    args.max_cycles = dcache.cycle_limit(50000, layout, explicit=args.max_cycles)
     name = candidate.stem.removesuffix("_tb")
     if candidate.stem.endswith("_tb") or args.top:
         bench = candidate.resolve()

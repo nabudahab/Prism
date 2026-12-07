@@ -19,7 +19,7 @@ import sys
 import subprocess
 import zlib
 
-from scripts.build import artifacts, manifests
+from scripts.build import artifacts, dcache, manifests
 from scripts.build.bench_bindings import roles
 from scripts.build.isolation import TOKEN
 
@@ -525,7 +525,7 @@ def run_default(bench, layout, output, action, values):
         raise ValueError(f'sim: {bench.top} takes no IMAGE. Choose a program bench')
     arguments = [bench.source, '--top', bench.top, '--output', output,
                  '--simulator', values.get('SIMULATOR', 'verilator'),
-                 '--max-cycles', values.get('MAX_CYCLES', 5_000_000),
+                 '--max-cycles', dcache.cycle_limit(5_000_000, layout, explicit=values.get('MAX_CYCLES')),
                  '--num-harts', layout.config.get('num_tiles', 1)]
     if bench.manifest is not None:
         arguments += ['--description', bench.manifest]
@@ -691,7 +691,7 @@ def run_case(bench, case, layout, output, *, simulator='verilator', max_cycles=N
     parameters, plusargs, image = prepare(bench, case, layout, output)
     arguments = [bench.source, '--top', bench.top, '--output', output, '--simulator', simulator,
                  '--num-harts', layout.config.get('num_tiles', 1), '--no-finish-on-wfi',
-                 '--max-cycles', max_cycles or case.get('max_cycles', 5_000_000),
+                 '--max-cycles', dcache.cycle_limit(case.get('max_cycles', 5_000_000), layout, explicit=max_cycles),
                  '--timeout', case.get('timeout', 900)]
     # The native program harness reports completion without a PASS marker.
     if not native:
@@ -778,8 +778,9 @@ def run_program(bench, case, layout, output, *, max_cycles=None, action=None):
     simulate = program_model(bench, layout, model_parameters(bench, case, layout, parameters))
     instructions = case.get('max_instructions', 2_000_000)
     timeout = case.get('timeout', 900)
+    limit = dcache.cycle_limit(case.get('max_cycles', 5_000_000), layout, explicit=max_cycles)
     command = [simulate, f'+IMAGE={image}',
-               f'+MAX_CYCLES={max_cycles or case.get("max_cycles", 5_000_000)}',
+               f'+MAX_CYCLES={limit}',
                *('+' + value for value in plusargs)]
     if bench.runner.get('finish_on_wfi'):
         command.append('+FINISH_ON_WFI')

@@ -16,9 +16,10 @@ import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
-from scripts.build import artifacts, component_tests, dcache, implementation, lint
+from scripts.build import artifacts, bench_cases, component_tests, dcache, implementation, lint
 from scripts.build.components import Components
 from scripts.build.layout import Layout
+from scripts.build.objects import Bench
 from scripts.build.system import Clock, SoC, System, SystemLayout
 from scripts.build.tiles import load as load_tile
 from tests.soc_inputs import fixture_input, fixture_path, soc_text
@@ -327,6 +328,51 @@ default = 2
                     if marked:
                         for header in output.rglob('*.*vh'):
                             header.write_text(header.read_text() + 'STALE_HEADER\n')
+
+    def test_cycle_limit_grows_with_data_cache_sets_and_respects_explicit_override(self):
+        data_caches = [(parent, record) for parent, record, channel, ranges in cache_contexts()
+                       if channel == 'data' and 'DIDX_W' in ranges]
+        self.assertTrue(data_caches)
+        parent, record = data_caches[0]
+        baseline = self.layout(parent, record, 'data', self.variant(parent, DIDX_W=3))
+        larger = self.layout(parent, record, 'data', self.variant(parent, DIDX_W=10))
+        self.assertEqual(dcache.extra_scan_cycles(None), 0)
+        self.assertEqual(dcache.extra_scan_cycles(baseline), 0)
+        self.assertEqual(dcache.extra_scan_cycles(larger), (1 << 10) - dcache.BASELINE_SETS)
+        self.assertEqual(dcache.cycle_limit(20_000, baseline), 20_000)
+        self.assertEqual(dcache.cycle_limit(20_000, larger), 20_000 + (1 << 10) - dcache.BASELINE_SETS)
+        self.assertEqual(dcache.cycle_limit(20_000, larger, explicit=12_345), 12_345)
+
+        # A multitile layout uses the largest data-cache set count across its slots.
+        from types import SimpleNamespace
+        array_layout = SimpleNamespace(multitile=True, tiles=[baseline, larger])
+        self.assertEqual(dcache.extra_scan_cycles(array_layout), (1 << 10) - dcache.BASELINE_SETS)
+
+        # Uncached data transports add no scan margin.
+        uncached_layout = SimpleNamespace(
+            multitile=False,
+            cache_components={'data': (parent, 'data_cache', {'capabilities': {'allocates_lines': False},
+                                                              'microarchitecture': {'DIDX_W': 10},
+                                                              'microarchitecture_options': {'DIDX_W': {'range': [1, 27]}}})},
+        )
+        self.assertEqual(dcache.extra_scan_cycles(uncached_layout), 0)
+
+        # Program runners add the margin to manifest defaults and keep explicit MAX_CYCLES.
+        bench_source = self.root / 'fixture_tb.sv'
+        bench_source.write_text('module fixture_tb; endmodule\n')
+        bench = Bench(bench_source, manifest=self.root / 'fixture_tb.toml', top='fixture_tb')
+        case = {'name': 'prog', 'max_cycles': 20_000, 'programs': []}
+        recorded = []
+
+        class Recorder:
+            def python(self, script, *arguments, config=None):
+                recorded.append(arguments)
+
+        bench_cases.run_case(bench, case, larger, self.root / 'out-default', action=Recorder())
+        bench_cases.run_case(bench, case, larger, self.root / 'out-explicit', max_cycles=9_999, action=Recorder())
+        self.assertEqual(recorded[0][recorded[0].index('--max-cycles') + 1],
+                         20_000 + (1 << 10) - dcache.BASELINE_SETS)
+        self.assertEqual(recorded[1][recorded[1].index('--max-cycles') + 1], 9_999)
 
 
 if __name__ == '__main__':

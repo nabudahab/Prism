@@ -9,6 +9,13 @@
 // Run: make sim verification/configs/singlecycle.toml BENCH=core_tile_tb CASE=directed
 
             bit done = 1'b0;
+`ifdef PRISM_HAS_DCACHE
+            // The timeout covers a terminal scan of eight sets; the scan spends one
+            // more edge on each further set.
+            localparam int EXTRA_SCAN_EDGES = dcache_uarch_pkg::NUM_SETS > 8 ? dcache_uarch_pkg::NUM_SETS - 8 : 0;
+`else
+            localparam int EXTRA_SCAN_EDGES = 0;
+`endif
 
             logic clk = 0;
             logic n_rst = 0;
@@ -93,7 +100,7 @@
                 done = 1'b1;
             end
             initial begin
-                #20000;
+                #(20000 + 10 * longint'(EXTRA_SCAN_EDGES)); // 10 ns per edge
                 if (!done) begin
                     $fatal(1, "compressed_fetch timeout");
                 end

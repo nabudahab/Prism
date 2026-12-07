@@ -9,8 +9,12 @@
 if (!PROGRAM && (CASE == "" || CASE == "masked_wfi")) begin : masked_wfi
 `ifdef PRISM_HAS_DCACHE
     localparam bit CACHELESS = 0;
+    // The cycle limit covers a terminal scan of eight sets; the scan spends one
+    // more edge on each further set.
+    localparam int EXTRA_SCAN_EDGES = dcache_uarch_pkg::NUM_SETS > 8 ? dcache_uarch_pkg::NUM_SETS - 8 : 0;
 `else
     localparam bit CACHELESS = 1;
+    localparam int EXTRA_SCAN_EDGES = 0;
 `endif
     bit done = 1'b0;
     logic clk = 0;
@@ -92,7 +96,7 @@ if (!PROGRAM && (CASE == "" || CASE == "masked_wfi")) begin : masked_wfi
                 end
             end
 
-            assert (cycles < 2000)
+            assert (cycles < 2000 + EXTRA_SCAN_EDGES)
             else begin
                 $fatal(1, "Masked-WFI tile timeout");
             end

@@ -6,8 +6,12 @@
             bit done = 1'b0;
 `ifdef PRISM_HAS_DCACHE
             localparam bit ALLOCATING_DATA = 1;
+            // Four fence cleans and the terminal WFI scan each spend one more edge
+            // on every set beyond the baseline eight-set cache.
+            localparam int EXTRA_SCAN_EDGES = dcache_uarch_pkg::NUM_SETS > 8 ? 5 * (dcache_uarch_pkg::NUM_SETS - 8) : 0;
 `else
             localparam bit ALLOCATING_DATA = 0;
+            localparam int EXTRA_SCAN_EDGES = 0;
 `endif
             // With the uncached instruction transport and 9-cycle beats, each taken branch
             // resolves before its wrong-path instructions reach decode, so only an
@@ -200,7 +204,7 @@
                     end
 
                     cycles++;
-                    assert (cycles < 5000)
+                    assert (cycles < 5000 + EXTRA_SCAN_EDGES)
                     else begin
                         $fatal(1, "FENCE.I execution timeout");
                     end
