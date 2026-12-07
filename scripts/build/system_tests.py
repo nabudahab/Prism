@@ -312,4 +312,5 @@ def run_platform(output, trials):
             text = (directory / 'simulate.log').read_text()
             if 'PASS prism_system_fpga_tb' not in text:
                 raise RuntimeError(f'prism_system_fpga_tb: missing PASS; see {directory / "simulate.log"}')
+            artifacts.emit_bench_skips(text)
             print(f'PASS prism_system_fpga_tb trial={trial}', flush=True)

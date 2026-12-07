@@ -221,8 +221,10 @@ def _run_bench(manifest, name, bench, output, action, components, *, entrypoint=
         action.record['commands'].append({'argv': command, 'cwd': str(model)})
         log = output / f'{name}.log'
         artifacts.execute(command, log, cwd=model, timeout=timeout)
-        if 'PASS' not in log.read_text():
+        text = log.read_text()
+        if 'PASS' not in text:
             raise RuntimeError(f'{name} failed; see {log}')
+    artifacts.emit_bench_skips(text)
     print(f'PASS {name}', flush=True)
 
 
@@ -439,7 +441,10 @@ def run_tile_default(bench, layout, output, action, values):
     artifacts.compile_model([*command, '--Mdir', model], model / 'compile.log', timeout=1800)
     output.mkdir(parents=True, exist_ok=True)
     plusargs = ['+FINISH_ON_WFI'] if bench.runner.get('finish_on_wfi') else []
-    artifacts.execute([model / 'simulate', *plusargs], output / 'test.log')
+    log = output / 'test.log'
+    artifacts.execute([model / 'simulate', *plusargs], log)
+    if log.is_file():
+        artifacts.emit_bench_skips(log.read_text())
     print(f'PASS {top}: core contract', flush=True)
 
 

@@ -25,6 +25,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from scripts.build.artifacts import skip_line
 from scripts.build.platforms import platform_part
 from scripts.build.implementation import DEFAULT_EFFORT, DEFAULT_GOAL, EFFORTS, GOALS
 
@@ -862,7 +863,10 @@ class SuiteOutput:
 
     def write(self, text):
         *lines, self.partial = (self.partial + text).split('\n')
-        self.skipped.extend(line for line in lines if line.startswith('SKIP '))
+        for line in lines:
+            skipped = skip_line(line)
+            if skipped is not None:
+                self.skipped.append(skipped)
         return self.stream.write(text)
 
     def __getattr__(self, name):

@@ -290,6 +290,41 @@ class HandlerTests(unittest.TestCase):
         self.assertEqual(lines[-3:], ['Summary: 1 skipped, 0 coverage warnings', skip, f'PASS sim {manifest}'])
         self.assertEqual([command for command, _ in self.commands if 'optional' in command], [])
 
+    def test_suite_summary_counts_in_bench_skip_lines_from_logs_and_stdout(self):
+        from scripts.build import artifacts, component_tests
+        from types import SimpleNamespace
+        root = self.output.parent
+        manifest = root / 'component.toml'
+        manifest.write_text('test_dirs = ["."]\nunit_tests = ["probe_tb"]\n'
+                            '[entrypoints.probe]\ntop = "probe"\nfiles = ["probe.sv"]\n')
+        (root / 'probe.sv').write_text('module probe; endmodule\n')
+        (root / 'probe_tb.sv').write_text('module probe_tb; endmodule\n')
+
+        def write_log(command, log, **options):
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text('SKIP: window: RAM holds fewer than 16 strides\n'
+                           'PASS: probe_tb ran ok; skipped window\n')
+
+        def emit_stdout_skip(*args, **kwargs):
+            print('SKIP: subcase: feature is not built')
+            return []
+
+        budget = SimpleNamespace(bind=lambda path, **options: path)
+        with patch.object(component_tests, 'missing', return_value=[]), \
+                patch.object(artifacts, 'session', return_value=nullcontext(budget)), \
+                patch.object(component_tests, 'compile_bench', side_effect=lambda *a, **k: a[2] / 'simulate'), \
+                patch.object(artifacts, 'execute', side_effect=write_log), \
+                patch.object(component_tests, 'run_runners', side_effect=emit_stdout_skip), \
+                redirect_stdout(io.StringIO()) as output:
+            workflow.dispatch('sim', manifest, {'OUTPUT': self.output})
+        lines = output.getvalue().splitlines()
+        self.assertEqual(lines[-4:], [
+            'Summary: 2 skipped, 0 coverage warnings',
+            'SKIP window: RAM holds fewer than 16 strides',
+            'SKIP subcase: feature is not built',
+            f'PASS sim {manifest}',
+        ])
+
     def program_benches(self):
         from scripts.build.bench_cases import default_program_bench
         from scripts.build.objects import simulation_bench

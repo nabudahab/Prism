@@ -450,6 +450,56 @@ data_cache = false
             self.assertTrue(models[0].is_relative_to(layout.verify_dir / 'models'))
             self.assertIn('-GLAT=2', command)
 
+    def test_benches_surface_in_bench_skip_lines_from_logs(self):
+        self.assertEqual(artifacts.skip_line('SKIP: trial 0: window too small'), 'SKIP trial 0: window too small')
+        self.assertEqual(artifacts.skip_line('SKIP trial 1: needs 2 harts'), 'SKIP trial 1: needs 2 harts')
+        self.assertEqual(artifacts.skip_line('SKIP:   extra space\r'), 'SKIP extra space')
+        self.assertIsNone(artifacts.skip_line('PASS: fixture ran ok; skipped trial 0'))
+        self.assertIsNone(artifacts.skip_line('SKIPPED trial 0'))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / 'component.toml'
+            manifest.write_text('test_dirs = ["."]\nunit_tests = ["probe_tb"]\n'
+                                '[entrypoints.device]\ntop = "device"\nfiles = ["device.sv"]\n')
+            (root / 'device.sv').write_text('module device; endmodule\n')
+            bench_source = root / 'probe_tb.sv'
+            bench_source.write_text('module probe_tb; endmodule\n')
+            components = Components()
+            components.load(manifest)
+            action = SimpleNamespace(record={'commands': []})
+
+            def write_log(command, log, **options):
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text('SKIP: case_a: window too small\n'
+                               'SKIP case_b: needs 2 harts\n'
+                               'PASS: probe_tb ran ok; skipped case_a\n')
+
+            with patch.dict(os.environ, PRISM_VERIFY_ROOT=str(root / 'store')), \
+                    patch.object(component_tests, 'compile_bench', side_effect=lambda *a, **k: a[2] / 'simulate'), \
+                    patch.object(artifacts, 'execute', side_effect=write_log), \
+                    contextlib.redirect_stdout(io.StringIO()) as standalone_output:
+                component_tests.run_bench(manifest, 'probe_tb', root / 'standalone', action, components)
+            self.assertEqual(standalone_output.getvalue().splitlines(), [
+                'SKIP case_a: window too small',
+                'SKIP case_b: needs 2 harts',
+                'PASS probe_tb',
+            ])
+
+            layout = SimpleNamespace(verify_dir=root / 'verify', files=[root / 'device.sv'],
+                                     verilator_flags=lambda: [], bench_parameters=lambda path: {})
+            bench = SimpleNamespace(top='probe_tb', source=bench_source, runner={}, parameters={})
+            with patch.object(component_tests.bench_cases, 'private_unit_sources', return_value=[]), \
+                    patch.object(artifacts, 'store', return_value=SimpleNamespace(bind=lambda path, **options: path)), \
+                    patch.object(artifacts, 'compile_model'), \
+                    patch.object(artifacts, 'execute', side_effect=write_log), \
+                    contextlib.redirect_stdout(io.StringIO()) as tile_output:
+                component_tests.run_tile_default(bench, layout, root / 'tile', None, {})
+            self.assertEqual(tile_output.getvalue().splitlines(), [
+                'SKIP case_a: window too small',
+                'SKIP case_b: needs 2 harts',
+                'PASS probe_tb: core contract',
+            ])
+
     def test_noisy_failure_is_bounded_and_cannot_hide_behind_an_earlier_pass(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

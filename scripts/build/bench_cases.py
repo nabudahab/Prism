@@ -815,8 +815,11 @@ def run_program(bench, case, layout, output, *, max_cycles=None, action=None):
         log = work / 'rtl.log'
         try:
             artifacts.execute(command, log, cwd=work, timeout=timeout)
-            if not re.search(r'\bPASS\b', log.read_text()):
+            text = log.read_text()
+            if not re.search(r'\bPASS\b', text):
                 errors.append(f'no PASS marker; see {log}')
+            else:
+                artifacts.emit_bench_skips(text)
         except RuntimeError as error:
             mismatch = re.search(r'(?m)^.*RAM mismatch.*$', log.read_text()) if log.is_file() else None
             errors.append(mismatch[0].strip() if mismatch else str(error))

@@ -43,6 +43,25 @@ class BudgetExceeded(RuntimeError):
     pass
 
 
+def skip_line(line):
+    """Normalize a runner or bench SKIP line to 'SKIP ...', or return None."""
+    line = line.rstrip('\r')
+    if line.startswith('SKIP '):
+        return line
+    if line.startswith('SKIP:'):
+        detail = line[5:].lstrip()
+        return f'SKIP {detail}' if detail else 'SKIP'
+    return None
+
+
+def emit_bench_skips(text):
+    """Print each normalized SKIP line from a bench log to stdout."""
+    for line in text.splitlines():
+        skipped = skip_line(line)
+        if skipped is not None:
+            print(skipped, flush=True)
+
+
 def measure(path):
     total = 0
     count = 0
