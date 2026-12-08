@@ -89,6 +89,14 @@ interface = "prism_level_irq_v1"
 port = "irq"
 kind = "external"
 
+[dma_requests.tx]
+interface = "prism_dma_request_v1"
+port = "tx_request"
+
+[dma_requests.rx]
+interface = "prism_dma_request_v1"
+port = "rx_request"
+
 [[registers]]
 name = "data"
 offset = 0

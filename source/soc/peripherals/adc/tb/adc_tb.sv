@@ -3,7 +3,8 @@
 // Two independent ADC/MMIO fixtures inject tagged digital samples and compare
 // every completion against a software register model. Directed races, every
 // byte mask, every channel ID and seeded random traffic check error isolation,
-// slot ownership, interrupt masking and asynchronous reset.
+// slot ownership, interrupt masking, the DMA sample request level and
+// asynchronous reset.
 // Samples are synthetic; analog conversion and system routing are outside this bench.
 // Run: make sim source/soc/peripherals/adc/component.toml BENCH=adc_tb
 module adc_trial #(
@@ -18,6 +19,7 @@ module adc_trial #(
     logic enabled;
     logic [4:0] selection;
     logic irq;
+    logic sample_request;
     bit model_enabled;
     bit [4:0] model_selection;
     bit occupied;
@@ -40,7 +42,8 @@ module adc_trial #(
         .adc_sample_valid(offered),
         .adc_enable(enabled),
         .adc_channel_select(selection),
-        .irq(irq)
+        .irq(irq),
+        .sample_request(sample_request)
     );
 
     initial begin
@@ -97,10 +100,10 @@ module adc_trial #(
 
     task automatic check_outputs();
         if (enabled !== model_enabled || selection !== model_selection ||
-            irq !== (|(mask & {lost, occupied}))) begin
-            $fatal(1, "base=%h cycle=%0d outputs enable=%b/%b select=%0d/%0d irq=%b mask=%b flags=%b",
+            irq !== (|(mask & {lost, occupied})) || sample_request !== occupied) begin
+            $fatal(1, "base=%h cycle=%0d outputs enable=%b/%b select=%0d/%0d irq=%b mask=%b flags=%b request=%b",
                    BASE_ADDRESS, cycles, enabled, model_enabled, selection,
-                   model_selection, irq, mask, {lost, occupied});
+                   model_selection, irq, mask, {lost, occupied}, sample_request);
         end
     endtask
 

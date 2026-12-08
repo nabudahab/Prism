@@ -18,6 +18,8 @@
         logic sck;
         logic cs_n;
         logic irq;
+        logic tx_request;
+        logic rx_request;
         wire [3:0] dq;
         wire [3:0] dq_in;
         logic [3:0] dq_out;
@@ -57,8 +59,19 @@
         assign segments.bus.n_rst = n_rst;
         spi dut (
             .bus(bus), .miso(miso), .mosi(mosi), .sck(sck), .cs_n(cs_n), .irq(irq),
-            .qspi_dq_in(dq_in), .qspi_dq_out(dq_out), .qspi_dq_oe(dq_oe)
+            .qspi_dq_in(dq_in), .qspi_dq_out(dq_out), .qspi_dq_oe(dq_oe),
+            .tx_request(tx_request), .rx_request(rx_request)
         );
+
+        // A segment holds BUSY, so neither DATA request is high during it.
+        always @(negedge clk) begin
+            if (n_rst) begin
+                assert (tx_request === !dut.busy && rx_request === (dut.rx_valid && !dut.busy))
+                else begin
+                    $fatal(1, "SPI DMA request levels during segments tx=%b rx=%b", tx_request, rx_request);
+                end
+            end
+        end
         // Each enabled controller lane drives dq; dq_in reads the resolved lines.
         for (genvar lane = 0; lane < 4; lane++) begin : controller_pads
             assign dq[lane] = dq_oe[lane] ? dq_out[lane] : 1'bz;

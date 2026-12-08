@@ -14,7 +14,7 @@ from scripts.build.components import Components
 from scripts.build.layout import Layout
 from scripts.build.registers import copy_map
 from scripts.software_target import export
-from tests.soc_inputs import fixture_input, fixture_path, soc_text
+from tests.soc_inputs import fixture_input, fixture_path, fixture_tile, soc_text
 
 ROOT = Path(__file__).resolve().parents[1]
 DMA_SOC = fixture_path('dma_pair')
@@ -24,6 +24,12 @@ DMA_COMPONENT = fixture_input('dma_pair', 'peripherals', 'dma', 'component')
 
 class DmaConfigurationTests(unittest.TestCase):
     """Check installed master counts, request routing and reset constraints."""
+
+    ONE_TILE_DMA = f'''[peripherals.dma]
+component = "{DMA_COMPONENT}"
+region = "dma"
+connections = {{}}
+'''
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix='prism-dma-config-')
@@ -70,6 +76,24 @@ class DmaConfigurationTests(unittest.TestCase):
         header = (selected.generated / 'tile_selection.vh').read_text()
         self.assertIn('`define PRISM_NUM_MASTERS 1\n', header)
         self.assertIn('`define PRISM_FABRIC_MASTERS\n', header)
+
+    def test_peripheral_request_outputs_reach_the_bank_and_header(self):
+        bindings = {'spi': {'tx': 'spi_tx', 'rx': 'spi_rx'}, 'i2c': {'tx': 'i2c_tx', 'rx': 'i2c_rx'},
+                    'adc': {'sample': 'adc_sample'}}
+        overrides = ''.join(f'[peripherals.{device}]\ndma_requests = {{ '
+                            + ', '.join(f'{output} = "{line}"' for output, line in outputs.items()) + ' }\n'
+                            for device, outputs in bindings.items())
+        selected = self.selected(overrides)
+        numbers = tomllib.loads(selected.memory_path.read_text())['dma_requests']
+        bank = (selected.generated / 'soc_peripherals.sv').read_text()
+        header = (selected.generated / 'prism_memory_map.h').read_text()
+        for device, outputs in bindings.items():
+            for output, line in outputs.items():
+                with self.subTest(line=line):
+                    signal = f'{device}_{output}_request'
+                    self.assertIn(f'.{output}_request({signal})', bank)
+                    self.assertRegex(bank, rf'assign dma_requests\[{numbers[line]}\] = (.* && )?{signal};')
+                    self.assertIn(f'#define PRISM_DMA_REQUEST_{line.upper()} 0x{numbers[line]:08x}\n', header)
 
     def test_watchdog_resets_masters_and_masks_their_exemption_bits(self):
         selected = self.selected(f'''[peripherals.watchdog]
@@ -118,7 +142,7 @@ connections = {}
         self.assertIn('`define PRISM_NUM_MASTERS 2\n', (selected.generated / 'tile_selection.vh').read_text())
 
     def test_zero_masters_has_one_idle_port_on_both_fabrics(self):
-        for config, coherent in (('scalar', False), ('coherent_pair', True)):
+        for config in ('scalar', 'coherent_pair'):
             with self.subTest(config=config):
                 selected = self.selected(parent=fixture_path(config), name=config)
                 bank = (selected.generated / 'soc_peripherals.sv').read_text()
@@ -130,7 +154,7 @@ connections = {}
                 self.assertNotIn('wire [31:0] dma_requests;', bank)
                 header = (selected.generated / 'tile_selection.vh').read_text()
                 self.assertIn('`define PRISM_NUM_MASTERS 0\n', header)
-                self.assertEqual('`define PRISM_FABRIC_MASTERS\n' in header, coherent)
+                self.assertIn('`define PRISM_FABRIC_MASTERS\n', header)
 
     def test_bound_request_requires_a_declared_output(self):
         with self.assertRaisesRegex(ValueError, "uart: component declares no DMA request output 'absent'"):
@@ -190,15 +214,31 @@ connections = {{}}
         with self.assertRaisesRegex(ValueError, r'uart\.tx: DMA request needs an installed DMA controller'):
             self.selected('[peripherals]\ndma = false\n')
 
-    def test_direct_fabric_rejects_a_master_on_one_tile(self):
-        fabric = Components().load(fixture_input('scalar', 'fabric'))['name']
-        with self.assertRaisesRegex(ValueError, f'dma: fabric {fabric} has no prism_mmio64_v1 bus master port; '
-                                   r'select a fabric that declares interfaces.master and integration.master_count_parameter'):
-            self.selected('''[peripherals.dma]
-component = "''' + str(fixture_input('dma_pair', 'peripherals', 'dma', 'component')) + '''"
-region = "dma"
-connections = {}
-''', parent=fixture_path('scalar'))
+    def test_one_tile_fabric_connects_a_master(self):
+        selected = self.selected(self.ONE_TILE_DMA, parent=fixture_path('scalar'))
+        self.assertEqual(selected.bus_masters, ['dma'])
+        header = (selected.generated / 'tile_selection.vh').read_text()
+        self.assertNotIn('`define PRISM_TILE_ARRAY\n', header)
+        self.assertIn('`define PRISM_FABRIC_MASTERS\n', header)
+        self.assertIn('`define PRISM_NUM_MASTERS 1\n', header)
+
+    def test_one_tile_master_needs_a_coherent_data_cache(self):
+        original = Components.load
+        data_cache = fixture_tile('scalar', 'data_cache')
+
+        def load(components, path, active=()):
+            record = original(components, path, active)
+            if Path(path).resolve() == data_cache:
+                record = deepcopy(record)
+                record.get('interfaces', {}).pop('coherent', None)
+                for table in ('microarchitecture', 'microarchitecture_options'):
+                    record.get(table, {}).pop('COHERENCE_PROTOCOL', None)
+            return record
+
+        with patch.object(Components, 'load', load), self.assertRaisesRegex(
+                ValueError, 'dma: a bus master on one-tile fabric .* needs a data cache that declares '
+                            'interfaces.coherent'):
+            self.selected(self.ONE_TILE_DMA, parent=fixture_path('scalar'))
 
     def test_master_needs_both_fabric_contract_keys(self):
         original = Components.load
@@ -214,16 +254,7 @@ connections = {}
                 with self.assertRaisesRegex(ValueError, f'dma: fabric {fabric} has no prism_mmio64_v1 bus master port'):
                     self.selected()
 
-    def test_master_ports_require_coherent_array_assembly(self):
-        fabric = self.root / 'scalar-master.toml'
-        fabric.write_text(f'extends = "{fixture_input("scalar", "fabric")}"\n'
-                          '[interfaces]\nmaster = "prism_mmio64_v1"\n'
-                          '[integration]\nmaster_count_parameter = "NUM_MASTERS"\n')
-        for parent in (fixture_path('scalar'), DMA_SOC):
-            with self.subTest(parent=parent), self.assertRaisesRegex(
-                    ValueError, 'bus master ports require coherent tile-array assembly'):
-                self.selected(f'fabric = {json.dumps(str(fabric))}\nnum_tiles = 1\n', parent=parent)
-
+    def test_array_master_ports_require_a_coherent_fabric(self):
         original = Components.load
 
         def load(components, path, active=()):
@@ -234,7 +265,7 @@ connections = {}
             return record
 
         with patch.object(Components, 'load', load), self.assertRaisesRegex(
-                ValueError, 'bus master ports require coherent tile-array assembly'):
+                ValueError, 'tile-array fabric with bus master ports must declare interfaces.coherent'):
             self.selected()
 
     def test_one_coherent_tile_can_install_dma(self):

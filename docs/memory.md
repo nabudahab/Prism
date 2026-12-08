@@ -119,7 +119,7 @@ Create the directories `source/memory_fabrics/lab/rtl`, `source/memory_fabrics/l
 and `source/memory_fabrics/lab/tb`.
 The SoC assembly connects a one-tile fabric's ports by position: clock, reset,
 tile interface, memory interface. [Fabric checks](manifests.md#fabric-and-synthesis-checks)
-give the order for a tile-array fabric.
+give the order for a fabric with bus master ports and for a tile-array fabric.
 Create `source/memory_fabrics/lab/rtl/lab_fabric.sv` with:
 
 ```systemverilog
@@ -249,7 +249,8 @@ The interface keys must match the tile and SoC assembly. `max_tiles = 1` limits 
 arbiter to one tile, and without `interfaces.master` it accepts no bus masters.
 A fabric for several tiles or bus masters
 uses the [array and master keys](manifests.md#fabric-and-synthesis-checks) and
-implements the [master beat and clock contract](interfaces.md#bus-master-ports).
+implements the [master beat and clock contract](interfaces.md#bus-master-ports);
+the direct fabric's `cache_fabric.sv` is a one-tile example.
 
 ### 3. Connect and lint
 
@@ -579,16 +580,21 @@ not snooped; each hart that executes modified code must run FENCE.I before fetch
 ### Bus masters and cache coherence
 
 A bus-master peripheral such as [DMA](dma.md) supplies memory accesses independently
-of a tile. Your SoC's `atomic_snoop` fabric accepts bus masters; the direct fabric
-of `configs/base.toml` has no master port. The fabric keeps master beats coherent
-with the data caches as [nonallocating beats](interfaces.md#nonallocating-beats)
-describes, so a byte write preserves the other bytes of a dirty line. A DMA unit's
-read and write are separate transactions, so keep buffers owned by one producer or
-consumer until the transfer finishes.
+of a tile. Both supplied fabrics accept bus masters: `atomic_snoop` in your SoC and
+the direct fabric of `configs/base.toml`. Each fabric keeps master beats coherent
+with the private data caches as [nonallocating beats](interfaces.md#nonallocating-beats)
+describes. Before a master reads RAM, the fabric writes a cache's modified copy of
+the line to memory; a master write invalidates every cached copy after that
+write-back, so a byte write preserves the other bytes of a dirty line. Software
+issues no cache maintenance for DMA buffers. On the direct fabric, the tile's data
+cache answers these snoops through its [coherent bus](interfaces.md#coherent-bus)
+port, so DMA there needs `probed_data` or the uncached transport.
+A DMA unit's read and write are separate transactions, so keep buffers owned by
+one producer or consumer until the transfer finishes.
 
 Apply these rules when handing buffers to DMA:
 
-1. With `probed_data` on `atomic_snoop`, a hart can store a buffer and start DMA
+1. With `probed_data` on either fabric, a hart can store a buffer and start DMA
    without a FENCE between them. Its DMA register write is uncached, so it waits
    until that hart's [store queue](#store-queue) empties; the fabric then observes
    its dirty cache lines through snoops. Wait for DMA completion before reading

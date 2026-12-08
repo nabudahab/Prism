@@ -23,16 +23,25 @@ A request line is a wire from a peripheral saying it is ready to take or supply
 one unit. CONTROL.REQUEST selects that wire, and DMA waits for it before each
 unit. REQUEST zero moves units back to back.
 Pace UART TX with its request line to leave the shared fabric available while
-the transmitter is busy.
+the transmitter is busy. UART, SPI, I2C and the ADC supply request outputs;
+[request sources](#request-sources) lists them.
 
-The `atomic_snoop` [fabric](glossary.md) keeps RAM transfers
-coherent with the data caches. Follow the [buffer handoff and instruction-cache
+A transfer is a pass of COUNT units. With CONTROL.REPEAT set, the channel starts
+the next pass from the same addresses and count each time a pass finishes, until
+software stops it. A paced peripheral then fills or drains a ring buffer.
+
+Both supplied [fabrics](glossary.md) snoop the data caches for DMA beats in RAM, so
+DMA reads take dirty cached data and DMA writes replace cached copies without cache
+maintenance instructions. Follow the [buffer handoff and instruction-cache
 rules](memory.md#bus-masters-and-cache-coherence) when sharing data or loading code.
 
 ## Add it to your SoC manifest
 
-Your SoC manifest uses the `atomic_snoop` fabric, which supplies the bus master port DMA needs;
-`make check` rejects DMA on the direct fabric of `configs/base.toml`.
+DMA connects to the bus master port of either supplied fabric: `atomic_snoop` in
+`configs/duo.toml` or the direct fabric in `configs/base.toml`. On the direct fabric,
+the tile's data cache must declare a [coherent bus](interfaces.md#coherent-bus) port,
+as `probed_data` and the uncached transport do; `make check` rejects DMA with the
+`live_data` cache there.
 
 In `configs/duo.toml`, add this line inside the UART's `[peripherals.uart]` block:
 
@@ -49,8 +58,8 @@ connections = {}
 ```
 
 The supplied map already reserves the `dma` region and interrupt source. It also
-assigns `uart_tx = 1` and `uart_rx = 2` under `[dma_requests]`; the generated
-header names them `PRISM_DMA_REQUEST_UART_TX` and `PRISM_DMA_REQUEST_UART_RX`.
+numbers every [request source](#request-sources) under `[dma_requests]`; the
+generated header names each bound line, such as `PRISM_DMA_REQUEST_UART_TX`.
 Bind each line to one output from an installed peripheral; a route also requires
 an installed DMA controller. Keep the interrupt controller for the DMA's
 interrupt. DMA always resets with the fabric, so a [watchdog](watchdog.md) needs
@@ -65,17 +74,37 @@ make lint configs/duo.toml
 Expect `PASS check: …/configs/duo.toml`, then lint finishing without errors.
 After hardware edits, follow the [rebuild table](configuration.md#after-a-hardware-change).
 
+### Request sources
+
+Add a peripheral's `dma_requests` line inside its `[peripherals.<name>]` block to
+connect its outputs. The supplied map numbers these lines:
+
+| Peripheral binding | Line | Request high while |
+| --- | --- | --- |
+| UART `{ tx = "uart_tx", rx = "uart_rx" }` | 1, 2 | TX accepts a byte; RX holds a byte |
+| SPI `{ tx = "spi_tx", rx = "spi_rx" }` | 3, 4 | No frame is running; a received frame is unread and no frame is running |
+| I2C `{ tx = "i2c_tx", rx = "i2c_rx" }` | 5, 6 | Idle with no unread byte; a received byte is unread |
+| ADC `{ sample = "adc_sample" }` | 7 | A sample is unread |
+
+A write to SPI DATA starts a frame, so a TX channel sends one frame per unit.
+SPI receives a frame for every frame it sends: when two channels stream both
+directions, read each received frame before writing the next, or the RX channel
+misses frames. Writing an I2C COMMAND with LOAD set and its DATA byte starts
+WRITE with that byte, so one DMA unit per byte sends a stream to TX ([I2C
+registers](i2c.md#registers)). The I2C RX channel reads RX_DATA after each READ
+command firmware issues.
+
 ## Registers
 
 Offsets are relative to `PRISM_DMA_BASE`. The software interface is
-`prism_dma32_registers_v2`.
+`prism_dma32_registers_v3`.
 
 | Offset | Name | Access | Meaning |
 | --- | --- | --- | --- |
 | `0x00` | CHANNEL0_SOURCE | RW | Address of next unit's read |
 | `0x04` | CHANNEL0_DESTINATION | RW | Address of next unit's write |
 | `0x08` | CHANNEL0_COUNT | RW | Units left |
-| `0x0c` | CHANNEL0_CONTROL | RW | ENABLE[0], SIZE[2:1], SOURCE_INCREMENT[3], DESTINATION_INCREMENT[4], REQUEST[12:8] |
+| `0x0c` | CHANNEL0_CONTROL | RW | ENABLE[0], SIZE[2:1], SOURCE_INCREMENT[3], DESTINATION_INCREMENT[4], REPEAT[5], REQUEST[12:8] |
 | `0x10` | CHANNEL0_STATUS | RO/W1C | BUSY[0] RO; DONE[1], READ_ERROR[2], WRITE_ERROR[3], CONFIGURATION_ERROR[4] W1C |
 | `0x20` | CHANNEL1_SOURCE | RW | As channel 0 |
 | `0x24` | CHANNEL1_DESTINATION | RW | As channel 0 |
@@ -87,12 +116,17 @@ Offsets are relative to `PRISM_DMA_BASE`. The software interface is
 
 A unit contains `1 << SIZE` bytes. Align both addresses to that size. Write SOURCE,
 DESTINATION and COUNT, then write CONTROL with ENABLE set to start. A start clears
-the channel's DONE and error flags. Misaligned addresses or an unconnected REQUEST set
+the channel's DONE and error flags and saves SOURCE, DESTINATION and COUNT as the
+pass's start values. Misaligned addresses or an unconnected REQUEST set
 CONFIGURATION_ERROR and leave ENABLE clear. A valid start with COUNT zero sets
 DONE immediately.
 
 Each successful destination write decrements COUNT and advances each address
-whose increment bit is set. Reaching zero sets DONE and clears ENABLE. A failed
+whose increment bit is set. Reaching zero finishes the pass and sets DONE. Without
+REPEAT it also clears ENABLE. With REPEAT the channel reloads the start values and
+keeps running, so DONE marks a finished pass while BUSY stays set; clear DONE in
+each pass to count passes. A start with COUNT zero and REPEAT sets DONE and stops.
+A failed
 source read sets READ_ERROR; a failed destination write sets WRITE_ERROR. A beat
 also fails when memory rejects a data cache's modified copy of the line it touches
 ([memory errors](memory.md#memory-errors)). Either
@@ -195,7 +229,9 @@ int main(void)
 The first transfer copies sixteen four-byte units. The second uses one-byte units
 and the UART TX request; the destination stays at TX while the source advances.
 DMA completion means the UART accepts the last byte. Waiting for TX_READY also
-waits for its frame to finish. `main` returns nonzero when either transfer
+waits for its frame to finish. The first transfer needs no FENCE: the DMA register
+write is uncached, so it waits for the hart's queued stores, and the fabric reads
+the dirty cache lines through snoops. `main` returns nonzero when either transfer
 ends with an error or the copy differs. Volatile buffers make the CPU reload
 the copied data; use the [coherence rules](memory.md#bus-masters-and-cache-coherence)
 for ordering.
@@ -210,6 +246,26 @@ make sim configs/duo.toml APP=local/blink/.pio/build/prism/firmware.elf EXPECT=D
 Expect `firmware.elf` and `firmware.bin` in `local/blink/.pio/build/prism`,
 then `PASS: application UART EXPECT matched`. The expected text is sent by DMA
 after the CPU checks the RAM copy.
+
+To receive UART bytes into a ring, keep the source at RX, increment the
+destination and set REPEAT with the RX request. Each received byte fills the next
+ring entry, and DONE sets each time the ring wraps:
+
+```c
+static volatile uint8_t ring[16];
+
+PRISM_DMA->channel1_source = (uint32_t)(uintptr_t)&PRISM_UART->rx;
+PRISM_DMA->channel1_destination = (uint32_t)(uintptr_t)ring;
+PRISM_DMA->channel1_count = sizeof ring;
+PRISM_DMA->channel1_control = PRISM_DMA_CHANNEL1_CONTROL_ENABLE_MASK |
+    PRISM_DMA_CHANNEL1_CONTROL_DESTINATION_INCREMENT_MASK |
+    PRISM_DMA_CHANNEL1_CONTROL_REPEAT_MASK |
+    (PRISM_DMA_REQUEST_UART_RX << PRISM_DMA_CHANNEL1_CONTROL_REQUEST_SHIFT);
+```
+
+The next entry DMA writes is CHANNEL1_DESTINATION, and `sizeof ring` minus
+CHANNEL1_COUNT entries of the current pass are filled. Read entries behind that
+position before DMA wraps around to them.
 
 ## Connect it to board pins
 
@@ -239,12 +295,15 @@ Run the component, fabric and SoC checks:
 make sim source/soc/peripherals/dma/component.toml
 make sim source/memory_fabrics/atomic_snoop/fabric.toml
 make sim configs/duo.toml CASE=peripheral_dma
+make sim configs/duo.toml CASE=dma_application
 make sim configs/duo.toml CASE=dma_workload_ram1_async0
 ```
 
 Expect `PASS dma_tb` and `PASS atomic_snoop_bus_tb`, each followed by a `PASS sim` line,
 then `PASS system_tb case=peripheral_dma`, which checks the registers, completion and
-error flags and the DMA interrupt through your SoC. Expect
+error flags and the DMA interrupt through your SoC. `PASS system_tb case=dma_application`
+follows: DMA copied lines the hart holds dirty over lines it has cached, wrote bytes
+into a dirty line, ran a REPEAT channel and sent `DMA PASS` paced by UART TX. Expect
 `PASS system_tb case=dma_workload_ram1_async0` last. That workload reports seven rows,
 each a `BENCH` row with `errors=0` on your two
 [harts](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts);

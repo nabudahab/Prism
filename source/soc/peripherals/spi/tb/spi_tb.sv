@@ -11,7 +11,8 @@
 // valid must change nothing.
 // segments: single/quad TX, RX and dummy phases with 1-1-4 and 1-4-4 flash models,
 // and register writes that meet either busy engine.
-// The segment model checks driver overlap on the four data lanes.
+// The segment model checks driver overlap on the four data lanes. Both fixtures
+// compare the DMA request levels with BUSY and RX_VALID on every edge.
 // Case files beside this bench use spi_tb_<case>.svh.
 // Run: make sim source/soc/peripherals/spi/component.toml BENCH=spi_tb
 module spi_tb #(

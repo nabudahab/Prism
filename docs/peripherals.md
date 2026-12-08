@@ -499,6 +499,11 @@ register bank also runs [QSPI transfers](qspi.md) on four data lanes.
 
 Your SoC manifest installs SPI as `[peripherals.spi]`; its 60-byte bank includes the [QSPI registers](qspi.md#registers).
 
+To pace a [DMA](dma.md) channel with DATA frames, add
+`dma_requests = { tx = "spi_tx", rx = "spi_rx" }` to that block and install DMA
+([request sources](dma.md#request-sources)). The TX request is high while BUSY is
+clear; the RX request is high while RX_VALID is set and BUSY is clear.
+
 ### Registers
 
 Control and acknowledge effects need byte 0 enabled; DIVIDER merges each enabled byte.

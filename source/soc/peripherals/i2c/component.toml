@@ -15,7 +15,7 @@ pins = { scl_in = "i2c_scl_in", sda_in = "i2c_sda_in", scl_low = "i2c_scl_low", 
 
 [interfaces]
 mmio = "prism_mmio64_v1"
-software = "prism_i2c32_registers_v1"
+software = "prism_i2c32_registers_v2"
 
 [entrypoints.peripheral]
 top = "i2c"
@@ -51,6 +51,14 @@ idle = 0
 interface = "prism_level_irq_v1"
 port = "irq"
 kind = "external"
+
+[dma_requests.tx]
+interface = "prism_dma_request_v1"
+port = "tx_request"
+
+[dma_requests.rx]
+interface = "prism_dma_request_v1"
+port = "rx_request"
 
 [capabilities]
 role = "controller"
@@ -90,6 +98,8 @@ read = { lsb = 3, width = 1 }
 nack = { lsb = 4, width = 1 }
 recover = { lsb = 5, width = 1 }
 abort = { lsb = 6, width = 1 }
+load = { lsb = 8, width = 1 }
+data = { lsb = 16, width = 8 }
 
 [[registers]]
 name = "status"

@@ -1,7 +1,7 @@
 `timescale 1ns/1ps
 `include "mmio_if.vh"
 
-// Eight independent dma instances, one per case, each with a register host,
+// Nine independent dma instances, one per case, each with a register host,
 // bench-driven request lines and a byte-addressed memory device on the master
 // port with programmable waits and beat errors. The memory holds 4 KiB and
 // aliases every address into it, so beat addresses are checked exactly while
@@ -16,13 +16,14 @@
 // cases[5] irq: IRQ_ENABLE masking, IRQ_PENDING, the irq level, a flag set on the edge of its W1C, and a refused start beside a busy channel.
 // cases[6] reset_transfer: asynchronous reset during a stalled read and a stalled write.
 // cases[7] random_transfers: 200 seeded copies with random zero-to-five-cycle waits.
+// cases[8] repeat: unpaced and paced REPEAT passes reload the start values, DONE and the IRQ per pass, COUNT zero, busy protection of REPEAT, an error ending a repeating channel.
 // The memory device models a bus target, so a peripheral's side effects appear
 // only as request-line changes the bench drives.
 // Case files beside this bench use dma_tb_<case>.svh.
 // Run: make sim source/soc/peripherals/dma/component.toml BENCH=dma_tb
 module dma_tb;
-    wire [7:0] done;
-    for (genvar case_id = 0; case_id < 8; case_id++) begin : cases
+    wire [8:0] done;
+    for (genvar case_id = 0; case_id < 9; case_id++) begin : cases
         localparam int CASE_ID = case_id;
         logic clk = 0;
         logic n_rst = 0;
@@ -65,6 +66,12 @@ module dma_tb;
         bit increment_destination[2];
         bit armed[2];
         bit stopped[2];
+        bit repeating[2]; // CONTROL.REPEAT of the started pass
+        logic [31:0] pass_source[2]; // start values a REPEAT pass reloads
+        logic [31:0] pass_destination[2];
+        int pass_count[2];
+        int passes[2]; // passes finished since the start
+        bit pass_done[2]; // DONE from a finished REPEAT pass, until the bench clears it
         int in_flight = -1;
         logic [63:0] payload;
         int units[2];
@@ -144,7 +151,8 @@ module dma_tb;
                     end
                     check(cases[case_id].memory.byte_enable == lanes, "unit byte lanes");
                     check(cases[case_id].dut.count[channel] == 32'(remaining[channel]), "COUNT changes before unit write completion");
-                    check(cases[case_id].dut.busy[channel] && !cases[case_id].dut.done[channel], "BUSY/DONE before unit completion");
+                    check(cases[case_id].dut.busy[channel] && (!cases[case_id].dut.done[channel] || pass_done[channel]),
+                        "BUSY/DONE before unit completion");
                     // Target responses change after every participant samples this edge.
                     #1;
                     history.push_back(current);
@@ -169,7 +177,14 @@ module dma_tb;
                         end
                         remaining[channel]--;
                         units[channel]++;
-                        if (remaining[channel] == 0) begin
+                        if (remaining[channel] == 0 && repeating[channel]) begin
+                            expected_source[channel] = pass_source[channel];
+                            expected_destination[channel] = pass_destination[channel];
+                            remaining[channel] = pass_count[channel];
+                            passes[channel]++;
+                            pass_done[channel] = 1;
+                        end
+                        else if (remaining[channel] == 0) begin
                             armed[channel] = 0;
                         end
                         in_flight = -1;
@@ -183,11 +198,13 @@ module dma_tb;
                         cases[case_id].dut.destination[channel] == expected_destination[channel] &&
                         cases[case_id].dut.count[channel] == 32'(remaining[channel]), "progress updates only after successful write");
                     if (current.error) begin
-                        check(!cases[case_id].dut.busy[channel] && !cases[case_id].dut.done[channel], "error completion stops BUSY without DONE");
+                        check(!cases[case_id].dut.busy[channel] && cases[case_id].dut.done[channel] == pass_done[channel],
+                            "error completion stops BUSY and preserves prior DONE");
                     end
                     else if (current.write) begin
                         check(cases[case_id].dut.busy[channel] == (remaining[channel] > 0 && !stopped[channel]), "BUSY completion edge");
-                        check(cases[case_id].dut.done[channel] == (remaining[channel] == 0), "DONE completion edge");
+                        check(cases[case_id].dut.done[channel] == (remaining[channel] == 0 || pass_done[channel]),
+                            "DONE completion edge");
                     end
                 end
                 else begin
@@ -242,6 +259,8 @@ module dma_tb;
             for (int channel = 0; channel < 2; channel++) begin
                 armed[channel] = 0;
                 stopped[channel] = 0;
+                repeating[channel] = 0;
+                pass_done[channel] = 0;
                 units[channel] = 0;
             end
             repeat (2) begin
@@ -254,18 +273,22 @@ module dma_tb;
 
         task automatic configure(input int channel, input int source_address, input int destination_address,
             input int count, input int size, input bit source_inc = 1, input bit destination_inc = 1,
-            input int request_number = 0);
+            input int request_number = 0, input bit repeat_mode = 0);
             expected_source[channel] = 32'(source_address);
             expected_destination[channel] = 32'(destination_address);
             remaining[channel] = count;
             unit_bytes[channel] = 1 << size;
             increment_source[channel] = source_inc;
             increment_destination[channel] = destination_inc;
+            repeating[channel] = repeat_mode;
+            pass_source[channel] = 32'(source_address);
+            pass_destination[channel] = 32'(destination_address);
+            pass_count[channel] = count;
             write_word(channel * 32, 32'(source_address));
             write_word(channel * 32 + 4, 32'(destination_address));
             write_word(channel * 32 + 8, 32'(count));
-            write_word(channel * 32 + 12, 32'((request_number << 8) | (int'(destination_inc) << 4) |
-                (int'(source_inc) << 3) | (size << 1)));
+            write_word(channel * 32 + 12, 32'((request_number << 8) | (int'(repeat_mode) << 5) |
+                (int'(destination_inc) << 4) | (int'(source_inc) << 3) | (size << 1)));
         endtask
 
         task automatic start_channel(input int channel);
@@ -275,6 +298,8 @@ module dma_tb;
             control = result[63:32];
             armed[channel] = remaining[channel] > 0;
             stopped[channel] = 0;
+            passes[channel] = 0;
+            pass_done[channel] = 0;
             write_word(channel * 32 + 12, control | 1);
         endtask
 
@@ -368,6 +393,10 @@ module dma_tb;
                 7: begin
                     `include "dma_tb_random_transfers.svh"
                 end
+
+                8: begin
+                    `include "dma_tb_repeat.svh"
+                end
             endcase
             $display("PASS dma case=%0d beats=%0d seed=%h", CASE_ID, history.size(), seed);
             case_done = 1;
@@ -381,7 +410,7 @@ module dma_tb;
 
     initial begin
         wait (&done);
-        $display("PASS dma_tb: eight cases");
+        $display("PASS dma_tb: nine cases");
         $finish;
     end
 endmodule

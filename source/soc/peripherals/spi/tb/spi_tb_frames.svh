@@ -14,6 +14,8 @@
         logic irq;
         logic [3:0] qspi_dq_out;
         logic [3:0] qspi_dq_oe;
+        logic tx_request;
+        logic rx_request;
         bit checking=0;
         int expected_bits;
         int sampled_bits;
@@ -26,7 +28,19 @@
         assign frames.bus.clk=clk;
         assign frames.bus.n_rst=n_rst;
         spi dut(.bus(bus),.miso(miso),.mosi(mosi),.sck(sck),.cs_n(cs_n),.irq(irq),
-            .qspi_dq_in(4'b0),.qspi_dq_out(qspi_dq_out),.qspi_dq_oe(qspi_dq_oe));
+            .qspi_dq_in(4'b0),.qspi_dq_out(qspi_dq_out),.qspi_dq_oe(qspi_dq_oe),
+            .tx_request(tx_request),.rx_request(rx_request));
+
+        // DMA request levels follow STATUS: TX while idle, RX while an idle
+        // controller holds a completed frame.
+        always @(negedge clk) begin
+            if(n_rst) begin
+                assert(tx_request===!dut.busy && rx_request===(dut.rx_valid && !dut.busy))
+                else begin
+                    $fatal(1,"SPI DMA request levels tx=%b rx=%b",tx_request,rx_request);
+                end
+            end
+        end
 
         // Accepted DATA writes, rather than request presentation, start frames.
         always @(posedge clk) begin

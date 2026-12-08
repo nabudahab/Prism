@@ -499,6 +499,29 @@ defines = ["TIMER_INTERVAL_TICKS=1000000"]
 parameter = "RAM_IMAGE"
 
 [[cases]]
+name = "dma_application"
+covers = ["dma", "tile", "fabric", "fabric_masters", "ram", "uart"]
+case = "application"
+plusargs = ["EXPECT=DMA PASS", "TIMEOUT_MS=30"]
+[cases.parameters]
+ASYNC_PERIPHERALS = 1
+[cases.when]
+boot_service = true
+peripherals = ["uart", "irq"]
+ports = ["uart_rx", "uart_tx"]
+devices = ["dma"]
+dma_requests = ["uart_tx"]
+[[cases.programs]]
+name = "rom"
+kind = "loader"
+parameter = "ROM_IMAGE"
+[[cases.programs]]
+name = "app"
+kind = "application"
+source = "../../verification/programs/dma_application.c"
+parameter = "RAM_IMAGE"
+
+[[cases]]
 name = "code_visibility"
 covers = ["tile", "fabric", "ram"]
 case = "application"

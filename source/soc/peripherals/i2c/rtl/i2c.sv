@@ -14,6 +14,9 @@
 // 0x04   RX_DATA      RO     VALUE[7:0]; byte-zero read consumes RX_VALID.
 // 0x08   COMMAND      WO     START[0], STOP[1], WRITE[2], READ[3], NACK[4],
 //                            RECOVER[5], ABORT[6]. Reads return zero.
+//                            LOAD[8] with bytes 1 and 2 enabled copies
+//                            DATA[23:16] into TX_DATA when the command,
+//                            other than ABORT, is accepted; WRITE sends it.
 // 0x0c   STATUS       RO     BUSY[0], ACTIVE[1], RX_VALID[2], LAST_NACK[3],
 //                            SCL[4], SDA[5]; SCL/SDA are synchronized levels.
 // 0x10   DIVIDER      RW     LOW_CYCLES[15:0], HIGH_CYCLES[31:16], minimum 4.
@@ -37,6 +40,10 @@
 // the software gap. Transfers/recovery snapshot DIVIDER/TIMEOUT. ABORT releases
 // outputs on acceptance; timeout releases them at the captured deadline.
 // RECOVER emits nine clocks and STOP. Reset releases outputs and clears state.
+// tx_request and rx_request are DMA request levels (dma.sv) in the bus.clk
+// domain. tx_request is high while COMMAND can start a command: the controller
+// is idle and holds no unread RX byte, so a READ the DMA writes is legal once
+// the bus is ACTIVE. rx_request is high while RX_DATA holds an unread byte.
 module i2c #(
     parameter logic [31:0] BASE_ADDRESS = memory_map_pkg::I2C_BASE,
     parameter logic [31:0] RESET_DIVIDER = 32'h01f4_01f4,
@@ -47,7 +54,9 @@ module i2c #(
     input logic sda_in,
     output logic scl_low,
     output logic sda_low,
-    output logic irq
+    output logic irq,
+    output logic tx_request, // COMMAND can start a command
+    output logic rx_request // RX_DATA holds an unread byte
 );
     // START establishes ownership; BIT/ACK shift one byte MSB first; BYTE_END
     // chooses STOP or an owned software gap. *_SETUP waits for synchronized
@@ -119,6 +128,8 @@ module i2c #(
     logic command_read;
     logic command_send;
     logic command_nack;
+    logic command_load; // COMMAND.LOAD with the bytes that hold it and DATA
+    logic [7:0] command_byte; // byte a WRITE launched by this access sends
 
     logic [7:0] tx_data;
     logic [7:0] rx_data;
@@ -184,6 +195,8 @@ module i2c #(
     assign command_send = |(command & CMD_WRITE);
     assign command_read = |(command & CMD_READ);
     assign command_nack = |(command & CMD_NACK);
+    assign command_load = lanes[1] && lanes[2] && write_data[8];
+    assign command_byte = command_load ? write_data[23:16] : tx_data;
     assign command_write = bus.write && index == COMMAND && lanes[0];
     assign busy = state != IDLE;
 
@@ -232,6 +245,8 @@ module i2c #(
     assign sda_low = sda_drive;
     // Masking affects the output; events latch independently in IRQ_PENDING.
     assign irq = |(irq_pending & irq_enable);
+    assign tx_request = !busy && !rx_valid;
+    assign rx_request = rx_valid;
 
     // COMMAND and reserved read bits return zero; STATUS observes synchronized
     // pad levels, which can differ from the controller's drive requests.
@@ -383,7 +398,10 @@ module i2c #(
                 receive_byte <= command_read;
                 stop_after <= command_stop;
                 nack_after <= command_nack;
-                shift_data <= command_read ? 8'b0 : tx_data;
+                shift_data <= command_read ? 8'b0 : command_byte;
+                if (command_load) begin
+                    tx_data <= write_data[23:16];
+                end
                 bit_index <= 3'd7;
                 if (command_send) begin
                     last_nack <= 1'b0;

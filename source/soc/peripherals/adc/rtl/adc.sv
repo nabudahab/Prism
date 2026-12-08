@@ -8,6 +8,9 @@
 // A sample is captured only while ENABLE is set and its tag equals
 // CHANNEL.SELECT. adc_enable and adc_channel_select control the producer.
 // adc_enable and irq (a masked level) are held low during reset.
+// sample_request is a DMA request level (dma.sv) in the bus.clk domain: high
+// while SAMPLE holds an unread sample, so a paced DMA read of SAMPLE with
+// byte 0 enabled consumes exactly one sample.
 //
 // Offset  Name         Access  Fields and side effects
 // 0x00    CONTROL      RW      ENABLE[0], reset 0.
@@ -37,7 +40,8 @@ module adc #(
     input logic adc_sample_valid,
     output logic adc_enable,
     output logic [4:0] adc_channel_select,
-    output logic irq
+    output logic irq,
+    output logic sample_request // SAMPLE holds an unread sample
 );
     logic enabled;
     logic [4:0] selected_channel;
@@ -159,6 +163,7 @@ module adc #(
     assign adc_enable = enabled;
     assign adc_channel_select = selected_channel;
     assign irq = |(irq_pending & irq_enable);
+    assign sample_request = sample_valid;
 
     always_ff @(posedge bus.clk or negedge bus.n_rst) begin
         if (!bus.n_rst) begin

@@ -69,7 +69,14 @@ module spi (
     output logic irq, // enabled completion level, held low during reset
     input logic [3:0] qspi_dq_in, // resolved pad levels
     output logic [3:0] qspi_dq_out, // values driven where qspi_dq_oe is set
-    output logic [3:0] qspi_dq_oe // per-lane active-high drive enables
+    output logic [3:0] qspi_dq_oe, // per-lane active-high drive enables
+
+    // DMA request levels (dma.sv). Both engines share BUSY, and DATA accesses
+    // wait while it is set, so neither request is high during a transfer.
+    // A DATA write that starts a frame clears RX_VALID: for a full-duplex
+    // stream, read each received frame before writing the next.
+    output logic tx_request, // a DATA write starts a frame without waiting
+    output logic rx_request // DATA holds a completed frame and reads without waiting
 );
     // Values of index (offset / 4) for the registers in the table above. The
     // _WORD suffix keeps SEGMENT_TX and SEGMENT_RX free for segment_direction_t.
@@ -154,6 +161,8 @@ module spi (
     assign request = bus.valid && valid_lanes && !operation_error;
 
     assign irq = |(irq_enable & {segment_done, rx_valid});
+    assign tx_request = !busy;
+    assign rx_request = rx_valid && !busy;
     assign payload = {lanes[1] ? write_data[9:8] : 2'b0, write_data[7:0]};
     assign mosi = segment_active ? segment_transmit[31] : transmit[9];
     assign cs_n = !(cs_hold || busy);

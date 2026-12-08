@@ -65,7 +65,8 @@ Some choices work only together:
   `probed_data` or the [uncached transport](glossary.md).
 - Singlecycle accepts `a` only with one tile, and rejects `m`.
 - A bus-master peripheral, such as [DMA](dma.md), needs a fabric with master
-  ports, such as `atomic_snoop`; the direct fabric has none.
+  ports; both supplied fabrics have them. On the direct fabric it also needs a
+  data cache with a coherent bus port, so a SoC using `live_data` cannot install one.
 - With either supplied data cache, RAM origin and size are multiples of sixteen bytes.
 - A UART bridge needs every target SoC on one 100-MHz peripheral clock, each with a
   [boot service](glossary.md).

@@ -31,6 +31,11 @@ accelerator_3 = 19
 [dma_requests]
 uart_tx = 1
 uart_rx = 2
+spi_tx = 3
+spi_rx = 4
+i2c_tx = 5
+i2c_rx = 6
+adc_sample = 7
 
 # Each identity names one block at region + offset (default zero).
 # A set EXEMPT bit preserves device state across a watchdog reset.

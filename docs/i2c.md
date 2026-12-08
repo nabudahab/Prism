@@ -41,6 +41,12 @@ The supplied map already reserves the `i2c` region and interrupt source, and its
 `[exempt]` table has the entry a [watchdog](watchdog.md) needs when your SoC
 installs one. [Add a device](configuration.md#add-a-device) explains the steps every device shares.
 
+To pace a [DMA](dma.md) channel with the controller, also add
+`dma_requests = { tx = "i2c_tx", rx = "i2c_rx" }` to the block and install DMA
+([request sources](dma.md#request-sources)). The TX request is high while the
+controller is idle and RX_DATA holds no unread byte; the RX request is high while
+RX_DATA holds an unread byte.
+
 ```sh
 make check configs/duo.toml
 ```
@@ -87,6 +93,12 @@ WRITE copies TX_DATA when the command is accepted, so you can stage the next byt
 | 4 | NACK | With READ, releases SDA on the ninth clock to end a read |
 | 5 | RECOVER | Emits nine SCL clocks and a STOP to free a stuck target |
 | 6 | ABORT | Releases SCL and SDA at once and ends the transaction |
+| 8 | LOAD | With bytes 1 and 2 enabled, copies DATA into TX_DATA when the command is accepted |
+| 23:16 | DATA | Byte LOAD copies; WRITE sends it |
+
+LOAD lets one store both supply and send a byte, so a DMA channel with 4-byte
+units writes one COMMAND word per byte, such as `0x00ab0104` for WRITE with byte
+`0xab`. ABORT ignores LOAD, and a refused command leaves TX_DATA unchanged.
 
 The controller accepts these values and returns a bus error with no effect for any other:
 

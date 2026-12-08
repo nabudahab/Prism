@@ -255,12 +255,19 @@ def configure(layout):
             request_routes[line] = (device, output)
     # A bus master needs a fabric port; the fabric decides how its beats stay coherent.
     fabric = layout.components.load((root / layout.config['fabric']).resolve())
-    # The assembly forwards masters through the coherent array path, including one tile.
-    if (fabric.get('integration', {}).get('master_count_parameter') == 'NUM_MASTERS' and
-            (fabric.get('integration', {}).get('tile_array') is not True or
-             not fabric.get('interfaces', {}).get('coherent'))):
-        raise ValueError('Fabric bus master ports require coherent tile-array assembly')
+    # An array fabric with master ports snoops its tiles over the coherent array path. A
+    # one-tile fabric receives its tile's coherence sideband and snoops that tile's data cache.
+    array_fabric = fabric.get('integration', {}).get('tile_array') is True
+    if (fabric.get('integration', {}).get('master_count_parameter') == 'NUM_MASTERS' and array_fabric and
+            not fabric.get('interfaces', {}).get('coherent')):
+        raise ValueError('A tile-array fabric with bus master ports must declare interfaces.coherent')
     masters = [d for d in devices if 'bus_master' in d['data']]
+    if masters and not array_fabric:
+        data_path, _, data_cache = getattr(layout, 'cache_components', {}).get('data', (None, None, {}))
+        if not data_cache.get('interfaces', {}).get('coherent'):
+            detail = f'{data_path} does not' if data_path is not None else f'{layout.tile_path} selects none'
+            raise ValueError(f"{masters[0]['name']}: a bus master on one-tile fabric {fabric.get('name')} "
+                             f'needs a data cache that declares interfaces.coherent; {detail}')
     for device in masters:
         contract = device['data']['bus_master']
         if not contract.get('interface') or not IDENTIFIER.fullmatch(str(contract.get('port', ''))):

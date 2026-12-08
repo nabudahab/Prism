@@ -22,6 +22,8 @@
 // TX_DATA, ABORT/reset mid-command, BUS_ERROR, read ACK and NACK under slow SCL falls.
 // TRIAL 4: events versus same-edge W1C, including a failed repeated START, RX publication versus
 // consume, ABORT and STOP on expiry.
+// TRIAL 5: COMMAND.LOAD and the DMA request levels through a write and a read.
+// Every trial checks tx_request = !BUSY && !RX_VALID and rx_request = RX_VALID on each edge.
 // BASE_ADDRESS: memory_map_pkg::I2C_BASE (default) or I2C_BASE + 0x808 (relocated).
 // Run: make sim source/soc/peripherals/i2c/component.toml BENCH=i2c_tb
 module i2c_trial #(
@@ -39,6 +41,8 @@ module i2c_trial #(
     logic scl_low;
     logic sda_low;
     logic irq;
+    logic tx_request;
+    logic rx_request;
     logic target_sda_low = 1'b0;
     logic fault_scl_low = 1'b0;
     logic fault_sda_low = 1'b0;
@@ -66,8 +70,18 @@ module i2c_trial #(
         .sda_in(sda),
         .scl_low(scl_low),
         .sda_low(sda_low),
-        .irq(irq)
+        .irq(irq),
+        .tx_request(tx_request),
+        .rx_request(rx_request)
     );
+
+    // The request levels follow the state that STATUS reports.
+    always @(negedge clk) begin
+        if (bus.n_rst) begin
+            check(tx_request == (!dut.busy && !dut.rx_valid) && rx_request == dut.rx_valid,
+                  "DMA request levels disagree with BUSY and RX_VALID");
+        end
+    end
 
     localparam int TX_DATA = 'h00;
     localparam int RX_DATA = 'h04;
@@ -417,6 +431,8 @@ module i2c_trial #(
 
     `include "i2c_tb_races.svh"
 
+    `include "i2c_tb_dma.svh"
+
     initial begin
         done = 1'b0;
         bus.n_rst = 0;
@@ -450,6 +466,10 @@ module i2c_trial #(
                 race_tests();
             end
 
+            5: begin
+                dma_tests();
+            end
+
             default: begin
                 $fatal(1, "unknown TRIAL");
             end
@@ -460,12 +480,12 @@ module i2c_trial #(
     end
 endmodule
 
-// Five independently reset I2C fixtures run at the default and relocated addresses. The
-// adjacent i2c_tb_<case>.svh files drive registers, transactions, timing, faults and races
-// against the shared wire-level target.
+// Six independently reset I2C fixtures run at the default and relocated addresses. The
+// adjacent i2c_tb_<case>.svh files drive registers, transactions, timing, faults, races
+// and DMA request levels against the shared wire-level target.
 // Run: make sim source/soc/peripherals/i2c/component.toml BENCH=i2c_tb
 module i2c_tb;
-    localparam int TRIALS = 5;
+    localparam int TRIALS = 6;
     // Eight-byte aligned with bit 3 set, so the 32-byte register window crosses a
     // 32-byte boundary; it stays inside the map's 4-KiB i2c region.
     localparam logic [31:0] RELOCATED_BASE = memory_map_pkg::I2C_BASE + 32'h808;

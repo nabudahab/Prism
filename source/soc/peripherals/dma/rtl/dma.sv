@@ -5,6 +5,8 @@
 // writes both addresses, so a peripheral is an address that stays fixed and a
 // buffer is one that increments. A channel moves its units back to back, or
 // waits before each unit for the request level that CONTROL.REQUEST selects.
+// CONTROL.REPEAT restarts a finished pass from the addresses and count the
+// start captured, which makes a peripheral stream into a ring buffer.
 // bus (mmio_if.vh) carries the registers and supplies clk and the asynchronous
 // active-low n_rst. memory is the master port: mmio_if.vh with the DMA as host,
 // in the bus.clk domain. A unit is one read beat followed by one write beat,
@@ -25,20 +27,26 @@
 // 0x08    CHANNEL0_COUNT        RW      [31:0] UNITS left to move. Decrements
 //                                       after each unit.
 // 0x0C    CHANNEL0_CONTROL      RW      [0] ENABLE: writing 1 clears the
-//                                       STATUS flags and starts the channel.
-//                                       Clears when COUNT reaches zero or an
-//                                       error stops the channel. Writing 0
-//                                       stops the channel after the unit in
-//                                       flight.
+//                                       STATUS flags, captures SOURCE,
+//                                       DESTINATION and COUNT as the pass's
+//                                       start values and starts the channel.
+//                                       Clears when COUNT reaches zero without
+//                                       REPEAT or an error stops the channel.
+//                                       Writing 0 stops the channel after the
+//                                       unit in flight.
 //                                       [2:1] SIZE: a unit is 1 << SIZE bytes.
 //                                       [3] SOURCE_INCREMENT
 //                                       [4] DESTINATION_INCREMENT
+//                                       [5] REPEAT: the last unit of a pass
+//                                       sets DONE, reloads SOURCE, DESTINATION
+//                                       and COUNT with the start values and
+//                                       keeps ENABLE set.
 //                                       [12:8] REQUEST: 0 moves units back to
 //                                       back; n waits for requests[n] before
 //                                       each unit.
 // 0x10    CHANNEL0_STATUS       RO/W1C  [0] BUSY (RO): ENABLE is set or a unit
 //                                       is in flight.
-//                                       [1] DONE (W1C): COUNT reached zero.
+//                                       [1] DONE (W1C): a pass finished.
 //                                       [2] READ_ERROR (W1C): a source beat
 //                                       completed with error.
 //                                       [3] WRITE_ERROR (W1C): a destination
@@ -114,7 +122,11 @@ module dma #(
     logic [1:0] size[CHANNELS];
     logic [CHANNELS-1:0] source_increment;
     logic [CHANNELS-1:0] destination_increment;
+    logic [CHANNELS-1:0] repeat_enable; // CONTROL.REPEAT
     logic [4:0] request_select[CHANNELS];
+    logic [31:0] source_start[CHANNELS]; // SOURCE at the accepted start
+    logic [31:0] destination_start[CHANNELS]; // DESTINATION at the accepted start
+    logic [31:0] count_start[CHANNELS]; // COUNT at the accepted start
     logic [CHANNELS-1:0] done;
     logic [CHANNELS-1:0] read_error;
     logic [CHANNELS-1:0] write_error;
@@ -204,8 +216,9 @@ module dma #(
                 end
 
                 CONTROL_WORD: begin
-                    read_data = {19'b0, request_select[addressed], 3'b0, destination_increment[addressed],
-                        source_increment[addressed], size[addressed], enable[addressed]};
+                    read_data = {19'b0, request_select[addressed], 2'b0, repeat_enable[addressed],
+                        destination_increment[addressed], source_increment[addressed], size[addressed],
+                        enable[addressed]};
                 end
 
                 STATUS_WORD: begin
@@ -282,12 +295,16 @@ module dma #(
                 source[channel] <= 32'b0;
                 destination[channel] <= 32'b0;
                 count[channel] <= 32'b0;
+                source_start[channel] <= 32'b0;
+                destination_start[channel] <= 32'b0;
+                count_start[channel] <= 32'b0;
                 size[channel] <= 2'b0;
                 request_select[channel] <= 5'b0;
             end
             enable <= '0;
             source_increment <= '0;
             destination_increment <= '0;
+            repeat_enable <= '0;
             done <= '0;
             read_error <= '0;
             write_error <= '0;
@@ -327,6 +344,7 @@ module dma #(
                             if (lanes[0]) begin
                                 source_increment[addressed] <= write_data[3];
                                 destination_increment[addressed] <= write_data[4];
+                                repeat_enable[addressed] <= write_data[5];
                             end
                         end
 
@@ -342,6 +360,9 @@ module dma #(
                             write_error[addressed] <= 1'b0;
                             configuration_error[addressed] <= refused;
                             enable[addressed] <= !refused && count[addressed] != 0;
+                            source_start[addressed] <= source[addressed];
+                            destination_start[addressed] <= destination[addressed];
+                            count_start[addressed] <= count[addressed];
                         end
                     end
 
@@ -416,9 +437,19 @@ module dma #(
                             end
 
                             count[active] <= count[active] - 32'd1;
+
+                            // The reload follows the updates above, so it
+                            // replaces them on the pass's last unit.
                             if (count[active] == 32'd1) begin
                                 done[active] <= 1'b1;
-                                enable[active] <= 1'b0;
+                                if (repeat_enable[active]) begin
+                                    source[active] <= source_start[active];
+                                    destination[active] <= destination_start[active];
+                                    count[active] <= count_start[active];
+                                end
+                                else begin
+                                    enable[active] <= 1'b0;
+                                end
                             end
                         end
                     end

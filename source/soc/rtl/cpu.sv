@@ -7,6 +7,8 @@
 
 // Tile/fabric assembly shared by system and the CPU synthesis boundary.
 // PRISM_TILE_ARRAY selects the generated cluster; the scalar path serves one hart.
+// PRISM_FABRIC_MASTERS connects masters to a fabric that declares master ports;
+// on the scalar path that fabric also receives the tile's coherence sideband.
 // Every hart starts at RESET_PC. clk clocks tiles and fabric; asynchronous active-low
 // n_rst resets tiles and fabric_n_rst resets the fabric. Hold tiles in reset while
 // the fabric resets; release the fabric before or with the tiles. soft_irq[h]
@@ -69,11 +71,13 @@ module cpu #(
 `else
     coherent_bus_if coherent[NUM_HARTS]();
     for (genvar hart = 0; hart < NUM_HARTS; hart++) begin : harts
+`ifndef PRISM_FABRIC_MASTERS
         assign coherent[hart].shared = 1'b0;
         assign coherent[hart].upgrade_wait = 1'b0;
         assign coherent[hart].lock_wait = 1'b0;
         assign coherent[hart].snoop_command = coherence_pkg::SNOOP_NONE;
         assign coherent[hart].snoop_address = '0;
+`endif
         `PRISM_TILE_MODULE #(.CORE_ID(hart), .HART_ID(hart), .RESET_PC(RESET_PC) `PRISM_TILE_ISA_ARG) tile (
             .clk(clk), .n_rst(n_rst), .soft_irq(soft_irq[hart]),
             .timer_irq(timer_irq), .external_irq(external_irq), .cache_bus(cache_bus[hart]),
@@ -81,7 +85,12 @@ module cpu #(
         );
     end
 
+`ifdef PRISM_FABRIC_MASTERS
+    // A one-tile fabric with master ports drives the tile's coherence sideband.
+    `PRISM_FABRIC_MODULE #(.NUM_MASTERS(NUM_MASTERS)) fabric(clk, fabric_n_rst, cache_bus[0], coherent[0], masters, ramif);
+`else
     `PRISM_FABRIC_MODULE fabric(clk, fabric_n_rst, cache_bus[0], ramif);
+`endif
 `endif
 
 `ifndef PRISM_FABRIC_MASTERS

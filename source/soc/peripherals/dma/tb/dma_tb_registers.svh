@@ -17,9 +17,9 @@
                             end
                         end
                         write_word(channel * 32 + 12, 32'hffff_fffe);
-                        expect_word(channel * 32 + 12, 32'h1f1e);
+                        expect_word(channel * 32 + 12, 32'h1f3e);
                         write_word(channel * 32 + 12, 32'h0000_0101, 4'h2);
-                        expect_word(channel * 32 + 12, 32'h011e);
+                        expect_word(channel * 32 + 12, 32'h013e);
                         write_word(channel * 32 + 12, 32'h0000_0018, 4'h1);
                         expect_word(channel * 32 + 12, 32'h0118);
                     end

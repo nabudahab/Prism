@@ -37,6 +37,11 @@ The supplied map already reserves the `adc` region and interrupt source, and its
 `[exempt]` table has the entry a [watchdog](watchdog.md) needs when your SoC
 installs one. [Add a device](configuration.md#add-a-device) explains the steps every device shares.
 
+To move samples with a [DMA](dma.md) channel, also add
+`dma_requests = { sample = "adc_sample" }` to the block and install DMA
+([request sources](dma.md#request-sources)). The request is high while SAMPLE
+holds an unread sample, so a REPEAT channel reading SAMPLE fills a ring buffer.
+
 ```sh
 make check configs/duo.toml
 ```

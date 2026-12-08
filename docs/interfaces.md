@@ -65,9 +65,10 @@ A tile-array fabric, such as the `atomic_snoop` fabric of `configs/duo.toml`, re
 both channel interfaces, the same core component and ISA in every slot, and a
 data cache whose `interfaces.coherent` matches the fabric's. It also rejects a
 core with `[vendor]` sources, such as Hazard3. The supplied SoC assembly accepts
-one tile on any other fabric, and only a coherent tile-array fabric has
-[bus master ports](#bus-master-ports). A direct-adapter or pinned upstream core
-therefore runs as one tile on a fabric such as `direct`, with no DMA.
+one tile on any other fabric. A direct-adapter or pinned upstream core therefore
+runs as one tile on a fabric such as `direct`, whose
+[bus master ports](#bus-master-ports) serve DMA when the tile's data cache declares
+`interfaces.coherent`.
 With A in its ISA, a core runs on several tiles only when its manifest declares
 `capabilities.shared_memory_atomics = true`.
 
@@ -243,14 +244,23 @@ memory fabric. It holds no cache line and supplies aligned eight-byte addresses,
 byte enables and read/write requests using the [MMIO completion rules](#mmio-and-clock-crossing).
 Each port has one outstanding beat. The selected target must eventually complete;
 the port supplies no timeout.
-The SoC assembly connects these ports only through a coherent tile-array fabric,
-including when the SoC has one tile; `make check` rejects a bus master on any
-other fabric.
+The SoC assembly connects these ports to a fabric that declares them: a coherent
+tile-array fabric, or a one-tile fabric whose tile's data cache declares a
+[coherent bus](#coherent-bus) port. `make check` rejects a bus master elsewhere.
 
 `atomic_snoop` accepts `masters[max(1, NUM_MASTERS)]` alongside its tile ports.
 It serves tiles and masters in one round-robin rotation, numbered tiles first,
 then masters in port order. Master beats follow the
 [nonallocating-beat rules](#nonallocating-beats).
+
+The direct fabric accepts the same `masters` array beside its one tile and
+receives that tile's coherent bus port. It serves masters in round-robin order
+and alternates them with the tile: a master waiting when a tile beat completes
+goes next. A master transaction starts only between the tile's transactions,
+never between the two beats of a line and never on a line the tile locks. Inside
+the cacheable RAM window it snoops the tile's data cache first and follows the
+same nonallocating-beat rules. A tile upgrade requested during a master
+transaction waits for it to finish.
 Each successful beat applies its target operation once; a read and subsequent
 write are separate transactions. The [memory rules](memory.md#bus-masters-and-cache-coherence)
 cover buffer handoff and instruction visibility.
@@ -274,6 +284,8 @@ domain. A source asserts a request when it can supply or accept one unit.
 After the peripheral access completes, the level must indicate readiness for the
 next unit. For example, UART TX drops its request after accepting a byte. UART
 RX keeps its request high if a replacement byte arrives on the consuming edge.
+In SPI, I2C and the ADC, starting a frame or command, or consuming the received
+byte or sample, lowers the request until the next unit is ready.
 The DMA checks the level before starting each unit. Once started, the unit's read
 and write proceed independently of the level. Give each peripheral register one
 software or DMA consumer at a time so another consumer cannot take a requested unit.

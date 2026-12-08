@@ -16,7 +16,7 @@ pins = {}
 
 [interfaces]
 mmio = "prism_mmio64_v1"
-software = "prism_dma32_registers_v2"
+software = "prism_dma32_registers_v3"
 
 [entrypoints.peripheral]
 top = "dma"
@@ -44,6 +44,7 @@ unit_bytes = [1, 2, 4, 8]
 address_bits = 32
 count_bits = 32
 request_lines = 31
+transfer_modes = ["counted", "repeat"]
 bus_master = true
 # Coherence comes from the fabric, which snoops every master beat in a cacheable region.
 hardware_coherent = "fabric"
@@ -80,6 +81,7 @@ enable = { lsb = 0, width = 1 }
 size = { lsb = 1, width = 2 }
 source_increment = { lsb = 3, width = 1 }
 destination_increment = { lsb = 4, width = 1 }
+repeat = { lsb = 5, width = 1 }
 request = { lsb = 8, width = 5 }
 
 [[registers]]
@@ -124,6 +126,7 @@ enable = { lsb = 0, width = 1 }
 size = { lsb = 1, width = 2 }
 source_increment = { lsb = 3, width = 1 }
 destination_increment = { lsb = 4, width = 1 }
+repeat = { lsb = 5, width = 1 }
 request = { lsb = 8, width = 5 }
 
 [[registers]]

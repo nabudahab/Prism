@@ -87,7 +87,8 @@ masters such as DMA in one round-robin rotation. For each cacheable data
 transaction other than a write-back it snoops the other data caches: each looks up the line, reports its
 state and supplies, downgrades or invalidates its copy as the request requires.
 The fabric completes each line transaction before choosing another.
-The direct fabric of `configs/base.toml` serves one tile.
+The direct fabric of `configs/base.toml` serves one tile and any bus masters,
+snooping the tile's data cache for master beats in RAM.
 The [channel contract](interfaces.md#instruction-and-data-channels) gives each
 fabric's request order; the [coherent bus](interfaces.md#coherent-bus) gives the snoop rules.
 The fabric hands the selected beat to the system bus on the

@@ -105,10 +105,10 @@ unbound lines are low and absent from the controller's connected-line mask.
 Device and request-output names must produce unique `<device>_<output>_request`
 signal names, including unbound outputs.
 A bus-master peripheral requires a matching fabric `interfaces.master` and
-`integration.master_count_parameter = "NUM_MASTERS"`. Select a coherent tile-array
-fabric even for one tile, because that assembly path connects the master ports.
-The [DMA recipe](dma.md#add-it-to-your-soc-manifest)
-uses `atomic_snoop` with one or more coherent Base tiles.
+`integration.master_count_parameter = "NUM_MASTERS"`. On a one-tile fabric, the
+tile's data cache must also declare `interfaces.coherent`, because the fabric
+snoops it for master beats. The [DMA recipe](dma.md#add-it-to-your-soc-manifest)
+works on both supplied fabrics.
 
 ### System
 
@@ -511,7 +511,10 @@ names, not in the component manifest.
 
 A coherent array fabric is the snooping bus itself. Its positional ports are `clk`,
 `n_rst`, `cache_bus[NUM_TILES]`, `coherent[NUM_TILES]`, an optional `masters` array
-when the master-count key is present, then the memory interface. With
+when the master-count key is present, then the memory interface. A one-tile fabric
+with the master-count key takes `clk`, `n_rst`, the tile's `cache_bus`, its
+`coherent` port, `masters`, then the memory interface; without the key it takes
+`clk`, `n_rst`, `cache_bus` and the memory interface. With
 `NUM_MASTERS = 0`, the one `masters` element holds `valid` low; the
 [bus-master contract](interfaces.md#bus-master-ports) defines the array.
 The generated cluster exports the tiles' coherent ports to that fabric.

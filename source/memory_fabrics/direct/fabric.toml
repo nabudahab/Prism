@@ -1,6 +1,6 @@
 # Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
 name = "direct"
-dependencies = ["../../contracts/component.toml", "../../soc/contracts.toml"]
+dependencies = ["../../contracts/component.toml", "../../contracts/coherence.toml", "../../soc/contracts.toml"]
 verification = "checks/stateless.toml"
 max_tiles = 1
 
@@ -20,7 +20,18 @@ unit_tests = ["cache_fabric_tb"]
 [interfaces]
 cache = "prism_cache_fabric_v1"
 memory = "prism_blocking_memory_v2"
+master = "prism_mmio64_v1"
+
+[integration]
+master_count_parameter = "NUM_MASTERS"
 
 [entrypoints.fabric]
 top = "cache_fabric"
 files = ["rtl/cache_fabric.sv"]
+
+[capabilities]
+# Master beats snoop the one tile's data cache through its coherence sideband.
+snooped_master_beats = true
+# Bytes in each snooped line transaction; coherent caches on this fabric use this line size.
+coherent_line_bytes = 16
+evidence = ["rtl/cache_fabric.sv", "tb/cache_fabric_tb.sv"]

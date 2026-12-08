@@ -204,7 +204,7 @@
                                 rejected(base, 1);
                             end
 
-                            "prism_i2c32_registers_v1", "prism_watchdog32_registers_v1",
+                            "prism_i2c32_registers_v2", "prism_watchdog32_registers_v1",
                             "prism_pwm_mixed_registers_v1": begin
                                 transaction(base + 24, 0, 0);
                             end
@@ -213,7 +213,7 @@
                                 transaction(base + 16, 0, 0);
                             end
 
-                            "prism_dma32_registers_v2": begin
+                            "prism_dma32_registers_v3": begin
                                 transaction(base + 'h40, 0, 0); // IRQ_ENABLE resets masked.
                                 for (int channel = 0; channel < 2; channel++) begin
                                     word_t registers;

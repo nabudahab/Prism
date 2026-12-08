@@ -90,7 +90,7 @@ A cache manifest's `test_tile` key supplies the tile its benches run in.
 | `source/caches/store_queue/tb/store_queue_tb.sv` | FIFO order, byte overlap and youngest-store forwarding through the final RV32 word | `source/caches/store_queue/component.toml` | [Store queue](memory.md#store-queue) |
 | `source/caches/uncached/tb/uncached_instruction_tb.sv` | Uncached fetch completion, redirects, faults, reset | `source/caches/uncached/component.toml` | [Change caches](configuration.md#change-caches) |
 | `source/caches/uncached/tb/uncached_data_tb.sv` | Uncached load/store lanes, faults, clean and halt | `source/caches/uncached/component.toml` | [Change caches](configuration.md#change-caches) |
-| `source/memory_fabrics/direct/tb/cache_fabric_tb.sv` | Data priority, fetch ownership, errors, reset | `source/memory_fabrics/direct/fabric.toml` | [Change the fabric](configuration.md#3-change-the-tile-count-or-fabric) |
+| `source/memory_fabrics/direct/tb/cache_fabric_tb.sv` | Data priority, fetch ownership, errors, reset; snooped master beats, dirty drains, line atomicity, fairness, locks and upgrades | `source/memory_fabrics/direct/fabric.toml` | [Change the fabric](configuration.md#3-change-the-tile-count-or-fabric) |
 | `source/memory_fabrics/atomic_snoop/tb/atomic_snoop_bus_tb.sv` | Snooped and master beats, stages, line locks and handoffs, holder diagnostics | `source/memory_fabrics/atomic_snoop/fabric.toml` | [Bus masters and coherence](memory.md#bus-masters-and-cache-coherence) |
 
 `source/caches/live_data/component.toml` has no bench of its own; `make sim` on
@@ -127,12 +127,12 @@ components runs the same cases.
 | `source/soc/peripherals/interrupt_controller/tb/irq_controller_tb.sv` | MSIP, claims, priorities, nested service | `source/soc/peripherals/interrupt_controller/component.toml` | [Interrupt controller](peripherals.md#interrupt-controller) |
 | `source/soc/peripherals/gpio/tb/gpio_tb.sv` | Registers, SET/CLEAR/TOGGLE, edge interrupts with and without input synchronizers, errors, reset | `source/soc/peripherals/gpio/component.toml` | [GPIO](peripherals.md#gpio) |
 | `source/soc/peripherals/uart/tb/uart_tb.sv` | Loopback, errors, IRQs, DMA request levels | `source/soc/peripherals/uart/component.toml` | [UART](peripherals.md#uart) |
-| `source/soc/peripherals/spi/tb/spi_tb.sv` | Frames and QSPI segments at two bases | `source/soc/peripherals/spi/component.toml` | [SPI](peripherals.md#spi) |
+| `source/soc/peripherals/spi/tb/spi_tb.sv` | Frames and QSPI segments at two bases, DMA request levels | `source/soc/peripherals/spi/component.toml` | [SPI](peripherals.md#spi) |
 | `source/soc/peripherals/pwm/tb/pwm_tb.sv` | Channels, periods, group commits, two bases | `source/soc/peripherals/pwm/component.toml` | [PWM](peripherals.md#pwm) |
-| `source/soc/peripherals/i2c/tb/i2c_tb.sv` | Bus timing, ACK/NACK, timeouts, recovery | `source/soc/peripherals/i2c/component.toml` | [I2C](i2c.md#test-it) |
+| `source/soc/peripherals/i2c/tb/i2c_tb.sv` | Bus timing, ACK/NACK, timeouts, recovery, COMMAND.LOAD and DMA request levels | `source/soc/peripherals/i2c/component.toml` | [I2C](i2c.md#test-it) |
 | `source/soc/peripherals/watchdog/tb/watchdog_tb.sv` | Feed, expiry, reset request, EXEMPT words | `source/soc/peripherals/watchdog/component.toml` | [Watchdog](watchdog.md#test-it) |
-| `source/soc/peripherals/adc/tb/adc_tb.sv` | Sample slots, channel IDs, IRQ masking | `source/soc/peripherals/adc/component.toml` | [ADC](adc.md#test-it) |
-| `source/soc/peripherals/dma/tb/dma_tb.sv` | Registers, transfers, pacing, channels, errors | `source/soc/peripherals/dma/component.toml` | [DMA](dma.md#test-it) |
+| `source/soc/peripherals/adc/tb/adc_tb.sv` | Sample slots, channel IDs, IRQ masking, DMA request level | `source/soc/peripherals/adc/component.toml` | [ADC](adc.md#test-it) |
+| `source/soc/peripherals/dma/tb/dma_tb.sv` | Registers, transfers, pacing, channels, errors, REPEAT passes and rings | `source/soc/peripherals/dma/component.toml` | [DMA](dma.md#test-it) |
 | `source/platform/nexys_video/adc/tb/nexys_video_adc_tb.sv` | XADC adapter at dividers 2, 4 and 255 | `source/platform/nexys_video/adc/component.toml` | [ADC](adc.md#test-it) |
 
 The SPI and I2C suites also compile their
@@ -198,6 +198,7 @@ and `<program>` is a program's file name without its extension, as in `trap_ecal
 | `application_interrupts_hazard3` | The same handlers with Xh3irq | One hart with Xh3irq; the same devices |
 | `hazard3_native` | MISA, AMOs and reservations in a ROM-loaded application; atomic faults outside installed RAM | No retirement records; I, M, A, C and Zicsr; boot service, UART, controller |
 | `application_wfi` | Timer wake from WFI | One hart with `validated_timer_wfi_resume`, boot service, timer, UART, controller |
+| `dma_application` | [DMA](dma.md#test-it) over dirty and cached lines, a REPEAT pass and UART-paced output | Boot service, UART, controller, DMA, UART TX request route |
 | `code_visibility` | Uploaded code visible to fetch | Boot service, UART, controller |
 | `rv32e_runtime` | E runtime startup and interrupts | One hart with E; boot service, timer, GPIO, UART, controller |
 | `cache_fixtures/<program>` | `cache_smoke`, `dirty_eviction`, `final_set_flush` and `subword_eviction` in cacheable RAM, against Spike | One hart with retirement records |

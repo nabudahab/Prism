@@ -1,0 +1,10 @@
+# Key reference: docs/manifests.md.
+extends = "../../configs/base.toml"
+name = "base_dma"
+
+[peripherals.uart]
+dma_requests = { tx = "uart_tx", rx = "uart_rx" }
+
+[peripherals.dma]
+component = "../../source/soc/peripherals/dma/component.toml"
+connections = {}

@@ -57,6 +57,10 @@ interface = "prism_level_irq_v1"
 port = "irq"
 kind = "external"
 
+[dma_requests.sample]
+interface = "prism_dma_request_v1"
+port = "sample_request"
+
 [capabilities]
 sample_bits = 16
 sample_slots = 1
