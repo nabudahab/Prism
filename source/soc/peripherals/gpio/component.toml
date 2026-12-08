@@ -5,6 +5,7 @@ include_dirs = ["rtl"]
 files = ["rtl/gpio.sv"]
 test_dirs = ["tb"]
 unit_tests = ["gpio_tb"]
+drivers = ["driver/prism_gpio.h"]
 # Decoded register extent; the base must satisfy address_alignment below.
 register_bytes = 40
 address_alignment = 64

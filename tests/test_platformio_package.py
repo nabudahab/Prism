@@ -268,6 +268,9 @@ class ReleaseAssemblyTests(unittest.TestCase):
             self.assertIn('#define PRISM_IRQ_PANEL_CLAIM_ID ', header)
             self.assertNotIn('#define PRISM_GPIO_A_BASE ', header)
             self.assertIn('panel_irq_handler', packaged['prism_irq_handlers.h'].decode())
+            # Installed devices' drivers travel with the target and link into the starter below.
+            self.assertTrue(json.loads(packaged['software-target.json'])['drivers'])
+            self.assertIn('prism_drivers.h', packaged)
             descriptor = packaged['software-target.json'].decode()
             self.assertNotIn(str(ROOT), descriptor)
             self.assertNotIn(directory, descriptor)

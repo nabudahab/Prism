@@ -136,19 +136,21 @@ class ComponentTestDispatchTests(unittest.TestCase):
                                                 Path(directory), action)
         action.run.assert_not_called()
 
-    def test_component_suite_compiles_each_example_and_needs_gcc(self):
+    def test_component_suite_compiles_each_example_and_driver_and_needs_gcc(self):
         from unittest.mock import Mock
         names = ('first/read.c', 'second/read.c')
+        driver_names = ('driver/device.h', 'driver/device.c')
         # A component needs no bench, and a core or cache no test_tile, for its examples alone.
         for entry in ('device', 'core'):
             with self.subTest(entry=entry), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory).resolve()
                 manifest = root / 'component.toml'
                 manifest.write_text(f'examples = ["{names[0]}", "{names[1]}"]\n'
+                                    f'drivers = ["{driver_names[0]}", "{driver_names[1]}"]\n'
                                     f'[entrypoints.{entry}]\ntop = "example"\nfiles = ["example.sv"]\n')
                 (root / 'example.sv').touch()
-                for name in names:
-                    (root / name).parent.mkdir()
+                for name in (*names, *driver_names):
+                    (root / name).parent.mkdir(exist_ok=True)
                     (root / name).touch()
                 self.assertEqual(design(manifest).kind, 'component')
                 action = Mock(record={})
@@ -157,14 +159,15 @@ class ComponentTestDispatchTests(unittest.TestCase):
                         contextlib.redirect_stdout(io.StringIO()) as output:
                     component_tests.run_component(manifest, root / 'output', action)
                 missing.assert_called_once_with(['riscv-gcc'], f'{manifest} examples')
-                self.assertEqual(output.getvalue(), ''.join(f'PASS example {name}\n' for name in names))
+                self.assertEqual(output.getvalue(), ''.join([*(f'PASS example {name}\n' for name in names),
+                                                             *(f'PASS driver {name}\n' for name in driver_names)]))
                 generated = root / 'output/examples'
                 self.assertTrue((generated / 'prism_memory_map.h').is_file())
                 self.assertEqual([call.args[0] for call in action.run.call_args_list], [
                     ['cross-gcc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-march=rv32i_zicsr_zifencei',
                      '-mabi=ilp32', '-ffreestanding', '-c', '-x', 'c', '-o', generated / 'example.o',
                      '-I', generated, '-I', component_tests.ROOT / 'firmware/include', root / name]
-                    for name in names])
+                    for name in (*names, *driver_names)])
                 action.run.reset_mock()
                 with patch.dict(os.environ, CROSS_COMPILE=str(root / 'absent-')), \
                         self.assertRaisesRegex(ValueError, 'examples needs riscv-gcc: set CROSS_COMPILE'):

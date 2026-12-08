@@ -42,7 +42,8 @@ hart count and RAM map must match the programmed boot service. Upload and restar
 load copy. Reserve RAM for both copies of `.data` as well as BSS and the image.
 Use `prism_irq_handlers.h` for named callbacks for routed devices and `trap.h`
 for the timer, software and external fallback callbacks. Acknowledge each
-enabled device before returning.
+enabled device before returning. `prism_drivers.h` includes the peripheral
+drivers of each register layout in the target.
 The package inventory travels with distributed SDKs.
 
 The checkout's `docs/firmware.md` owns the application workflow and

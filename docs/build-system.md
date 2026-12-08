@@ -170,9 +170,9 @@ hart; on a SoC with several harts, `system_tb` compares final RAM only.
 
 | Manifest | What `make sim <manifest>` runs |
 | --- | --- |
-| Component | Its `unit_tests` benches, its C `examples`, then its `[[test_runners]]` |
+| Component | Its `unit_tests` benches, its C `examples` and `drivers`, then its `[[test_runners]]` |
 | Core or cache | The same. [Benches with their own entry point](manifests.md#shared-component-keys) run on their own, and the others run in the tile that its `test_tile` key names |
-| SoC | Each distinct tile's benches, then the benches that its cores and caches run on their own, then the installed components' benches, C examples and runners, dependencies first, then the SoC cases whose conditions match, then a coverage inventory |
+| SoC | Each distinct tile's benches, then the benches that its cores and caches run on their own, then the installed components' benches, C examples, drivers and runners, dependencies first, then the SoC cases whose conditions match, then a coverage inventory |
 | System | The UART bridge's suite and a module inventory, then the applicable `prism_system_tb` cases. Run each SoC's suite with its SoC manifest |
 | Platform | Its C `examples`, then its `[[test_runners]]` |
 
@@ -439,7 +439,7 @@ with the same store; Prism rejects a directory that the store did not create.
 | Change place and route of a SoC | `scripts/vivado/implement_checkpoint.tcl`, `strategy_steps.tcl` | `test_workflow.py` |
 | Change board builds | `scripts/build/system_platform.py` and `source/platform/<board>/` | `test_system_platform.py`, `test_system_operations.py` |
 | Change gate-level simulation | `scripts/gate_level.py`, `scripts/vivado/gate_level.tcl` | `test_gate_level.py` |
-| Change firmware, SDK or upload | `scripts/firmware.py`, `scripts/sdk.py`, `scripts/build/software.py`, `scripts/uart_upload.py` | `test_sdk.py`, `test_software_target.py`, `test_uart_upload.py` |
+| Change firmware, SDK or upload | `scripts/firmware.py`, `scripts/sdk.py`, `scripts/build/software.py`, `scripts/uart_upload.py` | `test_sdk.py`, `test_sdk_drivers.py`, `test_software_target.py`, `test_uart_upload.py` |
 
 Run the framework tests after a change:
 

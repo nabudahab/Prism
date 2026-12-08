@@ -13,7 +13,7 @@ import os
 from tests.soc_inputs import fixture_input, fixture_path
 from scripts.build.layout import Layout
 from scripts.build.memory import generate
-from scripts.build.registers import copy_map
+from scripts.build.registers import copy_map, drivers
 from scripts.software_target import export
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,6 +53,8 @@ class RegisterGeneratorTests(unittest.TestCase):
         child = self.root / 'registers/gpio.toml'
         parent = self.root / 'gpio-parent.toml'
         parent.write_bytes(child.read_bytes())
+        # The parent's drivers paths are relative to it.
+        shutil.copytree(self.root / 'registers/gpio', self.root / 'gpio')
         child.write_text('extends = "../gpio-parent.toml"\n')
         config = self.root / 'soc.toml'
         config.write_text(f'extends = "{fixture_path("scalar")}"\nmemory = "memory.toml"\n')
@@ -79,7 +81,9 @@ class RegisterGeneratorTests(unittest.TestCase):
             self.assertIn(f"PRISM_GPIO_{register['name'].upper()}_OFFSET 0x{register['offset']:08x}", header)
         self.assertIn('#define PRISM_GPIO_A ((prism_gpio_regs_t *)', header)
         bundled = tomllib.loads((portable_map.parent / 'registers/gpio.toml').read_text())
-        self.assertEqual(set(bundled), {'name', 'interfaces', 'registers'})
+        self.assertEqual(set(bundled), {'name', 'interfaces', 'registers'} | expected.keys() & {'drivers'})
+        for name in bundled.get('drivers', []):
+            self.assertTrue((self.output / Path(name).name).is_file())
 
     def test_bundle_contains_only_portable_component_software_metadata(self):
         from scripts.build.registers import load
@@ -97,8 +101,12 @@ class RegisterGeneratorTests(unittest.TestCase):
             expected = {'name', 'interfaces', 'registers'}
             if 'exemptions' in component:
                 expected.add('exemptions')
+            if 'drivers' in component:
+                expected.add('drivers')
             values = tomllib.loads(bundled.read_text())
             self.assertEqual(set(values), expected)
+            self.assertEqual([(bundled.parent / name).read_bytes() for name in values.get('drivers', [])],
+                             [path.read_bytes() for path in drivers(source)])
             self.assertEqual(values.get('exemptions'), component.get('exemptions'))
             self.assertEqual(set(values['interfaces']), {'software'})
             self.assertEqual(load(bundled), load(source, array_counts=counts))

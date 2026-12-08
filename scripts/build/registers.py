@@ -95,6 +95,24 @@ def load(path, *, array_counts=None):
             'registers': registers}
 
 
+def drivers(path):
+    """Return the absolute C driver headers and sources a component's drivers key lists.
+
+    The SDK exports them for each installed register layout; a header includes
+    prism_memory_map.h and a source is compiled into every application."""
+    data, _ = manifests.load_inherited(path, manifests.COMPONENT, ('drivers',))
+    files = data.get('drivers', [])
+    if not isinstance(files, list) or any(not isinstance(name, str) or not name for name in files):
+        raise ValueError(f'{path}: drivers must be a list of file paths')
+    files = [Path(name) for name in files]
+    for name in files:
+        if name.suffix not in ('.h', '.c') or not name.is_file():
+            raise ValueError(f'{path}: drivers names a missing or non-C file: {name}')
+    if len({name.name for name in files}) != len(files):
+        raise ValueError(f'{path}: driver file names must be distinct')
+    return files
+
+
 def layouts(memory_map, mmio, *, array_counts=None):
     """Return {region: (description path, layout)} for map regions that name a registers file.
 
@@ -202,9 +220,12 @@ def render(bindings):
     return '\n'.join(lines) + '\n'
 
 
-def description(data):
+def description(data, driver_files=()):
     """Serialize a portable component software description without RTL paths."""
-    lines = [f'name = {json.dumps(data["name"])}', '', '[interfaces]',
+    lines = [f'name = {json.dumps(data["name"])}']
+    if driver_files:
+        lines.append('drivers = [' + ', '.join(map(json.dumps, driver_files)) + ']')
+    lines += ['', '[interfaces]',
              f'software = {json.dumps(data["interfaces"]["software"])}']
     for reg in data['registers']:
         lines += ['', '[[registers]]', f'name = {json.dumps(reg["name"])}',
@@ -219,7 +240,7 @@ def description(data):
 
 
 def copy_map(source, destination):
-    """Copy an editable map and its register descriptions as a portable bundle."""
+    """Copy an editable map and its register descriptions, with their drivers, as a portable bundle."""
     source, destination = Path(source).resolve(), Path(destination)
     text = source.read_text()
     values = manifests.load(source, manifests.MEMORY)
@@ -234,7 +255,12 @@ def copy_map(source, destination):
         for reg, original in zip(data['registers'], template['registers']):
             if isinstance(original.get('count'), str):
                 reg['count'] = original['count']
-        portable = description(data)
+        bundled = []
+        for driver in drivers(path):
+            bundled.append(f'{data["name"]}/{driver.name}')
+            (target.parent / bundled[-1]).parent.mkdir(parents=True, exist_ok=True)
+            (target.parent / bundled[-1]).write_bytes(driver.read_bytes())
+        portable = description(data, bundled)
         if 'exemptions' in template:
             portable += '\n[exemptions]\n' + ''.join(
                 f'{key} = {json.dumps(value)}\n' for key, value in template['exemptions'].items())

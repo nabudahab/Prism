@@ -5,6 +5,7 @@ include_dirs = ["rtl"]
 files = ["rtl/irq_controller.sv"]
 test_dirs = ["tb"]
 unit_tests = ["irq_controller_tb"]
+drivers = ["driver/prism_irq.h"]
 # Decoded register extent; the base must satisfy address_alignment below.
 register_bytes = 384
 address_alignment = 512

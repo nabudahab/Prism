@@ -6,7 +6,7 @@ Run: python3 scripts/software_target.py --march ISA --output DIR --memory-map FI
 The default runtime is boot/runtime.toml and the default hart count is one. --soc takes the ISA, ABI,
 map, hart count and boot service runtime from that SoC manifest, as make sdk does. sdk.py, firmware.py app
 and the PlatformIO SDK call export(). Writes headers, linker inputs, runtime
-copies and software-target.json; rejects invalid RAM/stack bounds, register
+copies, installed-device drivers and software-target.json; rejects invalid RAM/stack bounds, register
 layouts and unmet runtime ISA requirements."""
 import argparse
 import hashlib
@@ -19,7 +19,9 @@ sys.path.insert(0, str(ROOT))
 from scripts.build import isa, manifests
 from scripts.build.manifests import write_changed
 from scripts.build.memory import generate
-from scripts.build.registers import layouts
+from scripts.build.registers import drivers, layouts
+
+DRIVER_HEADER = 'prism_drivers.h'
 
 
 def export_interrupt_handlers(output, interrupts):
@@ -46,6 +48,32 @@ def export_interrupt_handlers(output, interrupts):
     dispatcher = output / 'prism_irq_dispatch.c'
     write_changed(dispatcher, '\n'.join(source) + '\n')
     return str(dispatcher)
+
+
+def export_drivers(output, components, reserved):
+    """Copy the drivers of each component manifest in components into output.
+
+    Writes prism_drivers.h, which includes every copied header, and returns the
+    source files in copy order. Deletes drivers that the previous export listed and this one
+    does not, so a removed device's driver neither compiles nor shadows a header."""
+    files = [source for path in dict.fromkeys(map(Path, components)) for source in drivers(path)]
+    names = [source.name for source in files]
+    if len(names) != len(set(names)) or reserved.intersection(names):
+        raise ValueError('Driver file names must be unique across installed components and must not '
+                         'reuse a runtime or generated file name: ' + ', '.join(sorted(names)))
+    descriptor = output / 'software-target.json'
+    previous = json.loads(descriptor.read_text()).get('drivers', []) if descriptor.is_file() else []
+    for name in set(previous) - set(names):
+        if Path(name).name == name:
+            (output / name).unlink(missing_ok=True)
+    for source in files:
+        write_changed(output / source.name, source.read_bytes())
+    guard = ['#ifndef PRISM_DRIVERS_H', '#define PRISM_DRIVERS_H']
+    includes = [f'#include "{name}"' for name in names if name.endswith('.h')]
+    write_changed(output / DRIVER_HEADER, '\n'.join(
+        ['/* Generated: the driver header of each installed register layout. */', *guard, *includes,
+         '#endif']) + '\n')
+    return files
 
 
 def export(memory_map, march, output, *, abi=None, runtime=None, selected_layout=None, hart_count=1):
@@ -85,9 +113,9 @@ def export(memory_map, march, output, *, abi=None, runtime=None, selected_layout
     sources = {'linker': (runtime.parent / profile['linker']).resolve()}
     extras = [(runtime.parent / name).resolve()
               for group in ('sources', 'headers') for name in profile.get(group, [])]
-    if len({p.name for p in extras}) != len(extras) or any(p.name in
-            ('ram_start.S', 'linker.ld', 'riscv.h', 'unchecked.h', 'prism_memory_map.h',
-             'prism_irq_handlers.h', 'prism_irq_dispatch.c') for p in extras):
+    reserved = {'ram_start.S', 'linker.ld', 'riscv.h', 'unchecked.h', 'prism_memory_map.h',
+                'prism_irq_handlers.h', 'prism_irq_dispatch.c', DRIVER_HEADER}
+    if len({p.name for p in extras}) != len(extras) or any(p.name in reserved for p in extras):
         raise ValueError('Runtime source/header basenames must be unique and not reserved')
     for path in extras:
         if not path.is_file():
@@ -109,10 +137,11 @@ def export(memory_map, march, output, *, abi=None, runtime=None, selected_layout
     (output / 'prism_riscv.h').unlink(missing_ok=True)
     for retired in ('ram_app.ld', 'ram_start.S', 'trap_entry.S', 'trap.c', 'application.c', 'boot_abi.h'):
         (output / retired).unlink(missing_ok=True)
-    register_inputs = ([device['path'] for device in selected_layout.peripherals
-                        if device['data'].get('registers')] if selected_layout is not None else
-                       [path for path, _ in layouts(memory_map, memory['mmio']).values()])
-    register_inputs = [source for path in register_inputs
+    components = ([device['path'] for device in selected_layout.peripherals
+                   if device['data'].get('registers')] if selected_layout is not None else
+                  [path for path, _ in layouts(memory_map, memory['mmio']).values()])
+    driver_inputs = export_drivers(output, components, reserved | {p.name for p in extras})
+    register_inputs = [source for path in components
                        for source in manifests.load_inherited(path, manifests.COMPONENT, ())[1]]
     write_changed(output / 'runtime.ld', f'/* Software-owned stack/workspace allocation. */\nSTACK_SIZE = {stack};\n')
     write_changed(output / 'compiler.mk', f'PRISM_MARCH := {march}\nPRISM_ABI := {abi}\n')
@@ -123,11 +152,13 @@ def export(memory_map, march, output, *, abi=None, runtime=None, selected_layout
         write_changed(output / path.name, path.read_bytes())
     runtime_sources = [str(output / Path(name).name) for name in profile.get('sources', [])]
     runtime_sources.append(dispatcher)
+    runtime_sources += [str(output / path.name) for path in driver_inputs if path.suffix == '.c']
     descriptor = {
         'schema': 'prism_software_target_v1',
         'hart_count': count,
         'compiler': {'march': march, 'abi': abi},
         'memory_map': memory_description,
+        'drivers': [path.name for path in driver_inputs],
         'runtime': {'name': profile['name'], 'stack_bytes': stack,
                     'application_abi': profile['application_abi'],
                     'required_native_extensions': profile['required_native_extensions'],
@@ -136,7 +167,8 @@ def export(memory_map, march, output, *, abi=None, runtime=None, selected_layout
             ('header', 'prism_memory_map.h'), ('isa_header', 'riscv.h'), ('linker_regions', 'memory.ld'),
             ('runtime_linker', 'runtime.ld'), ('linker', 'linker.ld'))},
         'inputs': {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
-                   for path in (memory_map, runtime, *sources.values(), *extras, *headers, *register_inputs)},
+                   for path in (memory_map, runtime, *sources.values(), *extras, *headers, *register_inputs,
+                                *driver_inputs)},
         'limitations': [
             'ISA selection is a compiler request; hardware compatibility is not checked.',
             'The map declares address reservations, not installed peripheral presence.',

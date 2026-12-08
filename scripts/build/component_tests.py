@@ -3,8 +3,8 @@
 A component lists unit_tests (bench module names found in its test_dirs), C
 examples and [[test_runners]]. Core and cache benches run in a tile unless
 standalone_benches selects them. Standalone benches compile against one entry
-point and use the supplied memory map or the case's map. Examples compile
-against the supplied map's register header. Runners receive
+point and use the supplied memory map or the case's map. Examples and drivers
+compile against the supplied map's register header. Runners receive
 PRISM_COMPONENT_MANIFEST and an output directory. The Make sim workflow calls
 this module for suite and directed component runs.
 """
@@ -235,23 +235,25 @@ def runner_system_missing(system_manifest):
 
 
 def compile_examples(manifest, record, output, action):
-    """Compile each declared C example, without linking it, against the supplied map's register header.
+    """Compile each declared C example and driver file, without linking it, against the supplied
+    map's register header; a driver header compiles as its own translation unit.
 
     The examples are checked here, so an unfinished one stops only the runs that compile it."""
-    names = path_list(record, 'examples', manifest)
-    for name in names:
+    files = [('example', name) for name in path_list(record, 'examples', manifest)]
+    files += [('driver', name) for name in path_list(record, 'drivers', manifest)]
+    for kind, name in files:
         if not (manifest.parent / name).is_file():
-            raise ValueError(f'{manifest}: examples names a missing file: {name}')
-    if not names:
+            raise ValueError(f'{manifest}: {kind}s names a missing file: {name}')
+    if not files:
         return
     missing(['riscv-gcc'], f'{manifest} examples')
     output = output / 'examples'
     output.mkdir(parents=True, exist_ok=True)
     generate(ROOT, {'memory': supplied_map()}, output, rtl=False)
-    for name in names:
+    for kind, name in files:
         action.run([os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc', *EXAMPLE_FLAGS, '-o',
                     output / 'example.o', '-I', output, '-I', ROOT / 'firmware/include', manifest.parent / name])
-        print(f'PASS example {name}', flush=True)
+        print(f'PASS {kind} {name}', flush=True)
 
 
 def run_runners(manifest, record, output, action, *, config=None):

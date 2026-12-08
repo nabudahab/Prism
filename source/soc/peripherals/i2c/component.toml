@@ -5,6 +5,7 @@ files = ["rtl/i2c.sv"]
 test_dirs = ["tb"]
 unit_tests = ["i2c_tb"]
 examples = ["examples/register_read.c"]
+drivers = ["driver/prism_i2c.h", "driver/prism_i2c.c"]
 register_bytes = 32
 address_alignment = 8
 base_parameter = "BASE_ADDRESS"

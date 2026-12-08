@@ -65,7 +65,7 @@ class Components:
         data = manifests.load(path, manifests.COMPONENT)
         if 'extends' in data:
             data, inputs = manifests.load_inherited(path, manifests.COMPONENT, (
-                'dependencies', 'files', 'include_dirs', 'test_dirs', 'examples', 'verification', 'uarch',
+                'dependencies', 'files', 'include_dirs', 'test_dirs', 'examples', 'drivers', 'verification', 'uarch',
                 'entrypoints.*.files', 'entrypoints.*.dependencies', 'entrypoints.*.constraints',
                 'test_runners.script', 'test_runners.system', 'test_tile', 'test_soc', 'vendor.submodule',
                 'capabilities.evidence', 'capabilities.private_unit_sources',
