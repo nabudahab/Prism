@@ -545,11 +545,14 @@ and the [RAM debug port](interfaces.md#physical-ram-debug-port) timing.
 Your tile manifest chooses instruction and data caches independently of the core.
 The supplied instruction cache holds 128 bytes in direct-mapped eight-byte lines.
 The supplied data caches hold 256 bytes in two-way sets of sixteen-byte lines.
-[Change caches](configuration.md#change-caches) sets their geometry and store-queue
-depth or removes either cache. Each cache manifest lists its accepted settings
-under [`microarchitecture_options`](manifests.md#cache-and-fabric-settings).
-The supplied data caches require the RAM origin and size to follow the
-[sixteen-byte rule](configuration.md#4-change-ram-or-rom-size).
+[Change caches](configuration.md#change-caches) sets their sets, ways, line size
+and store-queue depth or removes either cache. The instruction cache and
+`live_data` accept one to eight ways and 8- to 64-byte lines; `probed_data` keeps
+two ways and the 16-byte line of the coherent fabric. Each cache manifest lists
+its accepted settings under
+[`microarchitecture_options`](manifests.md#cache-and-fabric-settings).
+Storage origins and sizes hold whole cache lines; see
+[change RAM or ROM size](configuration.md#4-change-ram-or-rom-size).
 In the data caches, only the cacheable RAM window allocates lines; ROM and MMIO
 accesses bypass them and keep their byte enables. Reset and invalidation clear line validity.
 

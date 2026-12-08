@@ -30,6 +30,12 @@ CACHES = ROOT / 'source/caches'
 ARRAY_SOC = fixture_path('populated_pair')
 
 
+def integer_choices(record):
+    """Integer value lists of a cache manifest, such as its ways and line size."""
+    return {key: option['values'] for key, option in record.get('microarchitecture_options', {}).items()
+            if all(type(value) is int for value in option.get('values', ['']))}
+
+
 def cache_options():
     for path in sorted(CACHES.glob('*/component.toml')):
         record = Components().load(path)
@@ -44,14 +50,21 @@ def cache_options():
 def geometry(record, ranges):
     values = record.get('microarchitecture', {})
     options = record['microarchitecture_options']
-    return {name: values.get(name, options[name].get('default')) for name in ranges
+    names = [*ranges, *integer_choices(record)]
+    return {name: values.get(name, options[name].get('default')) for name in names
             if name in values or 'default' in options[name]}
 
 
 def changed_geometry(record, ranges):
-    values = geometry(record, ranges)
-    return {name: value + 1 if value < ranges[name][1] else value - 1
-            for name, value in values.items() if ranges[name][0] < ranges[name][1]}
+    """Change every range setting by one and every integer list setting to another choice."""
+    choices = integer_choices(record)
+    changed = {}
+    for name, value in geometry(record, ranges).items():
+        if name in ranges and ranges[name][0] < ranges[name][1]:
+            changed[name] = value + 1 if value < ranges[name][1] else value - 1
+        elif name in choices and len(choices[name]) > 1:
+            changed[name] = next(choice for choice in choices[name] if choice != value)
+    return changed
 
 
 def cache_contexts():
@@ -132,6 +145,105 @@ default = 2
         manifest.write_text(text.replace('default = 2', 'default = 6') + '[microarchitecture]\nWAYS = 5\n')
         with self.assertRaisesRegex(ValueError, r'WAYS.default must be an integer in 2\.\.5'):
             Components().load(manifest)
+
+    def test_integer_value_lists_render_each_choice_and_reject_others(self):
+        checked = 0
+        for parent, record, channel, _ in cache_options():
+            namespace = 'DCACHE' if channel == 'data' else 'ICACHE'
+            for key, choices in integer_choices(record).items():
+                for value in choices:
+                    with self.subTest(cache=parent, key=key, value=value):
+                        path = self.variant(parent, **{key: value})
+                        self.assertIn(f'`define PRISM_{namespace}_{key} {value}\n',
+                                      dcache.configuration(Components().load(path), path, channel))
+                        checked += 1
+                for value in (max(choices) * 2 + 1, str(choices[0]), True, 1.5):
+                    with self.subTest(cache=parent, key=key, value=value):
+                        path = self.variant(parent, **{key: value})
+                        with self.assertRaisesRegex(ValueError, rf'microarchitecture\.{key} must be '):
+                            Components().load(path)
+        self.assertTrue(checked)
+
+    def fixture_cache(self, options, values=''):
+        manifest = self.root / 'fixture_cache.toml'
+        (self.root / 'fixture_cache.sv').write_text('module fixture_cache; endmodule\n')
+        manifest.write_text('name = "fixture_cache"\n[entrypoints.data_cache]\ntop = "fixture_cache"\n'
+                            'files = ["fixture_cache.sv"]\n' + options +
+                            ('[microarchitecture]\n' + values if values else ''))
+        return manifest
+
+    def test_value_lists_hold_only_identifiers_or_only_integers(self):
+        for choices in ('[1, "TWO"]', '[2, 2]', '[]', '[true, false]', '[1.5]'):
+            with self.subTest(choices=choices), self.assertRaisesRegex(ValueError, 'unique integers'):
+                Components().load(self.fixture_cache(f'[microarchitecture_options.DWAYS]\nvalues = {choices}\n'))
+        record = Components().load(self.fixture_cache('[microarchitecture_options.DWAYS]\nvalues = [1, 2]\n'
+                                                      'default = 2\n'))
+        self.assertIn('`define PRISM_DCACHE_DWAYS 2\n', dcache.configuration(record, 'fixture'))
+
+    def test_geometry_requires_powers_of_two_whole_beats_and_a_tag_bit(self):
+        options = ('[microarchitecture_options.DIDX_W]\nrange = [1, 30]\n'
+                   '[microarchitecture_options.DWAYS]\nrange = [1, 16]\n'
+                   '[microarchitecture_options.DLINE_BYTES]\nrange = [1, 256]\n')
+        for values, message in (('DIDX_W = 2\nDWAYS = 3\nDLINE_BYTES = 16\n', 'DWAYS=3: must be a power of two'),
+                                ('DIDX_W = 2\nDWAYS = 2\nDLINE_BYTES = 4\n', 'DLINE_BYTES=4: must be a power'),
+                                ('DIDX_W = 2\nDWAYS = 2\nDLINE_BYTES = 24\n', 'DLINE_BYTES=24: must be a power'),
+                                ('DIDX_W = 28\nDWAYS = 2\nDLINE_BYTES = 16\n', 'at least one tag bit')):
+            with self.subTest(values=values), self.assertRaisesRegex(ValueError, message):
+                Components().load(self.fixture_cache(options, values))
+        with self.assertRaisesRegex(ValueError, 'DWAYS=True: must be a power of two'):
+            dcache.geometry({'DIDX_W': 2, 'DWAYS': True, 'DLINE_BYTES': 16}, 'fixture')
+        self.assertEqual(dcache.geometry({'DLINE_BYTES': 16}, 'fixture'), (None, None, 16))
+        record = Components().load(self.fixture_cache(options, 'DIDX_W = 27\nDWAYS = 8\nDLINE_BYTES = 16\n'))
+        self.assertEqual(dcache.geometry(record['microarchitecture'], 'fixture'), (27, 8, 16))
+        self.assertEqual(dcache.line_bytes(record, 'fixture', 'data'), 16)
+        self.assertIsNone(dcache.line_bytes({**record, 'capabilities': {'allocates_lines': False}}, 'fixture', 'data'))
+
+    def test_coherent_cache_line_must_match_the_fabric_line(self):
+        cache = {'interfaces': {'coherent': 'bus'}, 'microarchitecture': {'DIDX_W': 3, 'DLINE_BYTES': 32},
+                 'microarchitecture_options': {'DIDX_W': {'range': [1, 27]}, 'DLINE_BYTES': {'values': [16, 32]}}}
+        fabric = {'interfaces': {'coherent': 'bus'}, 'capabilities': {'coherent_line_bytes': 16}}
+        with self.assertRaisesRegex(ValueError, 'DLINE_BYTES=32 differs from the 16-byte coherent line'):
+            dcache.check_coherent_line(cache, 'cache', fabric, 'fabric')
+        with self.assertRaisesRegex(ValueError, 'must declare capabilities.coherent_line_bytes'):
+            dcache.check_coherent_line(cache, 'cache', {'interfaces': {'coherent': 'bus'}}, 'fabric')
+        with self.assertRaisesRegex(ValueError, 'DLINE_BYTES=32 differs from the 16-byte coherent line'):
+            dcache.check_coherent_line(cache, 'cache',
+                                       {'interfaces': {}, 'capabilities': {'snooped_master_beats': True,
+                                                                           'coherent_line_bytes': 16}}, 'fabric')
+        dcache.check_coherent_line({**cache, 'microarchitecture': {'DIDX_W': 3, 'DLINE_BYTES': 16}},
+                                   'cache', fabric, 'fabric')
+        # A private fabric or a cache without a coherent port has no line contract.
+        dcache.check_coherent_line(cache, 'cache', {'interfaces': {}}, 'fabric')
+        dcache.check_coherent_line({**cache, 'interfaces': {}}, 'cache', fabric, 'fabric')
+        # Every supplied coherent fabric declares the line its supplied coherent caches use.
+        for parent, record, channel, _ in cache_options():
+            if channel == 'data' and record.get('interfaces', {}).get('coherent'):
+                for path in sorted((ROOT / 'source/memory_fabrics').glob('*/fabric.toml')):
+                    selected = Components().load(path)
+                    with self.subTest(cache=parent, fabric=path):
+                        dcache.check_coherent_line(record, parent, selected, path)
+
+    def test_storage_regions_must_hold_whole_cache_lines(self):
+        from types import SimpleNamespace
+        options = {'DIDX_W': {'range': [1, 27]}, 'DLINE_BYTES': {'values': [16, 64]}}
+        data = {'microarchitecture': {'DIDX_W': 3, 'DLINE_BYTES': 64}, 'microarchitecture_options': options}
+        instruction = {'microarchitecture': {'IIDX_W': 3, 'ILINE_BYTES': 32},
+                       'microarchitecture_options': {'IIDX_W': {'range': [1, 28]}, 'ILINE_BYTES': {'values': [32]}}}
+        memory = {'rom_base': 0, 'rom_bytes': 4096, 'ram_base': 0x80000000, 'ram_bytes': 65536}
+        layout = SimpleNamespace(memory_path='map.toml', memory=dict(memory),
+                                 cache_components={'data': ('data.toml', 'data_cache', data),
+                                                   'instruction': ('i.toml', 'instruction_cache', instruction)})
+        dcache.check_memory(layout)
+        for key, value, message in (('ram_bytes', 65536 + 32, 'ram_bytes=65568: must be a multiple of the 64-byte data'),
+                                    ('ram_base', 0x80000020, 'ram_base=2147483680: must be a multiple of the 64-byte'),
+                                    ('rom_bytes', 4096 + 16, 'rom_bytes=4112: must be a multiple of the 32-byte instruction')):
+            layout.memory = {**memory, key: value}
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, message):
+                dcache.check_memory(layout)
+        # A nonallocating transport places no line requirement on storage.
+        layout.memory = {**memory, 'ram_bytes': 65536 + 8, 'rom_bytes': 4096 + 8}
+        layout.cache_components = {'data': ('d.toml', 'data_cache', {**data, 'capabilities': {'allocates_lines': False}})}
+        dcache.check_memory(layout)
 
     @unittest.skipUnless(shutil.which('verilator'), 'Verilator unavailable')
     def test_defaults_and_changed_values_compile_in_simulation_and_synthesis_views(self):

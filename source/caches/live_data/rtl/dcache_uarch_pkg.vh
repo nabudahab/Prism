@@ -4,13 +4,16 @@
 `include "dcache_config.vh"
 package dcache_uarch_pkg;
     parameter int DIDX_W = `PRISM_DCACHE_DIDX_W; // Manifest: log2 of the number of sets.
-    // The RTL fixes line size, CPU word size and two-way replacement.
-    localparam int DBLK_W = 2; // Four 32-bit words per line.
+    parameter int DWAYS = `PRISM_DCACHE_DWAYS; // Manifest: lines per set.
+    parameter int DLINE_BYTES = `PRISM_DCACHE_DLINE_BYTES; // Manifest: bytes per line, whole 64-bit beats.
     localparam int DBYT_W = 2; // Four bytes per CPU word.
-    localparam int DWAYS = 2; // The replacement controller implements two ways.
+    localparam int DBLK_W = $clog2(DLINE_BYTES) - DBYT_W; // Word offset within a line.
     localparam int DTAG_W = 32 - DIDX_W - DBLK_W - DBYT_W;
     localparam int NUM_SETS = 1 << DIDX_W;
+    localparam int DLRU_W = DWAYS > 1 ? DWAYS - 1 : 1; // Tree pseudo-LRU node bits per set.
 `include "dcache_types.vh"
+    // The cache module derives its own frame types from its parameters; with
+    // the default parameters they match these, which tile observers use.
     typedef struct packed {
         logic valid;
         logic dirty;
@@ -19,7 +22,7 @@ package dcache_uarch_pkg;
     } dline_t;
     typedef struct packed {
         dline_t [DWAYS-1:0] frames;
-        logic lru; // way chosen for the next replacement
+        logic [DLRU_W-1:0] lru;
     } dcache_set_t;
 
     // Frame queries let tile observers inspect either metadata representation.

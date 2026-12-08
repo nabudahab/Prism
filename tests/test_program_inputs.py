@@ -23,7 +23,7 @@ def prepare_ram_edge(test, root):
     text = memory.read_text()
     # Both endpoints fall inside Spike pages. The program writes the
     # final word, then checks that the following word faults on load.
-    base = 0x90000008
+    base = 0x90000010
     size = 0x6010
     for key, old, new in [('ram_base', '0x80000000', hex(base)), ('ram_bytes', '65536', str(size))]:
         anchor = f'{key} = {old}\n'

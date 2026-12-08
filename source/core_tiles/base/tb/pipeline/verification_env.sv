@@ -227,23 +227,26 @@ module verification_env #(
 `endif
 `ifdef PRISM_HAS_ICACHE
                         for (int set_idx = 0; set_idx < (1 << IIDX_W); set_idx++) begin
-                            if (DUT.instruction_cache.line_valid[set_idx]) begin
-                                for (int word_idx = 0; word_idx < 2; word_idx++) begin
-                                    address = (32'(DUT.instruction_cache.records[set_idx].tag) <<
-                                        (IIDX_W + IBYT_W)) | (set_idx << IBYT_W) | (word_idx << 2);
-                                    assert (word_index(address) < WORDS)
-                                    else begin
-                                        $fatal(1, "I-cache tag outside RAM");
-                                    end
+                            for (int way = 0; way < IWAYS; way++) begin
+                                if (DUT.instruction_cache.line_valid[way][set_idx]) begin
+                                    for (int word_idx = 0; word_idx < ILINE_BYTES / 4; word_idx++) begin
+                                        logic [63:0] beat;
+                                        address = (32'(DUT.instruction_cache.tags[way][set_idx]) <<
+                                            (IIDX_W + IBYT_W)) | (set_idx << IBYT_W) | (word_idx << 2);
+                                        beat = DUT.instruction_cache.lines[way][address[IIDX_W + IBYT_W - 1:3]];
+                                        assert (word_index(address) < WORDS)
+                                        else begin
+                                            $fatal(1, "I-cache tag outside RAM");
+                                        end
 
-                                    assert (DUT.instruction_cache.records[set_idx].data[word_idx] ==
-                                        initial_memory[word_index(address)])
-                                    else begin
-                                        $fatal(1, "I-cache content differs from program image at %08x", address);
-                                    end
+                                        assert (beat[32 * address[2] +: 32] == initial_memory[word_index(address)])
+                                        else begin
+                                            $fatal(1, "I-cache content differs from program image at %08x", address);
+                                        end
 
-                                    $fdisplay(file_handle, "I,%0d,0,%08x,%08x", set_idx, address,
-                                        DUT.instruction_cache.records[set_idx].data[word_idx]);
+                                        $fdisplay(file_handle, "I,%0d,%0d,%08x,%08x", set_idx, way, address,
+                                            beat[32 * address[2] +: 32]);
+                                    end
                                 end
                             end
                         end

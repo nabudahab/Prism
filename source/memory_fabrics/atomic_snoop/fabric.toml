@@ -52,5 +52,7 @@ clean_line_sources = ["FROM_MEMORY", "FROM_PEER"]
 dirty_peer_supply = true
 uncached_byte_masks = true
 snooped_master_beats = true
+# Bytes in each line transaction; coherent caches on this fabric use this line size.
+coherent_line_bytes = 16
 evidence = ["rtl/atomic_snoop_bus.sv", "tb/atomic_snoop_bus_tb.sv"]
 limitations = ["Every tile requires a compatible coherence sideband and a shared reset."]

@@ -1,0 +1,3 @@
+name = "cache_replacement"
+include_dirs = ["rtl"]
+files = ["rtl/cache_replacement_pkg.vh"]

@@ -9,11 +9,11 @@
 // A redirect may change address during a refill: the saved bus beat completes
 // first. read_data is the unqualified bank output even on misses/disabled reads;
 // prediction may inspect it, but instruction consumption requires hit.
-// A failed 8-byte line remains faulted until reset, invalidation or an enabled
+// A failed line remains faulted until reset, invalidation or an enabled
 // lookup of another line. Disabling reads hides but preserves that fault.
 // Hold invalidate until invalidate_done, then release before another request.
-// Invalidation suppresses lookups, drains an outstanding refill and clears all
-// valid/fault state before acknowledging. Active-low asynchronous n_rst clears
+// Invalidation suppresses lookups, completes any outstanding fabric beat and
+// clears all valid/fault state before acknowledging. Active-low asynchronous n_rst clears
 // that state and any refill request. Miss/invalidate progress needs the fabric
 // to complete the outstanding beat; one refill is outstanding at a time.
 interface icache_if;

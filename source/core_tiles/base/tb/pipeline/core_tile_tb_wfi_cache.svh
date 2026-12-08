@@ -41,7 +41,7 @@
             int irqs=0;
             int cycles=0;
 `ifdef PRISM_HAS_ICACHE
-            localparam int ICACHE_LINES = 1 << icache_uarch_pkg::IIDX_W;
+            localparam int ICACHE_LINES = icache_uarch_pkg::IWAYS << icache_uarch_pkg::IIDX_W; // way-major line numbers
             logic [ICACHE_LINES-1:0] cache_valid_before;
 `endif
             logic [63:0] count_before;
@@ -51,11 +51,13 @@
             // The cycle limits cover a terminal scan of eight sets; the scan spends one
             // more edge on each further set.
             localparam int EXTRA_SCAN_EDGES = dcache_uarch_pkg::NUM_SETS > 8 ? dcache_uarch_pkg::NUM_SETS - 8 : 0;
+            localparam int LINE_BEATS = dcache_uarch_pkg::DLINE_BYTES / 8; // 64-bit beats in a data-cache line
             assign store_in_cache = dcache_uarch_pkg::frame_modified(DUT.data_cache.cache[0].frames[0]) &&
                 DUT.data_cache.state == dcache_uarch_pkg::DCACHE_IDLE;
 `else
             localparam bit ALLOCATING_DATA = 0;
             localparam int EXTRA_SCAN_EDGES = 0;
+            localparam int LINE_BEATS = 1;
             assign store_in_cache = ram[0] == 'h55;
 `endif
             localparam int STORE_WRITES = ALLOCATING_DATA ? 0 : 1; // data beats written before terminal cleanup
@@ -212,7 +214,7 @@
 
 `ifdef PRISM_HAS_ICACHE
                 for(int line=0;line<ICACHE_LINES;line++) begin
-                    cache_valid_before[line]=DUT.instruction_cache.line_valid[line];
+                    cache_valid_before[line]=DUT.instruction_cache.line_valid[line >> icache_uarch_pkg::IIDX_W][line % (1 << icache_uarch_pkg::IIDX_W)];
                 end
 `endif
 
@@ -229,7 +231,7 @@
 `ifdef PRISM_HAS_ICACHE
                     for(int line=0;line<ICACHE_LINES;line++) begin
                         if(cache_valid_before[line]) begin
-                            assert(DUT.instruction_cache.line_valid[line])
+                            assert(DUT.instruction_cache.line_valid[line >> icache_uarch_pkg::IIDX_W][line % (1 << icache_uarch_pkg::IIDX_W)])
                             else begin
                                 $fatal(1,"WFI invalidated I-cache");
                             end
@@ -242,8 +244,8 @@
                 wait(flushed);
                 @(negedge clk);
                 #3;
-                // A cached run writes the dirty line's two beats during terminal cleanup.
-                assert(ram[0]=='h55&&writes==(ALLOCATING_DATA?2:1)&&registers_seen[10]=='h55&&registers_seen[11]==1&&
+                // A cached run writes each beat of the dirty line during terminal cleanup.
+                assert(ram[0]=='h55&&writes==LINE_BEATS&&registers_seen[10]=='h55&&registers_seen[11]==1&&
                     registers_seen[12]==1&&registers_seen[13]=='h28&&wfi_retirements==1&&returns==1&&irqs==1)
                 else begin
                     $fatal(1,"Real-cache WFI result/completion regression");

@@ -1,7 +1,8 @@
 // Inject failing beats while the tile runs twelve memory and CSR scenarios. Check precise
 // faults, MWBERR, interrupt 16 and inactive lanes of the three-lane report. The five
 // line-loss scenarios (EVICT through CLEAR_RACE) run only with a line-allocating data
-// cache; the uncached transport runs the others and must never report a lost line.
+// cache of two ways and 16-byte lines and print SKIP for other geometries; the uncached
+// transport runs the others and must never report a lost line.
 // Run: make sim source/core_tiles/base/core.toml BENCH=core_tile_tb CASE=directed
 
             bit done = 1'b0;
@@ -13,8 +14,13 @@
             // Each clean or halt scan spends one more edge on every set beyond the
             // baseline eight-set cache; FENCE runs two scans and the other scenarios one.
             localparam int EXTRA_SCAN_EDGES = dcache_uarch_pkg::NUM_SETS > 8 ? dcache_uarch_pkg::NUM_SETS - 8 : 0;
+            // The line-loss programs dirty two lines of one set and name 16-byte line addresses.
+            localparam int DATA_WAYS = dcache_uarch_pkg::DWAYS;
+            localparam bit LINE_LOSS_GEOMETRY = LINE_BYTES == 16 && DATA_WAYS == 2;
 `else
             localparam bit ALLOCATING_DATA = 0;
+            localparam int DATA_WAYS = 0;
+            localparam bit LINE_LOSS_GEOMETRY = 0;
             // Sizes the RAM model and the unused line-loss programs.
             localparam int LINE_BYTES = 16;
             localparam int SET_STRIDE = 64;
@@ -337,11 +343,9 @@
 
             initial begin
 `ifdef PRISM_HAS_DCACHE
-                assert (LINE_BYTES == 16 && dcache_uarch_pkg::DWAYS == 2 &&
-                    MODEL_WORDS * 4 <= `PRISM_RAM_BYTES &&
-                    memory_map_pkg::RAM_BASE == 32'h80000000)
+                assert (MODEL_WORDS * 4 <= `PRISM_RAM_BYTES && memory_map_pkg::RAM_BASE == 32'h80000000)
                 else begin
-                    $fatal(1, "Memory-fault fixture needs 16-byte lines, two ways and four set strides within RAM at 0x80000000");
+                    $fatal(1, "Memory-fault fixture needs four set strides within RAM at 0x80000000");
                 end
                 assert ((SET_STRIDE / LINE_BYTES) % dcache_uarch_pkg::NUM_SETS == 0 &&
                     SET_STRIDE != 2 * SET_STRIDE)
@@ -357,11 +361,11 @@
                 run(LOAD);
                 check_trap(LOAD, 5, 16, 32'h80000000);
 
-                // A cache fails the upper refill beat; a store whose refill fails completes
-                // only by entering a store queue. The uncached transport fails the store's
-                // own write beat.
+                // A cache fails a later refill beat, or the only beat of an eight-byte
+                // line; a store whose refill fails completes only by entering a store
+                // queue. The uncached transport fails the store's own write beat.
                 if (ALLOCATING_DATA) begin
-                    fail_address = 32'h80000008;
+                    fail_address = LINE_BYTES > 8 ? 32'h80000008 : 32'h80000000;
                 end
                 else begin
                     fail_write = 1;
@@ -402,7 +406,12 @@
                     $fatal(1, "Read-only CSR reads trapped or returned wrong values");
                 end
 
-                if (ALLOCATING_DATA) begin
+                if (ALLOCATING_DATA && !LINE_LOSS_GEOMETRY) begin
+                    $display("SKIP: memory_fault line-loss scenarios: need two ways of 16-byte lines, not %0d of %0d bytes",
+                        DATA_WAYS, LINE_BYTES);
+                    $display("CASE: Base precise data faults and CSR legality");
+                end
+                else if (ALLOCATING_DATA) begin
                     fail_write = 1;
                     fail_address = 32'h80000000;
                     run(EVICT);

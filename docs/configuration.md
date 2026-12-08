@@ -67,7 +67,8 @@ Some choices work only together:
 - A bus-master peripheral, such as [DMA](dma.md), needs a fabric with master
   ports; both supplied fabrics have them. On the direct fabric it also needs a
   data cache with a coherent bus port, so a SoC using `live_data` cannot install one.
-- With either supplied data cache, RAM origin and size are multiples of sixteen bytes.
+- RAM origin and size are multiples of the data cache's line size, and ROM and
+  RAM origins and sizes are multiples of the instruction cache's line size.
 - A UART bridge needs every target SoC on one 100-MHz peripheral clock, each with a
   [boot service](glossary.md).
 - The supplied interrupt controller serves up to 32 harts.
@@ -396,30 +397,50 @@ rejects `live_data` with `requires interfaces.coherent`. Restore the tile manife
 git restore source/core_tiles/base/tile.toml
 ```
 
-Cache capacity lives in the `[microarchitecture]` table of the cache's own
-`component.toml`:
+Cache geometry lives in the `[microarchitecture]` table of the cache's own
+`component.toml`. Capacity is sets × ways × line bytes:
 
-| Setting | Cache manifest | Meaning | Range, supplied value |
-| --- | --- | --- | --- |
-| `IIDX_W` | `source/caches/instruction/component.toml` | Base-two logarithm of the line count | 1–28, 4 |
-| `DIDX_W` | `source/caches/probed_data/component.toml`, `source/caches/live_data/component.toml` | Base-two logarithm of the set count | 1–27, 3 |
-| `STORE_QUEUE_SIZE` | `source/caches/probed_data/component.toml` | [Store queue](memory.md#store-queue) entries; `0` removes the queue | 0–2147483647, 4 |
+| Setting | Meaning | Accepted values, supplied value |
+| --- | --- | --- |
+| `IIDX_W` | Base-two logarithm of the instruction cache's set count | 1–28, 4 |
+| `IWAYS` | Instruction cache lines per set | 1, 2, 4, 8; 1 |
+| `ILINE_BYTES` | Instruction cache line size in bytes | 8, 16, 32, 64; 8 |
+| `DIDX_W` | Base-two logarithm of the data cache's set count | 1–27, 3 |
+| `DWAYS` | Data cache lines per set | `live_data`: 1, 2, 4, 8; `probed_data`: 2. Supplied: 2 |
+| `DLINE_BYTES` | Data cache line size in bytes | `live_data`: 8, 16, 32, 64; `probed_data`: 16. Supplied: 16 |
+| `STORE_QUEUE_SIZE` | `probed_data` [store queue](memory.md#store-queue) entries; `0` removes the queue | 0–2147483647, 4 |
+
+The `I` settings belong to `source/caches/instruction/component.toml` and the `D`
+settings to `source/caches/live_data/component.toml` and
+`source/caches/probed_data/component.toml`. With more than one way, a miss
+replaces a tree pseudo-LRU way of its set; the instruction cache fills an invalid
+way first. A line moves as `LINE_BYTES / 8` fabric [beats](glossary.md).
+
+`make check` also rejects these combinations:
+
+- an index width and line size that leave no tag bit of a 32-bit address;
+- a RAM origin or size that is not a whole number of data-cache lines, or a ROM
+  or RAM origin or size that is not a whole number of instruction-cache lines;
+- a `probed_data` line that differs from the 16-byte snooped line of `atomic_snoop`
+  or `direct`. Both supplied fabrics and `probed_data` fix this line size.
 
 Each range lists every value the cache manifest accepts: what a 32-bit address,
-with at least one tag bit, or the signed RTL parameter can represent. Practical
-sizes are far smaller: cache storage doubles with each index bit, and each
-store-queue entry adds its own registers and address comparison, so choose values
-that your FPGA and simulation host can hold. [`make synth`](build-system.md#verbs)
-reports the utilization of a build.
-
-Instruction lines hold eight bytes; the RTL fixes data caches at two ways and
-sixteen-byte lines.
+with at least one tag bit at the supplied line size, or the signed RTL parameter
+can represent. Practical sizes are far smaller: cache storage doubles with each
+index bit, and each store-queue entry adds its own registers and address
+comparison, so choose values that your FPGA and simulation host can hold.
+[`make synth`](build-system.md#verbs) reports the utilization of a build.
 
 The supplied benches derive their addresses from the selected geometry.
 
-- `icache_tb` visits every line in caches of up to 4096 lines. For larger caches,
-  it visits the first and last indices and each index with one bit set or one bit clear.
-- A `dcache_tb` case whose same-set addresses do not fit in the cacheable RAM
+- `icache_tb` visits every line of a direct-mapped cache with eight-byte lines and
+  your set count, up to 4096 lines. For larger caches, it visits the first and last
+  indices and each index with one bit set or one bit clear. Its geometry trials
+  run several fixed combinations of sets, ways and line size, and one with your
+  settings.
+- The `live_data` `dcache_tb` runs the same kind of geometry trials. A trial whose
+  test lines do not fit in installed RAM prints a `SKIP` line.
+- A `probed_data` `dcache_tb` case whose same-set addresses do not fit in the cacheable RAM
   window, the memory map's `ram_reserved_bytes`, prints a `SKIP` line with its
   reason. A case with a store queue also needs them within installed RAM,
   `ram_bytes`, because the cache faults a queued store outside it. The bench's
@@ -529,8 +550,10 @@ expect `prism_memory_map.h`, in the directory that the `Generated inputs:` line
 names, to define `PRISM_RAM_BYTES` as `0x00020000` (128 KiB).
 
 Change `rom_bytes` to resize ROM. Sizes are positive multiples of eight and fit
-their reserved windows. With either supplied data cache, RAM origin and size are
-also multiples of sixteen, so a complete cache line fits. The boot service image
+their reserved windows. RAM origin and size are also multiples of the data
+cache's line size, 16 bytes as supplied, and ROM and RAM origins and sizes are
+multiples of the instruction cache's line size, 8 bytes as supplied, so every
+cache line refills from installed storage. The boot service image
 must fit in ROM. [Memory map rules](memory.md#memory-map-rules) list the other rules.
 Follow [the rebuild table](#after-a-hardware-change). Every supplied SoC and test
 SoC reads this map, so restore it:

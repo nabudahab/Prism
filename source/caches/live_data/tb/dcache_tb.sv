@@ -1,0 +1,456 @@
+`timescale 1ns/1ps
+`include "riscv_pkg.vh"
+`include "core_memory_pkg.vh"
+`include "dcache_uarch_pkg.vh"
+`include "memory_map_pkg.vh"
+`include "memory_bus_pkg.vh"
+`include "cache_fabric_if.vh"
+`include "dcache_if.vh"
+`include "coherent_bus_if.vh"
+
+// Each trial instantiates a dcache with its own INDEX_W, WAYS and LINE_BYTES over a
+// byte-array RAM model at RAM_BASE that waits 0-2 cycles per beat and fails one
+// chosen beat address, for reads or for writes, while poisoned. The coherence
+// inputs are tied idle and the hart raises neither probe_accept nor lock.
+// A monitor checks that each line transfer presents its beats in address order
+// from the line's first byte with every byte lane selected. The program checks
+// that WAYS lines of one set stay resident, that the most recently used line
+// survives a conflicting refill, that evicting a dirty line writes LINE_BYTES / 8
+// beats before the refill, then random byte, halfword and word loads and stores
+// over conflicting sets with poisoned beats and cleans. Every load returns the
+// hart's last stored value, an access faults only when its refill reads a
+// poisoned beat, and after each clean and the final halt RAM matches the hart's
+// view. A failed write-back drops its line, so the bench then reloads that
+// line's expected bytes from RAM. A trial whose test lines exceed installed RAM
+// prints SKIP.
+// Trial key (INDEX_W, WAYS, LINE_BYTES): 0 (2,1,8), 1 (2,2,16), 2 (1,4,32),
+// 3 (2,8,64), 4 (3,2,64), 5 (1,4,8), 6 the manifest geometry.
+// Run: make sim source/caches/live_data/component.toml BENCH=dcache_tb
+module dcache_tb;
+    import riscv_pkg::*;
+    import core_memory_pkg::*;
+    import memory_bus_pkg::*;
+
+    localparam int TRIALS = 7;
+
+    function automatic int trial_index_w(input int trial);
+        case (trial)
+            0, 1, 3: begin
+                return 2;
+            end
+
+            2, 5: begin
+                return 1;
+            end
+
+            4: begin
+                return 3;
+            end
+
+            default: begin
+                return dcache_uarch_pkg::DIDX_W;
+            end
+        endcase
+    endfunction
+
+    function automatic int trial_ways(input int trial);
+        case (trial)
+            0: begin
+                return 1;
+            end
+
+            1, 4: begin
+                return 2;
+            end
+
+            2, 5: begin
+                return 4;
+            end
+
+            3: begin
+                return 8;
+            end
+
+            default: begin
+                return dcache_uarch_pkg::DWAYS;
+            end
+        endcase
+    endfunction
+
+    function automatic int trial_line_bytes(input int trial);
+        case (trial)
+            0, 5: begin
+                return 8;
+            end
+
+            1: begin
+                return 16;
+            end
+
+            2: begin
+                return 32;
+            end
+
+            3, 4: begin
+                return 64;
+            end
+
+            default: begin
+                return dcache_uarch_pkg::DLINE_BYTES;
+            end
+        endcase
+    endfunction
+
+    wire [TRIALS-1:0] trial_done;
+    wire [TRIALS-1:0] trial_skipped;
+
+    for (genvar trial = 0; trial < TRIALS; trial++) begin : trials_
+        localparam int INDEX_W = trial_index_w(trial);
+        localparam int WAYS = trial_ways(trial);
+        localparam int LINE_BYTES = trial_line_bytes(trial);
+        localparam int SETS = 1 << INDEX_W;
+        localparam int BEATS = LINE_BYTES / 8;
+        localparam int TEST_SETS = SETS < 4 ? SETS : 4; // sets the random phase visits
+        localparam int TAGS = 2 * WAYS + 1; // tags per set the program uses
+        localparam longint SET_STRIDE = longint'(SETS) * LINE_BYTES; // bytes between lines of one set
+        localparam longint SPAN = TAGS * SET_STRIDE; // bytes from RAM_BASE the program uses
+        localparam bit FITS = SPAN <= longint'(`PRISM_RAM_BYTES);
+        localparam int MODEL_BYTES = FITS ? int'(SPAN) : 8;
+        localparam int WAIT = trial % 3; // waiting cycles before each beat completes
+        localparam word_t RAM_BASE = memory_map_pkg::RAM_BASE;
+
+        logic finished = 1'b0;
+        logic skipped = 1'b0;
+        assign trial_done[trial] = finished;
+        assign trial_skipped[trial] = skipped;
+
+        logic clk = 0;
+        logic n_rst = 0;
+        always #5 clk = !clk;
+        dcache_if request();
+        cache_fabric_if bus();
+        coherent_bus_if coherent();
+        assign coherent.shared = 1'b0;
+        assign coherent.upgrade_wait = 1'b0;
+        assign coherent.lock_wait = 1'b0;
+        assign coherent.snoop_command = coherence_pkg::SNOOP_NONE;
+        assign coherent.snoop_address = '0;
+        dcache #(.INDEX_W(INDEX_W), .WAYS(WAYS), .LINE_BYTES(LINE_BYTES)) DUT(clk, n_rst, request, bus, coherent);
+
+        // Tasks drive and sample the hart port through these signals.
+        logic read_enable = 1'b0;
+        logic write_enable = 1'b0;
+        access_size_t size = ACCESS_WORD;
+        word_t address = RAM_BASE;
+        word_t write_data = '0;
+        logic clean = 1'b0;
+        logic halt = 1'b0;
+        wire hit = request.hit;
+        wire fault = request.access_fault;
+        wire [31:0] read_data = request.read_data;
+        wire clean_done = request.clean_done;
+        wire flushed = request.flushed;
+        assign request.read_enable = read_enable;
+        assign request.write_enable = write_enable;
+        assign request.size = size;
+        assign request.address = address;
+        assign request.write_data = write_data;
+        assign request.clean = clean;
+        assign request.halt = halt;
+        assign request.lock = 1'b0;
+        assign request.probe_accept = 1'b0;
+        assign request.probe_address = '0;
+        assign request.probe_size = ACCESS_WORD;
+
+        logic [7:0] memory[MODEL_BYTES]; // RAM from RAM_BASE
+        logic [7:0] expected[MODEL_BYTES]; // the hart's view of the same bytes
+        int age = 0; // waiting cycles of the current beat
+        int read_beats = 0; // completed read beats, including failed ones
+        int write_beats = 0; // completed write beats, including failed ones
+        int line_beat = 0; // beats of the current line transfer completed so far
+        word_t line_start = '0; // first byte of the line being transferred
+        logic poisoned = 1'b0;
+        logic poison_write = 1'b0; // the poisoned beat fails writes rather than reads
+        word_t poison = '0; // beat address that fails while poisoned
+        logic data_request;
+        logic completion;
+        int offset; // bus.data_address - RAM_BASE
+        assign data_request = bus.data_read || bus.data_write;
+        assign completion = data_request && !bus.data_wait;
+        assign offset = int'(bus.data_address - RAM_BASE);
+
+        function automatic beat_t memory_beat(input word_t beat_address);
+            beat_t beat;
+            int base;
+            base = int'(beat_address - RAM_BASE);
+            for (int lane = 0; lane < 8; lane++) begin
+                beat[8 * lane +: 8] = base >= 0 && base + lane < MODEL_BYTES ? memory[base + lane] : 8'hxx;
+            end
+            return beat;
+        endfunction
+
+        assign bus.data_wait = age < WAIT;
+        assign bus.data_error = poisoned && bus.data_address == poison && (poison_write ? bus.data_write : bus.data_read);
+        assign bus.data_read_data = memory_beat(bus.data_address);
+
+        // Line transfers run their beats in order from the line's first byte;
+        // a failed beat ends the transfer.
+        always @(posedge clk) begin
+            if (!n_rst || !data_request) begin
+                age <= 0;
+            end
+            else if (bus.data_wait) begin
+                age <= age + 1;
+            end
+            else begin
+                age <= 0;
+                assert (bus.data_mask == 8'hff && offset >= 0 && offset + 8 <= MODEL_BYTES)
+                else begin
+                    $fatal(1, "Trial %0d: beat at %08x mask %02x outside the cached test lines", trial,
+                        bus.data_address, bus.data_mask);
+                end
+                if (line_beat == 0) begin
+                    assert (offset % LINE_BYTES == 0)
+                    else begin
+                        $fatal(1, "Trial %0d: line transfer starts at %08x inside a line", trial, bus.data_address);
+                    end
+                    line_start <= bus.data_address;
+                end
+                else begin
+                    assert (bus.data_address == line_start + 8 * line_beat)
+                    else begin
+                        $fatal(1, "Trial %0d: beat %0d at %08x, expected %08x", trial, line_beat,
+                            bus.data_address, line_start + 8 * line_beat);
+                    end
+                end
+                line_beat <= bus.data_error || line_beat + 1 == BEATS ? 0 : line_beat + 1;
+                if (bus.data_read) begin
+                    read_beats <= read_beats + 1;
+                end
+                else begin
+                    write_beats <= write_beats + 1;
+                end
+                if (bus.data_write && !bus.data_error) begin
+                    for (int lane = 0; lane < 8; lane++) begin
+                        memory[offset + lane] <= bus.data_write_data[8 * lane +: 8];
+                    end
+                end
+            end
+
+            // A lost line holds whatever RAM accepted; the next access refills it.
+            if (n_rst && request.writeback_failed) begin
+                assert (request.writeback_failed_line % LINE_BYTES == 0)
+                else begin
+                    $fatal(1, "Trial %0d: lost line %08x is not line-aligned", trial, request.writeback_failed_line);
+                end
+                for (int byte_index = 0; byte_index < LINE_BYTES; byte_index++) begin
+                    expected[int'(request.writeback_failed_line - RAM_BASE) + byte_index] =
+                        memory[int'(request.writeback_failed_line - RAM_BASE) + byte_index];
+                end
+            end
+        end
+
+        function automatic word_t line_address(input int tag, input int set);
+            return RAM_BASE + word_t'(longint'(tag) * SET_STRIDE + set * LINE_BYTES);
+        endfunction
+
+        // Runs one access until hit or access_fault. A load must return the
+        // hart's view; a store updates it. Returns 1 on a fault.
+        task automatic access(input word_t target, input access_size_t access_size, input bit store,
+                input word_t value, output bit faulted);
+            int cycles;
+            int bytes;
+            int base;
+            word_t view;
+            bytes = access_size == ACCESS_BYTE ? 1 : (access_size == ACCESS_HALF ? 2 : 4);
+            base = int'(target - RAM_BASE);
+            view = '0;
+            for (int lane = 0; lane < bytes; lane++) begin
+                view[8 * lane +: 8] = expected[base + lane];
+            end
+            @(negedge clk);
+            address = target;
+            size = access_size;
+            write_data = value;
+            read_enable = !store;
+            write_enable = store;
+            cycles = 0;
+            #1;
+            while (!hit && !fault) begin
+                @(negedge clk);
+                #1;
+                cycles++;
+                assert (cycles < 40 + 8 * BEATS)
+                else begin
+                    $fatal(1, "Trial %0d: access at %08x timed out", trial, target);
+                end
+            end
+            faulted = fault;
+            assert (!(hit && fault))
+            else begin
+                $fatal(1, "Trial %0d: hit and access_fault together at %08x", trial, target);
+            end
+            if (fault) begin
+                assert (poisoned && !poison_write && poison - (target & ~word_t'(LINE_BYTES - 1)) < LINE_BYTES)
+                else begin
+                    $fatal(1, "Trial %0d: access at %08x faulted without a failing refill beat", trial, target);
+                end
+            end
+            else if (store) begin
+                for (int lane = 0; lane < bytes; lane++) begin
+                    expected[base + lane] = value[8 * lane +: 8];
+                end
+            end
+            else begin
+                assert (read_data == view)
+                else begin
+                    $fatal(1, "Trial %0d: load %0d bytes at %08x returned %08x, expected %08x", trial, bytes,
+                        target, read_data, view);
+                end
+            end
+            @(negedge clk);
+            read_enable = 1'b0;
+            write_enable = 1'b0;
+        endtask
+
+        task automatic load(input int tag, input int set, input int expected_reads, input string label);
+            int reads_before;
+            bit faulted;
+            reads_before = read_beats;
+            access(line_address(tag, set) + 4, ACCESS_WORD, 1'b0, '0, faulted);
+            assert (!faulted && read_beats - reads_before == expected_reads)
+            else begin
+                $fatal(1, "Trial %0d: %s read %0d beats, expected %0d", trial, label, read_beats - reads_before,
+                    expected_reads);
+            end
+        endtask
+
+        // Cleans every dirty line, then compares RAM with the hart's view.
+        task automatic maintain(input bit terminal);
+            int cycles;
+            @(negedge clk);
+            clean = !terminal;
+            halt = terminal;
+            cycles = 0;
+            while (!(terminal ? flushed : clean_done)) begin
+                @(negedge clk);
+                cycles++;
+                assert (cycles < 200 + SETS * (1 + WAYS * (BEATS + 2) * (WAIT + 1)))
+                else begin
+                    $fatal(1, "Trial %0d: maintenance did not complete", trial);
+                end
+            end
+            @(negedge clk);
+            for (int byte_index = 0; byte_index < MODEL_BYTES; byte_index++) begin
+                assert (memory[byte_index] == expected[byte_index])
+                else begin
+                    $fatal(1, "Trial %0d: RAM byte %08x is %02x after maintenance, expected %02x", trial,
+                        RAM_BASE + byte_index, memory[byte_index], expected[byte_index]);
+                end
+            end
+            clean = 1'b0;
+            @(negedge clk);
+        endtask
+
+        initial begin
+            bit faulted;
+            int reads_before;
+            int writes_before;
+            for (int byte_index = 0; byte_index < MODEL_BYTES; byte_index++) begin
+                memory[byte_index] = 8'(byte_index * 37 + trial);
+                expected[byte_index] = memory[byte_index];
+            end
+            repeat (2) begin
+                @(negedge clk);
+            end
+            n_rst = 1'b1;
+            if (!FITS) begin
+                $display("SKIP: dcache_tb trial %0d needs %0d bytes of installed RAM", trial, SPAN);
+                skipped = 1'b1;
+                finished = 1'b1;
+            end
+            wait (FITS);
+
+            // One set holds WAYS lines; each costs one refill of BEATS beats.
+            for (int tag = 0; tag < WAYS; tag++) begin
+                load(tag, 0, BEATS, "first fill");
+            end
+            for (int tag = 0; tag < WAYS; tag++) begin
+                load(tag, 0, 0, "resident way");
+            end
+
+            // Touch the oldest line, then refill a conflicting one. With several
+            // ways the touched line and the refilled line are both resident; a
+            // direct-mapped set alternates between them.
+            load(0, 0, 0, "touched line");
+            load(WAYS, 0, BEATS, "conflicting fill");
+            load(0, 0, WAYS > 1 ? 0 : BEATS, "most recently used line after a conflicting fill");
+
+            // Evicting a dirty line writes its BEATS beats before the refill.
+            for (int tag = 0; tag < WAYS; tag++) begin
+                access(line_address(tag, SETS - 1) + LINE_BYTES - 4, ACCESS_WORD, 1'b1, 32'h5a000000 | tag, faulted);
+            end
+            reads_before = read_beats;
+            writes_before = write_beats;
+            load(WAYS, SETS - 1, BEATS, "refill over a dirty line");
+            assert (write_beats - writes_before == BEATS)
+            else begin
+                $fatal(1, "Trial %0d: dirty eviction wrote %0d beats, expected %0d", trial,
+                    write_beats - writes_before, BEATS);
+            end
+            maintain(1'b0);
+
+            // Random traffic over conflicting lines with poisoned beats and cleans.
+            for (int step = 0; step < 600; step++) begin
+                access_size_t access_size;
+                int bytes;
+                word_t target;
+                case ($urandom_range(2, 0))
+                    0: begin
+                        access_size = ACCESS_BYTE;
+                    end
+
+                    1: begin
+                        access_size = ACCESS_HALF;
+                    end
+
+                    default: begin
+                        access_size = ACCESS_WORD;
+                    end
+                endcase
+                bytes = access_size == ACCESS_BYTE ? 1 : (access_size == ACCESS_HALF ? 2 : 4);
+                target = line_address($urandom_range(TAGS - 1, 0), $urandom_range(TEST_SETS - 1, 0)) +
+                    word_t'(bytes * $urandom_range(LINE_BYTES / bytes - 1, 0));
+                if ($urandom_range(23, 0) == 0) begin
+                    poisoned = !poisoned;
+                    poison_write = $urandom_range(1, 0);
+                    poison = line_address($urandom_range(TAGS - 1, 0), $urandom_range(TEST_SETS - 1, 0)) +
+                        word_t'(8 * $urandom_range(BEATS - 1, 0));
+                end
+                if ($urandom_range(79, 0) == 0) begin
+                    maintain(1'b0);
+                end
+                access(target, access_size, $urandom_range(1, 0), $urandom, faulted);
+            end
+            poisoned = 1'b0;
+            maintain(1'b1);
+            finished = 1'b1;
+        end
+    end
+
+    initial begin
+        string trials[2]; // [0] trials that ran, [1] trials that printed SKIP
+        wait (&trial_done === 1'b1);
+        for (int trial = 0; trial < TRIALS; trial++) begin
+            trials[trial_skipped[trial]] = {trials[trial_skipped[trial]], $sformatf(" (%0d,%0d,%0d)",
+                trial_index_w(trial), trial_ways(trial), trial_line_bytes(trial))};
+        end
+        if (trials[1] == "") begin
+            $display("PASS: dcache_tb ran geometry%s", trials[0]);
+        end
+        else begin
+            $display("PASS: dcache_tb ran geometry%s; skipped%s", trials[0], trials[1]);
+        end
+        $finish;
+    end
+endmodule

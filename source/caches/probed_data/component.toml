@@ -15,6 +15,8 @@ coherent = "prism_coherent_bus_v1"
 [microarchitecture]
 COHERENCE_PROTOCOL = "MESI"
 DIDX_W = 3
+DWAYS = 2
+DLINE_BYTES = 16
 STORE_QUEUE_SIZE = 4
 
 [microarchitecture_options.COHERENCE_PROTOCOL]
@@ -24,6 +26,14 @@ default = "MESI"
 [microarchitecture_options.DIDX_W]
 # A 32-bit address leaves at least one tag bit after the index and 16-byte offset.
 range = [1, 27]
+
+[microarchitecture_options.DWAYS]
+# The lookup, snoop and replacement paths implement two ways.
+values = [2]
+
+[microarchitecture_options.DLINE_BYTES]
+# A line is the coherent fabric's line: two beats held in two BRAM rows.
+values = [16]
 
 [microarchitecture_options.STORE_QUEUE_SIZE]
 # Zero bypasses the queue. The upper bound is the signed RTL parameter's

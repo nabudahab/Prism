@@ -1,11 +1,13 @@
 // Inject tile fabric beat errors with register storage initialized under reset. Check
-// traps, lost-line records and error interrupts.
+// traps, lost-line records and error interrupts. With a data cache, the refill and
+// eviction checks need two ways of 16-byte lines and print SKIP for other geometries.
 // Run: make sim verification/configs/singlecycle.toml BENCH=core_tile_tb CASE=directed
 
             bit done = 0;
         `ifdef PRISM_HAS_DCACHE
             localparam int LINE_BYTES = 1 << (dcache_uarch_pkg::DBLK_W + dcache_uarch_pkg::DBYT_W);
             localparam int SET_STRIDE = dcache_uarch_pkg::NUM_SETS * LINE_BYTES;
+            localparam bit LINE_GEOMETRY = LINE_BYTES == 16 && dcache_uarch_pkg::DWAYS == 2; // the fixture's beat and eviction addresses
         `else
             localparam int SET_STRIDE = 0;
         `endif
@@ -236,11 +238,11 @@
 
             initial begin
         `ifdef PRISM_HAS_DCACHE
-                assert (LINE_BYTES == 16 && dcache_uarch_pkg::DWAYS == 2 &&
+                assert (!LINE_GEOMETRY ||
                     SET_STRIDE >= 64 && 2 * SET_STRIDE < 2048 && 3 * SET_STRIDE <= `PRISM_RAM_BYTES &&
                     memory_map_pkg::RAM_BASE == 32'h80000000)
                 else begin
-                    $fatal(1, "Singlecycle fault fixture needs two ways, 4..32 sets and signed 12-bit eviction offsets");
+                    $fatal(1, "Singlecycle fault fixture needs 4..32 sets and signed 12-bit eviction offsets");
                 end
                 assert ((SET_STRIDE / LINE_BYTES) % dcache_uarch_pkg::NUM_SETS == 0 &&
                     SET_STRIDE != 2 * SET_STRIDE)
@@ -251,19 +253,25 @@
                 // lw x5,0(x1): fail the first read beat (or cacheless load beat).
                 check_fault(32'h0000a283,5,32'h80000000);
         `ifdef PRISM_HAS_DCACHE
-                // Fail the upper refill beat; the half-filled line must stay invalid.
-                check_fault(32'h0000a283,5,32'h80000008); // lw x5,0(x1)
-                // sw x0,0(x1): write-allocate fails on either refill beat.
-                check_fault(32'h0000a023,7,32'h80000000);
-                check_fault(32'h0000a023,7,32'h80000008);
-                // A failed eviction drops its victim on either beat; the load completes.
-                check_lost_line(EVICT,32'h80000000,10);
-                check_lost_line(EVICT,32'h80000008,10);
-                check_lost_line(EVICT_IRQ,32'h80000000,16);
-                check_lost_line(FENCE_I,32'h80000000,9);
-                check_lost_line(FENCE_I_IRQ,32'h80000008,15);
-                check_lost_line(OVERFLOW,0,10);
-                check_lost_line(WFI_FLUSH,0,7);
+                if (!LINE_GEOMETRY) begin
+                    $display("SKIP: cache_faults refill and eviction checks: need two ways of 16-byte lines, not %0d of %0d bytes",
+                        dcache_uarch_pkg::DWAYS, LINE_BYTES);
+                end
+                else begin
+                    // Fail the upper refill beat; the half-filled line must stay invalid.
+                    check_fault(32'h0000a283,5,32'h80000008); // lw x5,0(x1)
+                    // sw x0,0(x1): write-allocate fails on either refill beat.
+                    check_fault(32'h0000a023,7,32'h80000000);
+                    check_fault(32'h0000a023,7,32'h80000008);
+                    // A failed eviction drops its victim on either beat; the load completes.
+                    check_lost_line(EVICT,32'h80000000,10);
+                    check_lost_line(EVICT,32'h80000008,10);
+                    check_lost_line(EVICT_IRQ,32'h80000000,16);
+                    check_lost_line(FENCE_I,32'h80000000,9);
+                    check_lost_line(FENCE_I_IRQ,32'h80000008,15);
+                    check_lost_line(OVERFLOW,0,10);
+                    check_lost_line(WFI_FLUSH,0,7);
+                end
         `else
                 // sw x0,0(x1): fail the cacheless store beat itself.
                 check_fault(32'h0000a023,7,32'h80000000,1);

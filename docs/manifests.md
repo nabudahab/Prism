@@ -444,8 +444,12 @@ When both caches set it to `true`, the build uses the data cache's
 | --- | --- | --- |
 | `microarchitecture.COHERENCE_PROTOCOL` | Line-allocating coherent caches | Identifier the fabric supports. Supply a value or define a component default. |
 | `microarchitecture.DIDX_W` | Supplied allocating data caches | Log2 set count |
+| `microarchitecture.DWAYS` | Supplied allocating data caches | Lines per set, a power of two |
+| `microarchitecture.DLINE_BYTES` | Supplied allocating data caches | Line size, a power of two of at least 8 bytes |
 | `microarchitecture.STORE_QUEUE_SIZE` | `probed_data` | Queue entries. Zero removes the queue. |
-| `microarchitecture.IIDX_W` | Supplied allocating instruction cache | Log2 line count |
+| `microarchitecture.IIDX_W` | Supplied allocating instruction cache | Log2 set count |
+| `microarchitecture.IWAYS` | Supplied allocating instruction cache | Lines per set, a power of two |
+| `microarchitecture.ILINE_BYTES` | Supplied allocating instruction cache | Line size, a power of two of at least 8 bytes |
 | `interfaces.coherent` | For a protocol setting | Cache's coherence sideband interface ID |
 | `capabilities.coherence` | Coherent cache | Protocols implemented by its RTL |
 | `capabilities.allocates_lines` | No | Boolean; `false` identifies a nonallocating transport; defaults to `true` |
@@ -461,8 +465,11 @@ An inherited cache manifest keeps each source, include, check and runner path
 relative to the file containing that path.
 Cache packages read each setting as `PRISM_DCACHE_<KEY>` from the generated
 `dcache_config.vh` or `PRISM_ICACHE_<KEY>` from `icache_config.vh`, and derive
-index and tag types from it. The RTL
-fixes the line sizes and CPU word size and provides two ways per data-cache set.
+index, offset and tag types from it. The build reads a cache's geometry from the
+`<P>IDX_W`, `<P>WAYS` and `<P>LINE_BYTES` settings, where `<P>` is `D` or `I`.
+It rejects a geometry that leaves no tag bit, a line that is not a whole number
+of eight-byte beats, storage regions that are not whole lines, and a coherent
+cache whose line differs from its fabric's `capabilities.coherent_line_bytes`.
 Each tile-array slot uses its own cache manifest and generated headers. The array
 defines a name from a cache entry point's `integration.defines` only when the
 selected cache entry points of every slot declare it, even when the core declares it too.
@@ -477,7 +484,7 @@ table in its component manifest. Put requested values in `[microarchitecture]`.
 | Key in each option table | Required | Meaning |
 | --- | --- | --- |
 | `range` | One of `range`, `values`, `type` | Two inclusive integer bounds, low to high. Renders as a decimal integer. |
-| `values` | One of `range`, `values`, `type` | Nonempty array of unique SystemVerilog identifiers. Renders as an unquoted identifier. |
+| `values` | One of `range`, `values`, `type` | Nonempty array of unique SystemVerilog identifiers, or of unique integers. Renders as an unquoted identifier or a decimal integer. |
 | `type` | One of `range`, `values`, `type` | `"boolean"`. Renders as `1'b0` or `1'b1`. |
 | `default` | No | Valid value used when `[microarchitecture]` omits the setting |
 
@@ -496,6 +503,7 @@ macro. A component with no settings can omit both tables.
 | `interfaces.master` | For bus masters | Peripheral master interface ID, `prism_mmio64_v1` |
 | `integration.master_count_parameter` | For bus masters | `"NUM_MASTERS"`; number of installed master ports |
 | `capabilities.coherence` | Coherent fabric | Protocol identifiers the fabric supports |
+| `capabilities.coherent_line_bytes` | Snooping fabric | Bytes in each coherent line transaction; coherent caches use this line size |
 | `microarchitecture.CLEAN_LINE_SOURCE` | `atomic_snoop` | `"FROM_MEMORY"` or `"FROM_PEER"` |
 | `microarchitecture.REGISTERED_REQUEST` | `atomic_snoop` | Boolean; capture each selected beat before memory |
 | `microarchitecture.REGISTERED_RESPONSE` | `atomic_snoop` | Boolean; deliver each saved completion one cycle later |

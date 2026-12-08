@@ -85,16 +85,14 @@ A cache manifest's `test_tile` key supplies the tile its benches run in.
 
 | Bench | Checks | Run with | Guide |
 | --- | --- | --- | --- |
-| `source/caches/instruction/tb/icache_tb.sv` | Hits, faults, invalidation, reset | `source/caches/instruction/component.toml` | [Change caches](configuration.md#change-caches) |
+| `source/caches/instruction/tb/icache_tb.sv` | Hits, faults, invalidation, reset; sets, ways and line sizes | `source/caches/instruction/component.toml` | [Change caches](configuration.md#change-caches) |
+| `source/caches/live_data/tb/dcache_tb.sv` | Sets, ways, line sizes, PLRU replacement, dirty evictions, errors, clean and halt | `source/caches/live_data/component.toml` | [Change caches](configuration.md#change-caches) |
 | `source/caches/probed_data/tb/dcache_tb.sv` | Accesses, errors, MMIO, queued stores, delayed probes, repeated probes during dirty snoop supply, line locks and reservation invalidation under MSI/MESI | `source/caches/probed_data/component.toml` | [Caches and visibility](memory.md#caches-and-visibility) |
 | `source/caches/store_queue/tb/store_queue_tb.sv` | FIFO order, byte overlap and youngest-store forwarding through the final RV32 word | `source/caches/store_queue/component.toml` | [Store queue](memory.md#store-queue) |
 | `source/caches/uncached/tb/uncached_instruction_tb.sv` | Uncached fetch completion, redirects, faults, reset | `source/caches/uncached/component.toml` | [Change caches](configuration.md#change-caches) |
 | `source/caches/uncached/tb/uncached_data_tb.sv` | Uncached load/store lanes, faults, clean and halt | `source/caches/uncached/component.toml` | [Change caches](configuration.md#change-caches) |
 | `source/memory_fabrics/direct/tb/cache_fabric_tb.sv` | Data priority, fetch ownership, errors, reset; snooped master beats, dirty drains, line atomicity, fairness, locks and upgrades | `source/memory_fabrics/direct/fabric.toml` | [Change the fabric](configuration.md#3-change-the-tile-count-or-fabric) |
 | `source/memory_fabrics/atomic_snoop/tb/atomic_snoop_bus_tb.sv` | Snooped and master beats, stages, line locks and handoffs, holder diagnostics | `source/memory_fabrics/atomic_snoop/fabric.toml` | [Bus masters and coherence](memory.md#bus-masters-and-cache-coherence) |
-
-`source/caches/live_data/component.toml` has no bench of its own; `make sim` on
-it runs the context bench named by `test_tile_benches` with that cache installed.
 
 ## SoC building blocks
 

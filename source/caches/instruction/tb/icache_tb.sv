@@ -3,567 +3,98 @@
 `include "icache_if.vh"
 `include "cache_fabric_if.vh"
 
-// I-cache with address-derived refill words, three-cycle waits and injected errors.
-// Error beats carry inverted words, so installing one returns a wrong instruction.
-// Checks resident/conflict hits, held and redirected faults, a fault kept across a
-// disabled lookup of another line, invalidation that hides and clears a held fault,
-// and invalidation that drains refills and acknowledges once; reset cancels
-// requests and invalidates resident lines. Lines 2 GiB apart stay distinct, a
-// redirected successful refill installs only its saved line, a failed refill
-// over a resident conflicting line retries instead of hitting, and invalidation
-// exposes rewritten memory at both words of each tested line. Walks visit every
-// index through 4096 lines. Larger caches use the first and last indices and
-// each index bit set alone and cleared alone.
+// Independent icache instances use address-derived memory models. The adjacent
+// icache_tb_<case>.svh files implement directed, a direct-mapped eight-byte-line
+// fixture, and geometry, parameterised trials of associativity and line size.
+// The final PASS line names the cases and geometry trials that ran.
 // Run: make sim source/caches/instruction/component.toml BENCH=icache_tb
 module icache_tb;
     import riscv_pkg::*;
     import icache_uarch_pkg::*;
-    localparam word_t LINES = 32'd1 << IIDX_W;
-    localparam int WALK_LINES = LINES <= 4096 ? LINES : 2 + 2 * IIDX_W;
 
-    function automatic word_t line_address(input word_t tag_value, input word_t index_value,
-                                           input bit upper_word = 0);
-        return {tag_value[ITAG_W-1:0], index_value[IIDX_W-1:0], upper_word, 2'b00};
-    endfunction
+    // Geometry trial key, (INDEX_W, WAYS, LINE_BYTES): 0 (2,1,16), 1 (2,2,8),
+    // 2 (1,2,32), 3 (2,4,16), 4 (1,8,64), 5 (3,4,64), 6 the manifest geometry.
+    localparam int TRIALS = 7;
 
-    function automatic word_t walk_index(input int position);
-        word_t single_bit;
-        if (LINES <= 4096) begin
-            return word_t'(position);
-        end
-        if (position == 0) begin
-            return '0;
-        end
-        if (position == 1) begin
-            return LINES - 32'd1;
-        end
-        single_bit = 32'd1 << ((position - 2) / 2);
-        if (position % 2 == 0) begin
-            return single_bit;
-        end
-        return (LINES - 32'd1) ^ single_bit;
-    endfunction
-
-    localparam word_t BASE_LINE = line_address(0, 0);
-    logic clk=0;
-    logic n_rst=0;
-    always #5 clk=~clk;
-    icache_if fetch();
-    cache_fabric_if bus();
-    icache DUT(clk,n_rst,fetch,bus);
-    int age=0;
-    int beats=0;
-    logic inject_fault = 0;
-    word_t fault_line;
-    word_t active_address=0;
-    word_t generation=0; // XORed into every memory word; a change models rewritten code
-    function automatic word_t memory_word(input word_t addr, input word_t memory_generation);
-        return 32'h80000000 ^ addr ^ memory_generation;
-    endfunction
-    function automatic word_t instruction(input word_t addr);
-        return memory_word(addr, generation);
-    endfunction
-    assign bus.instruction_error = inject_fault && bus.instruction_address == fault_line;
-    assign bus.instruction_wait=age<3;
-    assign bus.instruction_data={memory_word(bus.instruction_address+4, generation),
-        memory_word(bus.instruction_address, generation)} ^ {64{bus.instruction_error}};
-    always @(posedge clk) begin
-        if(!n_rst || !bus.instruction_read) begin
-            age<=0;
-        end
-        else begin
-            if(age==0) begin
-                active_address<=bus.instruction_address;
-            end
-            else begin
-                assert(bus.instruction_address==active_address)
-                else begin
-                    $fatal(1,"Refill address changed under wait");
-                end
+    function automatic int trial_index_w(input int trial);
+        case (trial)
+            0, 1, 3: begin
+                return 2;
             end
 
-            age<=age+1;
-            if(!bus.instruction_wait) begin
-                beats<=beats+1;
+            2, 4: begin
+                return 1;
             end
-        end
+
+            5: begin
+                return 3;
+            end
+
+            default: begin
+                return IIDX_W;
+            end
+        endcase
+    endfunction
+
+    function automatic int trial_ways(input int trial);
+        case (trial)
+            0: begin
+                return 1;
+            end
+
+            1, 2: begin
+                return 2;
+            end
+
+            3, 5: begin
+                return 4;
+            end
+
+            4: begin
+                return 8;
+            end
+
+            default: begin
+                return IWAYS;
+            end
+        endcase
+    endfunction
+
+    function automatic int trial_line_bytes(input int trial);
+        case (trial)
+            0, 3: begin
+                return 16;
+            end
+
+            1: begin
+                return 8;
+            end
+
+            2: begin
+                return 32;
+            end
+
+            4, 5: begin
+                return 64;
+            end
+
+            default: begin
+                return ILINE_BYTES;
+            end
+        endcase
+    endfunction
+
+    if (1) begin : directed
+        `include "icache_tb_directed.svh"
     end
-    task automatic read_instruction(input word_t address);
-        int count;
-        @(negedge clk);
-        fetch.address=address;
-        fetch.read_enable=1;
-        count=0;
-        #1;
-        while(!fetch.hit) begin
-            @(negedge clk);
-            #1;
-            count++;
-            assert(count<20)
-            else begin
-                $fatal(1,"I-cache timeout");
-            end
-        end
-        assert(fetch.read_data==instruction(address))
-        else begin
-            $fatal(1,"I-cache word %x",address);
-        end
-    endtask
+
+    if (1) begin : geometry
+        `include "icache_tb_geometry.svh"
+    end
+
     initial begin
-        int before_reset_beats;
-
-        fetch.address = BASE_LINE;
-        fetch.read_enable=0;
-        fetch.invalidate=0;
-        repeat(2) begin
-            @(negedge clk);
-        end
-        n_rst=1;
-        // The second word shares the first refill. Reversing the walk checks
-        // residency before a different tag replaces index zero.
-        for (int pos = 0; pos < WALK_LINES; pos++) begin
-            read_instruction(line_address(0, walk_index(pos)));
-            read_instruction(line_address(0, walk_index(pos), 1));
-        end
-
-        assert(beats==WALK_LINES)
-        else begin
-            $fatal(1,"Expected one refill per line, got %0d",beats);
-        end
-
-        for (int pos = WALK_LINES - 1; pos >= 0; pos--) begin
-            read_instruction(line_address(0, walk_index(pos), 1));
-            read_instruction(line_address(0, walk_index(pos)));
-        end
-
-        assert(beats==WALK_LINES)
-        else begin
-            $fatal(1,"Resident cache missed");
-        end
-
-        read_instruction(line_address(1, 0));
-        read_instruction(BASE_LINE);
-        assert(beats==WALK_LINES+2)
-        else begin
-            $fatal(1,"Direct-map conflict/refill");
-        end
-
-        // An error is a completed request, never valid cache data. Retain it
-        // through frontend backpressure without retrying the failed refill.
-        @(negedge clk);
-        fault_line = line_address(1, 0);
-        inject_fault = 1;
-        fetch.address = line_address(1, 0, 1);
-        fetch.read_enable=1;
-        begin
-            int timeout_cycles;
-            timeout_cycles=0;
-            while(!fetch.access_fault) begin
-                @(negedge clk);
-                #1;
-                timeout_cycles++;
-                assert(timeout_cycles<20)
-                else begin
-                    $fatal(1,"Error response timed out");
-                end
-            end
-        end
-        assert(!fetch.hit && !bus.instruction_read)
-        else begin
-            $fatal(1,"Failed refill qualified as data/retried");
-        end
-
-        repeat(4) begin
-            @(negedge clk);
-            #1;
-            assert(fetch.access_fault && !fetch.hit && !bus.instruction_read)
-            else begin
-                $fatal(1,"Fault not retained under backpressure");
-            end
-        end
-        fetch.read_enable=0;
-        #1;
-        assert(!fetch.access_fault)
-        else begin
-            $fatal(1,"Disabled fetch reported a fault");
-        end
-
-        // A disabled lookup of another line keeps the fault. Resuming the
-        // failed line faults without a retry refill, though memory now succeeds.
-        inject_fault=0;
-        @(negedge clk);
-        fetch.address = BASE_LINE;
-        @(negedge clk);
-        fetch.address = line_address(1, 0, 1);
-        @(negedge clk);
-        fetch.read_enable=1;
-        repeat(3) begin
-            #1;
-            assert(fetch.access_fault && !fetch.hit && !bus.instruction_read)
-            else begin
-                $fatal(1,"Disabled lookup of another line lost the fault");
-            end
-            @(negedge clk);
-        end
-        fetch.read_enable=0;
-        inject_fault=1;
-
-        // Redirect away from a failed fill: no stale exception on the new PC.
-        read_instruction(BASE_LINE);
-        assert(!fetch.access_fault)
-        else begin
-            $fatal(1,"Stale fault after redirect");
-        end
-
-        @(negedge clk); // Allow the new resident request to release the fault.
-        inject_fault=0;
-        read_instruction(line_address(1, 0, 1));
-        assert(!fetch.access_fault)
-        else begin
-            $fatal(1,"Transient fault could not be retried");
-        end
-
-        inject_fault=1;
-        read_instruction(BASE_LINE);
-        // Redirect while a failed refill is outstanding. Complete the old bus
-        // request, but neither install its payload nor fault the replacement PC.
-        @(negedge clk);
-        fault_line = line_address(1, 1);
-        fetch.address = fault_line;
-        @(negedge clk);
-        fetch.address = BASE_LINE;
-        repeat(8) begin
-            @(negedge clk);
-            #1;
-            assert(!fetch.access_fault)
-            else begin
-                $fatal(1,"Wrong-path response faulted new PC");
-            end
-        end
-        assert(fetch.hit && fetch.read_data==instruction(BASE_LINE))
-        else begin
-            $fatal(1,"Redirected hit lost");
-        end
-
-        fetch.read_enable=0;
-        #1;
-        assert(!fetch.hit)
-        else begin
-            $fatal(1,"Disabled fetch qualified");
-        end
-
-        // Invalidation hides a held fault from its first cycle, then clears it:
-        // the line refills after release.
-        @(negedge clk);
-        fault_line = line_address(1, 0);
-        fetch.address = fault_line;
-        fetch.read_enable=1;
-        begin
-            int cycles;
-            cycles=0;
-            #1;
-            while(!fetch.access_fault) begin
-                @(negedge clk);
-                #1;
-                cycles++;
-                assert(cycles<20)
-                else begin
-                    $fatal(1,"Error response timed out");
-                end
-            end
-            @(negedge clk);
-            fetch.invalidate=1;
-            cycles=0;
-            #1;
-            while(!fetch.invalidate_done) begin
-                assert(!fetch.access_fault && !fetch.hit)
-                else begin
-                    $fatal(1,"Invalidation presented a held fault");
-                end
-                @(negedge clk);
-                #1;
-                cycles++;
-                assert(cycles<20)
-                else begin
-                    $fatal(1,"Invalidation of a held fault did not acknowledge");
-                end
-            end
-            assert(!fetch.access_fault && !fetch.hit)
-            else begin
-                $fatal(1,"Invalidation acknowledged with a held fault");
-            end
-        end
-        fetch.invalidate=0;
-        fetch.read_enable=0;
-        @(negedge clk);
-        inject_fault=0;
-        read_instruction(fault_line);
-        fetch.read_enable=0;
-
-        // Invalidation must drain a delayed old refill, then remove its line.
-        // Keep read_enable high to prove maintenance suppresses new refills.
-        @(negedge clk);
-        fetch.address=BASE_LINE;
-        fetch.read_enable=1;
-        @(negedge clk);
-        #1;
-        assert(bus.instruction_read && bus.instruction_wait)
-        else begin
-            $fatal(1,"Expected pending refill before invalidation");
-        end
-
-        fetch.invalidate=1;
-        begin
-            int cycles;
-            int before_beats;
-            cycles=0;
-            before_beats=beats;
-            while(!fetch.invalidate_done) begin
-                #1;
-                assert(!fetch.hit && !fetch.access_fault)
-                else begin
-                    $fatal(1,"Invalidation exposed fetch completion");
-                end
-
-                @(negedge clk);
-                #1;
-                cycles++;
-                assert(cycles<20)
-                else begin
-                    $fatal(1,"Invalidation failed to drain refill");
-                end
-            end
-            assert(beats==before_beats+1 && !bus.instruction_read)
-            else begin
-                $fatal(1,"Invalidation acknowledged before old refill completed");
-            end
-
-            repeat(3) begin
-                @(negedge clk);
-                #1;
-                assert(fetch.invalidate_done && !bus.instruction_read && !fetch.hit)
-                else begin
-                    $fatal(1,"Held invalidation restarted fetch or lost ack");
-                end
-            end
-            fetch.invalidate=0;
-            fetch.read_enable=0;
-            @(negedge clk);
-            #1;
-            assert(!fetch.invalidate_done)
-            else begin
-                $fatal(1,"Invalidation ack did not release");
-            end
-
-            before_beats=beats;
-            read_instruction(BASE_LINE);
-            assert(beats==before_beats+1)
-            else begin
-                $fatal(1,"Old in-flight refill survived invalidation");
-            end
-        end
-        // Repeated maintenance without reset must invalidate resident lines.
-        @(negedge clk);
-        fetch.invalidate=1;
-        @(negedge clk);
-        #1;
-        assert(fetch.invalidate_done && !fetch.hit)
-        else begin
-            $fatal(1,"Repeated invalidation did not acknowledge");
-        end
-
-        fetch.invalidate=0;
-        fetch.read_enable=0;
-        @(negedge clk);
-        #1;
-        assert(!fetch.invalidate_done)
-        else begin
-            $fatal(1,"Repeated invalidate ack stuck");
-        end
-
-        read_instruction(BASE_LINE);
-        // Reset cancels both an in-flight refill and a maintenance request.
-        @(negedge clk);
-        fetch.address=line_address(1, 0);
-        @(negedge clk);
-        fetch.invalidate=1;
-        before_reset_beats = beats;
-        n_rst=0;
-        @(negedge clk);
-        #1;
-        assert(!fetch.invalidate_done && !bus.instruction_read)
-        else begin
-            $fatal(1,"Reset retained maintenance/refill state");
-        end
-
-        fetch.invalidate=0;
-        fetch.read_enable=0;
-        n_rst=1;
-        read_instruction(BASE_LINE);
-        assert (beats == before_reset_beats + 1)
-        else begin
-            $fatal(1, "Reset preserved a resident instruction line");
-        end
-
-        // An unsigned 32-bit shift sets only the top tag bit. The resulting
-        // addresses differ only at bit 31, so aliasing exposes a truncated tag.
-        begin
-            localparam word_t TOP_TAG_BIT = 32'd1 << (ITAG_W - 1);
-            int before_beats;
-            before_beats=beats;
-            read_instruction(line_address(0, 1));
-            read_instruction(line_address(TOP_TAG_BIT, 1));
-            read_instruction(line_address(TOP_TAG_BIT, 1, 1));
-            read_instruction(line_address(0, 1));
-            assert(beats==before_beats+3)
-            else begin
-                $fatal(1,"Lines 2 GiB apart aliased: %0d refills",beats-before_beats);
-            end
-        end
-
-        // Redirect to a resident line at another index while a successful refill
-        // waits. The refill must install only under its saved index and tag.
-        begin
-            int before_beats;
-            int cycles;
-            word_t fill_line;
-            fill_line = line_address(1, 1);
-            read_instruction(BASE_LINE);
-            before_beats=beats;
-            @(negedge clk);
-            fetch.address=fill_line;
-            @(negedge clk);
-            #1;
-            assert(bus.instruction_read && bus.instruction_wait &&
-                bus.instruction_address==fill_line)
-            else begin
-                $fatal(1,"Expected a waiting refill before the redirect");
-            end
-            fetch.address = BASE_LINE;
-            cycles=0;
-            while(bus.instruction_read) begin
-                @(negedge clk);
-                #1;
-                cycles++;
-                assert(cycles<20)
-                else begin
-                    $fatal(1,"Redirected refill did not complete");
-                end
-            end
-            repeat(3) begin
-                assert(fetch.hit && fetch.read_data==instruction(BASE_LINE) && !bus.instruction_read)
-                else begin
-                    $fatal(1,"Redirected refill corrupted the resident line at index 0");
-                end
-                @(negedge clk);
-                #1;
-            end
-            read_instruction(fill_line);
-            read_instruction(line_address(1, 1, 1));
-            assert(beats==before_beats+1)
-            else begin
-                $fatal(1,"Redirected refill installed under the wrong line: %0d refills",
-                    beats-before_beats);
-            end
-        end
-
-        // A failed refill must leave no hit under its tag, even where a valid
-        // line of another tag occupies the index. Leaving the failed line
-        // releases its fault; fetching it again must retry the fabric.
-        begin
-            int before_beats;
-            int cycles;
-            word_t resident_line;
-            word_t failing_line;
-            resident_line = line_address(0, 1);
-            failing_line = line_address(1, 1);
-            fault_line = failing_line;
-            inject_fault = 1;
-            read_instruction(BASE_LINE);
-            read_instruction(resident_line);
-            before_beats=beats;
-            @(negedge clk);
-            fetch.address=failing_line;
-            cycles=0;
-            #1;
-            while(!fetch.access_fault) begin
-                assert(!fetch.hit)
-                else begin
-                    $fatal(1,"Conflicting failed line hit before its refill");
-                end
-                @(negedge clk);
-                #1;
-                cycles++;
-                assert(cycles<20)
-                else begin
-                    $fatal(1,"Conflicting refill error timed out");
-                end
-            end
-            read_instruction(BASE_LINE);
-            @(negedge clk);
-            fetch.address=failing_line;
-            cycles=0;
-            #1;
-            while(!fetch.access_fault) begin
-                assert(!fetch.hit)
-                else begin
-                    $fatal(1,"Fetch after a failed conflicting refill hit erroneous data %x",
-                        fetch.read_data);
-                end
-                @(negedge clk);
-                #1;
-                cycles++;
-                assert(cycles<20)
-                else begin
-                    $fatal(1,"Retried conflicting refill did not complete");
-                end
-            end
-            assert(beats==before_beats+2)
-            else begin
-                $fatal(1,"Failed conflicting refill was not retried: %0d refills",
-                    beats-before_beats);
-            end
-            read_instruction(resident_line);
-            inject_fault=0;
-            read_instruction(line_address(1, 1, 1));
-        end
-
-        // Populate the tested lines before rewriting memory. Invalidation addressed at
-        // index 0 must clear all of them, so every word returns the new code.
-        begin
-            int before_beats;
-            int cycles;
-            for (int pos = 0; pos < WALK_LINES; pos++) begin
-                read_instruction(line_address(0, walk_index(pos)));
-            end
-            generation=32'h0a5a5a50;
-            @(negedge clk);
-            fetch.address = BASE_LINE;
-            fetch.invalidate=1;
-            cycles=0;
-            #1;
-            while(!fetch.invalidate_done) begin
-                @(negedge clk);
-                #1;
-                cycles++;
-                assert(cycles<20)
-                else begin
-                    $fatal(1,"Invalidation of every line did not acknowledge");
-                end
-            end
-            fetch.invalidate=0;
-            fetch.read_enable=0;
-            before_beats=beats;
-            for (int pos = 0; pos < WALK_LINES; pos++) begin
-                read_instruction(line_address(0, walk_index(pos)));
-                read_instruction(line_address(0, walk_index(pos), 1));
-            end
-            assert(beats==before_beats+WALK_LINES)
-            else begin
-                $fatal(1,"Invalidation left %0d lines resident",WALK_LINES-(beats-before_beats));
-            end
-        end
-        $display("PASS: Base I-cache refill/fault handling, delayed-refill invalidation, repeated maintenance, reset, tag aliasing, redirected fills and full invalidation");
+        wait (directed.done && geometry.done);
+        $display("PASS: icache_tb ran directed and geometry %s", geometry.trials);
         $finish;
     end
 endmodule

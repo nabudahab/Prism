@@ -5,7 +5,8 @@ typedef struct packed {
     logic [DBLK_W-1:0] woff;
     logic [DBYT_W-1:0] boff;
 } daddr_t;
-// LOW/HIGH transfer the two beats of one line. FLUSH scans dirty ways;
+// LOW transfers each beat of a line before its last and HIGH the last beat;
+// a cache with one-beat lines enters only HIGH. FLUSH scans dirty ways;
 // CLEAN holds maintenance completion until the request is released. UPGRADE
 // waits for sole ownership of a resident line; only a coherent cache enters
 // it. WB_READ waits for a synchronous victim read; only a cache with

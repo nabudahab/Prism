@@ -32,11 +32,17 @@ def resolve(component, owner):
             expected = f'an integer in {low}..{high}'
         elif domain == {'values'}:
             choices = option['values']
-            if (not isinstance(choices, list) or not choices or
-                    not all(rtl_identifier(choice) for choice in choices) or len(set(choices)) != len(choices)):
-                raise ValueError(f'{owner}: {key}.values must be a nonempty list of unique SystemVerilog identifiers')
-            accepts = lambda value: isinstance(value, str) and value in choices
-            expected = ' or '.join(choices)
+            # A list holds either identifiers or integers, so a requested value
+            # keeps the type that the RTL macro expects.
+            integers = isinstance(choices, list) and bool(choices) and all(type(choice) is int for choice in choices)
+            identifiers = isinstance(choices, list) and all(rtl_identifier(choice) for choice in choices)
+            if (not isinstance(choices, list) or not choices or not (integers or identifiers) or
+                    len(set(choices)) != len(choices)):
+                raise ValueError(f'{owner}: {key}.values must be a nonempty list of unique SystemVerilog '
+                                 'identifiers or unique integers')
+            kind = int if integers else str
+            accepts = lambda value, choices=choices, kind=kind: type(value) is kind and value in choices
+            expected = ' or '.join(map(str, choices))
         elif domain == {'type'} and option['type'] == 'boolean':
             accepts = lambda value: type(value) is bool
             expected = 'a boolean'

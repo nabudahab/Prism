@@ -75,8 +75,12 @@ module dcache #(
             `PRISM_MEMORY_MAP_SOURCE, `PRISM_RAM_BYTES);
     end
 
-    if ((1 << (DBLK_W + DBYT_W)) != LINE_BEATS * BEAT_BYTES) begin : line_size
+    if (DLINE_BYTES != LINE_BEATS * BEAT_BYTES) begin : line_size
         $error("D-cache lines must match the coherent bus line of %0d bytes", LINE_BEATS * BEAT_BYTES);
+    end
+
+    if (DWAYS != 2) begin : two_ways
+        $error("This D-cache implements two ways, not DWAYS=%0d", DWAYS);
     end
 
     // State and a flip-flop copy of the packed BRAM tag. Snoops compare the

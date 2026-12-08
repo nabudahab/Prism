@@ -5,10 +5,12 @@
 `include "dcache_config.vh"
 package dcache_uarch_pkg;
     parameter int DIDX_W = `PRISM_DCACHE_DIDX_W; // Manifest: log2 of the number of sets.
-    // The RTL fixes line size, CPU word size and two-way replacement.
-    localparam int DBLK_W = 2; // Four 32-bit words per line.
+    // The manifest accepts only the geometry the RTL implements: two ways of
+    // the coherent fabric's 16-byte line; dcache.sv checks both.
+    parameter int DWAYS = `PRISM_DCACHE_DWAYS;
+    parameter int DLINE_BYTES = `PRISM_DCACHE_DLINE_BYTES;
     localparam int DBYT_W = 2; // Four bytes per CPU word.
-    localparam int DWAYS = 2; // The replacement controller implements two ways.
+    localparam int DBLK_W = $clog2(DLINE_BYTES) - DBYT_W; // Word offset within a line.
     localparam int DTAG_W = 32 - DIDX_W - DBLK_W - DBYT_W;
     localparam int NUM_SETS = 1 << DIDX_W;
     parameter int STORE_QUEUE_SIZE = `PRISM_DCACHE_STORE_QUEUE_SIZE; // Manifest: completed stores held ahead of the cache; 0 removes the queue.

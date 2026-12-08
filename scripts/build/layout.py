@@ -151,6 +151,9 @@ class Layout:
             if not isinstance(supported, list) or selected_protocol not in supported:
                 raise ValueError(f'{data_path}: COHERENCE_PROTOCOL {selected_protocol!r} is not supported '
                                  f'by fabric {self.fabric_path}')
+        from scripts.build.dcache import check_coherent_line, check_memory
+        check_coherent_line(data_cache, data_path, self.fabric, self.fabric_path)
+        check_memory(self)
         from scripts.build.fabric import configuration as fabric_configuration
         self._write_generated(self.generated / 'fabric_config.vh',
                               fabric_configuration(self.fabric, self.fabric_path))

@@ -1,7 +1,9 @@
 name = "live_data"
 test_tile = "../../core_tiles/base/tile.toml"
-test_tile_benches = ["core_tile_tb"]
-dependencies = ["../../contracts/coherence.toml", "../common/component.toml"]
+test_tile_benches = ["dcache_tb", "core_tile_tb"]
+test_dirs = ["tb"]
+unit_tests = ["dcache_tb"]
+dependencies = ["../../contracts/coherence.toml", "../common/component.toml", "../common/replacement.toml"]
 include_dirs = ["rtl"]
 files = ["rtl/dcache.sv", "rtl/dcache_uarch_pkg.vh"]
 verification = "../checks/registered_cache_boundary.toml"
@@ -12,10 +14,21 @@ data = "prism_core_data_v1"
 
 [microarchitecture]
 DIDX_W = 3
+DWAYS = 2
+DLINE_BYTES = 16
 
 [microarchitecture_options.DIDX_W]
-# A 32-bit address leaves at least one tag bit after the index and 16-byte offset.
+# Log2 of the set count. The build also requires at least one tag bit after
+# the index and the DLINE_BYTES offset.
 range = [1, 27]
+
+[microarchitecture_options.DWAYS]
+# Lines per set; more than one way replaces by tree pseudo-LRU.
+values = [1, 2, 4, 8]
+
+[microarchitecture_options.DLINE_BYTES]
+# Bytes per line, refilled and written back as DLINE_BYTES / 8 fabric beats.
+values = [8, 16, 32, 64]
 
 [entrypoints.data_cache]
 top = "dcache"
