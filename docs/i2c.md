@@ -265,7 +265,8 @@ For the ADXL345, LEDs 7, 6, 5, 2 and 0 light.
 On failure only LED 0 lights. A longer read ACKs intermediate bytes and NACKs the last.
 The polling bound counts software iterations. TIMEOUT counts peripheral clocks.
 
-For multi-byte reads with retry handling, start from the
+For multi-byte reads with retry handling, call `prism_i2c_read_reg` from the
+SDK's [I2C driver](firmware.md#peripheral-drivers), or start from the
 [register-read helper](../source/soc/peripherals/i2c/examples/register_read.c).
 After a failed transfer it issues ABORT and discards any received byte, so you
 can call it again at once. It fails without a bus operation while the controller

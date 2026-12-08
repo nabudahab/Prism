@@ -627,6 +627,7 @@ The choices can differ across slots in a tile array.
 | `registers.name`, `.offset`, `.access` | Per register | Lowercase name, byte offset, `ro`/`rw`/`wo` |
 | `registers.fields.<field>.lsb`, `.width` | Per field | Nonoverlapping bits inside the 32-bit word |
 | `registers.count` | For arrays | Positive word count, or `"exempt_words"` from the map; C exports an array |
+| `drivers` | No | C driver headers (`.h`) and sources (`.c`) for this register layout |
 
 Exemption validation uses the installed reset source's rules. A map used
 without an installed reset source takes exemption rules from the register descriptions
@@ -642,6 +643,17 @@ bit n of its present mask marks connected request n. `[dma_requests.<name>]`
 describes one internal request output, such as UART `tx` at RTL port `tx_request`.
 These outputs use SoC `dma_requests` bindings rather than SoC `connections` and board pins.
 Their timing obligations are in [DMA request lines](interfaces.md#dma-request-lines).
+
+`make sdk` and every other software-target export copy the `drivers` files of each
+installed register layout into the target, once per component. They write
+`prism_drivers.h`, which includes each exported header, and compile each exported
+source into the application. A driver includes `prism_memory_map.h` and takes the
+device's register pointer, so devices that share a component share its driver.
+File names must be unique across the installed components and must not reuse a
+runtime or generated file name. A map-only starter bundles the drivers beside the register
+descriptions it bundles. The component suite compiles each `drivers` file as an
+[example](#shared-component-keys) and prints `PASS driver <path>`; it compiles a
+header as its own translation unit.
 
 ### Assembly, storage and buses
 

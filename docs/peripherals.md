@@ -67,6 +67,8 @@ and `<COMPONENT>` is that name in uppercase.
 | `<name>_irq_handler` | Device name, with a routed interrupt | `gpio_a_irq_handler` |
 | `PRISM_WATCHDOG_EXEMPT_<NAME>` | Device name, with an `[exempt]` entry | `PRISM_WATCHDOG_EXEMPT_GPIO_A` |
 
+`prism_drivers.h` includes the [peripheral drivers](firmware.md#peripheral-drivers)
+of the installed devices; each driver function takes a `PRISM_<NAME>` pointer.
 [Add or remove a peripheral](configuration.md#5-add-or-remove-a-peripheral)
 explains how the device name selects the device's region and interrupt source.
 After you change your SoC manifest, [refresh the SDK](firmware.md#5-refresh-the-sdk)

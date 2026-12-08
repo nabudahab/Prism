@@ -6,6 +6,7 @@ import json
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import tarfile
 import tempfile
@@ -15,6 +16,7 @@ from unittest.mock import patch
 import zipfile
 
 from scripts.build.layout import Layout
+from scripts.build.registers import drivers
 from scripts.firmware import build
 from scripts.sdk import create, publish, stage_project
 from tests.soc_inputs import fixture_input, fixture_path, soc_text
@@ -63,10 +65,20 @@ class SDKTests(unittest.TestCase):
         self.assertEqual(set(target['memory_map']['interrupts']), sources)
         loader = tomllib.loads(selected.boot_service.read_text())
         runtime = tomllib.loads((selected.boot_service.parent / loader['runtime']).read_text())
+        installed = [path for path in dict.fromkeys(Path(device['path']) for device in selected.peripherals
+                                                    if device['data'].get('registers'))
+                     for path in drivers(path)]
+        self.assertTrue(installed)
         self.assertEqual(target['runtime']['sources'],
-                         [*(Path(source).name for source in runtime['sources']), 'prism_irq_dispatch.c'])
+                         [*(Path(source).name for source in runtime['sources']), 'prism_irq_dispatch.c',
+                          *(path.name for path in installed if path.suffix == '.c')])
         for source in target['runtime']['sources']:
             self.assertTrue((directory / 'sdk/target' / source).is_file())
+        self.assertEqual(target['drivers'], [path.name for path in installed])
+        for path in installed:
+            self.assertEqual((directory / 'sdk/target' / path.name).read_bytes(), path.read_bytes())
+        self.assertEqual(re.findall(r'#include "([^"]+)"', (directory / 'sdk/target/prism_drivers.h').read_text()),
+                         [path.name for path in installed if path.suffix == '.h'])
         callbacks = (directory / 'sdk/target/prism_irq_handlers.h').read_text()
         for name in memory['interrupts']:
             self.assertEqual(f'void {name}_irq_handler(void);' in callbacks, name in sources)

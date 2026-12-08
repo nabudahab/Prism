@@ -5,6 +5,7 @@ include_dirs = ["rtl"]
 files = ["rtl/watchdog.sv"]
 test_dirs = ["tb"]
 unit_tests = ["watchdog_tb"]
+drivers = ["driver/prism_watchdog.h"]
 # The installed decode spans the bank; the SoC map owns the larger reservation.
 register_bytes = 40
 address_alignment = 8

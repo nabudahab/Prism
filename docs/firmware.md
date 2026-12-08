@@ -24,7 +24,7 @@ Expect `SDK: …/local/blink (base, rv32imac_zicsr_zifencei)`. A refresh keeps
 | Path | Contents |
 | --- | --- |
 | `main.c` | Your program; add other sources beside it |
-| `sdk/target/` | Register headers, linker script and runtime for your SoC |
+| `sdk/target/` | Register headers, peripheral drivers, linker script and runtime for your SoC |
 | `sdk/platform/` | PlatformIO platform and uploader |
 | `platformio.ini`, `Makefile` | Build, upload and monitor settings |
 | `.clangd`, `.vscode/`, `compile_commands.json` | Editor settings |
@@ -277,7 +277,111 @@ in `sdk/` and the editor settings at the application root, outside PlatformIO's
 build directory. Repository `make clean` leaves applications under `local/` and
 outside the checkout in place.
 
-## 6. Package a firmware starter
+## 6. Use the peripheral drivers
+
+The SDK carries a C driver for each kind of device your SoC installs.
+`prism_drivers.h` includes all of them. Each driver function takes the device's
+register pointer, such as `PRISM_UART` or `PRISM_GPIO_A`, so GPIO banks share one driver.
+Replace `local/blink/main.c` with this program, which prints through the UART
+driver, starts a PWM wave and counts three timer interrupts:
+
+```c
+#include <stdint.h>
+#include "prism_drivers.h"
+#include "riscv.h"
+#include "trap.h"
+
+// Print through the UART driver, light GPIO A, start a 20-kHz PWM wave on
+// channel 0 and count three timer interrupts. Needs uart, gpio_a, pwm and
+// timer, as configs/duo.toml installs them; the timer counts a 100-MHz
+// peripheral clock.
+#define TICK_CLOCKS 100000u // 1 ms at 100 MHz
+
+static volatile uint32_t ticks;
+
+void timer_irq_handler(void)
+{
+    // A later deadline acknowledges the interrupt.
+    prism_timer_arm_after(PRISM_TIMER, TICK_CLOCKS);
+    prism_gpio_toggle(PRISM_GPIO_A, 1u);
+    ++ticks;
+}
+
+int main(void)
+{
+    prism_uart_puts(PRISM_UART, "Prism drivers\r\n");
+    prism_gpio_write(PRISM_GPIO_A, 0);
+    prism_gpio_set_outputs(PRISM_GPIO_A, 0xffu);
+    prism_gpio_set(PRISM_GPIO_A, 0x80u);
+
+    // 100 MHz / 5000 ticks = 20 kHz; 1250 high ticks = 25% duty.
+    prism_pwm_set_timers(PRISM_PWM, 0);
+    prism_pwm_configure_timer(PRISM_PWM, 0, 0, 5000u);
+    prism_pwm_set_duty(PRISM_PWM, 0, 1250u);
+    prism_pwm_update(PRISM_PWM, 1u);
+    prism_pwm_set_channels(PRISM_PWM, 1u);
+    prism_pwm_set_timers(PRISM_PWM, 1u);
+
+    prism_timer_arm_after(PRISM_TIMER, TICK_CLOCKS);
+    csr_set(mie, UINT32_C(1) << IRQ_TIMER);
+    csr_set(mstatus, PRISM_MSTATUS_MIE);
+    while (ticks < 3u) {
+        wfi();
+    }
+    csr_clear(mie, UINT32_C(1) << IRQ_TIMER);
+    prism_timer_disarm(PRISM_TIMER);
+
+    prism_uart_puts(PRISM_UART, "Timer ticks: 3\r\n");
+    prism_uart_flush(PRISM_UART);
+    for (;;) {
+        wfi();
+    }
+}
+```
+
+```sh
+make -C local/blink
+make sim configs/duo.toml APP=local/blink/.pio/build/prism/firmware.elf EXPECT='Timer ticks: 3'
+```
+
+Expect `Prism drivers`, `Timer ticks: 3`, then `PASS: application UART EXPECT matched`.
+[Peripheral drivers](#peripheral-drivers) lists every driver and its blocking and
+interrupt rules. The same program is `examples/drivers`, a Make project like the
+[repository examples](#repository-examples).
+
+### Write the four exercise functions
+
+Four driver functions are left for you to write. Each is an empty stub that
+compiles, with a comment above it that gives the registers, their bits and the steps:
+
+| Function | File |
+| --- | --- |
+| `prism_uart_write_blocking` | `source/soc/peripherals/uart/driver/prism_uart.c` |
+| `prism_spi_transfer_byte` | `source/soc/peripherals/spi/driver/prism_spi.c` |
+| `prism_i2c_write_reg` | `source/soc/peripherals/i2c/driver/prism_i2c.c` |
+| `prism_timer_delay_us` | `source/soc/peripherals/timer/driver/prism_timer.c` |
+
+Run the exercise program before you start:
+
+```sh
+make -C examples/driver_exercises SOC=configs/duo.toml
+make sim configs/duo.toml APP=examples/driver_exercises/build/program.elf EXPECT='Exercises done'
+```
+
+Expect `Timer exercise returned early`, `SPI exercise sent 0xa5, received 0xff`,
+`Exercises done` and the `PASS` line. The UART stub sends nothing, so `UART exercise OK` is missing.
+Fill in the function bodies, then rerun both commands. The Make build exports the
+drivers from these files on every run. Expect `UART exercise OK` first and
+`Timer exercise OK`; the SPI line then shows the byte that the simulated MISO input
+returns. The I2C check runs only on a SoC that installs the [I2C controller](i2c.md).
+Run `make sdk` again to copy your finished drivers into an application's `sdk/target/`.
+To return to the stubs, run:
+
+```sh
+git restore source/soc/peripherals/uart/driver/prism_uart.c source/soc/peripherals/spi/driver/prism_spi.c source/soc/peripherals/i2c/driver/prism_i2c.c source/soc/peripherals/timer/driver/prism_timer.c
+```
+
+## 7. Package a firmware starter
 
 A firmware starter lets someone without a Prism checkout build an application
 and upload it to a board programmed with your bitstream. Package it for the SoC
@@ -469,10 +573,48 @@ illegal-instruction trap, and the boot service stops that hart. Prism does not
 emulate missing instructions, including A. The common profile includes A only
 when every hart implements it, so share memory through atomics only then.
 
+## Peripheral drivers
+
+Each supplied peripheral's component manifest lists its driver files under
+`drivers` ([peripheral component keys](manifests.md#peripheral-components-and-registers)).
+The SDK copies the drivers of installed devices only, so a call to a device your
+SoC lacks stops at compilation.
+
+| Header | Device | Functions |
+| --- | --- | --- |
+| `prism_uart.h` | [UART](peripherals.md#uart) | `set_baud`, `putc`, `try_putc`, `puts`, `flush`, `getc`, `try_getc`, `take_errors`, `set_irq_enable`, `write_blocking` |
+| `prism_gpio.h` | [GPIO](peripherals.md#gpio) | `set_outputs`, `write`, `set`, `clear`, `toggle`, `read`, `configure_irq`, `take_edges` |
+| `prism_timer.h` | [Timer](peripherals.md#timer) | `now`, `set_deadline`, `arm_after`, `disarm`, `delay_us` |
+| `prism_irq.h` | [Interrupt controller](peripherals.md#interrupt-controller) | `enable_sources`, `disable_sources`, `set_priority`, `pending`, `enable_cpu` |
+| `prism_spi.h` | [SPI](peripherals.md#spi) | `set_divider`, `set_frame_bits`, `hold_cs`, `busy`, `transfer_byte`, `transfer`, `take_events` |
+| `prism_i2c.h` | [I2C](i2c.md) | `init`, `command`, `check_idle`, `read_reg`, `write_reg`, `abort`, `recover` |
+| `prism_pwm.h` | [PWM](peripherals.md#pwm) | `configure_timer`, `set_duty`, `update`, `set_channels`, `set_polarity`, `set_timers`, `take_wraps` |
+| `prism_watchdog.h` | [Watchdog](watchdog.md) | `start`, `stop`, `feed`, `take_reset_cause`, `exempt`, `take_events` |
+| `prism_adc.h` | [ADC](adc.md) | `start`, `stop`, `try_read`, `read`, `take_overrun`, `set_irq_enable` |
+| `prism_dma.h` | [DMA](dma.md) | `start`, `busy`, `wait`, `stop`, `set_irq_enable`, `channel` |
+
+Each function name is `prism_<device>_<function>`, such as `prism_uart_putc`.
+Each header describes its functions, their arguments and the registers they touch.
+
+- Blocking calls, such as `putc`, `getc`, `flush`, `transfer`, `update`, ADC
+  `read` and DMA `wait`, poll a status bit with no time limit. I2C calls stop after
+  `PRISM_I2C_POLL_LIMIT` polls and return a negative `PRISM_I2C_E*` code.
+- `try_` calls return at once with a `bool` that says whether they acted. Call
+  them, not blocking calls, from an [interrupt callback](#interrupt-callbacks).
+- `take_` calls read a device's event bits, clear exactly those bits and
+  return them. Call the device's `take_` function in its `<name>_irq_handler`,
+  so the event is clear before the boot service completes the claim.
+- `set_irq_enable`, `configure_irq` and `prism_irq_enable_sources` set the
+  device and controller enables; `prism_irq_enable_cpu` sets `mie.MEIE` and
+  `mstatus.MIE` on the calling hart. [Interrupts](peripherals.md#interrupts) lists the four enables.
+- The drivers keep no state in RAM. Give each device one owner at a time:
+  an I2C transaction spans several commands from START to STOP, and
+  `prism_watchdog_exempt` reads and rewrites an EXEMPT word.
+
 ## Repository examples
 
-The directories `examples/gpio_leds`, `pwm` and `standalone` are Make projects
-that build without `make sdk`. Pass `SOC` the SoC
+The directories `examples/gpio_leds`, `pwm`, `drivers`, `driver_exercises` and
+`standalone` are Make projects that build without `make sdk`. Pass `SOC` the SoC
 manifest your bitstream was built from, so the build uses its ISA, memory map and hart count:
 
 ```sh

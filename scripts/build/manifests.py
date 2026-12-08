@@ -44,7 +44,7 @@ ANY_VALUE = object()
 PORT = fields('direction width idle asynchronous_input')
 ENTRY = fields('top files dependencies interface boundary components constraints', integration=fields('defines'))
 COMPONENT = fields('''name extends dependencies files include_dirs test_dirs verification retirement_stream
-    unit_tests unit_full_sources lint_waivers test_tile test_soc test_tile_benches examples
+    unit_tests unit_full_sources lint_waivers test_tile test_soc test_tile_benches examples drivers
     max_harts max_tiles register_bytes
     address_alignment base_parameter part family toolchain programmer uarch isa serial_enable synthesis_component''',
     vendor=fields('submodule hdl file_list files include_dirs'),
