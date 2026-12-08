@@ -1,4 +1,4 @@
-// ROM-booted multihart.h workload for the A extension on 1..4 coherent harts.
+// multihart.h workload for the A extension on 1..4 coherent harts.
 // Every hart contends for the same shared lines: AMOADD and LR/SC counters,
 // an AMOSWAP spinlock that guards a plain load/add/store counter, AMOMIN,
 // AMOMAX and AMOOR on hart-specific values, and one line holding both an AMO
@@ -12,6 +12,7 @@
 // between one LR and one SC and checks the SC result and final word.
 // Requires a core ISA with a.
 // Run: make sim configs/duo.toml BENCH=system_tb CASE=coherent_atomics
+// Run against Spike from RAM: make sim configs/duo.toml CASE=multihart_atomics
 #include <stdint.h>
 #include "multihart.h"
 

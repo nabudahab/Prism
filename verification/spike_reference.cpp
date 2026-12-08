@@ -1,15 +1,21 @@
 // Machine-mode Spike harts start at the entry address in shared, zero-filled
-// flat RAM. For multiple harts, the trace contains only the CSV header. Compare
-// final RAM for programs with deterministic checked results.
-// For one hart, commit logs supply GPR and memory effects. Capture PC and the
+// flat RAM. Commit logs supply GPR and memory effects. Capture PC and the
 // instruction before a Spike step and pc_after afterwards. With --rtl-stdin,
 // each step takes timing and device inputs from the corresponding RTL record.
+// With several harts, --rtl-stdin rows start with a hart column and arrive in
+// RTL retirement order; each row steps its hart once and the trace repeats the
+// hart column. A peer's store can become visible before or after it retires,
+// so shared-RAM loads and SC outcomes come from the RTL row, and
+// memory_model.py checks them against store visibility. Without --rtl-stdin,
+// several harts run in fixed turns and the trace holds only the CSV header;
+// compare final RAM for programs with deterministic checked results.
 // CSV normalization follows datapath_report_pkg.vh and stream_compare.py.
 #include <sys/syscall.h>
 #include <riscv/processor.h>
 #include <riscv/simif.h>
 #include <riscv/mmu.h>
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <fstream>
 #include <iomanip>
@@ -42,6 +48,7 @@ struct retirement_record {
     uint32_t trap = 0;
     uint32_t cause = 0;
     uint32_t halt = 0;
+    uint32_t hart = 0; // Leading column of multi-hart rows, outside fields().
 
     template<class Record, class Visit>
     static void fields(Record& row, Visit visit) {
@@ -58,7 +65,10 @@ struct retirement_record {
         return " at order " + std::to_string(order);
     }
 
-    void write(std::ostream& trace) const {
+    void write(std::ostream& trace, bool with_hart) const {
+        if (with_hart) {
+            trace << std::hex << hart << ',';
+        }
         fields(*this, [&](auto first, auto... rest) {
             trace << std::hex << first;
             ((trace << ',' << rest), ...);
@@ -66,12 +76,12 @@ struct retirement_record {
         });
     }
 
-    static retirement_record read(std::istream& input, uint64_t order) {
-        retirement_record row;
+    // Returns false at the end of input. The caller checks order.
+    static bool read(std::istream& input, bool with_hart, uint64_t row_number, retirement_record& row) {
         std::string line;
-        const std::string location = " at order " + std::to_string(order);
+        const std::string location = " in RTL row " + std::to_string(row_number);
         if (!std::getline(input, line)) {
-            throw std::runtime_error("Missing RTL record" + location);
+            return false;
         }
         std::string_view remaining(line);
         const auto parse = [&](auto& value) {
@@ -83,11 +93,14 @@ struct retirement_record {
             }
             remaining.remove_prefix(comma == remaining.npos ? remaining.size() : comma + 1);
         };
+        if (with_hart) {
+            parse(row.hart);
+        }
         fields(row, [&](auto&... values) { (parse(values), ...); });
-        if (row.order != order || !remaining.empty()) {
+        if (!remaining.empty()) {
             throw std::runtime_error("Invalid RTL record" + location);
         }
-        return row;
+        return true;
     }
 };
 
@@ -236,147 +249,236 @@ static bool reads_timing_csr(uint32_t instruction) {
         (csr >= CSR_HPMCOUNTER3H && csr <= CSR_HPMCOUNTER31H);
 }
 
-static bool run_single_hart(flat_machine& machine, processor_t& hart, std::ofstream& trace,
-                            uint64_t limit, bool finish_on_wfi, std::istream* input) {
-    hart.enable_log_commits();
-    auto* state = hart.get_state();
-    // Prism's machine cores expose these aliases even on profiles that do
-    // not select all of Zicntr. Preserve the profile's time CSR availability.
-    if (!hart.extension_enabled(EXT_ZICNTR)) {
-        for (const auto& [alias, machine_csr] : {std::pair{CSR_CYCLE, CSR_MCYCLE},
-                                                std::pair{CSR_CYCLEH, CSR_MCYCLEH},
-                                                std::pair{CSR_INSTRET, CSR_MINSTRET},
-                                                std::pair{CSR_INSTRETH, CSR_MINSTRETH}}) {
-            state->csrmap[alias] = std::make_shared<counter_proxy_csr_t>(
-                &hart, alias, state->csrmap.at(machine_csr));
+// Overwrites a shared-RAM load's bytes with the RTL value for one Spike
+// step. Lanes that the step writes keep the written value; the destructor
+// restores every other lane.
+class load_value_patch {
+    flat_machine& machine;
+    uint32_t word = 0;
+    uint32_t lanes = 0;
+    uint32_t kept = 0;
+    std::array<char, 4> saved{};
+
+public:
+    load_value_patch(flat_machine& machine, const retirement_record* rtl) : machine(machine) {
+        if (!rtl || rtl->trap || !rtl->read_mask || !machine.in_ram(rtl->memory_address & ~3u, 4)) {
+            return;
+        }
+        word = rtl->memory_address & ~3u;
+        lanes = rtl->read_mask;
+        char* bytes = machine.ram.data() + (word - machine.base);
+        for (unsigned lane = 0; lane < 4; ++lane) {
+            if (lanes & (1u << lane)) {
+                saved[lane] = bytes[lane];
+                bytes[lane] = char(rtl->read_value >> (8 * lane));
+            }
         }
     }
-    const bool compressed = hart.extension_enabled(EXT_ZCA);
-    for (uint64_t order = 0; order < limit; ++order) {
+    void keep_written(uint32_t address, uint32_t write_mask) {
+        if ((address & ~3u) == word) {
+            kept = write_mask;
+        }
+    }
+    ~load_value_patch() {
+        if (!lanes) {
+            return;
+        }
+        char* bytes = machine.ram.data() + (word - machine.base);
+        for (unsigned lane = 0; lane < 4; ++lane) {
+            if ((lanes & ~kept) & (1u << lane)) {
+                bytes[lane] = saved[lane];
+            }
+        }
+    }
+    load_value_patch(const load_value_patch&) = delete;
+    load_value_patch& operator=(const load_value_patch&) = delete;
+};
+
+// Steps one Spike hart per retirement record and builds Spike's record.
+// shared_ram selects the multi-hart rules: RAM load values and SC outcomes
+// come from the RTL record, and each hart keeps its reservation while peers
+// step.
+class hart_replay {
+    flat_machine& machine;
+    processor_t& hart;
+    const bool finish_on_wfi;
+    const bool shared_ram;
+    const bool compressed;
+
+public:
+    hart_replay(flat_machine& machine, processor_t& hart, bool finish_on_wfi, bool shared_ram)
+        : machine(machine), hart(hart), finish_on_wfi(finish_on_wfi), shared_ram(shared_ram),
+          compressed(hart.extension_enabled(EXT_ZCA)) {
+        hart.enable_log_commits();
+        auto* state = hart.get_state();
+        // Prism's machine cores expose these aliases even on profiles that do
+        // not select all of Zicntr. Preserve the profile's time CSR availability.
+        if (!hart.extension_enabled(EXT_ZICNTR)) {
+            for (const auto& [alias, machine_csr] : {std::pair{CSR_CYCLE, CSR_MCYCLE},
+                                                    std::pair{CSR_CYCLEH, CSR_MCYCLEH},
+                                                    std::pair{CSR_INSTRET, CSR_MINSTRET},
+                                                    std::pair{CSR_INSTRETH, CSR_MINSTRETH}}) {
+                state->csrmap[alias] = std::make_shared<counter_proxy_csr_t>(
+                    &hart, alias, state->csrmap.at(machine_csr));
+            }
+        }
+    }
+
+    // rtl is the validated RTL record for this step, or null without input.
+    retirement_record step(uint64_t order, const retirement_record* rtl) {
+        static const retirement_record no_input{};
+        const retirement_record& input = rtl ? *rtl : no_input;
+        auto* state = hart.get_state();
         retirement_record row;
         row.order = order;
         row.pc = state->pc;
-        const auto rtl = input ? retirement_record::read(*input, order) : retirement_record{};
-        const bool inject_irq = rtl.interrupt();
+        const bool inject_irq = input.interrupt();
         row.instruction = inject_irq ? 0 : machine.instruction(row.pc, compressed);
-        if (input && (rtl.pc != row.pc || rtl.instruction != row.instruction)) {
+        if (rtl && (input.pc != row.pc || input.instruction != row.instruction)) {
             std::ostringstream error;
             error << "RTL PC or instruction differs before Spike step" << row.location() << std::hex
-                  << ": RTL pc=0x" << rtl.pc << " instruction=0x" << rtl.instruction
+                  << ": RTL pc=0x" << input.pc << " instruction=0x" << input.instruction
                   << ", Spike pc=0x" << row.pc << " instruction=0x" << row.instruction;
             throw std::runtime_error(error.str());
         }
         row.halt = !inject_irq && is_terminal_wfi(row.instruction, *state, finish_on_wfi);
         if (row.halt) {
             row.pc_after = row.pc + 4;
+            return row;
         }
-        else {
-            if (!input && hart.is_waiting_for_interrupt()) {
-                throw std::runtime_error("Resuming WFI requires an RTL input record" + row.location());
+        if (!rtl && hart.is_waiting_for_interrupt()) {
+            throw std::runtime_error("Resuming WFI requires an RTL input record" + row.location());
+        }
+        state->log_reg_write.clear();
+        state->log_mem_read.clear();
+        state->log_mem_write.clear();
+        const auto insn = row.instruction;
+        const uint32_t atomic_address = state->XPR[(insn >> 15) & 31];
+        const uint32_t atomic_funct5 = (insn >> 27) & 31;
+        const bool atomic = (insn & 0x7f) == 0x2f;
+        const bool sc = atomic && atomic_funct5 == 3;
+        load_value_patch patch(machine, shared_ram ? rtl : nullptr);
+        // An AMO's read log carries no value, and RAM after the step holds
+        // its written value, so keep the word it reads.
+        const bool amo = atomic && atomic_funct5 != 2 && !sc;
+        uint32_t amo_old = 0;
+        if (amo && machine.in_ram(atomic_address, 4)) {
+            amo_old = machine.word(atomic_address & ~3u);
+        }
+        // SC may fail for any reason, so a failed RTL SC fails in Spike too.
+        // A successful one must hold this hart's reservation, checked below.
+        const bool rtl_sc_failed = rtl && !input.trap && !input.write_mask;
+        if (shared_ram && sc && rtl_sc_failed) {
+            hart.get_mmu()->yield_load_reservation();
+        }
+        reg_t pending_bit = 0;
+        if (inject_irq) {
+            const uint32_t code = input.cause & ~interrupt_bit;
+            if (code >= 32) {
+                throw std::runtime_error("Invalid RV32 interrupt cause" + row.location());
             }
-            state->log_reg_write.clear();
-            state->log_mem_read.clear();
-            state->log_mem_write.clear();
-            const auto insn = row.instruction;
-            const uint32_t atomic_address = state->XPR[(insn >> 15) & 31];
-            // An AMO's read log carries no value, and RAM after the step holds
-            // its written value, so keep the word it reads.
-            const uint32_t atomic_funct5 = (insn >> 27) & 31;
-            const bool amo = (insn & 0x7f) == 0x2f && atomic_funct5 != 2 && atomic_funct5 != 3;
-            uint32_t amo_old = 0;
-            if (amo && machine.in_ram(atomic_address, 4)) {
-                amo_old = machine.word(atomic_address & ~3u);
+            pending_bit = reg_t{1} << code;
+            state->mip->backdoor_write_with_mask(pending_bit, pending_bit);
+        }
+        machine.set_rtl_record(rtl);
+        hart.step(1);
+        machine.set_rtl_record(nullptr);
+        if (inject_irq) {
+            state->mip->backdoor_write_with_mask(pending_bit, 0);
+        }
+        row.pc_after = state->pc;
+        // Spike logs both CSR writes at entry, even if their values match
+        // the previous entry. A CSR instruction writes at most one of them.
+        row.trap = state->log_reg_write.count((CSR_MEPC << 4) | 4) &&
+            state->log_reg_write.count((CSR_MCAUSE << 4) | 4);
+        if (inject_irq && !row.trap) {
+            throw std::runtime_error("Spike did not take the RTL interrupt" + row.location());
+        }
+        if (row.trap) {
+            row.pc = state->mepc->read();
+            row.cause = state->mcause->read();
+            if (row.interrupt()) {
+                row.instruction = 0;
             }
-            reg_t pending_bit = 0;
-            if (inject_irq) {
-                const uint32_t code = rtl.cause & ~interrupt_bit;
-                if (code >= 32) {
-                    throw std::runtime_error("Invalid RV32 interrupt cause" + row.location());
-                }
-                pending_bit = reg_t{1} << code;
-                state->mip->backdoor_write_with_mask(pending_bit, pending_bit);
+            if (state->mtvec->read() == 0) {
+                throw std::runtime_error("Spike trapped at PC " + std::to_string(row.pc) + row.location());
             }
-            machine.set_rtl_record(input ? &rtl : nullptr);
-            hart.step(1);
-            machine.set_rtl_record(nullptr);
-            if (inject_irq) {
-                state->mip->backdoor_write_with_mask(pending_bit, 0);
-            }
-            row.pc_after = state->pc;
-            // Spike logs both CSR writes at entry, even if their values match
-            // the previous entry. A CSR instruction writes at most one of them.
-            row.trap = state->log_reg_write.count((CSR_MEPC << 4) | 4) &&
-                state->log_reg_write.count((CSR_MCAUSE << 4) | 4);
-            if (inject_irq && !row.trap) {
-                throw std::runtime_error("Spike did not take the RTL interrupt" + row.location());
-            }
-            if (row.trap) {
-                row.pc = state->mepc->read();
-                row.cause = state->mcause->read();
-                if (row.interrupt()) {
-                    row.instruction = 0;
-                }
-                if (state->mtvec->read() == 0) {
-                    throw std::runtime_error("Spike trapped at PC " + std::to_string(row.pc) + row.location());
-                }
-                row.write(trace);
-                trace.flush();
-                continue;
-            }
-            // Select integer-register commit entries, ignoring x0 and CSR logs.
-            // CSR writes therefore are not compared directly by this format.
-            for (const auto& [id, result] : state->log_reg_write) {
-                if ((id & 15) == 0 && (id >> 4) != 0) {
-                    row.rd_write = 1;
-                    row.rd = id >> 4;
-                    row.rd_value = result.v[0];
-                }
-            }
-            if (row.rd_write && reads_timing_csr(insn)) {
-                if (!input) {
-                    throw std::runtime_error("Timing-dependent CSR read requires an RTL input record" + row.location());
-                }
-                if (!rtl.rd_write || rtl.rd != row.rd) {
-                    throw std::runtime_error("Timing-dependent CSR read has no matching RTL destination" + row.location());
-                }
-                row.rd_value = rtl.rd_value;
-                state->XPR.write(row.rd, static_cast<int32_t>(row.rd_value));
-            }
-            // Normalize touched bytes into a naturally aligned 32-bit word.
-            // Preserve the unaligned byte address separately; raw memory bytes
-            // differ from sign-extended load results recorded in the GPR field.
-            if (!state->log_mem_read.empty()) {
-                const auto& op = state->log_mem_read.front();
-                row.memory_address = std::get<0>(op);
-                const auto size = std::get<2>(op);
-                const auto lane = row.memory_address & 3;
-                const uint32_t mask = size == 4 ? 0xffffffffu : ((1u << (8 * size)) - 1u);
-                row.read_mask = byte_mask(row.memory_address, size);
-                if (machine.in_ram(row.memory_address, size)) {
-                    row.read_value = amo ? amo_old : machine.bytes(row.memory_address, size) << (8 * lane);
-                }
-                else {
-                    row.read_value = rtl.read_value & (mask << (8 * lane));
-                }
-                row.memory_completed = true;
-            }
-            if (!state->log_mem_write.empty()) {
-                const auto& op = state->log_mem_write.front();
-                row.memory_address = std::get<0>(op);
-                const auto size = std::get<2>(op);
-                row.write_mask = byte_mask(row.memory_address, size);
-                const uint32_t mask = size == 4 ? 0xffffffffu : ((1u << (8*size)) - 1u);
-                row.write_value = (uint32_t(std::get<1>(op)) & mask) << (8*(row.memory_address & 3));
-                row.memory_completed = true;
-            }
-            // Failed SC still completes an access, without writing memory.
-            if ((insn & 0x7f) == 0x2f && ((insn >> 27) & 31) == 3) {
-                row.memory_completed = true;
-                row.memory_address = atomic_address;
+            return row;
+        }
+        // Select integer-register commit entries, ignoring x0 and CSR logs.
+        // CSR writes therefore are not compared directly by this format.
+        for (const auto& [id, result] : state->log_reg_write) {
+            if ((id & 15) == 0 && (id >> 4) != 0) {
+                row.rd_write = 1;
+                row.rd = id >> 4;
+                row.rd_value = result.v[0];
             }
         }
-        row.write(trace);
-        if ((order & 31) == 31) {
+        if (row.rd_write && reads_timing_csr(insn)) {
+            if (!rtl) {
+                throw std::runtime_error("Timing-dependent CSR read requires an RTL input record" + row.location());
+            }
+            if (!input.rd_write || input.rd != row.rd) {
+                throw std::runtime_error("Timing-dependent CSR read has no matching RTL destination" + row.location());
+            }
+            row.rd_value = input.rd_value;
+            state->XPR.write(row.rd, static_cast<int32_t>(row.rd_value));
+        }
+        // Normalize touched bytes into a naturally aligned 32-bit word.
+        // Preserve the unaligned byte address separately; raw memory bytes
+        // differ from sign-extended load results recorded in the GPR field.
+        if (!state->log_mem_read.empty()) {
+            const auto& op = state->log_mem_read.front();
+            row.memory_address = std::get<0>(op);
+            const auto size = std::get<2>(op);
+            const auto lane = row.memory_address & 3;
+            const uint32_t mask = size == 4 ? 0xffffffffu : ((1u << (8 * size)) - 1u);
+            row.read_mask = byte_mask(row.memory_address, size);
+            if (machine.in_ram(row.memory_address, size)) {
+                row.read_value = amo ? amo_old : machine.bytes(row.memory_address, size) << (8 * lane);
+            }
+            else {
+                row.read_value = input.read_value & (mask << (8 * lane));
+            }
+            row.memory_completed = true;
+        }
+        if (!state->log_mem_write.empty()) {
+            const auto& op = state->log_mem_write.front();
+            row.memory_address = std::get<0>(op);
+            const auto size = std::get<2>(op);
+            row.write_mask = byte_mask(row.memory_address, size);
+            const uint32_t mask = size == 4 ? 0xffffffffu : ((1u << (8*size)) - 1u);
+            row.write_value = (uint32_t(std::get<1>(op)) & mask) << (8*(row.memory_address & 3));
+            row.memory_completed = true;
+            patch.keep_written(row.memory_address, row.write_mask);
+        }
+        // Failed SC still completes an access, without writing memory.
+        if (sc) {
+            row.memory_completed = true;
+            row.memory_address = atomic_address;
+            if (shared_ram && rtl && input.write_mask && !row.write_mask) {
+                throw std::runtime_error("RTL SC succeeded without a reservation from this hart's LR" +
+                                         row.location());
+            }
+        }
+        return row;
+    }
+};
+
+static bool run_single_hart(hart_replay& replay, std::ofstream& trace, uint64_t limit, std::istream* input) {
+    for (uint64_t order = 0; order < limit; ++order) {
+        retirement_record rtl;
+        if (input) {
+            if (!retirement_record::read(*input, false, order, rtl)) {
+                throw std::runtime_error("Missing RTL record at order " + std::to_string(order));
+            }
+            if (rtl.order != order) {
+                throw std::runtime_error("Invalid RTL record at order " + std::to_string(order));
+            }
+        }
+        const auto row = replay.step(order, input ? &rtl : nullptr);
+        row.write(trace, false);
+        if (row.trap || (order & 31) == 31) {
             trace.flush();
         }
         if (row.halt) {
@@ -384,6 +486,44 @@ static bool run_single_hart(flat_machine& machine, processor_t& hart, std::ofstr
         }
     }
     return false;
+}
+
+// Steps the hart that each RTL row names, in row order. Every hart must end
+// with its halt record.
+static bool replay_harts(std::vector<hart_replay>& harts, std::ofstream& trace, uint64_t limit, std::istream& input) {
+    std::vector<uint64_t> next_order(harts.size(), 0);
+    std::vector<bool> halted(harts.size(), false);
+    size_t running = harts.size();
+    for (uint64_t row_number = 0; running != 0; ++row_number) {
+        if (row_number == limit) {
+            return false;
+        }
+        retirement_record rtl;
+        if (!retirement_record::read(input, true, row_number, rtl)) {
+            throw std::runtime_error("RTL records ended before every hart halted");
+        }
+        const std::string location = " in RTL row " + std::to_string(row_number);
+        if (rtl.hart >= harts.size()) {
+            throw std::runtime_error("RTL record names an absent hart" + location);
+        }
+        if (halted[rtl.hart]) {
+            throw std::runtime_error("RTL record follows its hart's halt" + location);
+        }
+        if (rtl.order != next_order[rtl.hart]) {
+            throw std::runtime_error("RTL hart order discontinuity" + location);
+        }
+        auto row = harts[rtl.hart].step(next_order[rtl.hart]++, &rtl);
+        row.hart = rtl.hart;
+        row.write(trace, true);
+        if (row.trap || row.halt || (row_number & 31) == 31) {
+            trace.flush();
+        }
+        if (row.halt) {
+            halted[rtl.hart] = true;
+            --running;
+        }
+    }
+    return true;
 }
 
 static bool run_multiple_harts(flat_machine& machine, const std::vector<std::unique_ptr<processor_t>>& harts,
@@ -435,9 +575,6 @@ int main(int argc, char** argv) try {
     }
     flat_machine machine(std::stoull(argv[5]), argc >= 7 ? argv[6] : "rv32i_zicsr_zalrsc",
                          argc >= 8 ? std::stoull(argv[7]) : 0, hart_count);
-    if (rtl_input && hart_count != 1) {
-        throw std::runtime_error("RTL input requires one Spike hart");
-    }
     // RTL decides when WFI wakes and supplies the next interrupt boundary.
     if (rtl_input) {
         machine.cfg.wfi_as_nop = true;
@@ -470,11 +607,27 @@ int main(int argc, char** argv) try {
         hart->get_state()->pc = machine.base;
     }
     std::ofstream trace(argv[2]);
+    if (hart_count > 1) {
+        trace << "hart,";
+    }
     trace << "order,pc,instruction,pc_after,rd_write,rd,rd_value,memory_completed,memory_address,read_mask,write_mask,read_value,write_value,trap,cause,halt\n";
     trace.flush();
-    const bool halted = hart_count == 1 ? run_single_hart(machine, *harts.front(), trace, limit, finish_on_wfi,
-                                                          rtl_input ? &std::cin : nullptr)
-                                        : run_multiple_harts(machine, harts, limit, finish_on_wfi);
+    bool halted = false;
+    if (hart_count == 1) {
+        hart_replay replay(machine, *harts.front(), finish_on_wfi, false);
+        halted = run_single_hart(replay, trace, limit, rtl_input ? &std::cin : nullptr);
+    }
+    else if (rtl_input) {
+        std::vector<hart_replay> replays;
+        replays.reserve(harts.size());
+        for (auto& hart : harts) {
+            replays.emplace_back(machine, *hart, finish_on_wfi, true);
+        }
+        halted = replay_harts(replays, trace, limit, std::cin);
+    }
+    else {
+        halted = run_multiple_harts(machine, harts, limit, finish_on_wfi);
+    }
     if (!halted) {
         throw std::runtime_error("Reference instruction limit exceeded without halt");
     }

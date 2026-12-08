@@ -320,14 +320,16 @@ class ProgramRunnerTests(unittest.TestCase):
         self.native = Bench(self.native_source, manifest=self.output / 'bench.toml', top='fixture_pipeline_tb', runner=ASSEMBLY_RUNNER)
         self.system = Bench(SYSTEM_BENCH, manifest=self.output / 'bench.toml', top='system_tb', runner=SYSTEM_RUNNER)
 
-    def layout(self, harts):
+    def layout(self, harts, streams=True):
         return SimpleNamespace(config={'num_tiles': harts}, verify_dir=self.output / 'verify',
-                               bench_parameters=lambda source: {})
+                               bench_parameters=lambda source: {}, core={'retirement_stream': streams},
+                               memory={'ram_base': 0})
 
-    def run_program(self, bench, record, harts, spike_dump=True, **mocks):
+    def run_program(self, bench, record, harts, spike_dump=True, records=True, **mocks):
         case = bench_cases.load_cases([record], bench)[0]
         work = self.output / 'inputs' / case['programs'][0]['name']
         work.mkdir(parents=True, exist_ok=True)
+        (work / 'image.hex').write_text('00000000\n')
         (work / 'rtl.hex').write_text('0\n')
         if spike_dump:
             (work / 'spike.hex').write_text('0\n')
@@ -353,7 +355,7 @@ class ProgramRunnerTests(unittest.TestCase):
             mocked = SimpleNamespace(streams=streams, reference=reference, final=final, execute=execute,
                                      memory=memory)
             try:
-                bench_cases.run_program(bench, case, self.layout(harts), self.output)
+                bench_cases.run_program(bench, case, self.layout(harts, records), self.output)
             finally:
                 self.mocked = mocked
         return work
@@ -400,10 +402,25 @@ class ProgramRunnerTests(unittest.TestCase):
         return {'name': 'shared', 'case': 'program', 'programs': [
             {'name': 'app', 'source': str(ROOT / 'verification/programs/multihart_memory.c')}]}
 
-    def test_several_harts_compare_final_ram_inside_the_bench(self):
+    def test_several_harts_stream_records_through_the_memory_model(self):
+        from verification.memory_model import MemoryModel
+        work = self.run_program(self.system, self.system_record(), harts=2)
+        command = self.mocked.streams.call_args.args[0]
+        self.assertIn('+TRACE={trace}', command)
+        self.assertIn(f'+DUMP={work / "rtl.hex"}', command)
+        self.assertEqual(self.mocked.streams.call_args.kwargs['harts'], 2)
+        observer = self.mocked.streams.call_args.kwargs['observer']
+        self.assertIsInstance(observer, MemoryModel)
+        self.assertEqual(self.mocked.reference.call_args.kwargs['harts'], 2)
+        self.assertTrue(self.mocked.reference.call_args.kwargs['rtl_input'])
+        self.assertIs(self.mocked.memory.call_args.kwargs['model'], observer)
+        self.mocked.final.assert_not_called()
+        self.mocked.execute.assert_not_called()
+
+    def test_several_harts_without_records_compare_final_ram_inside_the_bench(self):
         def simulate(command, log, **options):
             log.write_text('PASS system_tb program\n')
-        work = self.run_program(self.system, self.system_record(), harts=2, execute=simulate)
+        work = self.run_program(self.system, self.system_record(), harts=2, records=False, execute=simulate)
         self.mocked.streams.assert_not_called()
         self.mocked.final.assert_called_once()
         command = self.mocked.execute.call_args.args[0]
@@ -418,7 +435,7 @@ class ProgramRunnerTests(unittest.TestCase):
             raise RuntimeError('Simulator reported a failure')
         with self.assertRaisesRegex(RuntimeError, 'case=shared program=verification/programs/multihart_memory.c: '
                                                   'Fatal: System RAM mismatch at 00000040'):
-            self.run_program(self.system, self.system_record(), harts=2, execute=simulate)
+            self.run_program(self.system, self.system_record(), harts=2, records=False, execute=simulate)
 
 
 class ProgramMetadataTests(unittest.TestCase):

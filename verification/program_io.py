@@ -84,8 +84,11 @@ def write_reference_mask(work, *, layout=None):
                                     "1\n" * ((limit - end) // 4))
 
 
-def compare_memory(actual_path, expected_path, mask_path, *, layout=None):
-    """Return up to eight word mismatches from full-size RAM dumps."""
+def compare_memory(actual_path, expected_path, mask_path, *, layout=None, model=None):
+    """Return up to eight word mismatches from full-size RAM dumps.
+
+    model, a multi-hart MemoryModel, accepts racing final bytes that differ
+    from Spike's retirement order."""
     layout = layout if layout is not None else Layout()
     ram_bytes = layout.memory["ram_bytes"]
     base = layout.memory["ram_base"]
@@ -96,6 +99,9 @@ def compare_memory(actual_path, expected_path, mask_path, *, layout=None):
     mask = mask_path.read_text().splitlines()
     if len(mask) != len(expected) or not set(mask) <= {"0", "1"}:
         return [f"{mask_path}: expected one 0 or 1 per RAM word"]
+    if model is not None:
+        return model.final_errors([int(word, 16) for word in actual], [int(word, 16) for word in expected],
+                                  [flag == "1" for flag in mask])
     errors = []
     for i, (a, e, compare) in enumerate(zip(actual, expected, mask)):
         if compare == "1" and int(a, 16) != int(e, 16):

@@ -161,7 +161,7 @@ make sim configs/base.toml PROGRAM=verification/programs/single_core/test_alu_fw
 
 Expect `PASS core_tile_tb case=test_alu_fwd`. Loads and stores go through the data cache that the tile manifest names; add `BENCH=datapath_tb` to run the core alone.
 `PROGRAM` takes C (`.c`) for `system_tb` and assembly (`.S`, `.s` or `.asm`) for the core and tile benches.
-On `configs/duo.toml`, a C `PROGRAM` runs on both harts and Prism compares final RAM only.
+On `configs/duo.toml`, a C `PROGRAM` runs on both harts, and Prism [compares each hart with Spike](#compare-several-harts-with-spike).
 
 ### Check scheduled machine interrupts
 
@@ -194,7 +194,7 @@ Its suite runs the programs below as the `coherent_*` [SoC cases](test-catalog.m
 `verification/configs/hazard3_pair.toml` has two cached Hazard3 tiles, and
 `verification/configs/heterogeneous.toml` has a Base, a Singlecycle and a Hazard3
 tile; their suites run the same programs with the profile every hart implements.
-These programs check their own results without a Spike comparison.
+These programs check their own results without a Spike comparison; [Compare several harts with Spike](#compare-several-harts-with-spike) runs the litmus and atomics programs against Spike.
 
 ### Two-hart shared-memory program
 
@@ -308,6 +308,19 @@ Every hart updates shared counters with AMOADD, LR/SC, an AMOSWAP spinlock, AMOM
 The `amoadd_vs_store` and `lr_sc_vs_store` rows race plain stores from hart 1 against hart 0's atomics and count unexpected values that hart 1 reads back, so their checksum must be zero.
 The `sc_after_peer_store` row orders a store from hart 1 between hart 0's LR and SC. Expect the SC to report failure and the word to retain hart 1's value.
 To contend on four harts, set `num_tiles = 4` ([tile count](configuration.md#3-change-the-tile-count-or-fabric)).
+
+### Compare several harts with Spike
+
+The `multihart_*` [SoC cases](test-catalog.md#soc-cases) start every hart at the RAM base and compare each hart's retirement records with Spike. They need [Spike](#set-up-spike) and cores that publish retirement records:
+
+```sh
+make sim configs/duo.toml CASE=multihart_litmus
+```
+
+Expect `PASS system_tb case=multihart_litmus`.
+`multihart_litmus` runs the [litmus suite](#rvwmo-litmus-suite) with 32 iterations per test, `multihart_atomics` runs the [atomics program](#atomics-across-harts), and `multihart_memory` sums partial results that each hart publishes.
+Spike steps harts in the order their records retire, takes each shared-RAM load value and SC result from the RTL, and Prism checks those values against the stores visible to that hart ([how](#how-the-spike-comparison-works)).
+A failure names the hart, its retirement order and PC, the address and the value it loaded.
 
 ## 8. Compare a netlist with RTL
 
@@ -723,7 +736,7 @@ Prism passes `+FINISH_ON_WFI`, so a WFI with `mie = 0` ends the simulation, clea
 A store can retire while its line is dirty in a cache, so the retirement-record check and the final-RAM check establish different effects.
 Install a trap handler in RAM and set `mtvec` before taking a trap; trap entries count toward `MAX_INSTRUCTIONS`.
 
-On several harts, Prism compares final RAM only, so write race-free workloads with deterministic values in the checked words.
+On several harts, a racing word passes when it holds a value one of its last racing stores wrote; give every other checked word one deterministic final value.
 The C startup reserves a private 4 KiB stack for each hart in the unchecked range.
 Mark values that legitimately differ from Spike, such as a cycle count, as `.unchecked`. In C, declare the variable at file scope without an initializer:
 
@@ -759,7 +772,17 @@ The adapter checks each RTL record's PC and encoding before it uses any of the r
 - For loads outside RAM, the adapter takes the bytes from the RTL memory effect.
 - For stores outside RAM, the comparator checks the address, mask and data. Device state is not modeled, so check device behavior with a directed bench.
 
-On several harts, `system_tb` compares final RAM with Spike's image, word by word outside `.unchecked`.
+On several harts, each record carries a hart number and the records arrive in RTL retirement order. The adapter steps the hart that each record names, so harts interleave as they retired in the RTL.
+A store can become visible to another hart before or after it retires, so Spike takes each shared-RAM load value and SC result from the RTL record. The memory model, `verification/memory_model.py`, checks those values against [RVWMO](https://docs.riscv.org/reference/isa/v20260120/unpriv/rvwmo.html):
+
+- A load returns a value from the program image or from some store, and never a value that the loading hart knows was overwritten. A hart knows its own stores and the stores it read at that byte. After a FENCE or `.aq` that orders its earlier loads before later ones, it also knows each store that the stores it read were ordered after by the writer's FENCE or `.rl`.
+- A store that retires within 32 records per hart after a load can be the load's source, because a cache can accept a store before the stage that reports its retirement.
+- Two AMOs or successful SCs cannot both write directly after the same store. A successful SC needs this hart's LR reservation, and no newer store to the reserved bytes that the hart has seen.
+- In final RAM outside `.unchecked`, a byte whose stores the records order completely must match Spike. Where stores race, the byte must hold a value from a store that no other store is known to follow.
+
+The memory model rejects only what these rules prove; an outcome that only address, data or control dependencies forbid passes.
+The litmus and atomics programs also end the comparison with EBREAK when their own report is not `MH_OK`.
+On several harts where any tile publishes no retirement records, `system_tb` compares final RAM with Spike's image, word by word outside `.unchecked`.
 The shared program cases of `datapath_tb` and `core_tile_tb` come from `verification/program_cases.toml`; [core tiles](test-catalog.md#core-tiles) lists them.
 An entry with `sources` or `stress_seeds` expands into one case per program, named `<case>/<source stem>` or `<case>/seed<NN>`.
 Program cases with the same bench and parameter values share one compiled model, which Prism rebuilds when a source, tool or option changes.

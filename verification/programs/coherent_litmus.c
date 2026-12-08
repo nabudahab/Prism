@@ -3,6 +3,7 @@
 // Seeded placement and skews vary ownership and arrivals. MP/SB memory pairs
 // are adjacent instructions so a branch cannot start a drain between them.
 // Run: make sim configs/duo.toml BENCH=system_tb CASE=coherent_litmus
+// Run against Spike from RAM: make sim configs/duo.toml CASE=multihart_litmus
 #include "multihart.h"
 
 #ifndef LITMUS_ITERATIONS

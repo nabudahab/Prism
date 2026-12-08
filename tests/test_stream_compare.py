@@ -51,6 +51,22 @@ if mode=='error': sys.exit(7)
 if mode=='reported': print('FAIL: an assertion failed without a nonzero exit status')
 '''
 
+# Two-hart rows alternate harts with per-hart order and end with each hart's
+# halt. Modes drop hart 1's halt, break hart 1's order or change one value.
+HART_PRODUCER = r'''
+import sys
+path,mode,total=sys.argv[1:]
+total=int(total)
+with open(path,'w') as f:
+ f.write('hart,order,pc,instruction,pc_after,rd_write,rd,rd_value,memory_completed,memory_address,read_mask,write_mask,read_value,write_value,trap,cause,halt\n')
+ for i in range(total):
+  hart,order=i%2,i//2
+  halt=int(order==total//2-1 and not (mode=='nohalt1' and hart==1))
+  if mode=='order' and hart==1 and order==2: order=5
+  values=[hart,order,order*4,19,order*4+4,1,1,order+(mode=='mismatch' and i==5),0,0,0,0,0,0,0,0,halt]
+  f.write(','.join(format(v,'x') for v in values)+'\n')
+'''
+
 
 class StreamTests(unittest.TestCase):
     """Check bounded stream comparison and process/artifact cleanup with synthetic producers."""
@@ -124,6 +140,26 @@ class StreamTests(unittest.TestCase):
                              ('trailing', 'Retirement after the final halt record'), ('error', 'status 7')]:
             with self.subTest(mode=mode), self.assertRaisesRegex(RuntimeError, message):
                 self.compare(mode, 'trailing' if mode == 'trailing' else 'normal')
+
+    def test_harts_keep_their_own_order_and_halt(self):
+        def command(mode='normal'):
+            return [sys.executable, '-c', HART_PRODUCER, '{trace}', mode, '20']
+        seen = []
+        result = compare_streams(command(), command(), self.root / 'artifacts/tmp/case', timeout=5, harts=2,
+                                 observer=lambda hart, record: seen.append((hart, record[0])),
+                                 region=(4, 12))
+        self.assertEqual(result['matched_records'], 20)
+        self.assertEqual(result['region_instructions'], 2)  # hart 0's PCs 4 and 8
+        self.assertEqual(seen[:4], [(0, 0), (1, 0), (0, 1), (1, 1)])
+        for mode, message in [('nohalt1', r'final halt record of every hart; halted: \[0\]'),
+                              ('order', 'order discontinuity on hart 1'),
+                              ('mismatch', r'instruction 5 \(hart 1, Spike PC 0x00000008\): rd_value')]:
+            with self.subTest(mode=mode), self.assertRaisesRegex(RuntimeError, message):
+                reference = command(mode if mode == 'nohalt1' else 'normal')
+                compare_streams(command(mode), reference, self.root / 'artifacts/tmp/case', timeout=5, harts=2)
+        with self.assertRaisesRegex(RuntimeError, 'invalid retirement header'):
+            compare_streams(self.command(total=4), self.command(total=4), self.root / 'artifacts/tmp/case',
+                            timeout=5, harts=2)
 
     def test_timeout_before_fifo_open(self):
         began = time.monotonic()

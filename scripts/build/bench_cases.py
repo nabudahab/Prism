@@ -768,10 +768,14 @@ def program_model(bench, layout, parameters):
 def run_program(bench, case, layout, output, *, max_cycles=None, action=None):
     """Run a case's Spike-compared program on a cached model.
 
-    One hart streams retirement records through compare_streams and then
-    compares the RAM dump outside .unchecked. Several harts compare final RAM
-    only, inside the bench, through EXPECTED and EXPECTED_MASK."""
+    Each hart streams retirement records through compare_streams, then the
+    RAM dump outside .unchecked is compared. With several harts, Spike steps
+    each hart in RTL retirement order, and MemoryModel checks shared-RAM load
+    values, SC outcomes and racing final bytes against store visibility.
+    Tiles without retirement records compare final RAM only, inside the
+    bench, through EXPECTED and EXPECTED_MASK."""
     from verification import program_io
+    from verification.memory_model import MemoryModel
     from verification.stream_compare import compare_streams
     program = reference_program(case)
     parameters, plusargs, image = prepare(bench, case, layout, output)
@@ -794,27 +798,9 @@ def run_program(bench, case, layout, output, *, max_cycles=None, action=None):
     if bench.runner.get('cache_dump'):
         command.append(f'+CACHE_DUMP={work / "caches.csv"}')
     harts = 1 if bench.runner.get('program') == 'assembly' else layout.config.get('num_tiles', 1)
+    tiles = layout.tiles if getattr(layout, 'multitile', False) else [layout]
     errors = []
-    # A single hart has a comparable retirement order. With several harts,
-    # give the bench the reference RAM and mask so it can check at completion.
-    if harts == 1:
-        command += ['+TRACE={trace}', f'+DUMP={work / "rtl.hex"}']
-        reference = program_io.reference_command(work, instructions, layout=layout, harts=1, rtl_input=True)
-        _record(action, command, work)
-        try:
-            compare_streams(command, reference, work, timeout=timeout, max_instructions=instructions)
-        except RuntimeError as error:
-            errors.append(str(error))
-        # A failed simulator or Spike leaves no dump; its stream error explains why.
-        dumps = [name for name in ('rtl.hex', 'spike.hex') if not (work / name).is_file()]
-        if not dumps:
-            errors += program_io.compare_memory(work / 'rtl.hex', work / 'spike.hex', work / 'spike.mask',
-                                                layout=layout)
-        elif not errors:
-            errors.append('the bench wrote no RAM dump' if 'rtl.hex' in dumps else 'Spike wrote no RAM dump')
-        if (work / 'stream.json').is_file():
-            program_io.record_comparison(work, errors)
-    else:
+    if harts > 1 and not all(tile.core.get('retirement_stream', False) for tile in tiles):
         program_io.run_reference(work, instructions, layout=layout)
         command += [f'+EXPECTED={work / "spike.hex"}', f'+EXPECTED_MASK={work / "spike.mask"}']
         _record(action, command, work)
@@ -829,6 +815,32 @@ def run_program(bench, case, layout, output, *, max_cycles=None, action=None):
         except RuntimeError as error:
             mismatch = re.search(r'(?m)^.*RAM mismatch.*$', log.read_text()) if log.is_file() else None
             errors.append(mismatch[0].strip() if mismatch else str(error))
+    else:
+        model = None
+        if harts > 1:
+            initial = b''.join(int(word, 16).to_bytes(4, 'little')
+                               for word in (work / 'image.hex').read_text().split())
+            model = MemoryModel(initial, layout.memory['ram_base'], harts)
+        command += ['+TRACE={trace}', f'+DUMP={work / "rtl.hex"}']
+        reference = program_io.reference_command(work, instructions, layout=layout, harts=harts, rtl_input=True)
+        _record(action, command, work)
+        try:
+            compare_streams(command, reference, work, timeout=timeout, max_instructions=instructions,
+                            harts=harts, observer=model)
+        except RuntimeError as error:
+            errors.append(str(error))
+        # A failed simulator or Spike leaves no dump; its stream error explains why.
+        dumps = [name for name in ('rtl.hex', 'spike.hex') if not (work / name).is_file()]
+        if not dumps:
+            # Racing stores can leave a final byte that differs from Spike's
+            # retirement order; the memory model checks it only after a clean stream.
+            if model is None or not errors:
+                errors += program_io.compare_memory(work / 'rtl.hex', work / 'spike.hex', work / 'spike.mask',
+                                                    layout=layout, model=model)
+        elif not errors:
+            errors.append('the bench wrote no RAM dump' if 'rtl.hex' in dumps else 'Spike wrote no RAM dump')
+        if (work / 'stream.json').is_file():
+            program_io.record_comparison(work, errors)
     artifacts.finish_case(work, passed=not errors)
     if errors:
         raise RuntimeError(f'{label}: {errors[0]}; see {Path(output) / "inputs" / program["name"]}')

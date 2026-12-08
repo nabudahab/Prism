@@ -873,6 +873,43 @@ name = "app"
 kind = "ram"
 source = "../../verification/programs/multihart_memory.c"
 
+# The litmus and atomics programs start every hart at the RAM base, so Spike
+# replays each hart and the memory model checks every shared-RAM value.
+[[cases]]
+name = "multihart_litmus"
+covers = ["coherent", "tile", "fabric", "ram"]
+case = "program"
+[cases.when]
+coherent = true
+retirement_stream = true
+min_ram_bytes = 65536
+min_harts = 2
+max_harts = 4
+extensions = ["i", "zicsr"]
+[[cases.programs]]
+name = "app"
+kind = "ram"
+source = "../../verification/programs/coherent_litmus.c"
+defines = ["PRISM_MULTIHART_RAM=1", "LITMUS_ITERATIONS=32u"]
+
+[[cases]]
+name = "multihart_atomics"
+covers = ["coherent", "tile", "fabric", "ram"]
+case = "program"
+[cases.when]
+coherent = true
+retirement_stream = true
+min_ram_bytes = 65536
+min_harts = 2
+max_harts = 4
+extensions = ["a"]
+core_capabilities = { shared_memory_atomics = true }
+[[cases.programs]]
+name = "app"
+kind = "ram"
+source = "../../verification/programs/coherent_atomics.c"
+defines = ["PRISM_MULTIHART_RAM=1"]
+
 [[cases]]
 name = "multihart_memory_tile_clocks"
 covers = ["tile", "fabric", "ram"]

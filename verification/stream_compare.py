@@ -4,7 +4,9 @@ Called by the program and benchmark runners with producer commands containing
 {trace} FIFO placeholders. Writes stream.json and failure history; rejects bad
 records, unequal events/lengths, a missing final halt record, failed exits and
 deadlines.
-Producers must write zeroes for absent effects. The caller checks final RAM."""
+Producers must write zeroes for absent effects. The caller checks final RAM.
+With several harts each row starts with a hart column, rows follow RTL
+retirement order, and order and halt are per hart."""
 from collections import deque
 import hashlib
 import json
@@ -26,17 +28,25 @@ QUEUE_RECORDS = 128  # unmatched parsed records allowed per producer
 MAX_LINE = 1024  # byte ceiling for one record, including a partial read
 WIDTHS = (64, 32, 32, 32, 1, 5, 32, 1, 32, 4, 4, 32, 32, 1, 32, 1)
 TRAP = FIELDS.index('trap')
+HART_WIDTH = 32
 
 
 def compare_streams(rtl_command, reference_command, work, *, timeout=180,
-                    max_instructions=5000000, region=None):
+                    max_instructions=5000000, region=None, harts=1, observer=None):
     """Compare contiguous retirement order through bounded FIFO queues.
 
     Commands use {trace} as the FIFO placeholder. Backpressure bounds the faster
     producer. A reference requesting --rtl-stdin receives each parsed RTL row
-    before it has a matching reference row. The limit applies to both
-    retirement records and trap entries."""
+    before it has a matching reference row. The limit applies to the total of
+    retirement records and trap entries. harts > 1 selects rows with a leading
+    hart column; every hart must publish a halt record, and region counts
+    hart 0. observer(hart, record) receives each matched record, in FIELDS
+    order, and raises RuntimeError to fail the comparison."""
     work = Path(work)
+    shared = harts > 1
+    columns = ('hart',) + FIELDS if shared else FIELDS
+    widths = (HART_WIDTH,) + WIDTHS if shared else WIDTHS
+    first = len(columns) - len(FIELDS)  # index of order in a row
     work.mkdir(parents=True, exist_ok=True)
     budget = store()
     history = deque(maxlen=HISTORY)
@@ -44,7 +54,7 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
     selector = selectors.DefaultSelector()
     count = 0
     trap_count = 0
-    seen_halt = False
+    halted = set()
     started = False
     finished = False
     measured = 0
@@ -74,21 +84,25 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
             if len(line) > MAX_LINE:
                 raise RuntimeError(f'{name}: oversized retirement record')
             if not s['header']:
-                if tuple(line.decode('ascii').strip().split(',')) != FIELDS:
+                if tuple(line.decode('ascii').strip().split(',')) != columns:
                     raise RuntimeError(f'{name}: invalid retirement header')
                 s['header'] = True
                 continue
             parts = line.decode('ascii').strip().split(',')
-            if len(parts) != len(FIELDS):
+            if len(parts) != len(columns):
                 raise RuntimeError(f'{name}: invalid retirement field count')
             try:
                 values = tuple(int(v, 16) for v in parts)
             except ValueError:
                 raise RuntimeError(f'{name}: invalid hexadecimal retirement field') from None
-            if any(v < 0 or v >= 1 << bits for v, bits in zip(values, WIDTHS)):
+            if any(v < 0 or v >= 1 << bits for v, bits in zip(values, widths)):
                 raise RuntimeError(f'{name}: retirement field out of range')
-            if values[0] != s['rows']:
-                raise RuntimeError(f'{name}: retirement order discontinuity')
+            hart = values[0] if shared else 0
+            if hart >= harts:
+                raise RuntimeError(f'{name}: retirement record names hart {hart} of {harts}')
+            if values[first] != s['orders'].get(hart, 0):
+                raise RuntimeError(f'{name}: retirement order discontinuity' + (f' on hart {hart}' if shared else ''))
+            s['orders'][hart] = values[first] + 1
             s['rows'] += 1
             if s['rows'] > max_instructions:
                 raise RuntimeError(f'{name}: instruction limit exceeded')
@@ -106,7 +120,7 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
             # Open the read end before launching the writer without waiting for it.
             fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
             state = {'fifo': fifo, 'fd': fd, 'queue': deque(), 'buffer': bytearray(),
-                     'header': False, 'eof': False, 'rows': 0, 'registered': True, 'peak_queue': 0, 'peak_buffer': 0}
+                     'header': False, 'eof': False, 'rows': 0, 'orders': {}, 'registered': True, 'peak_queue': 0, 'peak_buffer': 0}
             states[name] = state
             selector.register(fd, selectors.EVENT_READ, name)
             pipe_input = name == 'spike' and forward
@@ -185,27 +199,33 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
             while a['queue'] and b['queue']:
                 actual = a['queue'].popleft()
                 expected = b['queue'].popleft()
+                hart = expected[0] if shared else 0
+                record = expected[first:]
                 if actual != expected:
-                    mismatching = {'rtl': dict(zip(FIELDS, actual)), 'spike': dict(zip(FIELDS, expected))}
-                    differences = [f'{k}: RTL=0x{x:x}, Spike=0x{y:x}' for k, x, y in zip(FIELDS, actual, expected) if x != y]
-                    event = 'trap record' if actual[TRAP] or expected[TRAP] else 'instruction'
-                    raise RuntimeError(f'{event} {count} (Spike PC 0x{expected[1]:08x}): ' + '; '.join(differences))
-                if seen_halt:
-                    raise RuntimeError('Retirement after the final halt record')
-                seen_halt = bool(expected[-1])
+                    mismatching = {'rtl': dict(zip(columns, actual)), 'spike': dict(zip(columns, expected))}
+                    differences = [f'{k}: RTL=0x{x:x}, Spike=0x{y:x}' for k, x, y in zip(columns, actual, expected) if x != y]
+                    event = 'trap record' if actual[first + TRAP] or record[TRAP] else 'instruction'
+                    where = f'hart {hart}, ' if shared else ''
+                    raise RuntimeError(f'{event} {count} ({where}Spike PC 0x{record[1]:08x}): ' + '; '.join(differences))
+                if hart in halted:
+                    raise RuntimeError('Retirement after the final halt record' + (f' of hart {hart}' if shared else ''))
+                if record[-1]:
+                    halted.add(hart)
                 # Match the harness boundary convention: include the first
                 # start-PC retirement, but exclude the first end-PC retirement.
-                if region and not expected[TRAP]:
-                    started |= expected[1] == region[0]
+                if region and hart == 0 and not record[TRAP]:
+                    started |= record[1] == region[0]
                     if started and not finished:
-                        if expected[1] == region[1]:
+                        if record[1] == region[1]:
                             finished = True
                         else:
                             measured += 1
-                history.append(dict(zip(FIELDS, expected)))
+                history.append(dict(zip(columns, expected)))
                 digest.update(b''.join(v.to_bytes(8, 'little') for v in expected))
                 count += 1
-                trap_count += expected[TRAP]
+                trap_count += record[TRAP]
+                if observer is not None:
+                    observer(hart, record)
 
             if a['eof'] and not a['queue'] and b['queue']:
                 raise RuntimeError('RTL retirement stream ended before Spike')
@@ -214,8 +234,9 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
             if a['eof'] and b['eof']:
                 if a['queue'] or b['queue']:
                     raise RuntimeError('Unequal retirement stream lengths')
-                if not seen_halt:
-                    raise RuntimeError('Reference did not publish the final halt record')
+                if len(halted) != harts:
+                    raise RuntimeError('Reference did not publish the final halt record' +
+                                       (f' of every hart; halted: {sorted(halted)}' if shared else ''))
                 if region and not finished:
                     raise RuntimeError('Reference did not complete measurement region')
                 break

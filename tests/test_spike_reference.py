@@ -280,6 +280,84 @@ peer:
         self.assertEqual(int(words[target], 16), 2)
         self.assertNotEqual(int(words[target + 3], 16), 0)
 
+    def test_replay_takes_shared_load_values_and_sc_outcomes_from_rtl(self):
+        # Hart 0 stores 7, then LR/SC; hart 1 loads the word after the store
+        # retires. The RTL rows say hart 1 still read 0 and the SC failed.
+        program = self.directory / 'program.asm'
+        program.write_text('''
+    csrr t0, mhartid
+    li t1, PRISM_RAM_BASE + 0x1000
+    bnez t0, peer
+    li t2, 7
+    sw t2, 0(t1)
+    lr.w t3, (t1)
+    sc.w t4, t2, (t1)
+    wfi
+.global peer
+peer:
+    lw t2, 0(t1)
+    wfi
+''')
+        work = self.directory / 'run'
+        isa = 'rv32ia_zicsr_zifencei'
+        program_io.prepare_program(program, work, fixture_isa=isa, layout=self.layout)
+        base = self.layout.memory['ram_base']
+        image = (work / 'program.bin').read_bytes()
+        symbols = subprocess.check_output([os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'nm',
+                                           str(work / 'program.elf')], text=True)
+        peer = next(int(line.split()[0], 16) for line in symbols.splitlines() if line.endswith(' peer'))
+
+        def rows(hart, pcs):
+            return [{'hart': hart, 'order': order, 'pc': pc,
+                     'instruction': int.from_bytes(image[pc - base:pc - base + 4], 'little')}
+                    for order, pc in enumerate(pcs)]
+
+        # Hart 0 runs straight to the WFI before peer; five instructions
+        # follow bnez there. Hart 1 takes bnez to peer.
+        straight = [base + 4 * i for i in range((peer - base) // 4)]
+        address = base + 0x1000
+        hart0 = rows(0, straight)
+        hart1 = rows(1, straight[:-5] + [peer, peer + 4])
+        lr, sc = hart0[-3], hart0[-2]
+        lr.update(memory_completed=1, memory_address=address, read_mask=0xf, read_value=7)
+        load = hart1[-2]
+        load.update(memory_completed=1, memory_address=address, read_mask=0xf, read_value=0)
+        layout = SimpleNamespace(memory=self.layout.memory, software_target={'hart_count': 2})
+        columns = ('hart',) + FIELDS
+        for sc_succeeds in (False, True):
+            with self.subTest(sc_succeeds=sc_succeeds):
+                sc.update(memory_completed=1, memory_address=address, write_mask=0xf * sc_succeeds,
+                          write_value=7 * sc_succeeds)
+                if sc_succeeds:
+                    lr['instruction'] = 0x00000013  # nop replaces lr.w, leaving no reservation
+                ordered = hart0 + hart1
+                records = ''.join(','.join(f'{row.get(field, 0):x}' for field in columns) + '\n' for row in ordered)
+                trace = work / 'spike.csv'
+                command = program_io.reference_command(work, 100, isa, trace=trace, layout=layout, rtl_input=True)
+                if sc_succeeds:
+                    # The replayed nop must match the image, so patch it into the image instead.
+                    patched = bytearray((work / 'program.bin').read_bytes())
+                    patched[lr['pc'] - base:lr['pc'] - base + 4] = (0x13).to_bytes(4, 'little')
+                    (work / 'program.bin').write_bytes(patched)
+                result = subprocess.run(list(map(str, command)), input=records, capture_output=True,
+                                        text=True, timeout=30)
+                if sc_succeeds:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('RTL SC succeeded without a reservation', result.stderr)
+                    continue
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                with trace.open() as stream:
+                    spike = [{key: int(value, 16) for key, value in row.items()} for row in csv.DictReader(stream)]
+                self.assertEqual([(row['hart'], row['order']) for row in spike],
+                                 [(row['hart'], row['order']) for row in ordered])
+                replayed = spike[len(hart0) + len(hart1) - 2]
+                self.assertEqual((replayed['read_value'], replayed['rd_value']), (0, 0))
+                replayed_sc = spike[len(hart0) - 2]
+                self.assertEqual((replayed_sc['write_mask'], replayed_sc['rd_value']), (0, 1))
+                self.assertTrue(all(row['halt'] for row in (spike[len(hart0) - 1], spike[-1])))
+                words = (work / 'spike.hex').read_text().splitlines()
+                self.assertEqual(int(words[0x1000 // 4], 16), 7)
+
 
 if __name__ == '__main__':
     unittest.main()

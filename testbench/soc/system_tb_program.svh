@@ -1,13 +1,15 @@
 // RAM program case: selected SoC, 100-MHz fabric and peripheral clock, tile
 // clocks from TILE_HALF_PS, UART/SPI loopbacks and an erroring external MMIO
-// target. +IMAGE starts all harts at RAM_BASE. Metrics and the retirement
-// trace use hart 0's clock. Performance probes sample each hart's own clock.
+// target. +IMAGE starts all harts at RAM_BASE. Metrics use hart 0's clock.
+// Retirement traces and performance probes sample each hart's own clock.
 // +FINISH_ON_WFI requests terminal cleanup on every hart before EXPECTED
 // comparison or DUMP publication.
 // EXPECTED_MASK skips final-RAM words marked 0. Omit it to compare every word.
-// TRACE emits hart-0 retirement records; METRICS counts the optional retirement
-// window MEASURE_START..MEASURE_END. REGION_START..REGION_END selects passive
-// Base pipeline/cache counters when PROFILE_BASE=1; RAM_LAT sets memory latency.
+// TRACE emits retirement records. With several harts each row starts with its
+// hart number, rows follow retirement order across harts, and each hart's rows
+// keep their own order. METRICS counts hart 0's optional retirement window
+// MEASURE_START..MEASURE_END. REGION_START..REGION_END selects passive Base
+// pipeline/cache counters when PROFILE_BASE=1; RAM_LAT sets memory latency.
 // Retirement and cycle counts use only the SoC's report and halt signals. Stall,
 // redirect and miss counters read hart 0's private signals, so each needs a probe
 // define from the manifest that owns them: the core's integration.defines or the
@@ -87,6 +89,8 @@
     string metrics_path;
     string dump_path;
     int trace_file;
+    bit trace_open;
+    bit [NUM_HARTS-1:0] saw_hart_halt;
     int cycles;
     int retired;
     int max_cycles = 5000000;
@@ -253,7 +257,12 @@
         if (trace_file == 0) begin
             $fatal(1, "Cannot open trace");
         end
+        if (NUM_HARTS > 1) begin
+            $fwrite(trace_file, "hart,");
+        end
         $fdisplay(trace_file, "order,pc,instruction,pc_after,rd_write,rd,rd_value,memory_completed,memory_address,read_mask,write_mask,read_value,write_value,trap,cause,halt");
+        $fflush(trace_file);
+        trace_open = 1'b1;
         #1;
         system_tb.program_mode.DUT.RAM.load_image(image_path);
         if ($value$plusargs("EXPECTED=%s", expected_path)) begin
@@ -272,9 +281,39 @@
         n_rst = 1;
     end
 
+    // cpu.sv publishes one report lane per hart in each hart's own clock domain.
+    if (NUM_HARTS > 1) begin : hart_traces
+        for (genvar hart = 0; hart < NUM_HARTS; hart++) begin : hart_trace
+            initial begin
+                if ($size(system_tb.program_mode.DUT.CPU.reports[hart].retired) != 1) begin
+                    $fatal(1, "Multi-hart TRACE expects one report lane per hart");
+                end
+            end
+
+            always @(negedge tile_clk[hart]) begin
+                retirement_t entry;
+                #1; // Retirement reports publish on the falling edge.
+                if (n_rst && trace_open) begin
+                    entry = system_tb.program_mode.DUT.CPU.reports[hart].retired[0];
+                    if (entry.valid) begin
+                        $fdisplay(trace_file, "%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x",
+                            hart, entry.order, entry.pc, entry.instruction, entry.pc_after,
+                            entry.rd_write, entry.rd, entry.rd_value, entry.memory_completed,
+                            entry.memory_address, entry.read_mask, entry.write_mask,
+                            entry.read_value, entry.write_value, entry.trap, entry.cause, entry.halt);
+                        $fflush(trace_file);
+                        if (!entry.trap && entry.halt) begin
+                            saw_hart_halt[hart] = 1'b1;
+                        end
+                    end
+                end
+            end
+        end
+    end
+
     always @(negedge tile_clk[0]) begin
         retirement_t entry;
-        #3; // Retirement reports publish on the falling edge.
+        #2; // After falling-edge reports settle and hart_traces records this edge.
         if (n_rst) begin
             cycles++;
             // Base's MEM stall, when probed, replaces the channel count of data
@@ -323,18 +362,19 @@
                         saw_halt = 1;
                     end
                 end
-                if (entry.valid) begin
+                if (entry.valid && NUM_HARTS == 1) begin
                     $fdisplay(trace_file, "%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x",
                         entry.order, entry.pc, entry.instruction, entry.pc_after,
                         entry.rd_write, entry.rd, entry.rd_value, entry.memory_completed,
                         entry.memory_address, entry.read_mask, entry.write_mask,
                         entry.read_value, entry.write_value, entry.trap, entry.cause, entry.halt);
+                    $fflush(trace_file);
                 end
             end
-            $fflush(trace_file);
-            // halted covers cleanup on every hart. Single-hart retirement
-            // checks also require the terminal record from the report stream.
-            if (system_tb.program_mode.halted && (NUM_HARTS > 1 || !CHECK_RETIREMENT || saw_halt)) begin
+            // halted covers cleanup on every hart. Retirement checks also
+            // require every hart's terminal record from the report stream.
+            if (system_tb.program_mode.halted &&
+                (!CHECK_RETIREMENT || (NUM_HARTS == 1 ? saw_halt : (&saw_hart_halt)))) begin
                 if (interrupt_schedule_enabled) begin
                     check_interrupt_schedule();
                 end
@@ -370,6 +410,7 @@
 
                     $fclose(stream);
                 end
+                trace_open = 1'b0;
                 $fclose(trace_file);
                 finish_performance(1'b0);
                 if (measure_region && !region_finished) begin

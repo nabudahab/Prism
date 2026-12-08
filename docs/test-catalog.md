@@ -213,7 +213,9 @@ support for those crossings, and at most four harts.
 | `unchecked_memory` | `mcycle` replay and the final-RAM mask for `.unchecked` | One hart with Zicsr and retirement records |
 | `trap_replay` | ECALL and software-interrupt entry, cycle reads and MMIO against Spike | One hart with I, Zicsr and retirement records; controller |
 | `interrupt_schedule_lat<2,7>_seed<1,17,103>`, `interrupt_schedule_tile_clocks` | [Seeded interrupt entry and return](verification.md#check-scheduled-machine-interrupts), exactly-once service and priority | One hart with I, Zicsr and retirement records; GPIO A and B with interrupts, timer interrupt, controller, at least 2 KiB of RAM |
-| `multihart_memory`, `_tile_clocks` | Partial sums, completion flags and total in final RAM against Spike | Two or more harts with I, M and Zicsr |
+| `multihart_memory`, `_tile_clocks` | Partial sums, completion flags and total against Spike on every hart | Two or more harts with I, M and Zicsr; `_tile_clocks` needs tile clocks and at most four harts |
+| `multihart_litmus` | [Litmus suite](verification.md#compare-several-harts-with-spike) against Spike and the memory model, 32 iterations per test | Two to four harts with I, Zicsr and retirement records; coherent fabric, at least 64 KiB of RAM |
+| `multihart_atomics` | Atomics program against Spike and the memory model | Two to four harts with A, `shared_memory_atomics` and retirement records; coherent fabric, at least 64 KiB of RAM |
 | `store_queue` | Retirement records and final RAM against Spike | One hart with I, Zifencei and retirement records; data cache with `store_queue` |
 | `store_queue_fault` | Store and load faults against Spike | One hart with I, Zifencei and retirement records; data cache with `allocates_lines = false`; at most 128 KiB of RAM |
 | `trap_<program>_lat1`, `_lat7` | [Base trap programs](../verification/programs/base/traps/README.md) at RAM latencies 1 and 7 | One hart with `trap_state_probe`, I and retirement records; `instruction_misaligned` needs no C; `c_handler` also needs the boot service |
