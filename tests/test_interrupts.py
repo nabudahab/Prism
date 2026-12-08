@@ -115,8 +115,10 @@ class InterruptContractTests(unittest.TestCase):
             self.assertEqual(text.count(anchor), 1)
             memory_path.write_text(text.replace(anchor, anchor + 'top_bit = 31\n'))
             target = export(memory_path, 'rv32i_zicsr', output)
-            self.assertEqual(target['runtime']['sources'],
+            self.assertEqual(target['runtime']['sources'][:3],
                              [str(output / name) for name in ('image.S', 'irq.c', 'prism_irq_dispatch.c')])
+            self.assertEqual(target['runtime']['sources'][3:],
+                             [str(output / name) for name in target['drivers'] if name.endswith('.c')])
             for name in ('image.S', 'irq.c', 'image.h', 'trap.h', 'trap_causes.h', 'prism_irq_handlers.h'):
                 self.assertTrue((output / name).is_file())
             header = (output / 'prism_memory_map.h').read_text()

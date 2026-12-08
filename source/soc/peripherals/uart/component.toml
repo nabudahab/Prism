@@ -5,6 +5,7 @@ include_dirs = ["rtl"]
 files = ["rtl/uart.sv"]
 test_dirs = ["tb"]
 unit_tests = ["uart_tb"]
+drivers = ["driver/prism_uart.h", "driver/prism_uart.c"]
 # Decoded register extent; the base must satisfy address_alignment below.
 register_bytes = 24
 address_alignment = 32

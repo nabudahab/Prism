@@ -34,7 +34,7 @@ make sim source/soc/peripherals/uart/component.toml
 Expect `PASS uart_tb` and `PASS sim` with the manifest's path.
 Scenarios, parameter values and programs for that module are cases in the bench's case table, `<bench>.toml` beside it ([Change a case](https://github.com/nabudahab/Prism/blob/main/docs/verification.md#change-a-case)).
 A module without a bench of its own appears in a SoC suite's output as `WARN no dedicated bench for module <name>`, and the summary counts it ([Read the summary](https://github.com/nabudahab/Prism/blob/main/docs/verification.md#read-the-summary)).
-List the component's C examples in `examples`, so the suite compiles them.
+List the component's C examples in `examples` and its C drivers in `drivers`, so the suite compiles them.
 Use a `[[test_runners]]` entry ([shared component keys](https://github.com/nabudahab/Prism/blob/main/docs/manifests.md#shared-component-keys)) only for a step that needs another tool; hardware checks stay in the bench.
 
 ## 3. Tag a new SoC case

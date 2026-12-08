@@ -44,7 +44,7 @@ ANY_VALUE = object()
 PORT = fields('direction width idle asynchronous_input')
 ENTRY = fields('top files dependencies interface boundary components constraints', integration=fields('defines'))
 COMPONENT = fields('''name extends dependencies files include_dirs test_dirs verification retirement_stream
-    unit_tests unit_full_sources lint_waivers test_tile test_soc test_tile_benches examples
+    unit_tests unit_full_sources lint_waivers test_tile test_soc test_tile_benches examples drivers
     max_harts max_tiles register_bytes
     address_alignment base_parameter part family toolchain programmer openfpgaloader_cable architecture uarch isa serial_enable
     synthesis_component''',
@@ -90,8 +90,8 @@ COMPONENT = fields('''name extends dependencies files include_dirs test_dirs ver
     resources=Named(fields('port width directions constraints adapter')))
 # Path-valued component and platform keys; each stays relative to the manifest that declares it.
 COMPONENT_PATHS = (
-    'architecture', 'dependencies', 'files', 'include_dirs', 'test_dirs', 'examples', 'verification', 'uarch',
-    'entrypoints.*.files', 'entrypoints.*.dependencies', 'entrypoints.*.constraints', 'test_runners.script',
+    'architecture', 'dependencies', 'files', 'include_dirs', 'test_dirs', 'examples', 'drivers', 'verification',
+    'uarch', 'entrypoints.*.files', 'entrypoints.*.dependencies', 'entrypoints.*.constraints', 'test_runners.script',
     'test_runners.system', 'proof.tile', 'proof.stand_ins', 'test_tile', 'test_soc', 'vendor.submodule',
     'capabilities.evidence',
     'capabilities.private_unit_sources', 'system_clock.constraints', 'resources.*.constraints',

@@ -1,0 +1,5 @@
+# Prism's supplied PlatformIO runtime/exporter targets RV32I and RV32E.
+# GCC prefixes such as riscv-none-elf do not tell clangd the target reliably.
+# Keep ISA/ABI, defines and generated include paths in compile_commands.json.
+CompileFlags:
+  Add: [--target=riscv32-unknown-elf]

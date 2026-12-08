@@ -5,6 +5,7 @@ include_dirs = ["rtl"]
 files = ["rtl/adc.sv"]
 test_dirs = ["tb"]
 unit_tests = ["adc_tb"]
+drivers = ["driver/prism_adc.h"]
 register_bytes = 24
 address_alignment = 8
 base_parameter = "BASE_ADDRESS"

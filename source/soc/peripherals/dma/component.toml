@@ -6,6 +6,7 @@ include_dirs = ["rtl"]
 files = ["rtl/dma.sv"]
 test_dirs = ["tb"]
 unit_tests = ["dma_tb"]
+drivers = ["driver/prism_dma.h"]
 # Decoded register extent; the base must satisfy address_alignment below.
 register_bytes = 72
 address_alignment = 128

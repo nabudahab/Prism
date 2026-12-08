@@ -5,6 +5,7 @@ include_dirs = ["rtl"]
 test_dirs = ["tb"]
 unit_tests = ["spi_tb"]
 examples = ["examples/quad_read.c"]
+drivers = ["driver/prism_spi.h", "driver/prism_spi.c"]
 files = ["rtl/spi.sv"]
 # Decoded register extent; the base must satisfy address_alignment below.
 register_bytes = 60

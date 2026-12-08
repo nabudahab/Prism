@@ -4,6 +4,7 @@ dependencies = ["../../contracts.toml"]
 include_dirs = ["rtl"]
 test_dirs = ["tb"]
 unit_tests = ["timer_tb"]
+drivers = ["driver/prism_timer.h", "driver/prism_timer.c"]
 files = ["rtl/timer.sv"]
 # Decoded register extent; the base must satisfy address_alignment below.
 register_bytes = 16

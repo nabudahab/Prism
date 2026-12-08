@@ -4,6 +4,7 @@ dependencies = ["../../contracts.toml"]
 include_dirs = ["rtl"]
 test_dirs = ["tb"]
 unit_tests = ["pwm_tb"]
+drivers = ["driver/prism_pwm.h"]
 files = ["rtl/pwm.sv"]
 register_bytes = 128
 address_alignment = 8
