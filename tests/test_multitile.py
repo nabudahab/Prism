@@ -1,7 +1,7 @@
 """Check tile-array validation, sources, hart IDs, coherent wiring and metadata.
 
-Covers tiles lists and repeated tiles, generated module isolation and shared
-types, and 1/2/7-tile elaboration. Benches under
+Covers tiles lists and repeated tiles, slots with different cores, generated
+module isolation and shared types, and 1/2/7-tile elaboration. Benches under
 source/memory_fabrics/atomic_snoop/tb check transport.
 Run: PYTHONPATH=.:verification python3 -m unittest tests.test_multitile
 """
@@ -213,10 +213,17 @@ class MultitileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'requires a tile-array fabric'):
             Layout(path, build_root=self.root / 'direct-build')
 
-    def test_cluster_rejects_incompatible_slots_and_scalar_scopes(self):
-        path = self.manifest([COHERENT_TILE, fixture_tile('cacheless')], name='mixed')
-        with self.assertRaisesRegex(ValueError, 'same core component and ISA'):
-            Layout(path, build_root=self.root / 'mixed-build')
+    def test_cluster_composes_different_cores_and_rejects_scalar_scopes(self):
+        mixed = self.selected(self.manifest([COHERENT_TILE, fixture_tile('cacheless')], name='mixed'),
+                              name='mixed-build')
+        slots = mixed.tiles
+        self.assertNotEqual(*(record['core_name'] for record in mixed.tile_records))
+        header = (mixed.generated / 'tile_selection.vh').read_text()
+        self.assertIn(f"`define PRISM_CORE_EXTENSIONS 26'h{slots[0].extensions & slots[1].extensions:07x}\n", header)
+        for hart, slot in enumerate(slots):
+            self.assertIn(f"`define PRISM_SLOT{hart}_EXTENSIONS 26'h{slot.extensions:07x}\n", header)
+        self.assertEqual(mixed.extensions, slots[0].extensions & slots[1].extensions)
+        self.assertEqual(mixed.core['name'], '+'.join(record['core_name'] for record in mixed.tile_records))
         selected = self.selected()
         for scope in ('core', 'tile'):
             with self.assertRaisesRegex(ValueError, 'cluster'):
@@ -350,8 +357,13 @@ endmodule
             module_sources(text.replace(anchor, 'logic [1:0] alu;'), 'second_', shared)
         interface = 'shared::packet control;'
         self.assertEqual(text.count(interface), 1)
+        private, _ = module_sources(text.replace(interface, 'logic control;'), 'third_', shared)
+        self.assertIn('interface third_control_if;', private)
+        self.assertIn('module third_control #(parameter bit ENABLE=1)(third_control_if cif);', private)
+        self.assertIn('third_control_if control_port()', private)
+        self.assertIn('cif.control.alu', private)
         with self.assertRaisesRegex(ValueError, 'identical shared interface control_if'):
-            module_sources(text.replace(interface, 'logic control;'), 'third_', shared)
+            module_sources(text.replace(interface, 'logic control;'), 'fourth_', shared, ('control_if',))
 
     def test_explicit_lifetimes_preserve_names_and_private_package_references(self):
         for lifetime in ('automatic', 'static'):
@@ -481,6 +493,7 @@ module user; localparam int D = private_pkg::DEPTH; endmodule
             if Path(path).resolve() == scalar_core:
                 record = deepcopy(record)
                 record['isa'] = 'rv32ia_zicsr_zifencei'
+                record['capabilities']['shared_memory_atomics'] = False
             return record
         tile = self.root / 'atomic_probe.toml'
         tile.write_text(f'name = "atomic_probe"\ncore = {json.dumps(str(scalar_core))}\n'

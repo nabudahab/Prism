@@ -53,7 +53,7 @@ COMPONENT = fields('''name extends dependencies files include_dirs test_dirs ver
     mmio_requirements=fields('required_regions slot_bytes'),
     entrypoints=Named(ENTRY),
     interfaces=Named(),
-    integration=fields('defines tile_array tile_count_parameter master_count_parameter'),
+    integration=fields('defines data_cache_instance tile_array tile_count_parameter master_count_parameter'),
     tile_array=fields('supported cache_boundary'),
     tile_clock_crossing=fields('interfaces'),
     capabilities=Named(ANY_VALUE),
@@ -86,6 +86,9 @@ SOC = fields('''name extends tile tiles fabric num_tiles memory assembly files i
     boot_service target_clock_mhz''',
     components=Named(),
     peripherals=Named(fields('component interrupt region offset', connections=Named(), dma_requests=Named())))
+# A SoC that declares one of these keys drops the inherited alternatives: a
+# tiles list names every slot, and tile repeats one manifest num_tiles times.
+SOC_ALTERNATIVES = {'tiles': ('tile', 'num_tiles'), 'tile': ('tiles',)}
 # Path-valued SoC keys; '*' matches every entry of a named table.
 SOC_PATHS = ('tile', 'tiles', 'fabric', 'memory', 'assembly', 'boot_service', 'files', 'include_dirs', 'test_dirs',
              'components.*', 'peripherals.*.component')
@@ -232,7 +235,8 @@ def load_inherited(path, schema, paths, removable=(), _chain=()):
     Each file is validated before merging, so an unknown key cites the file that
     declares it. Keys listed in paths become absolute relative to the file that
     declares them. Tables merge by key; scalars and arrays replace. In a table
-    named in removable, `<entry> = false` deletes the inherited entry.
+    named in removable, `<entry> = false` deletes the inherited entry. A SoC key
+    in SOC_ALTERNATIVES also deletes the inherited keys it replaces.
     """
     path = Path(path).resolve()
     if path in _chain:
@@ -268,4 +272,10 @@ def load_inherited(path, schema, paths, removable=(), _chain=()):
             raise ValueError(f'{path}: {table}.{name} = false removes nothing; '
                              f'{parent_path} and its parents define no such entry')
         del entries[name]
+    if schema is SOC:
+        for key, replaced in SOC_ALTERNATIVES.items():
+            if key in data:
+                for name in replaced:
+                    if name not in data:
+                        merged.pop(name, None)
     return _merge(merged, data), [*files, path]

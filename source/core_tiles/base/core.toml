@@ -45,8 +45,10 @@ test_dirs = [
 
 # The SoC program bench reads the tile's fetch and data channels and this
 # datapath's pipeline signals for its stall, redirect and profile counters.
+# SoC benches find the tile's data cache at data_cache_instance.
 [integration]
 defines = ["PRISM_PROBE_TILE_CHANNELS", "PRISM_PROBE_BASE_PIPELINE"]
+data_cache_instance = "data_cache"
 
 [microarchitecture]
 DIV_BITS = 3

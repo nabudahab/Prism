@@ -94,8 +94,13 @@ The boot service manifest names the UART region and port roles it requires.
 A SoC with `boot_service = false` has no boot service, so `make upload`,
 `make sim APP=...` and UART bridges reject it.
 A system's `[clocks]` sets the board clocks; `target_clock_mhz` does not change them.
-A tile array uses one core and ISA across its slots. Slot order assigns [hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts) IDs.
-With `tiles`, omit both `tile` and `num_tiles` throughout the inheritance chain.
+Each tile-array slot selects its own tile, so slots can use different cores and ISAs.
+Slot order assigns [hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts) IDs.
+A manifest that sets `tiles` drops an inherited `tile` and `num_tiles`, and one that
+sets `tile` drops an inherited `tiles`. Do not set `tiles` together with `tile` or
+`num_tiles` in one manifest.
+Software for the SoC uses the ISA profile that every slot implements; see
+[Code for one hart's ISA](firmware.md#code-for-one-harts-isa).
 The [multi-tile recipe](configuration.md#3-change-the-tile-count-or-fabric) gives its hardware choices.
 
 DMA request bindings name outputs from the component's `[dma_requests.<name>]`
@@ -349,6 +354,7 @@ requires = ["verilator", "riscv-gcc", "vivado"]
 | `entrypoints.core_gate_level` | For core GLS | Bench sources and top |
 | `entrypoints.core_gate_level.boundary` | No | `registered` or `same_cycle`; default `registered` |
 | `integration.defines` | No | RTL defines for this component, such as the [benchmark probes](verification.md#measure-a-benchmark) |
+| `integration.data_cache_instance` | No | Dotted instance path of the data cache below the tile's entry module, such as `data_cache`; benches reach slot n's cache through `PRISM_SLOT<n>_DCACHE` |
 | `retirement_stream` | Yes | Whether the tile publishes retirement records |
 | `unit_full_sources` | No | Use the complete SoC source set in place of the private unit list |
 | `[vendor]` | Upstream cores | Pinned sources for this core's generated build copies |
@@ -487,6 +493,11 @@ cache whose line differs from its fabric's `capabilities.coherent_line_bytes`.
 Each tile-array slot uses its own cache manifest and generated headers. The array
 defines a name from a cache entry point's `integration.defines` only when the
 selected cache entry points of every slot declare it, even when the core declares it too.
+It defines a core's `integration.defines` name only when every slot's core declares it.
+Every slot's own names stay available as `PRISM_SLOT<n>_<NAME>` without the
+`PRISM_` prefix, beside `PRISM_SLOT<n>_EXTENSIONS`, that slot's MISA extension
+bits. `PRISM_CORE_EXTENSIONS` holds the bits every slot sets, and bit n of
+`PRISM_RETIREMENT_HARTS` is set when hart n writes retirement records.
 The same settings reach lint, simulation, component tests
 and synthesis. See [Choose the coherence protocol](memory.md#choose-the-coherence-protocol).
 

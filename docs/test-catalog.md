@@ -72,8 +72,8 @@ these cases too. The `assembly`, `lrsc`, `amo` and `stress` names end with a pro
 | `source/core_tiles/singlecycle/tb/core_tile_tb.sv` | Interrupts, rate, memory, FENCE.I, cache faults, atomics with modeled DMA, C fetch | `source/core_tiles/singlecycle/core.toml` | [Choose a core](cores.md#choose-a-core) |
 | `source/core_tiles/singlecycle/checks/core_synthesis_top_tb.sv` | `atomics` case: LR/SC, AMOs and atomic traps through the flat core boundary | A Singlecycle SoC with A, this bench's path as `BENCH`, `CASE=atomics` | [Singlecycle atomics](cores.md#how-singlecycle-executes-atomics) |
 | `source/core_tiles/hazard3/tb/core_tile_tb.sv` | Masked WFI with selected caches | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
-| `source/core_tiles/hazard3/tb/ahb_to_blocking_tb.sv` | AHB phases, byte lanes, LR/SC, exclusives outside installed RAM, errors, backpressure | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
-| `source/core_tiles/hazard3/tb/cache_adapter_tb.sv` | Adapter contract, fence readiness and cache maintenance | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
+| `source/core_tiles/hazard3/tb/ahb_to_blocking_tb.sv` | AHB phases, byte lanes, LR/SC, exclusives outside installed RAM, errors, backpressure, line locks, the lock hold after LR and snoop invalidation of the reservation | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
+| `source/core_tiles/hazard3/tb/cache_adapter_tb.sv` | Adapter contract, fence readiness, cache maintenance, bus snoops clearing the reservation and exclusives under the bus line lock | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
 
 Hazard3's two adapter benches run on their own with the uncached transports and
 compile no upstream RTL. Its `core_tile_tb` prints `SKIP` until the
@@ -183,7 +183,7 @@ support for those crossings, and at most four harts.
 | Case | Checks | Applies when |
 | --- | --- | --- |
 | `directed` | Address decode and ROM execution | Fabric without coherence |
-| `directed_array`, `_tile_clocks` | Fetch and retirement progress on every hart | Coherent fabric |
+| `directed_array`, `_tile_clocks` | Fetch progress on every hart; retirement progress on each hart with retirement records | Coherent fabric |
 | `boot`, `fpga` | ROM-to-RAM boot images and signatures; `fpga` repeats boot after a board reset | One hart, at least 4120 bytes of RAM |
 | `peripheral_<device>` | ADC, DMA, I2C, PWM, SPI (including quad-SPI) or watchdog through the SoC | That device and the controller, with the device's interrupt |
 | `peripheral_gpio` | Two GPIO banks through the SoC | GPIO A and GPIO B |
@@ -219,8 +219,10 @@ support for those crossings, and at most four harts.
 | `peripheral_irq` | GPIO, UART, SPI and timer interrupts at the peripheral bank | GPIO A, UART, SPI, timer and controller, each with its interrupt |
 | `dma_reset_direct`, `_crossed` | DMA master reset during reads and writes | DMA with its interrupt, watchdog, controller, reset source |
 
-The coherent workloads require retirement records on every tile, a coherent
-fabric, the boot service, a UART, the service controller and at least 64 KiB of RAM.
+The coherent workloads require a coherent fabric, the boot service, a UART, the
+service controller and at least 64 KiB of RAM. A hart with retirement records
+must also retire instructions and report its terminal WFI; the SoC's halt covers
+a hart without them.
 
 ## System cases
 

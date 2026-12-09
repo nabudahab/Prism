@@ -1,8 +1,11 @@
-"""Namespace preprocessed SV for independently selected SoCs.
+"""Namespace preprocessed SV and keep it apart from unmodified upstream RTL.
 
-Imported by system. namespace() returns translated text and its
-name map, rejecting duplicate design units."""
+Imported by system and multitile. namespace() returns translated text and its
+name map, rejecting duplicate design units. upstream_units() and check_units()
+reject Prism text that a separate upstream compilation would change."""
+from pathlib import Path
 import re
+import subprocess
 
 TOKEN = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|[A-Za-z_][A-Za-z0-9_$]*')
 
@@ -32,3 +35,46 @@ def namespace(text, prefix, public, protected=()):
     if collisions:
         raise ValueError('SoC ports collide with isolated design-unit names: ' + ', '.join(sorted(collisions)))
     return TOKEN.sub(lambda m: names.get(m[0], m[0]), text), names
+
+
+def upstream_units(preprocess, label, vendor_files, vendor_include_dirs, vendor_root,
+                   sources, prism_sources, prism_text, include_dirs, flags):
+    """Return the upstream design units, rejecting sources that separate compilation would change.
+
+    preprocess(sources, include_dirs, *flags) returns Verilator -E text.
+    sources lists the Prism and upstream compilation units in order, with the
+    upstream ones contiguous; prism_sources omits the upstream ones, and
+    prism_text is the Prism text that will be compiled. Prism sources may use
+    upstream macros and constants, but not design units from upstream headers
+    below vendor_root. The text preprocessed here is only compared.
+    """
+    try:
+        alone = preprocess(vendor_files, vendor_include_dirs, *flags)
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f'{label}: upstream sources must preprocess by themselves:\n{error.stderr}') from error
+    units = design_units(alone)
+    repeated = {unit for unit in units if units.count(unit) > 1}
+    if repeated:
+        raise ValueError(f'{label}: upstream sources repeat design units: ' + ', '.join(sorted(repeated)))
+    # Each `line marker names the file that supplies the text after it. Units that
+    # an upstream header adds to Prism's text count as upstream units too.
+    parts = re.split(r'`line \d+ "([^"]*)" \d', preprocess(prism_sources, include_dirs))
+    headers = ' '.join(text for path, text in zip(parts[1::2], parts[2::2])
+                       if Path(path).resolve().is_relative_to(vendor_root))
+    found = {*units, *design_units(headers)}
+    check_units(found, prism_text)
+    texts = [preprocess(files, include_dirs, *flags) for files in (sources, prism_sources)]
+    # Ignore only blank lines, because spaces within a line can be part of a string.
+    together, prism_only, alone = (''.join(line + '\n' for line in text.split('\n') if line.strip())
+                                   for text in (*texts, alone))
+    if together.replace(alone, '', 1) != prism_only:
+        raise ValueError(f'{label}: upstream and Prism sources use macros or headers from each other, '
+                         'so they cannot be compiled apart from the upstream sources')
+    return found
+
+
+def check_units(units, text):
+    """Reject Prism text that declares an upstream unit, because either could replace the other."""
+    repeated = set(units).intersection(design_units(text))
+    if repeated:
+        raise ValueError('Prism and upstream sources declare the same design units: ' + ', '.join(sorted(repeated)))

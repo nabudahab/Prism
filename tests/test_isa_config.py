@@ -68,6 +68,29 @@ class ISASyntaxTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, f'unavailable native extensions: {missing}'):
                     validate_compiler({'native_extensions': native}, march)
 
+    def test_common_profile_keeps_what_every_hart_implements(self):
+        pipeline = {'native_extensions': ['i', 'm', 'a', 'c', 'zicsr', 'zifencei'], 'compiler_abi': 'ilp32'}
+        compact = {'native_extensions': ['i', 'a', 'c', 'zicsr', 'zifencei']}
+        extended = {'native_extensions': ['i', 'm', 'a', 'c', 'b', 'zicsr', 'zifencei', 'zbkb', 'zcb', 'zcmp'],
+                    'custom_extensions': ['xh3misa']}
+        profile = isa.common_profile([pipeline, compact, extended])
+        self.assertEqual((profile['march'], profile['abi']), ('rv32iac_zicsr_zifencei', 'ilp32'))
+        self.assertEqual(profile['custom_extensions'], [])
+        self.assertNotIn('m', profile['native_extensions'])
+        self.assertEqual(isa.common_profile([extended, extended])['custom_extensions'], ['xh3misa'])
+        # A custom extension that every hart implements stays out of a march
+        # that no hart's compiler_march requests.
+        requested = {**extended, 'native_extensions': [*extended['native_extensions'], 'xh3misa'],
+                     'compiler_march': 'rv32imacb_zicsr_zifencei_zbkb_zcb_zcmp'}
+        pair = isa.common_profile([requested, requested])
+        self.assertEqual(pair['march'], 'rv32imacb_zbkb_zcb_zcmp_zicsr_zifencei')
+        self.assertIn('xh3misa', pair['native_extensions'])
+        # One RV32E hart limits every hart to 16 registers and its ABI.
+        reduced = isa.common_profile([{'native_extensions': ['e', 'c', 'zicsr']}, pipeline])
+        self.assertEqual((reduced['march'], reduced['abi']), ('rv32ec_zicsr', 'ilp32e'))
+        with self.assertRaisesRegex(ValueError, 'at least one hart'):
+            isa.common_profile([])
+
     def test_abi_defaults_and_requirements(self):
         for march, abi, expected in (
                 ('rv32e', None, 'ilp32e'), ('rv32g', None, 'ilp32'), ('rv32if', 'ilp32f', 'ilp32f'),

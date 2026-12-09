@@ -1,6 +1,8 @@
 // A coherent CPU with a fetch model and a ROM-backed synthesis top run for 3000 clocks.
 // The CPU's tiles use the clocks TILE_HALF_PS selects; the synthesis top runs on clk.
-// Check fetch and retirement progress on each hart.
+// Check fetch progress on each hart, and retirement progress on each hart in
+// PRISM_RETIREMENT_HARTS; a hart without retirement records shows only that it
+// fetched and did not halt.
 // Run: make sim configs/duo.toml BENCH=system_tb CASE=directed_array
 
             bit case_done = 0;
@@ -104,9 +106,11 @@
                 end
                 #2;
                 for (int hart = 0; hart < NUM_HARTS; hart++) begin
-                    $display("COVER tile_array hart=%0d cpu_retired=%0d system_retired=%0d cpu_fetches=%0d system_fetches=%0d",
-                        hart, cpu_retired[hart], soc_retired[hart], cpu_fetches[hart], soc_fetches[hart]);
-                    assert (cpu_retired[hart] > 100 && soc_retired[hart] > 100 &&
+                    automatic bit reports = ((`PRISM_RETIREMENT_HARTS >> hart) & 1) != 0;
+                    $display("COVER tile_array hart=%0d cpu_retired=%0d system_retired=%0d cpu_fetches=%0d system_fetches=%0d%s",
+                        hart, cpu_retired[hart], soc_retired[hart], cpu_fetches[hart], soc_fetches[hart],
+                        reports ? "" : " (no retirement records)");
+                    assert ((!reports || (cpu_retired[hart] > 100 && soc_retired[hart] > 100)) &&
                         cpu_fetches[hart] > 0 && soc_fetches[hart] > 0)
                     else begin
                         $fatal(1, "hart %0d progress: cpu=%0d system=%0d fetches=%0d/%0d",

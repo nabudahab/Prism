@@ -1,5 +1,6 @@
 // CASE="coherent_program", CHECK_FIXTURE=0: a complete SoC boots the supplied
 // ROM/MSIP application and checks its multihart.h report after halt and drain.
+// Harts in PRISM_RETIREMENT_HARTS must also retire and report their halt.
 // The fabric runs at 100 MHz and each tile on the clock TILE_HALF_PS selects;
 // ASYNC_PERIPHERALS=1 selects a 71.4-MHz device clock.
 // DMA_UART_LOOPBACK checks eight 8N1 frames at 64 device clocks per bit;
@@ -179,9 +180,16 @@
                     $display("DMA UART checked %0d ordered loopback frames", uart_frames);
                     failed |= uart_frames != 8;
                 end
+                // A hart outside PRISM_RETIREMENT_HARTS reports no retirements;
+                // the SoC's halted output covers its terminal WFI.
                 for (int hart = 0; hart < NUM_HARTS; hart++) begin
-                    $display("HART %0d retired=%0d halt_cycle=%0d", hart, retired[hart], halt_cycle[hart]);
-                    failed |= retired[hart] == 0 || halt_cycle[hart] == 0;
+                    if (((`PRISM_RETIREMENT_HARTS >> hart) & 1) != 0) begin
+                        $display("HART %0d retired=%0d halt_cycle=%0d", hart, retired[hart], halt_cycle[hart]);
+                        failed |= retired[hart] == 0 || halt_cycle[hart] == 0;
+                    end
+                    else begin
+                        $display("HART %0d halted without a retirement stream", hart);
+                    end
                 end
                 if (dump_path != "") begin
                     stream = $fopen(dump_path, "w");

@@ -14,8 +14,11 @@ Choose a core for your SoC, then add a NOR instruction to the Base core.
 | Core | Execution | ISA options | Tiles and fabric |
 | --- | --- | --- | --- |
 | Base | Five-stage pipeline, single issue | RV32I or RV32E; optional M, A and C; Zicsr and Zifencei | Several tiles on `atomic_snoop`, or one tile on `direct` |
-| Singlecycle | One instruction at a time | RV32I or RV32E; optional A and C; Zicsr and Zifencei | Like Base; with A, [one tile](#how-singlecycle-executes-atomics) |
-| Hazard3 | Pinned upstream pipelined CPU with PMP and optional U mode | Configurable RV32I/E, M, A, C, B and [Z extensions](hazard3.md#native-cpu-reference) | One tile on `direct`, with no DMA |
+| Singlecycle | One instruction at a time | RV32I or RV32E; optional A and C; Zicsr and Zifencei | Like Base |
+| Hazard3 | Pinned upstream pipelined CPU with PMP and optional U mode | Configurable RV32I/E, M, A, C, B and [Z extensions](hazard3.md#native-cpu-reference) | Like Base |
+
+One tile array can mix these cores, one per slot; software uses the ISA every
+slot implements ([Configuration](configuration.md#3-change-the-tile-count-or-fabric)).
 
 Each tile runs one [hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts); slot n is hart n.
 The interactive datapath pages show each core's structure:
@@ -371,8 +374,9 @@ also ends it. It survives this hart's own stores, traps and MRET.
 
 ## How Singlecycle executes atomics
 
-Use A on Singlecycle only in a one-tile SoC: `make check` rejects A on several
-Singlecycle tiles.
+Singlecycle's atomics stay atomic against other harts and bus masters, so its
+core manifest declares `shared_memory_atomics` and A works in a tile array,
+beside tiles of any core.
 
 Singlecycle follows the address, alignment and fault rules in
 [How Base executes atomics](#how-base-executes-atomics). LR.W reads the word and

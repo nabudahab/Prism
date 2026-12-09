@@ -15,7 +15,12 @@
 // that maintenance finishes. It is then high for one cycle. A request in the
 // next cycle is another fence, with its own maintenance.
 // coherent follows coherent_bus_if.vh alongside the data channel of cache_bus.
-module cache_adapter (
+// The data port locks the line of each exclusive (dcache_if.vh) and holds the
+// lock after an exclusive read for at most HOLD_CYCLES cycles while the
+// paired exclusive write is awaited; a fence or halt ends that hold.
+module cache_adapter #(
+    parameter int HOLD_CYCLES = 0
+)(
     input logic clk,
     input logic n_rst,
     input ahb5_pkg::ahb_request_t instruction,
@@ -58,14 +63,17 @@ module cache_adapter (
         .prepare(), .prepare_address(), .prepare_size(),
         .read(pending.instruction_read), .write(), .address(pending.instruction_address),
         .write_data(), .mask(fetch_mask), .read_data(pending.instruction_data),
-        .wait_request(pending.instruction_wait), .error(pending.instruction_error)
+        .wait_request(pending.instruction_wait), .error(pending.instruction_error),
+        .lock(), .lock_wait(1'b0), .snooped(1'b0), .snooped_address(32'b0), .release_lock(1'b0)
     );
-    ahb_to_blocking #(.EXCLUSIVES(1)) data_port (
+    ahb_to_blocking #(.EXCLUSIVES(1), .HOLD_CYCLES(HOLD_CYCLES)) data_port (
         .clk(clk), .n_rst(n_rst), .request(data), .response(data_response),
         .prepare(data_prepare), .prepare_address(data_prepare_address), .prepare_size(data_prepare_size),
         .read(pending.data_read), .write(pending.data_write), .address(pending.data_address),
         .write_data(pending.data_write_data), .mask(pending.data_mask),
-        .read_data(pending.data_read_data), .wait_request(pending.data_wait), .error(pending.data_error)
+        .read_data(pending.data_read_data), .wait_request(pending.data_wait), .error(pending.data_error),
+        .lock(access.lock), .lock_wait(access.lock_wait), .snooped(access.snooped),
+        .snooped_address(access.snooped_address), .release_lock(fence_i_vld || fence_d_vld || halted)
     );
     `PRISM_ICACHE_MODULE instruction_cache(clk, n_rst, fetch, cache_bus);
     `PRISM_DCACHE_MODULE data_cache(clk, n_rst, access, cache_bus, coherent);
@@ -160,8 +168,6 @@ module cache_adapter (
     assign access.write_enable = pending.data_write && data_prepared;
     assign access_enabled = access.read_enable || access.write_enable;
     assign access.write_data = store_payload[31:0];
-    // The AHB bridge consumes exclusive qualifiers before cache lookup.
-    assign access.lock = 1'b0;
     assign pending.data_read_data = {32'b0, access.read_data} << (8 * byte_offset);
     assign pending.data_wait = !(access.hit || access.access_fault);
     assign pending.data_error = access.access_fault;

@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from scripts.build.components import rtl_identifier
 from scripts.build.layout import Layout
-from scripts.build.isolation import design_units, namespace
+from scripts.build.isolation import check_units, namespace, upstream_units
 from scripts.build.manifests import write_changed
 from scripts.build.system_uart import UARTBridge
 
@@ -446,42 +446,17 @@ endmodule
                               capture_output=True, check=True).stdout
 
     def check_upstream(self, name, sources, prism_sources, prism_text):
-        """Find the upstream units and reject a SoC that separate compilation would change.
-
-        Prism sources may use upstream macros and constants, but not design
-        units from upstream headers. The text preprocessed here is only compared.
-        """
+        """Find the upstream units and reject a SoC that separate compilation would change."""
         layout = self.layouts[name]
         # Simulation, lint and the inventory use --timing, which defines VERILATOR_TIMING.
         flags = ['-P'] if self.synthesis else ['-P', '--timing']
-        try:
-            alone = self.preprocess(layout.vendor_files, layout.vendor_include_dirs, *flags)
-        except subprocess.CalledProcessError as error:
-            raise ValueError(f'{name}: upstream sources must preprocess by themselves:\n{error.stderr}') from error
-        units = design_units(alone)
-        repeated = {unit for unit in units if units.count(unit) > 1}
-        if repeated:
-            raise ValueError(f'{name}: upstream sources repeat design units: ' + ', '.join(sorted(repeated)))
-        # Each `line marker names the file that supplies the text after it. Units that
-        # an upstream header adds to Prism's text count as upstream units too.
-        parts = re.split(r'`line \d+ "([^"]*)" \d', self.preprocess(prism_sources, layout.include_dirs))
-        headers = ' '.join(text for path, text in zip(parts[1::2], parts[2::2])
-                           if Path(path).resolve().is_relative_to(layout.generated / 'vendor'))
-        self.upstream_units = {*units, *design_units(headers)}
-        self.check_units(prism_text)
-        texts = [self.preprocess(files, layout.include_dirs, *flags) for files in (sources, prism_sources)]
-        # Ignore only blank lines, because spaces within a line can be part of a string.
-        together, prism_only, alone = (''.join(line + '\n' for line in text.split('\n') if line.strip())
-                                       for text in (*texts, alone))
-        if together.replace(alone, '', 1) != prism_only:
-            raise ValueError(f'{name}: upstream and Prism sources use macros or headers from each other, '
-                             'so a system cannot compile the upstream sources by themselves')
+        self.upstream_units = upstream_units(
+            self.preprocess, name, layout.vendor_files, layout.vendor_include_dirs, layout.vendor_root,
+            sources, prism_sources, prism_text, layout.include_dirs, flags)
 
     def check_units(self, text):
         """Reject Prism text that declares an upstream unit, because either could replace the other."""
-        repeated = self.upstream_units.intersection(design_units(text))
-        if repeated:
-            raise ValueError('Prism and upstream sources declare the same design units: ' + ', '.join(sorted(repeated)))
+        check_units(self.upstream_units, text)
 
     def verilator_flags(self):
         return ['-I' + str(directory) for directory in self.include_dirs]

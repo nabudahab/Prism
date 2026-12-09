@@ -63,15 +63,19 @@ forwards each access to the fabric as one beat and stores no lines. Base,
 Singlecycle and Hazard3 declare both interfaces.
 
 A tile-array fabric, such as the `atomic_snoop` fabric of `configs/duo.toml`, requires
-both channel interfaces, the same core component and ISA in every slot, and a
-data cache whose `interfaces.coherent` matches the fabric's. It also rejects a
-core with `[vendor]` sources, such as Hazard3. The supplied SoC assembly accepts
-one tile on any other fabric. A direct-adapter or pinned upstream core therefore
-runs as one tile on a fabric such as `direct`, whose
-[bus master ports](#bus-master-ports) serve DMA when the tile's data cache declares
-`interfaces.coherent`.
-With A in its ISA, a core runs on several tiles only when its manifest declares
-`capabilities.shared_memory_atomics = true`.
+both channel interfaces in every slot and a data cache whose `interfaces.coherent`
+matches the fabric's. Slots may use different cores and ISAs. Each slot compiles
+its own copy of its core's and caches' Prism sources, under slot-prefixed module
+names, with the packages and interfaces that differ between slots made private
+to the slot. `cache_fabric_if`, `coherent_bus_if` and `datapath_report_if` cross
+the slot boundary, so every slot must use identical definitions of them. Slots
+with `[vendor]` sources, such as Hazard3, share one unmodified copy of those
+sources, so their `[vendor]` tables must match. The supplied SoC assembly accepts
+one tile on any other fabric. A direct-adapter core therefore runs as one tile on
+a fabric such as `direct`, whose [bus master ports](#bus-master-ports) serve DMA
+when the tile's data cache declares `interfaces.coherent`.
+With A in its ISA, a slot's core runs beside other tiles only when its manifest
+declares `capabilities.shared_memory_atomics = true`.
 
 ## Core and cache channels
 
@@ -104,7 +108,9 @@ queue before it locks, then passes the lock to the fabric through the coherent
 bus. `snooped` and `snooped_address` report each lookup another requester makes,
 so the core can end an LR reservation in that line. A core whose atomics need no
 lock, because no other hart or bus master writes the RAM they use, ties `lock` low
-and ignores `lock_wait`; Hazard3 does this.
+and ignores `lock_wait`. Hazard3's adapter raises `lock` at its exclusive read
+and holds it for a bounded window while it waits for the paired exclusive write,
+as [Hazard3's native CPU reference](hazard3.md#native-cpu-reference) describes.
 Hold clean and invalidate requests until their completion, then release each before
 another request. Hold `halt`, the terminal cleanup request, until reset; it has
 priority over `clean`. The headers define the precise

@@ -10,10 +10,12 @@
 // Retirement and cycle counts use only the SoC's report and halt signals. Stall,
 // redirect and miss counters read hart 0's private signals, so each needs a probe
 // define from the manifest that owns them: the core's integration.defines or the
-// selected cache entry point's entrypoints.<entry>.integration.defines.
+// selected cache entry point's entrypoints.<entry>.integration.defines. The bench
+// tests hart 0's copies, PRISM_SLOT0_<define> without the PRISM_ prefix.
 //   PRISM_PROBE_TILE_CHANNELS        tile's icache_if instance fetch, dcache_if instance data
 //   PRISM_PROBE_BASE_PIPELINE        tile's Base datapath instance core
-//   PRISM_PROBE_DCACHE_CAPTURE_MISS  tile's data_cache.capture_miss, high on the edge a
+//   PRISM_PROBE_DCACHE_CAPTURE_MISS  capture_miss of the data cache instance that
+//                                    PRISM_SLOT0_DCACHE names, high on the edge a
 //                                    demand miss captures its line
 // METRICS writes null and PROFILE_BASE writes "unavailable" for a counter without its probe.
 // Run: make sim configs/base.toml PROGRAM=benchmarks/binary_search.c
@@ -24,6 +26,11 @@
     `define PRISM_PRIMARY_TILE system_tb.program_mode.DUT.CPU.cluster.tile_0.implementation
 `else
     `define PRISM_PRIMARY_TILE system_tb.program_mode.DUT.CPU.harts[0].tile
+`endif
+`ifdef PRISM_SLOT0_PROBE_DCACHE_CAPTURE_MISS
+`ifdef PRISM_SLOT0_DCACHE
+    `define PRISM_PRIMARY_DCACHE_MISS_PROBE
+`endif
 `endif
     import riscv_pkg::*;
     import datapath_report_pkg::*;
@@ -91,17 +98,17 @@
     int region_d_stall_cycles;
     int region_redirect_cycles;
 
-`ifdef PRISM_PROBE_TILE_CHANNELS
+`ifdef PRISM_SLOT0_PROBE_TILE_CHANNELS
     localparam bit TILE_CHANNEL_PROBE = 1;
 `else
     localparam bit TILE_CHANNEL_PROBE = 0;
 `endif
-`ifdef PRISM_PROBE_BASE_PIPELINE
+`ifdef PRISM_SLOT0_PROBE_BASE_PIPELINE
     localparam bit BASE_PIPELINE_PROBE = 1;
 `else
     localparam bit BASE_PIPELINE_PROBE = 0;
 `endif
-`ifdef PRISM_PROBE_DCACHE_CAPTURE_MISS
+`ifdef PRISM_PRIMARY_DCACHE_MISS_PROBE
     localparam bit DCACHE_MISS_PROBE = 1;
 `else
     localparam bit DCACHE_MISS_PROBE = 0;
@@ -122,8 +129,8 @@
 
     // The Base profile needs a one-tile SoC with both Base probes.
 `ifndef PRISM_TILE_ARRAY
-`ifdef PRISM_PROBE_BASE_PIPELINE
-`ifdef PRISM_PROBE_TILE_CHANNELS
+`ifdef PRISM_SLOT0_PROBE_BASE_PIPELINE
+`ifdef PRISM_SLOT0_PROBE_TILE_CHANNELS
 `define PRISM_BASE_PROFILE
 `endif
 `endif
@@ -178,8 +185,8 @@
                             data_stores++;
                         end
                     end
-`ifdef PRISM_PROBE_DCACHE_CAPTURE_MISS
-                    if (`PRISM_PRIMARY_TILE.data_cache.capture_miss) begin
+`ifdef PRISM_PRIMARY_DCACHE_MISS_PROBE
+                    if (`PRISM_PRIMARY_TILE.`PRISM_SLOT0_DCACHE.capture_miss) begin
                         if (`PRISM_PRIMARY_TILE.data.read_enable) begin
                             load_misses++;
                         end
@@ -262,19 +269,19 @@
             // Base's MEM stall, when probed, replaces the channel count of data
             // requests that the data cache has not completed.
             if (region_started && !region_finished) begin
-`ifdef PRISM_PROBE_TILE_CHANNELS
+`ifdef PRISM_SLOT0_PROBE_TILE_CHANNELS
                 if (!`PRISM_PRIMARY_TILE.fetch.hit) begin
                     region_i_stall_cycles++;
                 end
 `endif
-`ifdef PRISM_PROBE_BASE_PIPELINE
+`ifdef PRISM_SLOT0_PROBE_BASE_PIPELINE
                 if (`PRISM_PRIMARY_TILE.core.mem_stall) begin
                     region_d_stall_cycles++;
                 end
                 if (`PRISM_PRIMARY_TILE.core.front_end_squash) begin
                     region_redirect_cycles++;
                 end
-`elsif PRISM_PROBE_TILE_CHANNELS
+`elsif PRISM_SLOT0_PROBE_TILE_CHANNELS
                 if ((`PRISM_PRIMARY_TILE.data.read_enable || `PRISM_PRIMARY_TILE.data.write_enable) &&
                     !`PRISM_PRIMARY_TILE.data.hit) begin
                     region_d_stall_cycles++;
@@ -380,6 +387,9 @@
         end
     end
     `undef PRISM_PRIMARY_TILE
+`ifdef PRISM_PRIMARY_DCACHE_MISS_PROBE
+    `undef PRISM_PRIMARY_DCACHE_MISS_PROBE
+`endif
 `ifdef PRISM_BASE_PROFILE
     `undef PRISM_BASE_PROFILE
 `endif

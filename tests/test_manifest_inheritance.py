@@ -1,5 +1,8 @@
 """Check manifest inheritance, path anchoring, merge, removal, cycles and required keys.
 
+A child's tiles list replaces an inherited tile and num_tiles, and a child's
+tile replaces an inherited tiles list.
+
 Run: PYTHONPATH=.:verification python3 -m unittest tests.test_manifest_inheritance"""
 import json
 import os
@@ -50,6 +53,26 @@ class InheritanceTests(unittest.TestCase):
         self.assertEqual(data['peripherals']['uart']['connections'], parent['peripherals']['uart']['connections'])
         self.assertEqual(data['tile'], parent['tile'])
         self.assertEqual(data['boot_service'], parent['boot_service'])
+
+    def test_a_tiles_list_and_a_tile_replace_each_other(self):
+        pair = fixture_path('coherent_pair')
+        parent, _ = load(pair)
+        self.assertIn('tile', parent)
+        self.assertIn('num_tiles', parent)
+        listed = self.write('listed.toml', f'extends = {json.dumps(str(pair))}\ntiles = ["a.toml", "b.toml"]\n')
+        data, _ = load(listed)
+        self.assertEqual(data['tiles'], [str(self.root / 'a.toml'), str(self.root / 'b.toml')])
+        self.assertNotIn('tile', data)
+        self.assertNotIn('num_tiles', data)
+        # A key the child declares itself stays, so the layout reports the conflict.
+        counted = self.write('counted.toml', f'extends = {json.dumps(str(pair))}\ntiles = ["a.toml"]\nnum_tiles = 2\n')
+        data, _ = load(counted)
+        self.assertEqual(data['num_tiles'], 2)
+        self.assertNotIn('tile', data)
+        repeated = self.write('repeated.toml', 'extends = "listed.toml"\ntile = "c.toml"\n')
+        data, _ = load(repeated)
+        self.assertEqual(data['tile'], str(self.root / 'c.toml'))
+        self.assertNotIn('tiles', data)
 
     def test_inherited_relative_paths_keep_the_declaring_file_origin(self):
         parent = self.write('parents/parent.toml', f'extends = {json.dumps(str(BASE))}\nname = "parent"\n'

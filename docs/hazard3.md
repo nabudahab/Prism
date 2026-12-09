@@ -32,9 +32,6 @@ input, run `make clean` and build again.
 
 ## 2. Test the connection
 
-A Hazard3 SoC has one tile, on a fabric without a tile array, and no DMA: tile
-arrays reject a core with pinned upstream sources, as
-[direct and cached cores](interfaces.md#direct-and-cached-cores) describes.
 `configs/base.toml` has one tile on the direct fabric. Change its `tile` line to:
 
 ```toml
@@ -68,6 +65,24 @@ The coverage inventory prints one `WARN no dedicated benches for pinned third-pa
 line for the upstream modules.
 The Prism Hazard3 tile publishes no [retirement records](glossary.md), so its
 program cases check signatures and final RAM without a Spike comparison.
+
+Hazard3 tiles also share coherent memory with other harts in a
+[tile array](glossary.md), beside Hazard3 or other cores. To run two Hazard3
+harts on `atomic_snoop`, change the `tile` line of `configs/duo.toml` to:
+
+```toml
+tile = "../source/core_tiles/hazard3/tile.toml"
+```
+
+Run:
+
+```sh
+make sim configs/duo.toml CASE=coherent_atomics
+```
+
+Expect `PASS system_tb CASE=coherent_program CHECK_FIXTURE=0`.
+[Change the tile count or fabric](configuration.md#3-change-the-tile-count-or-fabric)
+mixes Hazard3 with Base and Singlecycle tiles.
 
 ## 3. Build an application
 
@@ -200,8 +215,15 @@ The Prism tile adds these rules:
 - With a write-back data cache, a write-back that RAM rejects is lost without an
   interrupt, and MWBERR is an illegal CSR. Base and Singlecycle report the loss
   through [memory errors](memory.md#memory-errors). The supplied RAM accepts every write-back.
-- An LR/SC reservation covers a 16-byte granule of installed cacheable RAM, and
-  writes from outside the CPU leave it in place. Keep LR/SC data away from other writers.
+- An LR/SC reservation covers a 16-byte line of installed RAM. Another hart's or
+  a bus master's access to that line ends it, through the data cache's snoop
+  report.
+- LR.W and an AMO's read lock their line through the data cache, so other harts
+  and bus masters wait for it. The lock lasts until the paired SC.W or AMO write
+  reaches the line, or for at most `EXCLUSIVE_HOLD_CYCLES` cycles (16 as supplied,
+  in the core manifest's `[microarchitecture]`) without that write. Another data
+  access, a fence or a halt ends it sooner. An SC.W after the lock has ended
+  takes the lock again and checks the reservation under it.
 - LR.W and the AMOs need an address in installed RAM. Elsewhere, including MMIO
   and ROM, LR.W raises a load access fault and an AMO raises a store access
   fault, before any access reaches memory or a device. SC.W there raises a store

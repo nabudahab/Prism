@@ -9,9 +9,13 @@
         end
 `ifndef PRISM_SYSTEM_WORKLOAD
 // In a tile array, PRISM_HAS_DCACHE means every slot's data cache allocates lines. The
-// coherent_dual.c fixture reads that cache's state in tiles 0 and 1 and rejects
-// uncached RAM traffic.
+// coherent_dual.c fixture reads that cache's state in tiles 0 and 1, at the
+// instances PRISM_SLOT0_DCACHE and PRISM_SLOT1_DCACHE name, and rejects uncached
+// RAM traffic. Harts outside PRISM_RETIREMENT_HARTS skip the checks that need
+// retirement records.
 `ifdef PRISM_HAS_DCACHE
+`ifdef PRISM_SLOT0_DCACHE
+`ifdef PRISM_SLOT1_DCACHE
 // pair names cluster instance tile_1, which exists only in clusters of two or more tiles.
 `ifdef PRISM_MULTI_HART
         else if (NUM_HARTS >= 2) begin : pair
@@ -22,8 +26,8 @@
 
         `define H0 system_tb.coherent_program.pair.DUT.CPU.cluster.tile_0.implementation
         `define H1 system_tb.coherent_program.pair.DUT.CPU.cluster.tile_1.implementation
-        `define C0 `H0.data_cache
-        `define C1 `H1.data_cache
+        `define C0 `H0.`PRISM_SLOT0_DCACHE
+        `define C1 `H1.`PRISM_SLOT1_DCACHE
         `define BUS system_tb.coherent_program.pair.DUT.CPU.fabric
 
             localparam int DATA_OFFSET = 'h4000; // Reserved by coherent_dual.c below its private stacks.
@@ -83,6 +87,7 @@
             int main_entries[NUM_HARTS];
             bit stack_installed[NUM_HARTS];
             word_t last_instruction[NUM_HARTS];
+            word_t last_pc[NUM_HARTS]; // last retired PC
             int last_retirement_cycle[NUM_HARTS];
             localparam int PARK_IDLE_CYCLES = 100; // Retirement-free clocks after ROM WFI.
             word_t main_pc;
@@ -92,8 +97,8 @@
             string history[HISTORY];
 
             task automatic diagnostics;
-                $display("cycle=%0d pc=%08x/%08x halted=%b flushed=%b bus=%s owner=%0d c0=%s c1=%s",
-                    cycles, `H0.core.pc, `H1.core.pc, system_tb.coherent_program.pair.DUT.CPU.halted, system_tb.coherent_program.pair.DUT.CPU.flushed,
+                $display("cycle=%0d retired_pc=%08x/%08x halted=%b flushed=%b bus=%s owner=%0d c0=%s c1=%s",
+                    cycles, last_pc[0], last_pc[1], system_tb.coherent_program.pair.DUT.CPU.halted, system_tb.coherent_program.pair.DUT.CPU.flushed,
                     `BUS.state.name(), `BUS.owner, `C0.state.name(), `C1.state.name());
                 for (int age = HISTORY; age > 0; age--) begin
                     if (cycles >= age) begin
@@ -190,6 +195,10 @@
                     end
                 end
                 for (int hart = 0; hart < 2; hart++) begin
+                    if (((`PRISM_RETIREMENT_HARTS >> hart) & 1) == 0) begin
+                        $display("Hart %0d has no retirement stream: entry, stack and halt checks skipped", hart);
+                        continue;
+                    end
                     assert (wake_sets[hart] == handler_entries[hart] &&
                         handler_entries[hart] == (hart == 0 ? 1 : 7) &&
                         main_entries[hart] == (hart == 0 ? 1 : 0) && stack_installed[hart])
@@ -203,6 +212,10 @@
                     end
                 end
                 for (int hart = 2; hart < NUM_HARTS; hart++) begin
+                    if (((`PRISM_RETIREMENT_HARTS >> hart) & 1) == 0) begin
+                        $display("PARK hart=%0d has no retirement stream: park checks skipped", hart);
+                        continue;
+                    end
                     assert (retired[hart] > 0 && stack_installed[hart] &&
                         main_entries[hart] == 0 && handler_entries[hart] == 0 &&
                         last_instruction[hart] == 32'h10500073 && // wfi
@@ -231,7 +244,7 @@
             initial begin
                 assert (`PRISM_NUM_HARTS == NUM_HARTS && NUM_HARTS >= 2)
                 else begin
-                    $fatal(1, "coherent_program requires at least two coherent Base tiles");
+                    $fatal(1, "coherent_program requires at least two coherent tiles");
                 end
                 test_port.valid = 1'b0;
                 test_port.operation = memory_bus_pkg::MEMORY_READ;
@@ -272,7 +285,7 @@
 
             always @(posedge clk) begin
                 if (n_rst) begin
-                    history[cycles % HISTORY] = $sformatf("%0d bus=%s own=%0d | c0=%s req=%s a=%08x wait=%b sc=%s sa=%08x sr=%s hit=%b | c1=%s req=%s a=%08x wait=%b sc=%s sa=%08x sr=%s hit=%b | h0 pc=%08x R/W=%b%b a=%08x wd=%08x rd=%08x hit=%b | h1 pc=%08x R/W=%b%b a=%08x wd=%08x rd=%08x hit=%b",
+                    history[cycles % HISTORY] = $sformatf("%0d bus=%s own=%0d | c0=%s req=%s a=%08x wait=%b sc=%s sa=%08x sr=%s hit=%b | c1=%s req=%s a=%08x wait=%b sc=%s sa=%08x sr=%s hit=%b | retired_pc=%08x/%08x",
                         cycles, `BUS.state.name(), `BUS.owner,
                         `C0.state.name(), system_tb.coherent_program.pair.DUT.CPU.coherent[0].request.name(), system_tb.coherent_program.pair.DUT.CPU.cache_bus[0].data_address,
                         (system_tb.coherent_program.pair.DUT.CPU.coherent[0].request == COHERENT_UPGRADE ? system_tb.coherent_program.pair.DUT.CPU.coherent[0].upgrade_wait : system_tb.coherent_program.pair.DUT.CPU.cache_bus[0].data_wait), system_tb.coherent_program.pair.DUT.CPU.coherent[0].snoop_command.name(),
@@ -280,10 +293,7 @@
                         `C1.state.name(), system_tb.coherent_program.pair.DUT.CPU.coherent[1].request.name(), system_tb.coherent_program.pair.DUT.CPU.cache_bus[1].data_address,
                         (system_tb.coherent_program.pair.DUT.CPU.coherent[1].request == COHERENT_UPGRADE ? system_tb.coherent_program.pair.DUT.CPU.coherent[1].upgrade_wait : system_tb.coherent_program.pair.DUT.CPU.cache_bus[1].data_wait), system_tb.coherent_program.pair.DUT.CPU.coherent[1].snoop_command.name(),
                         system_tb.coherent_program.pair.DUT.CPU.coherent[1].snoop_address, system_tb.coherent_program.pair.DUT.CPU.coherent[1].snoop_response.name(), `C1.hit,
-                        `H0.core.pc, `H0.data.read_enable, `H0.data.write_enable, `H0.data.address,
-                        `H0.data.write_data, `H0.data.read_data, `H0.data.hit,
-                        `H1.core.pc, `H1.data.read_enable, `H1.data.write_enable, `H1.data.address,
-                        `H1.data.write_data, `H1.data.read_data, `H1.data.hit);
+                        last_pc[0], last_pc[1]);
                     if (cycles >= TRACE_START && cycles < TRACE_START + TRACE_CYCLES) begin
                         $display("%s", history[cycles % HISTORY]);
                     end
@@ -394,6 +404,7 @@
                         end
                         retired[hart]++;
                         last_instruction[hart] = system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired[0].instruction;
+                        last_pc[hart] = system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired[0].pc;
                         last_retirement_cycle[hart] = cycles;
                         if (system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired[0].pc == main_pc) begin
                             main_entries[hart]++;
@@ -439,9 +450,11 @@
 `endif
 `endif
 `endif
+`endif
+`endif
         else begin : unsupported_hart_count
             initial begin
-                $fatal(1, "coherent_program CHECK_FIXTURE=1 requires at least two coherent tiles, each with a line-allocating data cache");
+                $fatal(1, "coherent_program CHECK_FIXTURE=1 requires at least two coherent tiles, each with a line-allocating data cache that its core manifest names in data_cache_instance");
             end
         end
 `else
