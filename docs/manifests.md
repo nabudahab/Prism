@@ -627,27 +627,6 @@ Their timing obligations are in [DMA request lines](interfaces.md#dma-request-li
 Peripheral component ports and SoC `connections` supply the top-level port list;
 follow [integration](integration.md#4-expose-the-output). Storage capacity comes from the map.
 
-### External memory binding
-
-Select a RAM component in `[components].ram` in your SoC manifest. For a RAM
-that exposes `prism_external_ram64_v1`, set `board.memory.soc` to its instance
-name and `board.memory.controller` to the controller component path in your
-system manifest. The binding connects one external RAM and its board pads.
-Select the controller's user-clock rate for that SoC's CPU domain.
-[Controller signals and reset](interfaces.md#external-ram-controller)
-
-| Controller component key | Meaning |
-| --- | --- |
-| `part`, `interfaces.memory` | FPGA part and external memory interface ID |
-| `entrypoints.adapter` | Controller wrapper top and compilation units |
-| `memory_controller.input_hz`, `.user_hz` | Platform oscillator and controller output rates |
-| `memory_controller.capacity_bytes` | Maximum installed size allowed by this controller |
-| `memory_controller.constraints` | Component-relative XDC fragments; may be empty only with `generate_ip` |
-| `memory_controller.init_files` | Controller memory files used at synthesis, including calibration firmware |
-| `memory_controller.generate_ip`, `.ip_inputs` | Synthesis Tcl and its input files. The script runs in the board project before RTL synthesis. `$output` names the board build directory |
-| `memory_controller.exclusive_primitives` | Hard blocks the controller reserves against another board adapter |
-| `pads.<port>.direction`, `.width` | Physical port direction and positive bit width |
-
 ### Platforms
 
 | Key | Required | Meaning |
@@ -771,7 +750,6 @@ file that supplies them.
 | --- | --- |
 | `program` | `"assembly"` or `"c"` for a bench with the RAM-image `PROGRAM` parameter |
 | `default_assembly` | Selects this bench for assembly `PROGRAM` without `BENCH`. Declare it on one bench in the tile's core suite. |
-| `external_memory_cases` | Case selectors that connect an external storage model when the SoC uses external RAM |
 | `accepts_latency` | Accepts `+LATENCY`. Defaults to a wait of 2. |
 | `finish_on_wfi` | Supplies `+FINISH_ON_WFI` for direct runs and Spike comparisons |
 | `gls_scope` | Netlist boundary of the comparison, one of `core`, `tile` or `soc` |
