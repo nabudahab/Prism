@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 
 from scripts.build import manifests
-from scripts.build.components import Components, IDENTIFIER, rtl_identifier
+from scripts.build.components import Components, IDENTIFIER, path_list, rtl_identifier
 from scripts.build.manifests import write_changed
 from scripts.build.platforms import load_platform, part_number, platform_path
 
@@ -559,6 +559,22 @@ def clock_endpoint(clock, domain, divider, *, quiet=False):
     return 'get_pins ' + ('-quiet ' if quiet else '') + _tcl(f'clock_buffer_{domain}/O')
 
 
+def controller_ip_inputs(manifest):
+    """Resolve the controller's IP script and every input hashed for bitstream reuse."""
+    config = Components().load(manifest)['memory_controller']
+    inputs = path_list(config, 'ip_inputs', manifest)
+    script = config.get('generate_ip')
+    if script is None and not inputs:
+        return []
+    if not isinstance(script, str) or not script:
+        raise ValueError(f'{manifest}: generated IP requires a generate_ip script')
+    paths = [(manifest.parent / item).resolve() for item in (script, *inputs)]
+    for path in paths:
+        if not path.is_file():
+            raise ValueError(f'{manifest}: missing IP generation input {path}')
+    return paths
+
+
 def render_board(layout, board, *, stage='synth', goal='fmax'):
     """Write the board adapter, flattened XDC, Vivado Tcl and provenance for a synthesis layout.
 
@@ -815,6 +831,9 @@ def render_board(layout, board, *, stage='synth', goal='fmax'):
     synth_lines = ['# Hardware operation; no application images are selected.',
                    'set output [file dirname [file normalize [info script]]]',
                    'create_project -in_memory -part ' + _tcl(part)]
+    ip_inputs = controller_ip_inputs(Path(board.memory.controller)) if board.memory else []
+    if ip_inputs:
+        synth_lines.append('source ' + _tcl(ip_inputs[0]))
     if layout.include_dirs:
         synth_lines.append('set_property include_dirs [list ' + ' '.join(map(_tcl, layout.include_dirs)) +
                            '] [current_fileset]')
@@ -918,7 +937,7 @@ def render_board(layout, board, *, stage='synth', goal='fmax'):
     synthesis_inputs = [*load_platform(manifest)[1], ROOT / 'scripts/vivado/mmio_cdc.tcl', ROOT / 'scripts/vivado/interrupt_cdc.tcl',
                         ROOT / 'scripts/vivado/soc_reset.tcl', ROOT / 'scripts/vivado/physical_io.tcl',
                         ROOT / 'scripts/vivado/system_clocks.tcl', layout.generated / 'manifest.json', *constraints,
-                        *layout.sources, *adapter_sources, *adapter_manifests, source, xdc, synthesis_tcl]
+                        *layout.sources, *adapter_sources, *adapter_manifests, *ip_inputs, source, xdc, synthesis_tcl]
     if getattr(layout, 'uart_bridges', {}):
         synthesis_inputs.append(ROOT / 'scripts/vivado/system_uart.tcl')
     inputs = list(synthesis_inputs)

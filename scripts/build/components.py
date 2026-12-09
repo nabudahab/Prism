@@ -69,7 +69,9 @@ class Components:
                 'entrypoints.*.files', 'entrypoints.*.dependencies', 'entrypoints.*.constraints',
                 'test_runners.script', 'test_runners.system', 'test_tile', 'test_soc', 'vendor.submodule',
                 'capabilities.evidence', 'capabilities.private_unit_sources',
-                'system_clock.constraints', 'resources.*.constraints', 'synthesis_component'))
+                'system_clock.constraints', 'resources.*.constraints', 'synthesis_component',
+                'memory_controller.generate_ip', 'memory_controller.ip_inputs',
+                'memory_controller.constraints', 'memory_controller.init_files'))
             self.inherited_files.extend(inputs)
         if 'fabric' in data.get('entrypoints', {}):
             from scripts.build.fabric import configuration
