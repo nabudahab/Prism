@@ -36,11 +36,12 @@ CPU and linked calibration firmware are in `upstream/`.
 ## Test the board adapter in Verilator
 
 ```sh
-make sim source/platform/nexys_video/litedram/component.toml BENCH=litedram_port_tb
 make sim source/platform/nexys_video/litedram/tb/simulation.toml
 ```
 
-The first bench checks Wishbone requests and delayed responses across a warm
-reset. The second drives calibration, clock lock and memory responses through a
-digital model of the generated core. The [board test](../../../../docs/fpga.md#use-ddr3-on-the-nexys-video)
+Expect both `litedram_port_tb` and `nexys_video_litedram_tb` to pass. The
+port bench checks Wishbone requests and delayed responses across a warm
+reset. The board wrapper bench drives calibration, clock lock and memory
+responses through a digital model of the generated core. The
+[board test](../../../../docs/fpga.md#use-ddr3-on-the-nexys-video)
 exercises the generated PHY, its calibration firmware and the memory device.

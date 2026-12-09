@@ -44,3 +44,5 @@ Prism supplies three cores, Base, Singlecycle and Hazard3; [Choose a core](docs/
 Prism is distributed under the terms in [LICENSE](LICENSE).
 [Hazard3](docs/hazard3.md), which Prism fetches as a submodule, keeps its own Apache-2.0 licence.
 The Nexys Video pin constraints keep Digilent's [MIT licence](source/platform/nexys_video/pins/LICENSE).
+The [LiteDRAM integration](source/platform/nexys_video/litedram/README.md)
+includes upstream licences for the DDR controller and its calibration firmware.

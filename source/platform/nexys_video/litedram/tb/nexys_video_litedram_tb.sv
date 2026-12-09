@@ -3,7 +3,7 @@
 // timing require the FPGA. Warm reset preserves calibration and written data.
 // Run: make sim source/platform/nexys_video/litedram/tb/simulation.toml
 module nexys_video_litedram_tb;
-    logic ref_clk;
+    bit ref_clk;
     logic cold_n_rst;
     wire mem_clk;
     wire mem_ready;
@@ -49,6 +49,12 @@ module nexys_video_litedram_tb;
     endtask
 
     initial begin
+        cold_n_rst = 0;
+        mem_n_rst = 0;
+        mem_valid = 0;
+        dut.core.locked = 0;
+        dut.core.calibrated = 0;
+        dut.core.failed = 0;
         repeat (3) @(negedge ref_clk);
         cold_n_rst = 1;
         dut.core.calibrated = 1;

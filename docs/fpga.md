@@ -66,8 +66,9 @@ list every command and option on this page.
 ### Use DDR3 on the Nexys Video
 
 The supplied [DDR system manifest](../configs/system_litedram.toml) binds
-LiteDRAM to the [DDR SoC](../configs/ddr.toml). Its boot service takes the
-application over the J13 UART. Connect the board as in the
+LiteDRAM to the [DDR SoC](../configs/ddr.toml). LiteDRAM supplies the SoC's
+100 MHz clock. The Prism boot service takes the application over the J13
+UART. Connect the board as in the
 [quickstart](nexys_video_quickstart.md).
 
 ```sh
@@ -102,9 +103,11 @@ timing need different edits.
 
 `make check` rejects a clock that the board cannot generate before any synthesis
 runs, and suggests the nearest accepted rates. The Nexys Video accepts `1000 / N`
-MHz for integer `N` from 8 through 128; [Change the CPU clock](configuration.md#6-change-the-cpu-clock)
-shows the message. A domain at the 100-MHz oscillator frequency uses the oscillator
-directly, and the Nexys Video generates at most six other domains. A component
+MHz for integer `N` from 8 through 128 for domains supplied by the board clock
+generator. [Change the CPU clock](configuration.md#6-change-the-cpu-clock)
+shows the message. The board can use its 100 MHz oscillator directly and
+generate up to six other domains. An external RAM controller supplies its
+bound CPU domain at the rate in `memory_controller.user_hz`. A component
 that declares peripheral clock limits, such as the UART bridge at 100 MHz, rejects
 other peripheral rates.
 

@@ -1,5 +1,5 @@
 extends = "../component.toml"
-unit_tests = ["nexys_video_litedram_tb"]
+unit_tests = ["litedram_port_tb", "nexys_video_litedram_tb"]
 
 [entrypoints.adapter]
 top = "nexys_video_litedram"

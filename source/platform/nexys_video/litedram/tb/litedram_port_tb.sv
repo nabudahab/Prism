@@ -34,6 +34,9 @@ module litedram_port_tb;
     initial begin
         controller_n_rst = 0;
         mem_n_rst = 0;
+        mem_valid = 0;
+        ack = 0;
+        error = 0;
         tick();
         controller_n_rst = 1;
         mem_n_rst = 1;
@@ -60,13 +63,11 @@ module litedram_port_tb;
         tick();
         mem_n_rst = 0;
         #1;
-        mem_valid = 0;
         mem_n_rst = 1;
         mem_address = 8;
         mem_write_data = 0;
         mem_byte_enable = 0;
         mem_write = 0;
-        mem_valid = 1;
         tick();
         assert (cycle && write && address == '1 && lanes == '1 &&
                 data == 64'h0123_4567_89ab_cdef) else $fatal(1, "cancel redirected a write");
