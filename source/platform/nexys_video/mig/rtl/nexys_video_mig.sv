@@ -190,6 +190,7 @@ module nexys_video_mig (
         .app_sr_req(1'b0), .app_ref_req(1'b0), .app_zq_req(1'b0),
         .app_sr_active(), .app_ref_ack(), .app_zq_ack(), .app_rd_data_end(),
 `else
+    // Simulation takes this native-port model from tb/mig_app_model.sv.
     mig_app_model controller (
         .sys_rst(cold_n_rst),
 `endif

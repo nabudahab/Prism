@@ -1,7 +1,8 @@
-`ifndef SYNTHESIS
 // Native MiG port model for the board adapter. Calibration delays first use.
 // Command and write FIFOs stall on different cycles. Storage is allocated per
 // written BL8 burst and survives reset. Each accepted read returns one burst.
+// nexys_video_mig_tb includes this file; synthesis instantiates the generated IP.
+// Run: make sim source/platform/nexys_video/mig/component.toml BENCH=nexys_video_mig_tb
 module mig_app_model (
     input logic sys_rst,
     output wire ui_clk,
@@ -89,4 +90,3 @@ module mig_app_model (
         end
     end
 endmodule
-`endif

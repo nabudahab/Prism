@@ -1,6 +1,6 @@
 name = "nexys_video_mig"
 part = "xc7a200tsbg484-1"
-files = ["rtl/mig_app_model.sv", "rtl/nexys_video_mig.sv"]
+files = ["rtl/nexys_video_mig.sv"]
 test_dirs = ["tb"]
 unit_tests = ["nexys_video_mig_tb"]
 
@@ -9,7 +9,7 @@ memory = "prism_external_ram64_v1"
 
 [entrypoints.adapter]
 top = "nexys_video_mig"
-files = ["rtl/mig_app_model.sv", "rtl/nexys_video_mig.sv"]
+files = ["rtl/nexys_video_mig.sv"]
 
 [memory_controller]
 input_hz = 100000000

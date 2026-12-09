@@ -1,4 +1,8 @@
 `timescale 1ns/1ps
+
+// The native-port model takes the generated MiG IP's place.
+`include "mig_app_model.sv"
+
 // Drive the board adapter through its blocking beat port. The native-port
 // model delays calibration, separates command and data acceptance, and delays
 // read returns. Check both halves of each burst, byte masks, the last address,
