@@ -10,8 +10,8 @@
 // clock-domain crossing (ASYNC_PERIPHERALS=1); assert both resets together and
 // release each on its own clock. The external MMIO port is disabled and tied to
 // an error response.
-// RESET_PC selects the entry and defaults to the boot ROM. Supply a RAM
-// image through MEM_INIT_FILE or through the debug port while n_rst is low.
+// RESET_PC selects the entry and defaults to the boot ROM. On-chip RAM takes
+// MEM_INIT_FILE or debug writes during reset. External RAM exposes its controller port.
 module synthesis_top #(
     parameter string MEM_INIT_FILE = "",
     parameter logic [31:0] RESET_PC = memory_map_pkg::BOOT_ROM_BASE

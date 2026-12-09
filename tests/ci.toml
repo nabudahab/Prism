@@ -5,6 +5,7 @@
 socs = [
     "../configs/base.toml",
     "../configs/duo.toml",
+    "../configs/ddr.toml",
     "../verification/configs/mixed_cache.toml",
     "../verification/configs/base_peripherals.toml",
     "../verification/configs/base_dma.toml",

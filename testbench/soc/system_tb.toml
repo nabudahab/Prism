@@ -354,7 +354,7 @@ name = "uart_loader_<cpu.mhz>"
 # Only 25 MHz covers the tile, because it leaves fewer CPU cycles per byte.
 # 50 MHz adds a second clock ratio and more CPU cycles in the 1 ms receive timeout.
 matrix = { cpu = [
-    { mhz = 25, hz = 25000000, covers = ["tile", "fabric", "rom", "uart"] },
+    { mhz = 25, hz = 25000000, covers = ["tile", "fabric", "ram", "rom", "uart"] },
     { mhz = 50, hz = 50000000, covers = ["fabric", "rom", "uart"] },
 ] }
 covers = "<cpu.covers>"

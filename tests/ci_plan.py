@@ -20,7 +20,7 @@ import tomllib
 
 from scripts.build import system_tests
 from scripts.build.bench_bindings import covered_parts
-from scripts.build.bench_cases import applicable, integration_benches
+from scripts.build.bench_cases import available, integration_benches
 from scripts.build.layout import Layout
 from scripts.build.system import load_system
 
@@ -70,12 +70,16 @@ def plan():
                 layouts[config] = Layout(config, build_root=Path(directory) / str(len(layouts)))
             return layouts[config]
 
-        records = {soc: {(bench.top, case['name']): case for bench in integration_benches(layout(soc))
-                         for case in bench.cases} for soc in socs}
+        benches = {soc: integration_benches(layout(soc)) for soc in socs}
+        keys = dict.fromkeys((bench.top, case['name']) for suite in benches.values()
+                             for bench in suite for case in bench.cases)
+        records = {soc: {(bench.top, case['name']): case for bench in suite
+                         for case in available(bench, layout(soc), honor_description=False)}
+                   for soc, suite in benches.items()}
 
         def soc_parts(soc, key):
-            case = records[soc][key]
-            if not applicable(case, layout(soc)):
+            case = records[soc].get(key)
+            if case is None:
                 return None
             return {(tag, part) for tag in case.get('covers', []) for part in implementations(layout(soc), tag)}
 
@@ -85,7 +89,7 @@ def plan():
             selected[system] = system_tests.cases(spec, {soc.name: layout(soc.config) for soc in spec.socs}, board)
         # System applicability depends on its composition. Schedule each
         # applicable case once by returning an empty implementation set.
-        results = (schedule(socs, list(records[socs[0]]), soc_parts),
+        results = (schedule(socs, keys, soc_parts),
                    schedule(systems, [(system_tests.TOP, case) for case in system_tests.CASES],
                             lambda system, key: set() if key[1] in selected[system] else None))
     problems = []

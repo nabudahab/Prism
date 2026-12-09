@@ -6,7 +6,7 @@ import unittest
 
 from types import SimpleNamespace
 
-from scripts.build import manifests
+from scripts.build import bench_cases, manifests
 from scripts.build.layout import Layout
 from scripts.build.system import load_system
 from scripts.build.system_platform import ClockSource, MemoryBinding, clock_resources, memory_controller
@@ -55,6 +55,14 @@ data_pad = {{ direction = "inout", width = 16 }}
         for region in values['mmio']['regions'].values():
             if 'registers' in region:
                 self.assertTrue(Path(region['registers']).is_file())
+
+    def test_only_cases_with_a_storage_model_run_on_external_memory(self):
+        cases = ({'name': 'first', 'case': 'model'}, {'name': 'second', 'case': 'debug'})
+        bench = SimpleNamespace(cases=cases, case_name=None,
+                                runner={'external_memory_cases': ['model']})
+        self.assertEqual(bench_cases.available(bench, self.target), [cases[0]])
+        self.target.external_memory = False
+        self.assertEqual(bench_cases.available(bench, self.target), list(cases))
 
     def test_reject_missing_binding_wrong_clock_and_aliasing(self):
         with self.assertRaisesRegex(ValueError, 'requires a board.memory'):
