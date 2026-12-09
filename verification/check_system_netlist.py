@@ -7,8 +7,9 @@ BOARD_MANIFEST is the generated board manifest.json; the system manifest.json
 two directories up supplies the SoC list. --system first runs make synth on
 that system manifest into DIR/system and audits its post_synth.dcp. Emits
 audit.tcl and runs Vivado on the checkpoint, saving clock and exception reports
-and logs. Checks the platform ports, realized clock periods and storage
-primitive requirements declared by the installed memory components.
+and logs. Checks the platform and memory-controller ports, realized clock
+periods and storage primitive requirements declared by the installed memory
+components.
 """
 import argparse
 import json
@@ -21,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.build import manifests
 from scripts.build.components import rtl_identifier
-from scripts.build.system_platform import _tcl, clock_endpoint, clock_resources
+from scripts.build.system_platform import ControllerClock, _tcl, clock_endpoint, clock_resources
 from scripts.build.platforms import load_platform, platform_path
 
 
@@ -54,6 +55,15 @@ def audit_script(checkpoint, board, spec, out):
     for name in sorted(resources):
         resource = platform['resources'][name]
         physical_ports[resource['port']] = resource['width']
+    # A bound memory controller adds its pads and clocks its SoC's CPU domain.
+    memory = board.get('memory')
+    controller_domain, controller_hz = None, None
+    if memory:
+        controller, _ = manifests.load_inherited(memory['controller'], manifests.COMPONENT, ())
+        for name, pad in controller['pads'].items():
+            physical_ports[name] = pad['width']
+        controller_domain = next(soc['clock'] for soc in spec['socs'] if soc['name'] == memory['soc'])
+        controller_hz = controller['memory_controller']['user_hz']
     expected_ports = sum(physical_ports.values())
     script = ['if {[catch {', 'open_checkpoint ' + _tcl(checkpoint),
               'source ' + _tcl(ROOT / 'scripts/vivado/physical_io.tcl'),
@@ -68,7 +78,12 @@ def audit_script(checkpoint, board, spec, out):
     for domain in board['clocks']:
         name, mhz = domain['domain'], domain['mhz']
         period = 1000 / mhz
-        divider = None if mhz == clock['input_hz'] / 1_000_000 else round(clock['vco_hz'] / (mhz * 1_000_000))
+        if name == controller_domain:
+            divider = ControllerClock(controller_hz)
+        elif mhz == clock['input_hz'] / 1_000_000:
+            divider = None
+        else:
+            divider = round(clock['vco_hz'] / (mhz * 1_000_000))
         selector = clock_endpoint(clock, name, divider)
         script += [f'set clocks [get_clocks -of_objects [{selector}]]',
                    f'if {{[llength $clocks] != 1 || abs([get_property PERIOD $clocks] - {period:.12g}) > 0.001}} {{error "Clock period mismatch: {name}"}}']

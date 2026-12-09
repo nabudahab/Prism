@@ -643,6 +643,15 @@ strobe_pad = {{ direction = "output", width = 1 }}
         inputs = json.loads(result['manifest'].read_text())['inputs']
         for name in ('component.toml', 'probe_controller.sv', 'pins.xdc', 'ip.tcl', 'ip.prj', 'calibration.mem'):
             self.assertIn(str(directory / name), inputs)
+        declaration = json.loads(result['manifest'].read_text())['board']
+        record = json.loads((selected.generated / 'manifest.json').read_text())
+        audit = '\n'.join(check_system_netlist.audit_script(self.root / 'checkpoint', declaration, record, self.root))
+        # Oscillator and reset inputs plus the controller's 16 + 1 pad bits.
+        self.assertIn('if {[llength [get_ports]] != 19}', audit)
+        self.assertIn('[get_ports -quiet {data_pad[*]}]] != 16', audit)
+        self.assertIn('[get_ports -quiet {strobe_pad}]] != 1', audit)
+        self.assertIn('set clocks [get_clocks -of_objects [get_nets {domain_cpu_clk}]]', audit)
+        self.assertNotIn('clock_buffer_cpu', audit)
 
     def test_external_ram_controller_reserves_its_hard_blocks_from_board_adapters(self):
         _, _, controller = self.external_ram_example()
