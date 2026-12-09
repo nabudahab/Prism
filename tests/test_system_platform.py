@@ -18,7 +18,7 @@ from scripts.build.system import Clock, IO, Route, SoC, System, SystemLayout, lo
 from scripts.build import implementation
 from scripts.build.platforms import load_platform, platform_part, platform_path
 from verification import check_system_netlist
-from scripts.build.system_platform import ADC, SPI, Board, ClockSource, Pin, render_board
+from scripts.build.system_platform import ADC, SPI, Board, ClockSource, MemoryBinding, Pin, render_board
 
 ROOT = Path(__file__).resolve().parents[1]
 from tests.soc_inputs import (
@@ -579,6 +579,89 @@ connections = {{ gpio_in = "gpio_in", gpio_out = "gpio_out", gpio_oe = "gpio_oe"
         self.assertEqual(top.count('.gpio_in(shared)'), 2)
         self.assertIn('.gpio_out(out0)', top)
         self.assertIn('.gpio_out(out1)', top)
+
+    def external_ram_example(self):
+        """Bind a parked external-RAM SoC to a probe controller with generated IP and init files."""
+        spec = System(socs=(SoC('mcu', parked_soc('ddr', self.root, root=self.root), 'cpu', 'cpu'),),
+                      clocks=(Clock('cpu'),))
+        controller = self.root / 'controller/component.toml'
+        controller.parent.mkdir()
+        (controller.parent / 'probe_controller.sv').write_text('module probe_controller; endmodule\n')
+        for name in ('pins.xdc', 'ip.tcl', 'ip.prj', 'calibration.mem'):
+            (controller.parent / name).write_text(f'# probe {name}\n')
+        controller.write_text(f'''name = "probe_controller"
+part = {json.dumps(self.platform['part'])}
+[interfaces]
+memory = "prism_external_ram64_v1"
+[entrypoints.adapter]
+top = "probe_controller"
+files = ["probe_controller.sv"]
+[memory_controller]
+input_hz = {self.clock['input_hz']}
+user_hz = 80000000
+capacity_bytes = 536870912
+constraints = ["pins.xdc"]
+init_files = ["calibration.mem"]
+generate_ip = "ip.tcl"
+ip_inputs = ["ip.prj"]
+[pads]
+data_pad = {{ direction = "inout", width = 16 }}
+strobe_pad = {{ direction = "output", width = 1 }}
+''')
+        board = Board(fixture_board(), (ClockSource('cpu', 80),), memory=MemoryBinding('mcu', str(controller)))
+        return spec, board, controller
+
+    def test_external_ram_controller_owns_cpu_clock_and_reset_readiness(self):
+        spec, board, controller = self.external_ram_example()
+        selected = self.build(spec, board=board)
+        result = render_board(selected, board)
+        source, xdc, synthesis = (result[key].read_text() for key in ('source', 'xdc', 'synthesis_tcl'))
+        self.assertIn(f"wire reset_ready = {self.clock['reset_port']} && locked && storage_ready;", source)
+        self.assertIn('(* KEEP = "TRUE" *) wire domain_cpu_clk;', source)
+        self.assertNotIn('clock_buffer_cpu', source)
+        self.assertNotIn(self.clock['primitive'], source)
+        self.assertIn('probe_controller storage_controller(', source)
+        for port in ('.mem_clk(domain_cpu_clk)', '.mem_ready(storage_ready)', ".cold_n_rst(1'b1)",
+                     f".ref_clk({self.clock['input_port']})", '.data_pad(data_pad)', '.strobe_pad(strobe_pad)'):
+            self.assertIn(port, source)
+        self.assertIn('inout wire [15:0] data_pad', source)
+        self.assertIn('output wire strobe_pad', source)
+        for pin in selected.layouts['mcu'].memory_ports:
+            self.assertIn(f'.{pin}(storage_{pin})', source)
+            self.assertIn(f'.mcu_{pin}(storage_{pin})', source)
+        self.assertIn('# probe pins.xdc', xdc)
+        directory = controller.parent
+        lines = synthesis.splitlines()
+        first_read = next(index for index, line in enumerate(lines) if line.startswith('read_verilog'))
+        for line in (f"source {{{directory / 'ip.tcl'}}}",
+                     f"file copy -force {{{directory / 'calibration.mem'}}} $output", 'cd $output'):
+            self.assertLess(lines.index(line), first_read)
+        self.assertIn(f"read_verilog -sv {{{directory / 'probe_controller.sv'}}}", lines)
+        self.assertIn('get_nets -quiet {domain_cpu_clk}', synthesis)
+        inputs = json.loads(result['manifest'].read_text())['inputs']
+        for name in ('component.toml', 'probe_controller.sv', 'pins.xdc', 'ip.tcl', 'ip.prj', 'calibration.mem'):
+            self.assertIn(str(directory / name), inputs)
+
+    def test_external_ram_controller_reserves_its_hard_blocks_from_board_adapters(self):
+        _, _, controller = self.external_ram_example()
+        config = self.root / 'configs/adc-ddr.toml'
+        config.write_text('extends = "base_peripherals.toml"\nboot_service = false\n'
+                          'memory = "../source/soc/memory/ddr/map.toml"\n'
+                          '[components]\nram = "../source/soc/memory/ddr/component.toml"\n')
+        path = self.root / 'adc-ddr-system.toml'
+        path.write_text(f'name = "adc_ddr"\n[clocks]\ncpu = 80\nperipheral = 100\n'
+                        f'[socs.mcu]\nmanifest = "{config}"\nclock = "cpu"\nperipheral_clock = "peripheral"\n'
+                        f'[board]\nplatform = "{fixture_board()}"\n'
+                        f'[board.memory]\nsoc = "mcu"\ncontroller = "{controller}"\n'
+                        '[board.adc]\nresource = "jxadc"\nperipheral = "mcu.adc"\n')
+        _, spec, board, _ = load_system(path)
+        selected = self.build(spec, board=board)
+        self.assertIn('nexys_video_adc adc_adapter(', render_board(selected, board)['source'].read_text())
+        text = controller.read_text()
+        self.assertEqual(text.count('[pads]'), 1)
+        controller.write_text(text.replace('[pads]', 'exclusive_primitives = ["XADC"]\n[pads]'))
+        shutil.rmtree(selected.generated / 'board')
+        self.reject(selected, board, 'exclusive primitive')
 
     def test_board_rejects_simulation_and_application_provenance(self):
         self.reject(self.build(synthesis=False), self.board, 'requires SystemLayout\\(synthesis=True\\)')

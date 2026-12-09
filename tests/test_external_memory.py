@@ -41,6 +41,7 @@ constraints = ["pins.xdc"]
 [pads]
 data_pad = {{ direction = "inout", width = 16 }}
 ''')
+        self.controller = controller
         self.board = replace(board, memory=MemoryBinding(soc.name, str(controller)),
                              clocks=(ClockSource(soc.clock, 80),))
 
@@ -73,3 +74,25 @@ data_pad = {{ direction = "inout", width = 16 }}
         self.target.memory['ram_bytes'] += 8
         with self.assertRaisesRegex(ValueError, 'exceeds controller capacity'):
             self.validate(self.board)
+
+    def test_reject_controller_part_interface_rates_pads_constraints_and_unbound_soc(self):
+        original = self.controller.read_text()
+        pad = 'data_pad = { direction = "inout", width = 16 }'
+        edits = (
+            (f'part = "{self.platform['part']}"', 'part = "xc7a35ticsg324-1L"', 'part or memory interface mismatch'),
+            ('memory = "prism_external_ram64_v1"', 'memory = "prism_rom64_v2"', 'part or memory interface mismatch'),
+            ('user_hz = 80000000', 'user_hz = 0', 'positive clock rates and capacity'),
+            (pad, pad.replace('inout', 'sideways'), 'invalid controller pad declarations'),
+            (pad, pad.replace('16', '0'), 'invalid controller pad declarations'),
+            (pad, '', 'invalid controller pad declarations'),
+            ('constraints = ["pins.xdc"]', 'constraints = ["missing.xdc"]', 'requires pad constraints'),
+            ('constraints = ["pins.xdc"]', 'constraints = []', 'requires pad constraints'),
+        )
+        for anchor, replacement, message in edits:
+            self.assertEqual(original.count(anchor), 1, anchor)
+            self.controller.write_text(original.replace(anchor, replacement))
+            with self.subTest(replacement=replacement), self.assertRaisesRegex(ValueError, message):
+                self.validate(self.board)
+        self.controller.write_text(original)
+        with self.assertRaisesRegex(ValueError, 'must bind the SoC with the external RAM port'):
+            self.validate(replace(self.board, memory=replace(self.board.memory, soc='other')))
