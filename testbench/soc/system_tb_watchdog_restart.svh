@@ -1,5 +1,6 @@
 // CASE="watchdog_restart": UART uploads the SDK application to one of two
-// complete SoCs at 25/100 MHz. Three watchdog intervals check restart/fallback,
+// complete SoCs at 25/100 MHz. The uploaded SoC's tiles use the clocks
+// TILE_HALF_PS selects; the peer SoC's tile runs on clk. Three watchdog intervals check restart/fallback,
 // data/BSS initialization, reset cause, preserved UART frames and peer isolation.
 // BOOT_ROM_INIT_FILE and WD_PAYLOAD* supply the loader and upload bytes/CRC.
 // Run: make sim verification/configs/base_peripherals.toml BENCH=system_tb CASE=watchdog_restart
@@ -66,6 +67,7 @@
     always #5 begin
         peripheral_clk = ~peripheral_clk;
     end
+`include "system_tb_tile_clocks.svh"
     assign external_bus.ready = 1;
     assign external_bus.error = 1;
     assign external_bus.read_data = 0;
@@ -73,8 +75,10 @@
     assign peer_external.error = 1;
     assign peer_external.read_data = 0;
 
-    system #(.MEM_INIT_FILE(""), .BOOT_ROM_INIT_FILE(ROM_IMAGE), .ASYNC_PERIPHERALS(1), .SEPARATE_BOARD_RESET(1)) dut (
+    system #(.MEM_INIT_FILE(""), .BOOT_ROM_INIT_FILE(ROM_IMAGE), .ASYNC_PERIPHERALS(1), .SEPARATE_BOARD_RESET(1),
+        .ASYNC_TILES(ASYNC_TILES)) dut (
         .clk(clk), .n_rst(n_rst), .peripheral_clk(peripheral_clk), .peripheral_n_rst(n_rst),
+        .tile_clk(tile_clk), .tile_n_rst({NUM_HARTS{n_rst}}),
         .board_n_rst(board_n_rst), .test_port(debug_bus), .halted(), .mmio(external_bus),
         .dbg_addr('0), .dbg_write(1'b0), .dbg_data_in('0), .dbg_data_out(), .RESTART_APPLICATION(1'b0),
 `define PRISM_CONNECT_uart_rx rx

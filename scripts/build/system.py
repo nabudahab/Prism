@@ -42,11 +42,13 @@ class SoC:
     """Private SoC instance with explicit CPU/peripheral domains.
 
     config is the SoC manifest; its boot_service key selects the boot service.
+    tile_clocks names one domain per tile slot; empty puts every tile on clock.
     """
     name: str
     config: str
     clock: str
     peripheral_clock: str
+    tile_clocks: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -96,6 +98,29 @@ def _unique(items, label):
     return result
 
 
+def tile_clock_domains(name, soc, layout):
+    """Return the clock domain of each hart of SoC instance name, in slot order.
+
+    Without tile_clocks every tile uses the SoC clock. A tile on another
+    domain crosses to the fabric through the assembly's tile clock crossing,
+    so the assembly must list the fabric's cache and coherent interfaces in
+    tile_clock_crossing.interfaces and the fabric must declare
+    capabilities.paced_line_beats.
+    """
+    harts = layout.config.get('num_tiles', 1)
+    if not soc.tile_clocks:
+        return (soc.clock,) * harts
+    if len(soc.tile_clocks) != harts:
+        raise ValueError(f'{name}: tile_clocks lists {len(soc.tile_clocks)} clock domain(s), '
+                         f'but {soc.config} resolves to {harts} tile(s); list one domain per tile')
+    if all(domain == soc.clock for domain in soc.tile_clocks):
+        return tuple(soc.tile_clocks)
+    gaps = layout.tile_clock_gaps()
+    if gaps:
+        raise ValueError(f'{name}: a tile clock other than {soc.clock!r} requires ' + '; '.join(gaps))
+    return tuple(soc.tile_clocks)
+
+
 def software_map(layout):
     # Compare address ranges and device ABIs across independently implemented SoCs.
     """Normalize address/device ABI identity for comparative systems."""
@@ -138,12 +163,16 @@ class SystemLayout:
             raise ValueError('SoC instance, I/O and generated clock or debug port names collide: '
                              + ', '.join(repeated))
         self.layouts = {}
+        self.tile_domains = {}
         for name, soc in self.instances.items():
             if soc.clock not in self.clocks or soc.peripheral_clock not in self.clocks:
                 raise ValueError(f'{name}: unknown CPU or peripheral clock')
+            if any(domain not in self.clocks for domain in soc.tile_clocks):
+                raise ValueError(f'{name}: unknown tile clock')
             self.layouts[name] = Layout(soc.config,
                                        build_root=self.generated / name / 'layout')
-            wrapper_names = {'clk', 'n_rst', 'peripheral_clk', 'peripheral_n_rst',
+            self.tile_domains[name] = tile_clock_domains(name, soc, self.layouts[name])
+            wrapper_names = {'clk', 'n_rst', 'peripheral_clk', 'peripheral_n_rst', 'tile_clk', 'tile_n_rst',
                              'RESTART_APPLICATION', 'board_n_rst', *DEBUG_PORTS,
                              'debug_bus', 'external_bus', 'system_i'}
             collisions = wrapper_names & self.layouts[name].assembly['peripheral_ports'].keys()
@@ -226,7 +255,7 @@ class SystemLayout:
         internal_names += [f'{name}_{suffix}' for name in self.uart_bridges
                            for suffix in ('reset', 'target_rx', 'target_tx', 'valid', 'bridge')]
         internal_names += [f'{name}_{role}_release{suffix}' for name in self.uart_membership
-                           for role in ('cpu', 'peripheral') for suffix in ('', '_allow')]
+                           for role in ('cpu', 'peripheral', *self.tile_roles(name)) for suffix in ('', '_allow')]
         internal_names += [f'{name}_restart_sync' for name in self.uart_membership]
         occupied = generated_names + list(self.io) + list(self.instances)
         if len(set(bridge_ports + internal_names)) != len(bridge_ports + internal_names) or set(bridge_ports + internal_names) & set(occupied):
@@ -283,16 +312,26 @@ class SystemLayout:
                 port_decls.append(f"{port['direction']} wire {width}{pin}")
             restart_port = ', input wire RESTART_APPLICATION' if name in self.uart_membership else ''
             restart_parameter = ', .ENABLE_APP_RESTART(1)' if name in self.uart_membership else ''
+            # Bit h of ASYNC_TILES and of tile_clk/tile_n_rst serves hart h.
+            domains = self.tile_domains[name]
+            asynchronous = [domain != soc.clock for domain in domains]
+            tile_port = (f', input wire [{len(domains) - 1}:0] tile_clk, tile_n_rst' if any(asynchronous) else '')
+            tile_parameter = (f", .ASYNC_TILES({len(domains)}'b" +
+                              ''.join(str(int(bit)) for bit in reversed(asynchronous)) + ')'
+                              if any(asynchronous) else '')
+            tile_connection = ('.tile_clk(tile_clk),.tile_n_rst(tile_n_rst)' if any(asynchronous)
+                               else f".tile_clk({len(domains)}'b0),.tile_n_rst({len(domains)}'b0)")
             restart_connection = ('.RESTART_APPLICATION(RESTART_APPLICATION)' if name in self.uart_membership
                                   else ".RESTART_APPLICATION(1'b0)")
             # The peripheral-port line is empty for a SoC without peripheral ports.
             module_ports = _port_lines(
-                f'input wire clk,n_rst,peripheral_clk,peripheral_n_rst,board_n_rst{restart_port}',
+                f'input wire clk,n_rst,peripheral_clk,peripheral_n_rst,board_n_rst{restart_port}{tile_port}',
                 'input wire [soc_config_pkg::RAM_DEBUG_ADDR_W-1:0] dbg_addr',
                 'input wire dbg_write, input wire [31:0] dbg_data_in, output wire [31:0] dbg_data, output wire halted',
                 ', '.join(port_decls))
             system_connections = _port_lines(
                 '.clk(clk),.n_rst(n_rst),.peripheral_clk(peripheral_clk),.peripheral_n_rst(peripheral_n_rst),.board_n_rst(board_n_rst)',
+                tile_connection,
                 restart_connection,
                 '.test_port(debug_bus),.halted(halted),.mmio(external_bus),.dbg_addr(dbg_addr)',
                 '.dbg_write(dbg_write),.dbg_data_in(dbg_data_in),.dbg_data_out(dbg_data)',
@@ -312,7 +351,7 @@ assign debug_bus.byte_enable = '0;
 assign external_bus.ready=1; assign external_bus.error=1; assign external_bus.read_data=0;
 system #(.MEM_INIT_FILE({json.dumps(str(Path(images['ram'][name]).resolve()) if name in images['ram'] else '')}),
 .BOOT_ROM_INIT_FILE({json.dumps(str(Path(rom_image).resolve()) if rom_image else '')}),
-.SEPARATE_BOARD_RESET(1),.ASYNC_PERIPHERALS({int(soc.clock != soc.peripheral_clock)}){restart_parameter}) system_i(
+.SEPARATE_BOARD_RESET(1),.ASYNC_PERIPHERALS({int(soc.clock != soc.peripheral_clock)}){tile_parameter}{restart_parameter}) system_i(
 {system_connections});
 endmodule
 '''
@@ -325,13 +364,14 @@ endmodule
             text = self.preprocess(prism_sources, layout.include_dirs, '-P')
             if name in upstream:
                 self.check_upstream(name, sources, prism_sources, text)
-            protected = {'clk', 'n_rst', 'peripheral_clk', 'peripheral_n_rst',
+            protected = {'clk', 'n_rst', 'peripheral_clk', 'peripheral_n_rst', 'tile_clk', 'tile_n_rst',
                          'board_n_rst', 'RESTART_APPLICATION', *DEBUG_PORTS, *ports}
             translated, names = namespace(text, f'soc_{name}_', f'prism_instance_{name}', protected)
             destination = self.generated / name / 'isolated.sv'
             write_changed(destination, translated)
             self.sources.append(destination)
             cpu_reset, peripheral_reset = f'{soc.clock}_n_rst', f'{soc.peripheral_clock}_n_rst'
+            tile_resets = {domain: f'{domain}_n_rst' for domain in domains}
             if name in self.uart_membership:
                 membership = self.uart_membership[name]
                 gate = f"!{membership['name']}_reset[{membership['index']}]"
@@ -339,8 +379,11 @@ endmodule
                 body += [f'(* ASYNC_REG = "TRUE" *) logic [1:0] {name}_restart_sync = 0;',
                          f'always_ff @(posedge {soc.clock}_clk)',
                          f"    {name}_restart_sync <= {{{name}_restart_sync[0], {membership['name']}_valid[{membership['index']}]}};"]
-                # Assert reset with the bridge gate; release after three local clock edges.
-                for role, domain in (('cpu', soc.clock), ('peripheral', soc.peripheral_clock)):
+                # Assert reset with the bridge gate; release after three local clock
+                # edges. Each tile clock other than the CPU clock gets its own chain.
+                roles = [('cpu', soc.clock), ('peripheral', soc.peripheral_clock),
+                         *((role, role.removeprefix('tile_')) for role in self.tile_roles(name))]
+                for role, domain in roles:
                     signal = f'{name}_{role}_release'
                     body += [f'(* ASYNC_REG = "TRUE" *) logic [2:0] {signal};',
                              f'wire {signal}_allow = {domain}_n_rst && {gate};',
@@ -348,11 +391,16 @@ endmodule
                              f"    if (!{signal}_allow) {signal} <= 0;",
                              f"    else {signal} <= {{{signal}[1:0], 1'b1}};"]
                 cpu_reset, peripheral_reset = f'{name}_cpu_release[2]', f'{name}_peripheral_release[2]'
+                tile_resets = {domain: cpu_reset if domain == soc.clock else f'{name}_tile_{domain}_release[2]'
+                               for domain in domains}
             # Route selected resources; unconnected inputs take the declared idle value.
             links = [f'.clk({soc.clock}_clk)', f'.n_rst({cpu_reset})',
                    f'.peripheral_clk({soc.peripheral_clock}_clk)', f'.peripheral_n_rst({peripheral_reset})',
                    f'.board_n_rst({soc.peripheral_clock}_n_rst)',
                    *(f'.{port}({name}_{port})' for port in DEBUG_PORTS)]
+            if any(asynchronous):
+                links += ['.tile_clk({' + ', '.join(f'{domain}_clk' for domain in reversed(domains)) + '})',
+                          '.tile_n_rst({' + ', '.join(tile_resets[domain] for domain in reversed(domains)) + '})']
             if name in self.uart_membership:
                 links.append(f'.RESTART_APPLICATION({name}_restart_sync[1])')
             for pin, port in layout.memory_ports.items():
@@ -366,6 +414,7 @@ endmodule
             record['socs'].append({'name': name, 'config': soc.config, 'isa': layout.isa, 'extensions': layout.extensions,
                                   **({'tiles': layout.tile_records} if layout.multitile else {}),
                                   'clock': soc.clock, 'peripheral_clock': soc.peripheral_clock,
+                                  **({'tile_clocks': list(domains)} if soc.tile_clocks else {}),
                                   'software_map': software_map(layout), 'namespace': names,
                                   'boot_service': self.boot_services.get(name),
                                   'inputs': {str(p): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -382,6 +431,11 @@ endmodule
             # Compare upstream names with the names that the other sources compile under.
             self.check_units('\n'.join(path.read_text('latin-1') for path in self.sources[len(upstream_sources):]))
         write_changed(self.generated / 'manifest.json', json.dumps(record, indent=2) + '\n')
+
+    def tile_roles(self, name):
+        """Reset-release roles tile_<domain> for each tile clock of name other than its CPU clock."""
+        clock = self.instances[name].clock
+        return [f'tile_{domain}' for domain in dict.fromkeys(self.tile_domains[name]) if domain != clock]
 
     def preprocess(self, sources, include_dirs, *flags):
         """Return sources as Verilator preprocesses them with this build's defines."""
@@ -476,8 +530,16 @@ def load_system(path):
         manifest = text(entry.get('manifest'), f'socs.{instance}.manifest')
         if not Path(manifest).is_file():
             fail(f'socs.{instance}.manifest names a missing SoC manifest: {manifest}')
+        tile_clocks = entry.get('tile_clocks', [])
+        if 'tile_clocks' in entry and (not isinstance(tile_clocks, list) or not tile_clocks or
+                                       not all(isinstance(domain, str) for domain in tile_clocks)):
+            fail(f'socs.{instance}.tile_clocks must list one clock domain name per tile slot')
+        for domain in tile_clocks:
+            if domain not in clocks:
+                fail(f'socs.{instance}.tile_clocks names {domain!r}, which is not a domain in [clocks]')
         instances[instance] = SoC(instance, manifest, text(entry.get('clock'), f'socs.{instance}.clock'),
-                                  text(entry.get('peripheral_clock'), f'socs.{instance}.peripheral_clock'))
+                                  text(entry.get('peripheral_clock'), f'socs.{instance}.peripheral_clock'),
+                                  tuple(tile_clocks))
     if not instances:
         fail('[socs] must declare at least one SoC instance')
     io, routes, endpoints = {}, [], {}

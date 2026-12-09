@@ -115,11 +115,22 @@ class SystemManifestTests(unittest.TestCase):
                  (HEADER + '[nets.x]\ndirection = "input"\nto = ["mcu.gpio_in"]\n'
                   'sample_clock = []\n' + board, 'sample_clock must name a domain'),
                  (HEADER.replace(str(BASE), str(ROOT / 'absent.toml')) + board, 'missing SoC manifest'),
-                 ('name = "Bad"\n' + HEADER.split('\n', 1)[1] + board, 'lowercase'))
+                 ('name = "Bad"\n' + HEADER.split('\n', 1)[1] + board, 'lowercase'),
+                 (HEADER + 'tile_clocks = "cpu"\n' + board, 'tile_clocks must list one clock domain'),
+                 (HEADER + 'tile_clocks = []\n' + board, 'tile_clocks must list one clock domain'),
+                 (HEADER + 'tile_clocks = [1]\n' + board, 'tile_clocks must list one clock domain'),
+                 (HEADER + 'tile_clocks = ["fast"]\n' + board, "names 'fast', which is not a domain in \\[clocks\\]"))
         for text, message in cases:
             with self.subTest(message=message):
                 with self.assertRaisesRegex(ValueError, message):
                     self.load(text)
+
+    def test_tile_clocks_select_declared_domains_in_slot_order(self):
+        board = f'[board]\nplatform = "{fixture_board()}"\n[board.pins]\n'
+        _, spec, _, _ = self.load(HEADER + 'tile_clocks = ["peripheral"]\n' + board)
+        self.assertEqual(spec.socs[0].tile_clocks, ('peripheral',))
+        _, spec, _, _ = self.load(HEADER + board)
+        self.assertEqual(spec.socs[0].tile_clocks, ())
 
 
 if __name__ == '__main__':

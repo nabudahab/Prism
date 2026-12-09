@@ -31,6 +31,9 @@ foreach {cache count} {data_cache 103 instruction_cache 30} {
     }
 }
 if {$fault eq "empty"} {set cells [lsearch -all -inline -glob $cells *CPU*]}
+# The stub matches every NAME clause against the cell name, so the bridge
+# query (ORIG_REF_NAME/REF_NAME =~ *tile_fabric_cdc) finds this cell only.
+if {$fault eq "tile_crossing"} {lappend cells {soc/CPU/hart_links[0].crossing.bridge/tile_fabric_cdc}}
 if {$fault eq "irq_only"} {
     set cells [lsearch -all -inline -not -glob $cells *RAM*]
     set cells [lsearch -all -inline -not -glob $cells *bridge*]
@@ -144,6 +147,11 @@ proc report_timing {args} {}
         self.assertIn('System/RAM -> core bypass paths: none', result.stdout)
         self.assertIn('CPU -> system/RAM bypass paths: none', result.stdout)
 
+    def test_tile_clock_crossing_refuses_the_audit(self):
+        result = self.run_audit('tile_crossing')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('applies to tiles on the fabric clock', result.stderr)
+
     def test_stateless_manifest_still_rejects_fabric_registers(self):
         result = self.run_audit(stateless=True)
         self.assertNotEqual(result.returncode, 0)
@@ -220,14 +228,22 @@ proc set_false_path {args} {
         software = [f'system_i/{soc}/system_i/interrupt_crossing.software_meta_reg[{hart}]'
                     for soc in ('left', 'right') for hart in (0, 1, 31)]
         cells += software + [cell.replace('software_meta', 'software_sync') for cell in software]
+        tiles = [f'system_i/left/system_i/CPU/hart_links[{hart}].crossing.{kind}_sync_reg'
+                 for hart in (0, 3) for kind in ('soft_irq', 'timer_irq', 'external_irq', 'halt')]
+        cells += [stem + f'[{stage}]' for stem in tiles for stage in (0, 1)]
         cells += ['domain_cpu_release_reg[0]', 'uart/rx_sync_reg[0]',
                   'bridge/request_meta_reg', 'other/interrupt_crossing.external_sync_reg[2]',
                   'other/not_interrupt_crossing.timer_sync_reg[0]']
         result = self.run_helper(cells)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual({line.removeprefix('EXEMPT ') for line in result.stdout.splitlines()
-                          if line.startswith('EXEMPT ')}, {stem + '[0]/D' for stem in stems} |
+                          if line.startswith('EXEMPT ')}, {stem + '[0]/D' for stem in stems + tiles} |
                          {cell + '/D' for cell in software})
+
+    def test_tile_irq_without_second_stage_fails(self):
+        result = self.run_helper(['CPU/hart_links[1].crossing.timer_irq_sync_reg[0]'])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Missing second IRQ synchronizer stage', result.stderr)
 
     def test_missing_second_stage_or_data_pin_fails_instead_of_widening_scope(self):
         first = 'interrupt_crossing.timer_sync_reg[0]'
@@ -257,6 +273,129 @@ proc set_false_path {args} {
 
 
 @unittest.skipUnless(shutil.which('tclsh'), 'Tcl unavailable')
+class TileCdcConstraintTests(unittest.TestCase):
+    """Constrain each tile_fabric_cdc handshake and bundle with Tcl netlist stubs."""
+
+    TOGGLES = ('fetch_request_toggle', 'fetch_request_meta', 'fetch_response_toggle', 'fetch_response_meta',
+               'data_tx_toggle', 'data_tx_meta', 'data_tx_ack_toggle', 'data_tx_ack_meta',
+               'data_rx_toggle', 'data_rx_meta', 'data_rx_ack_toggle', 'data_rx_ack_meta')
+    # Registers clocked by the tile clock; the rest run on the fabric clock.
+    TILE_SIDE = ('fetch_request_toggle', 'fetch_response_meta', 'data_tx_toggle', 'data_tx_ack_meta',
+                 'data_rx_meta', 'data_rx_ack_toggle', 'fetch_request_payload', 'fetch_response',
+                 'rx_head', 'data_tx_payload')
+
+    def run_helper(self, bridges, fault='none'):
+        cells = []
+        for bridge in bridges:
+            cells += [f'{bridge}/{name}_reg' for name in self.TOGGLES]
+            cells += [f'{bridge}/{name}_reg[{bit}]' for name in
+                      ('fetch_request_payload', 'fetch_address', 'fetch_response_payload', 'fetch_response',
+                       'data_rx_payload', 'rx_head', 'data_tx_payload') for bit in (0, 1)]
+            witness = bridge.removesuffix('.bridge')
+            cells += [f'{witness}.tile_reset_sync_reg[{stage}]' for stage in (0, 1)]
+        if fault == 'missing_meta':
+            cells.remove(f'{bridges[0]}/data_rx_meta_reg')
+        if fault == 'missing_bundle':
+            cells = [cell for cell in cells if '/rx_head_reg' not in cell]
+        if fault == 'missing_witness':
+            cells = [cell for cell in cells if not cell.endswith('tile_reset_sync_reg[1]')]
+        stubs = r'''
+proc option {arguments name} {
+    return [lindex $arguments [expr {[lsearch -exact $arguments $name] + 1}]]
+}
+proc get_cells {args} {
+    set filter [option $args -filter]
+    if {[string match *REF_NAME* $filter]} {return $::bridges}
+    if {$filter ne "IS_SEQUENTIAL"} {error "Unexpected cell filter $filter"}
+    return $::cells
+}
+proc get_property {property object} {
+    if {$property eq "NAME"} {return $object}
+    if {$property eq "PERIOD"} {return [expr {$object eq "tile_clk" ? 7.0 : 10.0}]}
+    error "Unexpected property $property"
+}
+proc get_pins {args} {
+    set result {}
+    set filter [option $args -filter]
+    foreach cell [option $args -of_objects] {
+        if {$filter eq "IS_CLOCK"} {lappend result "$cell/C"} elseif {[string match *tile_reset_sync* $cell]} {
+            lappend result "$cell/PRE"
+        }
+    }
+    return $result
+}
+proc get_clocks {args} {
+    set result {}
+    foreach pin [option $args -of_objects] {
+        set clock clk
+        foreach name $::tile_side {
+            if {[string match */${name}_reg* $pin]} {set clock tile_clk}
+        }
+        if {$clock ni $result} {lappend result $clock}
+    }
+    return $result
+}
+proc set_false_path {args} {
+    if {[lsearch -exact $args -hold] >= 0} {return}
+    if {[lsearch -exact $args -from] >= 0} {
+        puts "FALSE [join [option $args -from]] [join [option $args -to]]"
+    } else {
+        puts "ASYNC [join [option $args -to]]"
+    }
+}
+proc set_max_delay {bound args} {
+    puts "BOUND $bound [lindex [option $args -from] 0] [join [option $args -to]]"
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            harness = Path(directory) / 'tile.tcl'
+            harness.write_text('set bridges [list ' + ' '.join('{' + bridge + '}' for bridge in bridges) + ']\n'
+                               'set cells [list ' + ' '.join('{' + cell + '}' for cell in cells) + ']\n'
+                               'set tile_side [list ' + ' '.join(self.TILE_SIDE) + ']\n' + stubs +
+                               'source {' + str(ROOT / 'scripts/vivado/tile_cdc.tcl') + '}\n'
+                               'if {[catch {constrain_tile_cdc} message]} {puts stderr $message; exit 1}\n')
+            return subprocess.run(['tclsh', str(harness)], capture_output=True, text=True)
+
+    def test_handshakes_bundles_and_witnesses_per_bridge(self):
+        bridges = [f'soc/CPU/hart_links[{hart}].crossing.bridge' for hart in (0, 2)]
+        result = self.run_helper(bridges)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        for bridge in bridges:
+            pairs = list(zip(self.TOGGLES[::2], self.TOGGLES[1::2]))
+            for source, receiver in pairs:
+                self.assertIn(f'FALSE {bridge}/{source}_reg {bridge}/{receiver}_reg', lines)
+            # A bundle is bounded by the shorter of its launch and capture periods.
+            self.assertIn(f'BOUND 7.000 {bridge}/fetch_request_payload_reg[0] '
+                          f'{bridge}/fetch_address_reg[0] {bridge}/fetch_address_reg[1]', lines)
+            self.assertIn(f'BOUND 7.000 {bridge}/data_rx_payload_reg[0] '
+                          f'{bridge}/rx_head_reg[0] {bridge}/rx_head_reg[1]', lines)
+            self.assertIn(f'BOUND 7.000 {bridge}/data_tx_payload_reg[0] clk', lines)
+            witness = bridge.removesuffix('.bridge')
+            for stage in (0, 1):
+                self.assertIn(f'ASYNC {witness}.tile_reset_sync_reg[{stage}]/PRE', lines)
+        self.assertEqual(sum(line.startswith('FALSE ') for line in lines), 12)
+        self.assertIn('TILE_CDC: constrained 2 bridge(s)', result.stdout)
+
+    def test_no_bridge_adds_no_exception(self):
+        result = self.run_helper([])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('FALSE ', result.stdout)
+        self.assertIn('TILE_CDC: constrained 0 bridge(s)', result.stdout)
+
+    def test_missing_registers_fail_instead_of_skipping(self):
+        bridges = ['soc/CPU/hart_links[1].crossing.bridge']
+        expected = {'missing_meta': 'Missing handshake synchronizer',
+                    'missing_bundle': 'Missing bundled-data registers',
+                    'missing_witness': 'two-stage tile-reset witness'}
+        for fault, message in expected.items():
+            with self.subTest(fault=fault):
+                result = self.run_helper(bridges, fault)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
+
+@unittest.skipUnless(shutil.which('tclsh'), 'Tcl unavailable')
 class ResetConstraintTests(unittest.TestCase):
     """Verify that reset recovery and removal paths remain in the timing analysis."""
 
@@ -271,6 +410,10 @@ set cells {soc/tile_reset/release_sync_reg[0] soc/tile_reset/release_sync_reg[1]
            soc/watchdog_application_restart.request_sync_reg[1]
            soc/watchdog_application_restart.hold_sync_reg[0]
            soc/watchdog_application_restart.hold_sync_reg[1]
+           soc/soc_reset/observed_meta_reg[1] soc/soc_reset/released_meta_reg[1]
+           {soc/tile_resets[1].tile_domain.tile_reset/release_sync_reg[0]}
+           {soc/tile_resets[1].tile_domain.tile_reset/release_sync_reg[2]}
+           {soc/tile_resets[1].tile_domain.tile_reset/observed_reg}
            soc/CPU/tile/state_reg soc/serial/adc/enabled_reg}
 set exceptions {}
 proc get_cells {args} {return $::cells}
@@ -290,6 +433,11 @@ proc set_false_path {args} {lappend ::exceptions [lindex $args end]}
         actual = {line.removeprefix('EXCEPTION ').strip('{}') for line in result.stdout.splitlines()
                   if line.startswith('EXCEPTION ')}
         expected = {f'soc/tile_reset/release_sync_reg[{stage}]/CLR' for stage in range(3)}
+        # A tile on its own clock gets its own leaf and controller witness bit.
+        expected.update(f'soc/tile_resets[1].tile_domain.tile_reset/release_sync_reg[{stage}]/CLR'
+                        for stage in (0, 2))
+        expected.update(('soc/tile_resets[1].tile_domain.tile_reset/observed_reg/D',
+                         'soc/soc_reset/observed_meta_reg[1]/D', 'soc/soc_reset/released_meta_reg[1]/D'))
         expected.update(('soc/tile_reset/observed_reg/D', 'soc/soc_reset/observed_meta_reg[0]/D',
                          'soc/soc_reset/released_meta_reg[0]/D',
                          'soc/watchdog_application_restart.request_sync_reg[0]/D',

@@ -100,6 +100,10 @@ class MultitileTests(unittest.TestCase):
         self.assertIn('coherent_bus_if.cache coherent[NUM_HARTS]', text)
         self.assertEqual(text.count('.coherent(coherent),'), 2)
         self.assertIn('.coherent(coherent[1])', text)
+        # Each slot runs on its own clock and reset, which cpu.sv crosses to the fabric.
+        self.assertIn('input logic [NUM_HARTS-1:0] clk', text)
+        self.assertIn('.clk(clk[1]), .n_rst(n_rst[1])', text)
+        self.assertIn('.timer_irq(timer_irq[1]), .external_irq(external_irq[1])', text)
         fabric_top = selected.fabric['entrypoints']['fabric']['top']
         self.assertNotIn(f'{fabric_top} ', text)
         self.assertEqual([record['coherent_interface'] for record in selected.tile_records],
@@ -115,7 +119,8 @@ class MultitileTests(unittest.TestCase):
         for record in selected.tile_records:
             self.assertEqual(record['cache_capabilities']['coherence'], cache['capabilities']['coherence'])
             self.assertEqual(record['cache_capabilities']['coherence_protocol'], expected)
-        generated = {p for p in selected.synthesis_sources('cpu') if p.name.startswith('tile_') and p.stem != 'tile_cluster'}
+        generated = {p for p in selected.synthesis_sources('cpu')
+                     if p.is_relative_to(selected.generated) and p.name.startswith('tile_') and p.stem != 'tile_cluster'}
         self.assertEqual(len(generated), 2)
 
     def test_default_single_tile_stays_scalar(self):

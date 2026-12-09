@@ -11,8 +11,9 @@ TOOLCHAIN=placebo writes board/placebo/design.toml naming the board-top
 sources and the literal board XDC. make synth runs placebo synth; route and
 bitstream run placebo bitstream, which synthesizes, places, routes, times and
 encodes in each attempt. The literal XDC lacks the clock-domain-crossing,
-reset and UART-bridge exceptions that scripts/vivado/ applies after Vivado
-synthesis, so paths between different board clocks are timed as synchronous.
+tile/fabric crossing, reset and UART-bridge exceptions that scripts/vivado/
+applies after Vivado synthesis, so paths between different board clocks are
+timed as synchronous.
 
 TOOLCHAIN=vivado-placebo runs the Vivado board synthesis, with those
 exceptions, in board/vivado-placebo/ and exports post_synth.edf and the
@@ -311,10 +312,15 @@ class Placebo:
     def timing_advice(self, attempt):
         miss = Path(attempt['directory']) / implementation.MISSED
         advice = '\n' + miss.read_text().strip() if miss.is_file() else ''
-        clocks = len(set(self.design.bindings.values()))
+        # Domains on the reference input share its pad; every other domain has its own clock net.
+        clocks = len({None if divider is None else name for name, divider in self.design.bindings.items()})
+        layout = getattr(self.design, 'layout', None)
+        tiles = layout is not None and any(domain != layout.instances[soc].clock
+                                           for soc, domains in layout.tile_domains.items() for domain in domains)
         if not self.netlist and clocks > 1:
+            crossings = 'tile/fabric and other clock-domain crossings' if tiles else 'clock-domain crossings'
             advice += (f'\nTOOLCHAIN=placebo reads only the literal board constraints, so it times paths between the '
-                       f'{clocks} board clocks as synchronous, including clock-domain crossings that Vivado synthesis '
+                       f'{clocks} board clocks as synchronous, including {crossings} that Vivado synthesis '
                        'exempts. TOOLCHAIN=vivado-placebo keeps those exceptions.')
         return advice
 

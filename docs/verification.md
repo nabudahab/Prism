@@ -217,6 +217,7 @@ make sim configs/duo.toml BENCH=local/bench.toml PROGRAM=verification/programs/c
 Expect `PASS system_tb CASE=coherent_program` with cycle and transaction counts, then `PASS system_tb case=coherent_dual`.
 The program checks mutual exclusion, message passing, false sharing and software-interrupt completion on both harts.
 Set `RAM_LAT = 3` or `7` to vary RAM timing. Add `ASYNC_PERIPHERALS = 1` to put the peripherals on their own clock, which exercises the interrupt synchronizers and MMIO clock crossing.
+To run each hart on its own clock through a [tile clock crossing](interfaces.md#tile-clock-crossing), add `TILE_HALF_PS = "64'h208d0bb8"`: each 16 bits from the low end set one hart's half-period in picoseconds, here 3 ns for hart 0 and 8.333 ns for hart 1 against the 5-ns fabric half-period, and zero keeps a hart on the fabric clock.
 
 ### Uncached tiles
 

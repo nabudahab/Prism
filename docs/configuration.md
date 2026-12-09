@@ -691,6 +691,32 @@ at the same rate, also set `target_clock_mhz = 20` in your SoC manifest; SoC-lev
 [Handle a clock or timing failure](fpga.md#2-handle-a-clock-or-timing-failure)
 explains what to change when timing fails.
 
+### Run a tile on its own clock
+
+Each tile can run on its own clock domain. In your system manifest, add a domain
+to `[clocks]` and list one domain per tile in `[socs.mcu]`:
+
+```toml
+[clocks]
+cpu = 100
+peripheral = 100
+tile = 50 # Clock for tile 1.
+
+[socs.mcu]
+manifest = "duo.toml"
+clock = "cpu"
+peripheral_clock = "peripheral"
+tile_clocks = ["cpu", "tile"] # Tile 0 on cpu, tile 1 on tile.
+```
+
+Run `make check configs/system.toml`. Expect `PASS check:`. Tile 1 now reaches
+the fabric through a [tile clock crossing](interfaces.md#tile-clock-crossing),
+which adds synchronizer edges to each of its memory accesses. Both supplied
+fabrics declare `capabilities.paced_line_beats`, which the crossing requires; a
+list with the wrong length, or a domain missing from `[clocks]`, fails the check.
+The boot service runs on tile 0, so it takes tile 0's clock rate. Every tile
+clock must keep running while the SoC resets.
+
 ## 7. Change board pins
 
 Your system manifest routes GPIO A's outputs to the LEDs and its inputs to the
@@ -769,7 +795,7 @@ Use this table after every recipe. Every system that uses your SoC manifest gets
 | After you change | Redo |
 | --- | --- |
 | Core, microarchitecture, cache, hart count (`num_tiles`), [fabric](glossary.md), memory, devices or DMA request routes | Bitstream, programming, SDK export, firmware build and upload |
-| CPU clock | Bitstream, programming and upload |
+| CPU or tile clocks | Bitstream, programming and upload |
 | Board pins | Bitstream, programming and upload |
 | SoC instances or UART routing | Bitstream, programming and upload |
 | Application code | Firmware build and upload |

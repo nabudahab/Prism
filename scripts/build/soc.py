@@ -80,6 +80,9 @@ def configure(layout):
                 'ram_n_rst', 'rom_n_rst', 'reset_observed', 'reset_released', 'sequence_n_rst',
                 'cpu_observed', 'cpu_released', 'tile_reset', 'fabric_reset', 'bus_reset',
                 'ram_reset', 'rom_reset', 'transport_reset', 'PERIPHERAL_PORTS', 'EXEMPT_WORDS',
+                'tile_clk', 'tile_n_rst', 'ASYNC_TILES', 'CPU_BLOCKS', 'hart_n_rst', 'tile_resets',
+                'tile_input_n_rst', 'hart_interrupts', 'hart_software_irq', 'hart_timer_irq',
+                'hart_external_irq', 'restart_entry_fetched',
                 # Locals of synthesis_top.sv, the other module that includes soc_ports.vh.
                 'soc', 'system_bus'}
     instances = layout.config.get('peripherals', {})

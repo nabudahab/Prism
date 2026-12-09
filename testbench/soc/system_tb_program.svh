@@ -1,5 +1,6 @@
-// RAM program case: selected SoC, shared 100-MHz clock, UART/SPI loopbacks and
-// an erroring external MMIO target. +IMAGE starts all harts at RAM_BASE.
+// RAM program case: selected SoC, 100-MHz fabric and peripheral clock, tile
+// clocks from TILE_HALF_PS, UART/SPI loopbacks and an erroring external MMIO
+// target. Cycle counts, traces and probes use hart 0's clock. +IMAGE starts all harts at RAM_BASE.
 // +FINISH_ON_WFI requests terminal cleanup on every hart before EXPECTED
 // comparison or DUMP publication.
 // EXPECTED_MASK skips final-RAM words marked 0. Omit it to compare every word.
@@ -33,6 +34,7 @@
     always #5 begin
         clk = !clk;
     end
+    `include "system_tb_tile_clocks.svh"
     memory_port_if test_port();
     logic halted;
     mmio_if mmio();
@@ -48,8 +50,10 @@
     `define PRISM_CONNECT_gpio_in gpio_in
     `define PRISM_CONNECT_gpio_b_in gpio_b_in
     `define PRISM_CONNECT_gpio_out gpio_out
-    system #(.NUM_HARTS(NUM_HARTS), .RESET_PC(memory_map_pkg::RAM_BASE), .MEM_INIT_FILE(""), .RAM_LAT(RAM_LAT)) DUT (
+    system #(.NUM_HARTS(NUM_HARTS), .RESET_PC(memory_map_pkg::RAM_BASE), .MEM_INIT_FILE(""), .RAM_LAT(RAM_LAT),
+        .ASYNC_TILES(ASYNC_TILES)) DUT (
         .clk(clk), .n_rst(n_rst), .peripheral_clk(clk), .peripheral_n_rst(n_rst),
+        .tile_clk(tile_clk), .tile_n_rst({NUM_HARTS{n_rst}}),
         .soft_irq(1'b0), .timer_irq(1'b0), .external_irq(1'b0), .test_port(test_port), .halted(halted),
         `include "soc_bench_connections.vh"
         .dbg_addr('0), .dbg_write(1'b0), .dbg_data_in('0), .dbg_data_out(debug_data), .mmio(mmio)
@@ -148,7 +152,7 @@
             $value$plusargs("REGION_END=%h", region_end);
     end
     if (PROFILE_BASE) begin : base_profile
-        always @(posedge clk) begin
+        always @(posedge tile_clk[0]) begin
             if (n_rst && profile_enabled) begin
                 // STAGE_LOAD is the ID/EX capture action, not a load instruction. A
                 // predicted fallthrough can reach IF/ID before an older branch
@@ -221,6 +225,7 @@
         void'($value$plusargs("TRACE=%s", trace_path));
         void'($value$plusargs("DUMP=%s", dump_path));
         void'($value$plusargs("MAX_CYCLES=%d", max_cycles));
+        max_cycles *= TILE_CYCLE_SCALE;
         void'($value$plusargs("METRICS=%s", metrics_path));
         measure_region = $value$plusargs("MEASURE_START=%h", region_start_pc);
         if (measure_region && !$value$plusargs("MEASURE_END=%h", region_end_pc)) begin
@@ -249,7 +254,7 @@
         n_rst = 1;
     end
 
-    always @(negedge clk) begin
+    always @(negedge tile_clk[0]) begin
         retirement_t entry;
         #3; // Retirement reports publish on the falling edge.
         if (n_rst) begin

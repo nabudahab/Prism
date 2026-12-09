@@ -8,6 +8,10 @@
 # and every other path between
 # the CPU and peripheral clocks stay timed. IRQ sources must hold the level
 # until the CPU samples it; no pulse stretching happens here.
+# Each tile on its own clock (cpu.sv hart_links[h].crossing) samples its IRQ
+# levels with soft_irq_sync, timer_irq_sync and external_irq_sync on that
+# tile clock, and clk samples the tile's halted && flushed with halt_sync.
+# Their first stages take the same exception.
 proc constrain_interrupt_cdc {} {
     set samplers [dict create]
     foreach cell [get_cells -quiet -hier -filter {ASYNC_REG == TRUE}] {
@@ -19,6 +23,8 @@ proc constrain_interrupt_cdc {} {
             regsub {\[0\]$} $name {[1]} second_name
         } elseif {[regexp {(^|/)interrupt_crossing\.software_meta_reg(\[[0-9]+\])?$} $name]} {
             regsub {software_meta_reg} $name {software_sync_reg} second_name
+        } elseif {[regexp {(^|/)hart_links\[[0-9]+\]\.crossing\.(soft_irq|timer_irq|external_irq|halt)_sync_reg\[0\]$} $name]} {
+            regsub {\[0\]$} $name {[1]} second_name
         } else {
             continue
         }

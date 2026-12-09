@@ -55,6 +55,7 @@ COMPONENT = fields('''name extends dependencies files include_dirs test_dirs ver
     interfaces=Named(),
     integration=fields('defines tile_array tile_count_parameter master_count_parameter'),
     tile_array=fields('supported cache_boundary'),
+    tile_clock_crossing=fields('interfaces'),
     capabilities=Named(ANY_VALUE),
     ports=Named(PORT),
     component_slots=Named(fields('entrypoint interface_key interface define region instance')),
@@ -90,7 +91,7 @@ SOC_PATHS = ('tile', 'tiles', 'fabric', 'memory', 'assembly', 'boot_service', 'f
              'components.*', 'peripherals.*.component')
 SYSTEM = fields('name extends comparative',
     clocks=Named(),
-    socs=Named(fields('manifest clock peripheral_clock')),
+    socs=Named(fields('manifest clock peripheral_clock tile_clocks')),
     nets=Named(fields('direction width to from sample_clock')),
     uart_bridges=Named(fields('targets component')),
     board=fields('platform', pins=Named(fields('resource input output enable drive_low bit source_bit width')),
@@ -111,7 +112,7 @@ SERVICE = fields('name transport startup source sources headers linker runtime r
     uart=fields('region rx tx register_bytes base_symbol'))
 BENCH_PROGRAM = fields('name source kind region parameter elf clock_hz peripheral_hz baud timeout_ms fill_word reference '
     'stress_seeds stress_length', defines=None, build=None, symbols=None, sources=None, exclude=None)
-BENCH_WHEN = fields('peripherals regions ports interrupts coherent min_harts max_harts reset_source boot_service retirement_stream extensions absent_extensions dma_requests devices device_interrupts exempt min_ram_bytes max_ram_bytes timer_irq service_irq',
+BENCH_WHEN = fields('peripherals regions ports interrupts coherent min_harts max_harts reset_source boot_service retirement_stream extensions absent_extensions dma_requests devices device_interrupts exempt min_ram_bytes max_ram_bytes timer_irq service_irq tile_clocks',
     core_capabilities=Named(), data_cache_capabilities=Named())
 BENCH_CASE = fields('name case image plusargs max_cycles max_instructions memory_latency timeout memory covers covers_interfaces',
     parameters=Named(), matrix=Named(ANY_VALUE),

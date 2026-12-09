@@ -230,6 +230,21 @@ class Layout:
                               f"PRISM_MARCH := {self.software_target['compiler']['march']}\n"
                               f"PRISM_ABI := {self.software_target['compiler']['abi']}\n")
 
+    def tile_clock_gaps(self):
+        """Return why a tile cannot run on its own clock here; empty when it can.
+
+        A tile clock crossing carries only the interfaces the assembly lists in
+        tile_clock_crossing.interfaces, and it paces write-back beats, so the
+        fabric must declare capabilities.paced_line_beats.
+        """
+        crossing = self.assembly.get('tile_clock_crossing', {}).get('interfaces', [])
+        interfaces = self.fabric.get('interfaces', {})
+        gaps = [f'assembly {self.assembly_path} to list {interfaces[key]} in tile_clock_crossing.interfaces'
+                for key in ('cache', 'coherent') if interfaces.get(key) and interfaces[key] not in crossing]
+        if self.fabric.get('capabilities', {}).get('paced_line_beats') is not True:
+            gaps.append(f'fabric {self.fabric_path} to declare capabilities.paced_line_beats = true')
+        return gaps
+
     def _write_generated(self, path, text):
         return write_changed(path, text)
 

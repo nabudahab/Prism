@@ -47,11 +47,14 @@
             always #7 begin
                 peripheral_clk = !peripheral_clk;
             end
+            `include "system_tb_tile_clocks.svh"
 
             system #(.NUM_HARTS(NUM_HARTS), .RESET_PC(memory_map_pkg::BOOT_ROM_BASE),
                 .BOOT_ROM_INIT_FILE(BOOT_ROM_INIT_FILE), .ENABLE_APP_RESTART(1),
-                .ASYNC_PERIPHERALS(ASYNC_PERIPHERALS), .MEM_INIT_FILE(""), .RAM_LAT(RAM_LAT)) DUT (
+                .ASYNC_PERIPHERALS(ASYNC_PERIPHERALS), .MEM_INIT_FILE(""), .RAM_LAT(RAM_LAT),
+                .ASYNC_TILES(ASYNC_TILES)) DUT (
                 .clk(clk), .n_rst(n_rst), .peripheral_clk(device_clk), .peripheral_n_rst(n_rst),
+                .tile_clk(tile_clk), .tile_n_rst({NUM_HARTS{n_rst}}),
                 .test_port(test_port), .halted(), .mmio(mmio), .RESTART_APPLICATION(1'b1),
                 .uart_rx(1'b1), .uart_tx(),
                 .spi_miso(1'b0), .spi_mosi(), .spi_sck(), .spi_cs_n(),
@@ -239,6 +242,7 @@
                     $fatal(1, "Supply coherent_dual.c as PROGRAM or its prepared IMAGE");
                 end
                 void'($value$plusargs("MAX_CYCLES=%d", max_cycles));
+                max_cycles *= TILE_CYCLE_SCALE;
                 #1;
                 system_tb.coherent_program.pair.DUT.RAM.load_image(image_path);
                 main_pc = system_tb.coherent_program.pair.DUT.RAM.inspect_word(5);
@@ -378,7 +382,7 @@
                 localparam word_t STACK_TOP = memory_map_pkg::RAM_BASE + `PRISM_RAM_BYTES - hart * STACK_BYTES;
                 // The lowest stack reserves its bottom 16 bytes for ROM diagnostics.
                 localparam word_t STACK_BOTTOM = STACK_TOP - STACK_BYTES + (hart == NUM_HARTS - 1 ? 16 : 0);
-                always @(negedge clk) begin
+                always @(negedge tile_clk[hart]) begin
                     #2;
                     if (n_rst && system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired[0].valid &&
                         !system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired[0].trap) begin

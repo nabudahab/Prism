@@ -1,0 +1,27 @@
+source = "tile_fabric_cdc_tb.sv"
+
+# Each case selects its case file's trials; without +case= every trial runs.
+[[cases]]
+name = "beats"
+case = ""
+plusargs = ["+case=beats"]
+
+[[cases]]
+name = "lines"
+case = ""
+plusargs = ["+case=lines"]
+
+[[cases]]
+name = "snoops"
+case = ""
+plusargs = ["+case=snoops"]
+
+[[cases]]
+name = "locks"
+case = ""
+plusargs = ["+case=locks"]
+
+[[cases]]
+name = "reset"
+case = ""
+plusargs = ["+case=reset"]

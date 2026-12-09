@@ -634,13 +634,25 @@ connections = {{ gpio_in = "gpio_in", gpio_out = "gpio_out", gpio_oe = "gpio_oe"
         self.assertIn('set_false_path -to [get_ports {ja[*]}]', xdc)
         self.assertIn('constrain_mmio_cdc', tcl)
         self.assertIn('constrain_interrupt_cdc', tcl)
+        self.assertIn('constrain_tile_cdc', tcl)
         self.assertIn(str(ROOT / 'scripts/vivado/interrupt_cdc.tcl'),
+                      json.loads(result['manifest'].read_text())['inputs'])
+        self.assertIn(str(ROOT / 'scripts/vivado/tile_cdc.tcl'),
                       json.loads(result['manifest'].read_text())['inputs'])
         self.assertNotIn('set_clock_groups', xdc)
         self.assertNotIn('write_bitstream', tcl)
         source = result['source'].read_text()
         self.assertIn("assign ja[2] = 1'b1 ? io_tx0 : 1'bz;", source)
         self.assertIn("assign ja[0] = 1'bz;", source)
+
+    def test_tile_clock_domain_names_each_tile_as_an_owner(self):
+        left, right = self.spec.socs
+        selected = self.build(replace(self.spec, socs=(left, replace(right, tile_clocks=('peripheral',)))))
+        tcl = render_board(selected, self.board)['tcl'].read_text()
+        domains = next(line for line in tcl.splitlines() if line.startswith('set system_clock_domains'))
+        self.assertRegex(domains, r'\{cpu\} .* \{left right\} ')
+        self.assertIn('right.tile0', domains)
+        self.assertNotIn('left.tile0', domains)
 
     def test_operation_errors_and_timing_failures_reach_the_caller(self):
         selected = self.build()

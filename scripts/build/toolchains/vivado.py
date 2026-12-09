@@ -38,7 +38,11 @@ def clock_lines(design):
     domain_records = []
     for name, divider in design.bindings.items():
         endpoint = clock_endpoint(clock, name, divider, quiet=True)
-        owners = ' '.join(soc.name for soc in layout.instances.values() if soc.clock == name)
+        # A tile on its own clock owns that domain as <soc>.tile<slot>.
+        owners = ' '.join([soc.name for soc in layout.instances.values() if soc.clock == name] +
+                          [f'{soc}.tile{slot}' for soc, domains in layout.tile_domains.items()
+                           for slot, domain in enumerate(domains)
+                           if domain == name and domain != layout.instances[soc].clock])
         fixed = int(isinstance(divider, ControllerClock) or any(
             domain == name and requirement and requirement['min_hz'] == requirement['max_hz']
             for domain, _, requirement in design.requirements))
@@ -79,6 +83,8 @@ def synthesis_script(design, goal, *, exports=()):
               'read_xdc ' + _tcl(design.xdc),
               'source ' + _tcl(VIVADO_SCRIPTS / 'mmio_cdc.tcl'),
               'constrain_mmio_cdc',
+              'source ' + _tcl(VIVADO_SCRIPTS / 'tile_cdc.tcl'),
+              'constrain_tile_cdc',
               'source ' + _tcl(VIVADO_SCRIPTS / 'interrupt_cdc.tcl'),
               'constrain_interrupt_cdc',
               'source ' + _tcl(VIVADO_SCRIPTS / 'soc_reset.tcl'),
@@ -93,8 +99,8 @@ def synthesis_script(design, goal, *, exports=()):
               'report_timing_summary -file [file join $output timing_summary.rpt]',
               'report_utilization -hierarchical -file [file join $output utilization.rpt]',
               *exports]
-    inputs = [VIVADO_SCRIPTS / 'mmio_cdc.tcl', VIVADO_SCRIPTS / 'interrupt_cdc.tcl', VIVADO_SCRIPTS / 'soc_reset.tcl',
-              VIVADO_SCRIPTS / 'physical_io.tcl', VIVADO_SCRIPTS / 'system_clocks.tcl']
+    inputs = [VIVADO_SCRIPTS / 'mmio_cdc.tcl', VIVADO_SCRIPTS / 'tile_cdc.tcl', VIVADO_SCRIPTS / 'interrupt_cdc.tcl',
+              VIVADO_SCRIPTS / 'soc_reset.tcl', VIVADO_SCRIPTS / 'physical_io.tcl', VIVADO_SCRIPTS / 'system_clocks.tcl']
     if getattr(layout, 'uart_bridges', {}):
         # A retained bridge flag crosses into each independent CPU domain.
         # Exempt only the first level-sampler D and local async-reset pins.

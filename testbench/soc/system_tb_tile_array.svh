@@ -1,4 +1,5 @@
 // A coherent CPU with a fetch model and a ROM-backed synthesis top run for 3000 clocks.
+// The CPU's tiles use the clocks TILE_HALF_PS selects; the synthesis top runs on clk.
 // Check fetch and retirement progress on each hart.
 // Run: make sim configs/duo.toml BENCH=system_tb CASE=directed_array
 
@@ -19,10 +20,11 @@
             assign masters[0].write_data = '0;
             assign masters[0].byte_enable = '0;
 
-            cpu #(.NUM_HARTS(NUM_HARTS), .NUM_MASTERS(0)) cpu_dut (
+            cpu #(.NUM_HARTS(NUM_HARTS), .NUM_MASTERS(0), .ASYNC_TILES(ASYNC_TILES)) cpu_dut (
                 .clk(clk), .n_rst(n_rst), .fabric_n_rst(n_rst),
+                .tile_clk(tile_clk), .tile_n_rst({NUM_HARTS{n_rst}}),
                 .halt(cpu_halt), .ramif(target), .masters(masters),
-                .soft_irq({NUM_HARTS{1'b0}}), .timer_irq(1'b0), .external_irq(1'b0)
+                .soft_irq({NUM_HARTS{1'b0}}), .timer_irq({NUM_HARTS{1'b0}}), .external_irq({NUM_HARTS{1'b0}}), .watch_fetch_address('0), .watch_fetched()
             );
             synthesis_top soc_dut (
                 .clk(clk), .n_rst(n_rst), .peripheral_clk(clk), .peripheral_n_rst(n_rst),
@@ -32,6 +34,7 @@
             always #5 begin
                 clk = !clk;
             end
+            `include "system_tb_tile_clocks.svh"
 
             // Both halves encode jal x0, 0, so either word parks at its own address.
             assign system_tb.directed.tile_array.target.read_data = 64'h0000006f0000006f;
@@ -43,13 +46,18 @@
             int soc_fetches[NUM_HARTS];
 
             for (genvar hart = 0; hart < NUM_HARTS; hart++) begin : monitor
-                always @(negedge clk) begin
+                always @(negedge tile_clk[hart]) begin
                     #1;
                     if (n_rst && !case_done) begin
                         if (system_tb.directed.tile_array.cpu_dut.reports[hart].retired[0].valid &&
                             !system_tb.directed.tile_array.cpu_dut.reports[hart].retired[0].trap) begin
                             cpu_retired[hart]++;
                         end
+                    end
+                end
+                always @(negedge clk) begin
+                    #1;
+                    if (n_rst && !case_done) begin
                         if (system_tb.directed.tile_array.soc_dut.soc.CPU.reports[hart].retired[0].valid &&
                             !system_tb.directed.tile_array.soc_dut.soc.CPU.reports[hart].retired[0].trap) begin
                             soc_retired[hart]++;

@@ -206,7 +206,8 @@ def configure(layout, selection, *, build_root):
         top = names[child.tile_entry['top']]
         coherent_connection = ', .coherent(coherent)' if coherent_interface else ''
         coherent_port = '    coherent_bus_if.cache coherent,\n' if coherent_interface else ''
-        wrappers.append(f'''// Slot {slot} adapter: shared clk, asynchronous active-low n_rst and synchronous IRQs.
+        wrappers.append(f'''// Slot {slot} adapter: the slot's clk, asynchronous active-low n_rst and IRQ
+// levels synchronous to that clk.
 module prism_tile_port_{slot} #(parameter logic [31:0] RESET_PC = 0) (
     input logic clk,
     input logic n_rst,
@@ -227,9 +228,9 @@ endmodule
 ''')
         cluster_connection = f', .coherent(coherent[{slot}])' if coherent_interface else ''
         instances.append(f'''    prism_tile_port_{slot} #(.RESET_PC(RESET_PC)) tile_{slot} (
-        .clk(clk), .n_rst(n_rst), .cache_bus(cache_bus[{slot}]), .report(reports[{slot}]),
+        .clk(clk[{slot}]), .n_rst(n_rst[{slot}]), .cache_bus(cache_bus[{slot}]), .report(reports[{slot}]),
         .halted(halted[{slot}]), .flushed(flushed[{slot}]){cluster_connection},
-        .soft_irq(soft_irq[{slot}]), .timer_irq(timer_irq), .external_irq(external_irq)
+        .soft_irq(soft_irq[{slot}]), .timer_irq(timer_irq[{slot}]), .external_irq(external_irq[{slot}])
     );''')
         from scripts.build.dcache import capabilities, protocol
         cache_capabilities = capabilities(data_cache)
@@ -247,17 +248,18 @@ endmodule
 `include "datapath_report_if.vh"
 `include "coherent_bus_if.vh"
 {chr(10).join(wrappers)}
-// Connects the tiles to fabric ports with shared clk, asynchronous active-low
-// n_rst and synchronous IRQ levels.
+// Connects the tiles to fabric ports. Slot n runs on clk[n] with asynchronous
+// active-low n_rst[n]; its IRQ levels and cache_bus[n], coherent[n] and
+// reports[n] signals are synchronous to clk[n].
 module prism_tile_cluster #(
     parameter int NUM_HARTS = {count},
     parameter logic [31:0] RESET_PC = 0
 ) (
-    input logic clk,
-    input logic n_rst,
+    input logic [NUM_HARTS-1:0] clk,
+    input logic [NUM_HARTS-1:0] n_rst,
     input logic [NUM_HARTS-1:0] soft_irq,
-    input logic timer_irq,
-    input logic external_irq,
+    input logic [NUM_HARTS-1:0] timer_irq,
+    input logic [NUM_HARTS-1:0] external_irq,
     cache_fabric_if cache_bus[NUM_HARTS],
 {cluster_port}    datapath_report_if.producer reports[NUM_HARTS],
     output logic [NUM_HARTS-1:0] halted,

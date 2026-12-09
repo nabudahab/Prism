@@ -28,6 +28,21 @@ plusargs = ["FINISH_ON_WFI"]
 coherent = true
 
 [[cases]]
+# Tile clock cases: TILE_HALF_PS packs each hart's half-period in ps, 16 bits per
+# hart from hart 0; 0 keeps a hart on the 100-MHz fabric clock. 0x0bb8/0x208d/0x1388
+# give tile:fabric periods 3:5, 5:3 and 1:1 on a separate clock.
+name = "directed_array_tile_clocks"
+case = ""
+covers = ["tile", "fabric", "rom"]
+plusargs = ["FINISH_ON_WFI"]
+[cases.parameters]
+TILE_HALF_PS = "64'h00001388208d0bb8"
+[cases.when]
+tile_clocks = true
+max_harts = 4
+coherent = true
+
+[[cases]]
 covers = ["tile", "ram", "rom"]
 name = "boot"
 plusargs = ["FINISH_ON_WFI"]
@@ -175,6 +190,38 @@ source = "../../verification/programs/watchdog_restart.c"
 
 defines = ["BENCH_GPIO_BASE={gpio_a.base}", "BENCH_WATCHDOG_BASE={watchdog.base}", "BENCH_UART_EXEMPT={uart.exempt}"]
 [[cases]]
+# The uploaded SoC's tile runs at 100 MHz against its 25-MHz fabric (1:4), so
+# the loader is built for the tile clock.
+covers = ["watchdog"]
+name = "watchdog_restart_tile_clocks"
+case = "watchdog_restart"
+timeout = 600
+[cases.parameters]
+TILE_HALF_PS = "64'h1388"
+WD_PAYLOAD = '"{app.payload}"'
+WD_PAYLOAD_BYTES = "{app.bytes}"
+WD_PAYLOAD_CRC = "32'h{app.crc}"
+[cases.when]
+tile_clocks = true
+service_irq = true
+exempt = ["uart"]
+devices = ["gpio_a", "uart", "watchdog", "irq"]
+max_harts = 1
+reset_source = true
+boot_service = true
+[[cases.programs]]
+name = "rom"
+kind = "loader"
+clock_hz = 100000000
+peripheral_hz = 100000000
+parameter = "BOOT_ROM_INIT_FILE"
+[[cases.programs]]
+name = "app"
+kind = "upload"
+source = "../../verification/programs/watchdog_restart.c"
+
+defines = ["BENCH_GPIO_BASE={gpio_a.base}", "BENCH_WATCHDOG_BASE={watchdog.base}", "BENCH_UART_EXEMPT={uart.exempt}"]
+[[cases]]
 covers = ["coherent", "tile", "fabric", "ram"]
 name = "coherent_parallel"
 case = "coherent_program"
@@ -228,6 +275,34 @@ source = "../../verification/programs/coherent_litmus.c"
 
 [[cases]]
 covers = ["coherent", "tile", "fabric", "ram"]
+name = "coherent_litmus_tile_clocks"
+case = "coherent_program"
+image = "{app.image}"
+plusargs = ["FINISH_ON_WFI"]
+max_cycles = 30000000
+timeout = 600
+[cases.parameters]
+TILE_HALF_PS = "64'h00001388208d0bb8"
+CHECK_FIXTURE = 0
+RAM_LAT = 3
+ASYNC_PERIPHERALS = 1
+[cases.when]
+tile_clocks = true
+service_irq = true
+min_ram_bytes = 65536
+coherent = true
+boot_service = true
+retirement_stream = true
+devices = ["irq", "uart"]
+min_harts = 1
+max_harts = 4
+[[cases.programs]]
+name = "app"
+kind = "application"
+source = "../../verification/programs/coherent_litmus.c"
+
+[[cases]]
+covers = ["coherent", "tile", "fabric", "ram"]
 name = "coherent_atomics"
 case = "coherent_program"
 image = "{app.image}"
@@ -239,6 +314,36 @@ CHECK_FIXTURE = 0
 RAM_LAT = 3
 ASYNC_PERIPHERALS = 1
 [cases.when]
+service_irq = true
+min_ram_bytes = 65536
+coherent = true
+boot_service = true
+retirement_stream = true
+core_capabilities = { shared_memory_atomics = true }
+extensions = ["a"]
+devices = ["irq", "uart"]
+min_harts = 1
+max_harts = 4
+[[cases.programs]]
+name = "app"
+kind = "application"
+source = "../../verification/programs/coherent_atomics.c"
+
+[[cases]]
+covers = ["coherent", "tile", "fabric", "ram"]
+name = "coherent_atomics_tile_clocks"
+case = "coherent_program"
+image = "{app.image}"
+plusargs = ["FINISH_ON_WFI"]
+max_cycles = 30000000
+timeout = 600
+[cases.parameters]
+TILE_HALF_PS = "64'h00001388208d0bb8"
+CHECK_FIXTURE = 0
+RAM_LAT = 3
+ASYNC_PERIPHERALS = 1
+[cases.when]
+tile_clocks = true
 service_irq = true
 min_ram_bytes = 65536
 coherent = true
@@ -324,6 +429,42 @@ ASYNC_PERIPHERALS = "<async>"
 DMA_UART_LOOPBACK = 1
 DMA_RESET_TEST = 1
 [cases.when]
+service_irq = true
+min_ram_bytes = 65536
+coherent = true
+boot_service = true
+retirement_stream = true
+min_harts = 1
+max_harts = 2
+devices = ["dma", "irq", "uart"]
+device_interrupts = ["dma"]
+dma_requests = ["uart_tx", "uart_rx"]
+[[cases.programs]]
+name = "app"
+kind = "application"
+source = "../../verification/programs/dma_coherent.c"
+
+defines = ["BENCH_DMA_BASE={dma.base}", "BENCH_DMA_IRQ_MASK={dma.irq_mask}", "BENCH_DMA_IRQ_HANDLER={dma.name}_irq_handler", "BENCH_UART_TX_REQUEST={uart.request.tx}", "BENCH_UART_RX_REQUEST={uart.request.rx}"]
+
+[[cases]]
+covers = ["dma", "coherent", "tile", "fabric", "fabric_masters", "ram", "uart"]
+name = "dma_workload_tile_clocks"
+case = "coherent_program"
+image = "{app.image}"
+plusargs = ["FINISH_ON_WFI"]
+max_cycles = 3000000
+timeout = 600
+[cases.parameters]
+# Hart 0 runs faster than the 100-MHz peripheral clock: uart_paced measures the
+# paced transfer in hart 0 cycles and expects at least one per peripheral edge.
+TILE_HALF_PS = "64'h0000208d0bb8"
+CHECK_FIXTURE = 0
+RAM_LAT = 3
+ASYNC_PERIPHERALS = 1
+DMA_UART_LOOPBACK = 1
+DMA_RESET_TEST = 1
+[cases.when]
+tile_clocks = true
 service_irq = true
 min_ram_bytes = 65536
 coherent = true
@@ -644,6 +785,33 @@ defines = ["GPIO_A_BASE={gpio_a.base}", "GPIO_B_BASE={gpio_b.base}", "IRQ_BASE={
 symbols = ["trap_log"]
 
 [[cases]]
+name = "interrupt_schedule_tile_clocks"
+covers = ["tile", "gpio_a", "gpio_b", "timer", "irq"]
+case = "program"
+plusargs = ["IRQ_SEED=17", "TRAP_LOG={app.hex.trap_log}"]
+max_cycles = 250000
+[cases.parameters]
+TILE_HALF_PS = "64'h208d"
+RAM_LAT = 2
+[cases.when]
+tile_clocks = true
+max_harts = 1
+min_ram_bytes = 2048
+extensions = ["i", "zicsr"]
+retirement_stream = true
+devices = ["gpio_a", "gpio_b", "timer", "irq"]
+device_interrupts = ["gpio_a", "gpio_b"]
+timer_irq = true
+[[cases.programs]]
+name = "app"
+source = "../../verification/programs/interrupt_schedule.S"
+defines = ["GPIO_A_BASE={gpio_a.base}", "GPIO_B_BASE={gpio_b.base}", "IRQ_BASE={irq.base}",
+           "TIMER_BASE={timer.base}", "GPIO_A_IRQ_MASK={gpio_a.irq_mask}", "GPIO_B_IRQ_MASK={gpio_b.irq_mask}",
+           "GPIO_A_IRQ_BIT={gpio_a.irq_bit}", "GPIO_B_IRQ_BIT={gpio_b.irq_bit}",
+           "GPIO_A_IRQ_CLAIM_ID={gpio_a.irq_claim_id}", "GPIO_B_IRQ_CLAIM_ID={gpio_b.irq_claim_id}"]
+symbols = ["trap_log"]
+
+[[cases]]
 name = "trap_stream"
 covers = ["tile"]
 case = "program"
@@ -685,6 +853,22 @@ name = "multihart_memory"
 covers = ["tile", "fabric", "ram"]
 case = "program"
 [cases.when]
+min_harts = 2
+extensions = ["i", "m", "zicsr"]
+[[cases.programs]]
+name = "app"
+kind = "ram"
+source = "../../verification/programs/multihart_memory.c"
+
+[[cases]]
+name = "multihart_memory_tile_clocks"
+covers = ["tile", "fabric", "ram"]
+case = "program"
+[cases.parameters]
+TILE_HALF_PS = "64'h00001388208d0bb8"
+[cases.when]
+tile_clocks = true
+max_harts = 4
 min_harts = 2
 extensions = ["i", "m", "zicsr"]
 [[cases.programs]]

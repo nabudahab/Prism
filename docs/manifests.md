@@ -121,6 +121,7 @@ works on both supplied fabrics.
 | `socs.<instance>.manifest` | Per SoC | SoC manifest |
 | `socs.<instance>.clock` | Per SoC | CPU domain name |
 | `socs.<instance>.peripheral_clock` | Per SoC | Peripheral domain name. Its rate must satisfy the components using it. |
+| `socs.<instance>.tile_clocks` | No | One domain name per tile slot, in slot order; default every tile on `clock` |
 | `nets.<name>.direction` | Per net | `"input"` or `"output"` |
 | `nets.<name>.width` | No | Signal width; default 1 |
 | `nets.<name>.to` | Input net | Receiving `<instance>.<port>` endpoints |
@@ -153,6 +154,15 @@ An output net names one output in `from`. An input net lists one or more inputs
 of the net's width in `to`. To share one sampled input level, set `sample_clock`
 to the peripheral domain common to its receivers. Each peripheral input routed
 to a pin needs `asynchronous_input = true` or the SPI return timing contract.
+
+`tile_clocks` lists exactly one `[clocks]` domain for each tile the SoC manifest
+resolves. A tile on a domain other than `clock` connects through a
+[tile clock crossing](interfaces.md#tile-clock-crossing), so the SoC's assembly
+must list the fabric's `interfaces.cache` and `interfaces.coherent` IDs in
+`tile_clock_crossing.interfaces` and the fabric must declare
+`capabilities.paced_line_beats = true`. Each such domain gets its own tile reset,
+which a UART bridge target gates like its CPU reset. The boot service's
+`clock_hz` is the realized rate of tile 0's domain, because hart 0 runs it.
 
 `drive_low` uses a bidirectional resource with `input` and replaces
 `output`/`enable`; fit external pull-ups. SPI returning inputs require a
@@ -508,6 +518,7 @@ macro. A component with no settings can omit both tables.
 | `integration.master_count_parameter` | For bus masters | `"NUM_MASTERS"`; number of installed master ports |
 | `capabilities.coherence` | Coherent fabric | Protocol identifiers the fabric supports |
 | `capabilities.coherent_line_bytes` | Snooping fabric | Bytes in each coherent line transaction; coherent caches use this line size |
+| `capabilities.paced_line_beats` | For tile clocks | `true` when a write-back's high beat waits for the requester's `data_write` ([coherent bus](interfaces.md#coherent-bus)) |
 | `microarchitecture.CLEAN_LINE_SOURCE` | `atomic_snoop` | `"FROM_MEMORY"` or `"FROM_PEER"` |
 | `microarchitecture.REGISTERED_REQUEST` | `atomic_snoop` | Boolean; capture each selected beat before memory |
 | `microarchitecture.REGISTERED_RESPONSE` | `atomic_snoop` | Boolean; deliver each saved completion one cycle later |
@@ -607,6 +618,7 @@ Their timing obligations are in [DMA request lines](interfaces.md#dma-request-li
 | `synthesis_component` | Assembly | Manifest-relative component with the `tile`, `cpu` and `soc` synthesis entry points |
 | `tile_array.supported` | For tile arrays | `true`: `cpu` and `soc` accept a generated cluster |
 | `tile_array.cache_boundary` | For tile arrays | `false`; the registered-cache audit skips clusters |
+| `tile_clock_crossing.interfaces` | For tile clocks | Fabric interface IDs the [tile clock crossing](interfaces.md#tile-clock-crossing) carries |
 | `interfaces.fabric`, `.report` | Assembly | Fabric and report interfaces |
 | `interfaces.application_restart` | For restart | `prism_rv32_rom_restart_v2` |
 | `entrypoints.cpu.components`, `.soc.components` | Assembly | `["tile", "fabric"]` |
@@ -804,6 +816,7 @@ tables run in a SoC or tile context reject `memory`.
 | `retirement_stream` | Boolean; every tile supplies retirement records |
 | `timer_irq` | Boolean; an installed timer drives the `timer` interrupt |
 | `service_irq` | Boolean; a bench role binds an interrupt controller at the map's `irq` region base |
+| `tile_clocks` | Boolean; a tile can run on its own clock: the fabric declares `capabilities.paced_line_beats` and the assembly's `tile_clock_crossing.interfaces` lists the fabric's interfaces |
 
 A bench role connects the bench's test host to one installed peripheral. Each
 component's `[[bench_roles]]` entries bind devices in the order listed. For each

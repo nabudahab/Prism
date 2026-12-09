@@ -428,6 +428,16 @@ class CheckTests(unittest.TestCase):
                     advice = tool.timing_advice({'directory': directory})
                     self.assertIn('setup -0.300 ns: a -> b', advice)
                     self.assertEqual('TOOLCHAIN=vivado-placebo' in advice, expected)
+            # A tile on its own board clock names the tile/fabric crossing.
+            tool = backend.Placebo(output=Path(directory), threads=1, run=None, environ={})
+            layout = SimpleNamespace(instances={'mcu': SimpleNamespace(clock='cpu')},
+                                     tile_domains={'mcu': ['cpu', 'tile']})
+            tool.design = SimpleNamespace(bindings={'cpu': 40, 'tile': 20}, layout=layout)
+            self.assertIn('including tile/fabric and other clock-domain crossings',
+                          tool.timing_advice({'directory': directory}))
+            layout.tile_domains = {'mcu': ['cpu', 'cpu']}
+            tool.design = SimpleNamespace(bindings={'cpu': 40, 'peripheral': 20}, layout=layout)
+            self.assertNotIn('tile/fabric', tool.timing_advice({'directory': directory}))
 
 
 class WorkflowTests(unittest.TestCase):
