@@ -1,0 +1,67 @@
+"""Check external storage selection, capacity, clock ownership and reset wiring."""
+from dataclasses import replace
+from pathlib import Path
+import tempfile
+import unittest
+
+from types import SimpleNamespace
+
+from scripts.build import manifests
+from scripts.build.layout import Layout
+from scripts.build.system import load_system
+from scripts.build.system_platform import ClockSource, MemoryBinding, clock_resources, memory_controller
+from scripts.build.platforms import load_platform, platform_path
+from tests.soc_inputs import fixture_path
+
+
+class ExternalMemoryTests(unittest.TestCase):
+    def setUp(self):
+        _, spec, board, _ = load_system(fixture_path('board'))
+        soc = spec.socs[0]
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.target = Layout(fixture_path('soc', section='external_storage'), build_root=root / 'layout')
+        self.layout = SimpleNamespace(layouts={soc.name: self.target}, instances={soc.name: soc})
+        self.platform = load_platform(platform_path(board.platform))[0]
+        self.clock = clock_resources(self.platform)
+        controller = root / 'controller.toml'
+        (root / 'pins.xdc').touch()
+        controller.write_text(f'''part = "{self.platform['part']}"
+[interfaces]
+memory = "{self.target.soc_components['ram'][2]['interfaces']['memory']}"
+[entrypoints.adapter]
+top = "probe_controller"
+files = ["probe_controller.sv"]
+[memory_controller]
+input_hz = {self.clock['input_hz']}
+user_hz = 80000000
+capacity_bytes = {self.target.memory['ram_bytes']}
+constraints = ["pins.xdc"]
+[pads]
+data_pad = {{ direction = "inout", width = 16 }}
+''')
+        self.board = replace(board, memory=MemoryBinding(soc.name, str(controller)),
+                             clocks=(ClockSource(soc.clock, 80),))
+
+    def validate(self, board):
+        return memory_controller(self.layout, board, self.platform, self.clock)
+
+    def test_selection_capacity_and_map_inheritance(self):
+        _, controller = self.validate(self.board)
+        self.assertEqual(controller['memory_controller']['capacity_bytes'], self.target.memory['ram_bytes'])
+        values, files = manifests.memory_map(self.target.memory_path)
+        self.assertTrue(set(files) <= set(self.target.manifests))
+        for region in values['mmio']['regions'].values():
+            if 'registers' in region:
+                self.assertTrue(Path(region['registers']).is_file())
+
+    def test_reject_missing_binding_wrong_clock_and_aliasing(self):
+        with self.assertRaisesRegex(ValueError, 'requires a board.memory'):
+            self.validate(replace(self.board, memory=None))
+        with self.assertRaisesRegex(ValueError, 'clock mismatch'):
+            self.validate(replace(self.board, clocks=tuple(replace(clock, mhz=clock.mhz + 1)
+                                                         for clock in self.board.clocks)))
+        self.target.memory['ram_bytes'] += 8
+        with self.assertRaisesRegex(ValueError, 'exceeds controller capacity'):
+            self.validate(self.board)

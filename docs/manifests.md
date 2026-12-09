@@ -607,7 +607,7 @@ Their timing obligations are in [DMA request lines](interfaces.md#dma-request-li
 | `interfaces.application_restart` | For restart | `prism_rv32_rom_restart_v2` |
 | `entrypoints.cpu.components`, `.soc.components` | Assembly | `["tile", "fabric"]` |
 | `component_slots.<role>.entrypoint` | Per slot | Selected component's entry name |
-| `component_slots.<role>.interface_key`, `.interface` | Per slot | Required interface key and ID |
+| `component_slots.<role>.interface_key`, `.interface` | Per slot | Required interface key and accepted ID or array of IDs |
 | `component_slots.<role>.define` | Per slot | Macro naming the RTL module to instantiate |
 | `capabilities.storage_primitive` | No | Vivado reference-name glob required under this storage instance by the board netlist audit |
 | `component_slots.<role>.instance` | With a storage primitive check | RTL instance name inside the SoC assembly |
@@ -896,3 +896,30 @@ expanded name.
 `source/contracts/trap_causes.toml` holds the codes, each below `0x80000000`.
 `python3 scripts/build/trap_defs.py` generates `firmware/include/trap_causes.h` and
 `source/contracts/packages/trap_causes_pkg.vh` from it; `--check` reports a stale copy.
+
+### External memory binding
+
+Select a RAM component in `[components].ram` in your SoC manifest. For a RAM
+that exposes `prism_external_ram64_v1`, set `board.memory.soc` to its instance
+name and `board.memory.controller` to the controller component path in your
+system manifest. The binding connects one external RAM and its board pads.
+Select the controller's user-clock rate for that SoC's CPU domain.
+[Controller signals and reset](interfaces.md#external-ram-controller)
+
+| Controller component key | Meaning |
+| --- | --- |
+| `part`, `interfaces.memory` | FPGA part and external memory interface ID |
+| `entrypoints.adapter` | Controller wrapper top and compilation units |
+| `memory_controller.input_hz`, `.user_hz` | Platform oscillator and controller output rates |
+| `memory_controller.capacity_bytes` | Maximum installed size allowed by this controller |
+| `memory_controller.constraints` | Component-relative XDC fragments |
+| `memory_controller.init_files` | Controller memory files used at synthesis, including calibration firmware |
+| `memory_controller.generate_ip`, `.ip_inputs` | Synthesis Tcl for generated IP and files it reads |
+| `memory_controller.exclusive_primitives` | Hard blocks the controller reserves against another board adapter |
+| `pads.<port>.direction`, `.width` | Physical port direction and positive bit width |
+
+A memory map can use `extends` to inherit address reservations, register
+descriptions and interrupt assignments while changing `ram_bytes`. Relative
+register paths resolve at the manifest that declares them. A bench can list
+the case selectors that connect an external storage model in
+`runner.external_memory_cases`.

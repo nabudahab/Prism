@@ -154,6 +154,8 @@ def selected_cases(layout, selector, case_name, program):
 
 def skip_reason(layout, name, bench, case):
     scope = bench.runner.get('gls_scope') if bench is not None else None
+    if scope == 'soc' and getattr(layout, 'external_memory', False):
+        return 'the SoC netlist fixture requires a physical RAM debug port'
     if scope is None:
         return 'the bench has no netlist view'
     if layout.multitile:
@@ -649,6 +651,9 @@ def run(layout, scope, output, *, mode='timing', cpu_mhz, part, threads=4, laten
         if scope is not None:
             if getattr(layout, 'multitile', False):
                 reports.append({"scope": scope, "status": "skipped", "reason": "the netlist view requires a scalar SoC"})
+            elif scope == 'soc' and getattr(layout, 'external_memory', False):
+                reports.append({"scope": scope, "status": "skipped",
+                                "reason": "the SoC netlist fixture requires a physical RAM debug port"})
             elif scope == "core" and "core_gate_level" not in getattr(layout, 'core', {}).get("entrypoints", {}):
                 reports.append({"scope": scope, "status": "skipped", "reason": "the selected core supplies no netlist bench"})
             else:

@@ -71,6 +71,8 @@ COMPONENT = fields('''name extends dependencies files include_dirs test_dirs ver
     peripheral_clock=fields('min_hz max_hz'),
     exemptions=fields('ineligible_regions reservation_bytes prefix_words'),
     spi_timing=fields('clock_port return_port bidirectional_input bidirectional_output bidirectional_enable'),
+    memory_controller=fields('input_hz user_hz capacity_bytes constraints init_files generate_ip ip_inputs exclusive_primitives'),
+    pads=Named(fields('direction width')),
     adapter_pins=fields('pad_ports grounded_ports'),
     system_clock=fields('input_port reset_port input_hz vco_hz vco_range_hz input_divider '
                         'feedback_multiplier_range feedback_multiplier_step '
@@ -92,11 +94,12 @@ SYSTEM = fields('name extends comparative',
     nets=Named(fields('direction width to from sample_clock')),
     uart_bridges=Named(fields('targets component')),
     board=fields('platform', pins=Named(fields('resource input output enable drive_low bit source_bit width')),
+                 memory=fields('soc controller'),
                  adc=fields('resource peripheral'),
                  spi=Named(fields('min_divider input_delay_ns'))))
-SYSTEM_PATHS = ('socs.*.manifest', 'uart_bridges.*.component')
+SYSTEM_PATHS = ('board.memory.controller', 'socs.*.manifest', 'uart_bridges.*.component')
 TILE = fields('name core instruction_cache data_cache', capabilities=Named(ANY_VALUE))
-MEMORY = fields('rom_base rom_bytes rom_reserved_bytes ram_base ram_bytes ram_reserved_bytes',
+MEMORY = fields('extends rom_base rom_bytes rom_reserved_bytes ram_base ram_bytes ram_reserved_bytes',
     interrupts=Named(),
     dma_requests=Named(),
     exempt=Named(fields('bit region offset')),
@@ -114,7 +117,7 @@ BENCH_CASE = fields('name case image plusargs max_cycles max_instructions memory
     parameters=Named(), matrix=Named(ANY_VALUE),
     when=BENCH_WHEN, programs=[BENCH_PROGRAM])
 BENCH = fields('name source top memory_latency case', parameters=Named(), cases=[BENCH_CASE], include=None,
-    runner=fields('program default_assembly accepts_latency finish_on_wfi gls_scope cache_dump helpers integration_suite',
+    runner=fields('program default_assembly external_memory_cases accepts_latency finish_on_wfi gls_scope cache_dump helpers integration_suite',
                   report=fields('required_text line_prefix title')))
 # A file that a bench description's include names: shared case records only.
 BENCH_CASES = fields('', cases=[BENCH_CASE])
@@ -156,6 +159,14 @@ def validate(data, schema, path, prefix=''):
                     raise ValueError(f'{label}.pins must be a table of strings')
     elif isinstance(data, dict) or (isinstance(data, list) and any(isinstance(value, dict) for value in data)):
         raise ValueError(f'{path}: {prefix} must be a scalar or scalar array; allowed keys: none')
+
+
+def memory_map(path):
+    """Resolve register descriptions at the map that declares each region."""
+    data = load(path, MEMORY)
+    if 'extends' in data:
+        return load_inherited(path, MEMORY, ('mmio.regions.*.registers',))
+    return data, [Path(path)]
 
 
 def read(path):

@@ -1,0 +1,6 @@
+extends = "base.toml"
+name = "ddr"
+memory = "../source/soc/memory/ddr/map.toml"
+
+[components]
+ram = "../source/soc/memory/ddr/component.toml"

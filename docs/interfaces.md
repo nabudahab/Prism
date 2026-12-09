@@ -571,3 +571,29 @@ A failed flush write does not establish clean RAM; see [memory errors](memory.md
 Program cases pass the `+FINISH_ON_WFI` plusarg. Under it, a core raises `halted`
 at a WFI executed with `mie = 0`, the final stop of a test program; without it,
 WFI waits for a wakeup. Every supplied core implements this stop.
+
+## External RAM controller
+
+A RAM slot that declares `prism_external_ram64_v1` takes the same blocking
+64-bit beats as on-chip RAM. The board controller supplies `mem_clk` to the
+bound SoC's CPU domain. It holds `mem_ready` low until its clock is stable and
+the memory has calibrated. The board releases system resets on local clock
+edges after readiness. The controller runs from the platform oscillator
+`ref_clk` during this interval.
+
+The SoC drives `mem_valid`, `mem_write`, `mem_address[31:0]`,
+`mem_byte_enable[7:0]` and `mem_write_data[63:0]`. The address is an aligned
+byte offset from RAM base. Lane zero carries the lowest-addressed byte.
+Fetches use reads. The controller returns `mem_complete`, `mem_error` and
+`mem_read_data[63:0]`. A rising edge with valid and complete ends one beat.
+The requester holds its fields through that edge and may present an identical
+beat next. An error qualifies a completion. Read data qualifies a successful
+read completion.
+
+A low `mem_n_rst` cancels the outstanding reply. The controller must preserve
+storage, finish any write it has issued and suppress the cancelled completion.
+The board button, bridge restart and watchdog reset leave calibration and
+refresh running. The adapter's `cold_n_rst` serves controller startup. External
+RAM receives its application through ordinary stores from the boot service.
+Simulation fixtures that preload or inspect RAM must use their external
+storage model.

@@ -169,7 +169,7 @@ def generate(root, config, output, *, rtl=True, devices=None, components=()):
         raise ValueError('Memory generation requires a memory manifest path')
     path = (root / reference).resolve()
     label = str(path.relative_to(root) if path.is_relative_to(root) else path)
-    values = manifests.load(path, manifests.MEMORY)
+    values = manifests.memory_map(path)[0]
     if 'stack_bytes' in values:
         raise ValueError('stack_bytes belongs to a software runtime profile, not the SoC memory map')
     mmio = mmio_layout(values, components=components)

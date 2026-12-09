@@ -150,6 +150,10 @@ class SystemLayout:
             if collisions:
                 raise ValueError(f'{name}: SoC ports collide with system wrapper names: ' +
                                  ', '.join(sorted(collisions)))
+        memory_names = [f'{name}_{pin}' for name, target in self.layouts.items() for pin in target.memory_ports]
+        if set(memory_names) & set(top_names) or len(memory_names) != len(set(memory_names)):
+            raise ValueError('External memory port names collide with system ports')
+        top_names.extend(memory_names)
         upstream = {name: layout for name, layout in self.layouts.items() if layout.vendor_files}
         upstream_sources, self.include_dirs, self.upstream_files, self.upstream_units = [], [], [], set()
         if upstream:
@@ -233,6 +237,8 @@ class SystemLayout:
         images = {'ram': ram_images or {}, 'rom': rom_images or {}}
         if synthesis and any(images.values()):
             raise ValueError('Hardware synthesis does not accept application images')
+        if any(self.layouts[name].external_memory for name in images['ram'] if name in self.layouts):
+            raise ValueError('External RAM images belong in the simulation controller')
         for kind, mapping in images.items():
             for name, image in mapping.items():
                 if name not in self.instances or not Path(image).is_file():
@@ -270,6 +276,7 @@ class SystemLayout:
             layout = self.layouts[name]
             rom_image = images['rom'].get(name) or self.boot_services.get(name, {}).get('image')
             ports = layout.assembly['peripheral_ports']
+            ports = {**ports, **layout.memory_ports}
             port_decls = []
             for pin, port in ports.items():
                 width = f"[{port['width'] - 1}:0] " if port['width'] > 1 else ''
@@ -348,7 +355,11 @@ endmodule
                    *(f'.{port}({name}_{port})' for port in DEBUG_PORTS)]
             if name in self.uart_membership:
                 links.append(f'.RESTART_APPLICATION({name}_restart_sync[1])')
-            for pin, port in ports.items():
+            for pin, port in layout.memory_ports.items():
+                vector = f"[{port['width'] - 1}:0] " if port['width'] > 1 else ''
+                declarations.append(f"{port['direction']} wire {vector}{name}_{pin}")
+                links.append(f'.{pin}({name}_{pin})')
+            for pin, port in layout.assembly['peripheral_ports'].items():
                 signal = self.connections.get((name, pin), str(port.get('idle', 0)) if port['direction'] == 'input' else '')
                 links.append(f'.{pin}({signal})')
             body.append(f"prism_instance_{name} {name}({', '.join(links)});")
@@ -438,7 +449,7 @@ def load_system(path):
     sample/control bundle when SystemLayout resolves ports.
     """
     from scripts.build import manifests
-    from scripts.build.system_platform import ADC, SPI, Board, ClockSource, Pin
+    from scripts.build.system_platform import ADC, SPI, Board, ClockSource, MemoryBinding, Pin
     path = Path(path).resolve()
     data, files = manifests.load_inherited(path, manifests.SYSTEM, manifests.SYSTEM_PATHS,
                                            ('socs', 'nets', 'uart_bridges', 'board.pins', 'board.spi'))
@@ -565,6 +576,11 @@ def load_system(path):
     system = System(socs=tuple(instances.values()), clocks=tuple(Clock(domain) for domain in clocks),
                     io=tuple(io.values()), routes=tuple(routes), comparative=data.get('comparative', True),
                     uart_bridges=tuple(bridges))
+    memory = None
+    if 'memory' in board:
+        entry = board['memory']
+        memory = MemoryBinding(text(entry.get('soc'), 'board.memory.soc'),
+                               text(entry.get('controller'), 'board.memory.controller'))
     board = Board(text(board.get('platform'), 'board.platform'),
-                  tuple(ClockSource(domain, mhz) for domain, mhz in clocks.items()), tuple(pins), tuple(spi), adc)
+                  tuple(ClockSource(domain, mhz) for domain, mhz in clocks.items()), tuple(pins), tuple(spi), adc, memory)
     return name, system, board, files

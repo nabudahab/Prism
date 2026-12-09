@@ -26,6 +26,9 @@
     assign external_bus.ready = 1;
     assign external_bus.error = 1;
     assign external_bus.read_data = 0;
+`ifdef PRISM_EXTERNAL_MEMORY
+    `include "system_tb_external_storage.svh"
+`endif
 `include "app_soc_instance.vh"
     wire application_outputs_match =
         (APP_GPIO_EXPECT < 0 || application_gpio_out == 8'(APP_GPIO_EXPECT)) &&

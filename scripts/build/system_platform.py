@@ -58,6 +58,17 @@ class ADC:
 
 
 @dataclass(frozen=True)
+class ControllerClock:
+    hz: int
+
+
+@dataclass(frozen=True)
+class MemoryBinding:
+    soc: str
+    controller: str
+
+
+@dataclass(frozen=True)
 class Board:
     """Platform, exact clock requests and physical pin bindings for one system."""
     platform: str
@@ -65,6 +76,7 @@ class Board:
     pins: tuple[Pin, ...] = ()
     spi: tuple[SPI, ...] = ()
     adc: ADC | None = None
+    memory: MemoryBinding | None = None
 
 
 def _peripheral(layout, soc, name):
@@ -170,6 +182,8 @@ def clock_resources(platform):
 
 def clock_hz(clock, divider):
     """Return the clock's integer frequency in Hz for the boot service."""
+    if isinstance(divider, ControllerClock):
+        return divider.hz
     return clock['input_hz'] if divider is None else clock['vco_hz'] // divider
 
 
@@ -179,7 +193,10 @@ def _check_peripheral_clock(owner, requirement, clock, divider):
     minimum, maximum = requirement.get('min_hz'), requirement.get('max_hz')
     if any(type(hz) is not int or hz <= 0 for hz in (minimum, maximum)) or minimum > maximum:
         raise ValueError(f'{owner}: peripheral_clock must declare an ordered positive min_hz and max_hz')
-    numerator, denominator = ((clock['input_hz'], 1) if divider is None else (clock['vco_hz'], divider))
+    if isinstance(divider, ControllerClock):
+        numerator, denominator = divider.hz, 1
+    else:
+        numerator, denominator = ((clock['input_hz'], 1) if divider is None else (clock['vco_hz'], divider))
     if not minimum * denominator <= numerator <= maximum * denominator:
         bounds = str(minimum) if minimum == maximum else f'{minimum}..{maximum}'
         raise ValueError(f'{owner}: requires a peripheral clock of {bounds} Hz')
@@ -311,7 +328,7 @@ def _board_scope_names(clock, layout, board, bindings, generated, selected_resou
         names += ['feedback_raw', 'feedback', 'clock_raw', 'feedback_buffer', 'clock_manager']
     for name, divider in bindings.items():
         names += [f'domain_{name}_clk', f'domain_{name}_n_rst', f'domain_{name}_release']
-        if divider is not None:
+        if name in generated:
             names.append(f'clock_buffer_{name}')
     names += [f'{name}_cold_release' for name in getattr(layout, 'uart_bridges', {})]
     names += ['io_' + name for name in layout.io]
@@ -326,6 +343,45 @@ def _board_scope_names(clock, layout, board, bindings, generated, selected_resou
     return names
 
 
+def memory_controller(layout, board, platform, clock):
+    """Validate the physical controller against the selected SoC RAM and clock."""
+    external = {name for name, soc in layout.layouts.items() if getattr(soc, 'external_memory', False)}
+    binding = board.memory
+    if binding is None:
+        if external:
+            raise ValueError('External RAM requires a board.memory controller')
+        return None
+    if {binding.soc} != external:
+        raise ValueError('board.memory must bind the SoC with the external RAM port')
+    path = Path(binding.controller)
+    components = Components()
+    data = components.load(path)
+    settings = data.get('memory_controller', {})
+    target = layout.layouts[binding.soc]
+    if (data.get('part') != platform['part'] or
+            data.get('interfaces', {}).get('memory') != target.soc_components['ram'][2]['interfaces']['memory']):
+        raise ValueError(f'{path}: controller part or memory interface mismatch')
+    if any(type(settings.get(key)) is not int or settings[key] <= 0
+           for key in ('input_hz', 'user_hz', 'capacity_bytes')):
+        raise ValueError(f'{path}: controller requires positive clock rates and capacity')
+    domain = layout.instances[binding.soc].clock
+    rates = {source.domain: source.mhz * 1000000 for source in board.clocks}
+    if clock['input_hz'] != settings['input_hz'] or rates.get(domain) != settings['user_hz']:
+        raise ValueError(f'{path}: controller reference or user clock mismatch')
+    if target.memory['ram_bytes'] > settings['capacity_bytes']:
+        raise ValueError(f'{path}: installed RAM exceeds controller capacity')
+    pads = data.get('pads', {})
+    if not pads or any(not rtl_identifier(name) or pad.get('direction') not in ('input', 'output', 'inout')
+                       or type(pad.get('width')) is not int or pad['width'] < 1 for name, pad in pads.items()):
+        raise ValueError(f'{path}: invalid controller pad declarations')
+    constraints = settings.get('constraints')
+    if not isinstance(constraints, list) or (not constraints and not settings.get('generate_ip')) or not all(
+            isinstance(name, str) and (path.parent / name).is_file() for name in constraints):
+        raise ValueError(f'{path}: controller requires pad constraints')
+    components.entry(path, 'adapter')
+    return components, data
+
+
 def bind_board(layout, board):
     """Validate a board declaration against the platform manifest and system IO.
 
@@ -338,12 +394,16 @@ def bind_board(layout, board):
     data, platform_files = load_platform(manifest)
     clock = clock_resources(data)
     part = part_number(data)
+    controller = memory_controller(layout, board, data, clock)
     bindings = {}
     for source in board.clocks:
         if source.domain not in layout.clocks or source.domain in bindings:
             raise ValueError(f'{source.domain}: unknown or duplicate clock-domain binding')
         if type(source.mhz) not in (int, float) or (type(source.mhz) is float and not math.isfinite(source.mhz)) or source.mhz <= 0:
             raise ValueError(f'{source.domain}: requested MHz must be a finite positive number')
+        if controller and source.domain == layout.instances[board.memory.soc].clock:
+            bindings[source.domain] = ControllerClock(controller[1]['memory_controller']['user_hz'])
+            continue
         if source.mhz == clock['input_hz'] / 1000000:
             bindings[source.domain] = None
             continue
@@ -364,7 +424,7 @@ def bind_board(layout, board):
         bindings[source.domain] = divider
     if set(bindings) != set(layout.clocks):
         raise ValueError('Every system clock domain requires exactly one board binding')
-    generated = [name for name, divider in bindings.items() if divider is not None]
+    generated = [name for name, divider in bindings.items() if isinstance(divider, int)]
     if len(generated) > clock['max_generated_domains']:
         raise ValueError(f"Platform supports at most {clock['max_generated_domains']} generated clock domains; "
                          'SoC count is independent')
@@ -377,6 +437,8 @@ def bind_board(layout, board):
     if board.adc:
         resource = resources.get(board.adc.resource, {})
         _, component = _adc_adapter(resource)
+        if controller and component.get('capabilities', {}).get('primitive') in controller[1]['memory_controller'].get('exclusive_primitives', []):
+            raise ValueError('Board adapters require the same exclusive primitive')
         domain = layout.instances[board.adc.soc].peripheral_clock
         _check_peripheral_clock(resource['adapter'], component.get('peripheral_clock'), clock, bindings[domain])
         selected_resources[board.adc.resource] = resource
@@ -453,6 +515,9 @@ def bind_board(layout, board):
     if mapped_inputs != {(name, bit) for name, io in layout.io.items() if io.direction == 'input' for bit in range(io.width)} or mapped_outputs != {name for name, io in layout.io.items() if io.direction == 'output'}:
         raise ValueError('Every declared system IO must be connected to a physical resource')
     names = _board_scope_names(clock, layout, board, bindings, generated, selected_resources, links, spi_bindings)
+    if controller:
+        names += ['storage_controller', 'storage_ready', *controller[1]['pads']]
+        names += [f'storage_{pin}' for pin in layout.layouts[board.memory.soc].memory_ports]
     repeated = sorted({name for name in names if names.count(name) > 1})
     if repeated:
         raise ValueError('Board adapter names collide: ' + ', '.join(repeated) +
@@ -470,6 +535,9 @@ def bind_board(layout, board):
                 raise ValueError(f'Missing or external platform constraint fragment: {path}')
             if path not in constraints:
                 constraints.append(path)
+    if controller:
+        constraints += [(Path(board.memory.controller).parent / filename).resolve()
+                        for filename in controller[1]['memory_controller']['constraints']]
     return manifest, part, bindings, generated, selected_resources, links, constraints, driven
 
 
@@ -484,6 +552,8 @@ def peripheral_clock_requirements(layout):
 
 def clock_endpoint(clock, domain, divider, *, quiet=False):
     """Return the Vivado selector for the domain's reference port or buffer output."""
+    if isinstance(divider, ControllerClock):
+        return 'get_nets ' + ('-quiet ' if quiet else '') + _tcl(f'domain_{domain}_clk')
     if divider is None:
         return 'get_ports ' + clock['input_port']
     return 'get_pins ' + ('-quiet ' if quiet else '') + _tcl(f'clock_buffer_{domain}/O')
@@ -534,6 +604,11 @@ def render_board(layout, board, *, stage='synth', goal='fmax'):
         declarations.append(f"{direction} wire {width}{resource['port']}")
     body = ['// Static clock domains; reset assertion is coordinated across CPU and peripherals.',
             'wire locked;', f'wire reset_ready = {reset_port} && locked;']
+    controller = memory_controller(layout, board, platform, clock)
+    memory_domain = layout.instances[board.memory.soc].clock if controller else None
+    if controller:
+        body = ['wire locked;', 'wire storage_ready;',
+                f'wire reset_ready = {reset_port} && locked && storage_ready;']
     # The static adapter uses the MMCM port contract. CLKOUT0 takes a real
     # divider literal and the other outputs take integer literals.
     if generated:
@@ -560,7 +635,8 @@ def render_board(layout, board, *, stage='synth', goal='fmax'):
     # Reset assertion follows button/lock; each domain releases after three local edges.
     for name, divider in bindings.items():
         signal = f'domain_{name}'
-        body += [f'wire {signal}_clk;', f'wire {signal}_n_rst;',
+        clock_attribute = '(* KEEP = "TRUE" *) ' if name == memory_domain else ''
+        body += [f'{clock_attribute}wire {signal}_clk;', f'wire {signal}_n_rst;',
                  f'(* ASYNC_REG = "TRUE" *) logic [2:0] {signal}_release = 0;',
                  f'always_ff @(posedge {signal}_clk or negedge reset_ready)',
                  f"    if (!reset_ready) {signal}_release <= 0;",
@@ -568,7 +644,7 @@ def render_board(layout, board, *, stage='synth', goal='fmax'):
                  f'assign {signal}_n_rst = {signal}_release[2];']
         if divider is None:
             body.append(f'assign {signal}_clk = {input_port};')
-        else:
+        elif name in generated:
             body.append(f"{clock['buffer']} clock_buffer_{name}(.I(clock_raw[{generated.index(name)}]), .O({signal}_clk));")
         system_ports += [f'.{name}_clk({signal}_clk)', f'.{name}_n_rst({signal}_n_rst)']
     # Cold validity reset is configuration/power-on state in the bridge domain
@@ -599,6 +675,24 @@ def render_board(layout, board, *, stage='synth', goal='fmax'):
         signals, _ = adc_routes(layout, board)
         ports += [f'.{io.name.removeprefix("board_adc_")}(io_{io.name})' for io in signals]
         body.append(f'{top} adc_adapter(\n    ' + ',\n    '.join(ports) + '\n);')
+    if controller:
+        components, data = controller
+        path = Path(board.memory.controller)
+        adapter_sources.extend(components.sources(path, 'adapter'))
+        adapter_manifests.extend([*components.order, *components.inherited_files])
+        ports = [f'.ref_clk({input_port})', ".cold_n_rst(1'b1)",
+                 f'.mem_clk(domain_{memory_domain}_clk)', '.mem_ready(storage_ready)']
+        for name, port in layout.layouts[board.memory.soc].memory_ports.items():
+            width = f"[{port['width'] - 1}:0] " if port['width'] > 1 else ''
+            body.append(f'wire {width}storage_{name};')
+            system_ports.append(f'.{board.memory.soc}_{name}(storage_{name})')
+            ports.append(f'.{name}(storage_{name})')
+        for name, pad in data['pads'].items():
+            width = f"[{pad['width'] - 1}:0] " if pad['width'] > 1 else ''
+            declarations.append(f"{pad['direction']} wire {width}{name}")
+            ports.append(f'.{name}({name})')
+        top = components.entry(path, 'adapter')['top']
+        body.append(f'{top} storage_controller(\n    ' + ',\n    '.join(ports) + '\n);')
     # Inputs use direct peripheral synchronization or a shared domain level sampler.
     # Bidirectional output pads release during reset and follow per-bit enables.
     buffers = platform.get('pin_buffers', {})
@@ -724,7 +818,15 @@ def render_board(layout, board, *, stage='synth', goal='fmax'):
     if layout.include_dirs:
         synth_lines.append('set_property include_dirs [list ' + ' '.join(map(_tcl, layout.include_dirs)) +
                            '] [current_fileset]')
-    synth_lines += ['read_verilog -sv ' + _tcl(path) for path in [*layout.sources, *adapter_sources, source]]
+    if controller:
+        for filename in controller[1]['memory_controller'].get('init_files', []):
+            image = Path(board.memory.controller).parent / filename
+            if not image.is_file():
+                raise ValueError(f'Missing controller initialization file: {image}')
+            adapter_manifests.append(image)
+            synth_lines.append(f'file copy -force {_tcl(image)} $output')
+        synth_lines.append('cd $output')
+    synth_lines += [('read_verilog ' if path.suffix == '.v' else 'read_verilog -sv ') + _tcl(path) for path in [*layout.sources, *adapter_sources, source]]
     synth_lines += ['synth_design -top prism_system_fpga -part ' + _tcl(part) + ' -flatten_hierarchy rebuilt' +
                     ''.join(' ' + word for word in synth_options(goal)),
                     'read_xdc ' + _tcl(xdc),
@@ -745,8 +847,9 @@ def render_board(layout, board, *, stage='synth', goal='fmax'):
     for name, divider in bindings.items():
         endpoint = clock_endpoint(clock, name, divider, quiet=True)
         owners = ' '.join(soc.name for soc in layout.instances.values() if soc.clock == name)
-        fixed = int(any(domain == name and requirement and requirement['min_hz'] == requirement['max_hz']
-                        for domain, _, requirement in requirements))
+        fixed = int(isinstance(divider, ControllerClock) or any(
+            domain == name and requirement and requirement['min_hz'] == requirement['max_hz']
+            for domain, _, requirement in requirements))
         used = int(any(soc.peripheral_clock == name for soc in layout.instances.values()))
         requested = next(source.mhz for source in board.clocks if source.domain == name)
         domain_records.append(f'[list {_tcl(name)} [get_clocks -quiet -of_objects [{endpoint}]] '

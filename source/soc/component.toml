@@ -57,7 +57,7 @@ files = ["../../testbench/common/mmio_device_model.sv"]
 [component_slots.ram]
 entrypoint = "component"
 interface_key = "memory"
-interface = "prism_ram64_debug_v3"
+interface = ["prism_ram64_debug_v3", "prism_external_ram64_v1"]
 define = "PRISM_RAM_MODULE"
 region = "ram"
 instance = "RAM"

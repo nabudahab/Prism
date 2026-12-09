@@ -49,6 +49,10 @@ def cases(spec, layouts, board):
     """Select fixture cases from installed contracts and explicit logical routes."""
     connected = {(route.soc, route.port): route.resource for route in spec.routes}
     result = []
+    if any(target.external_memory for target in layouts.values()):
+        # The reset fixture checks halt with the controller idle. The execution
+        # fixtures require preloaded RAM or a physical debug observation port.
+        return ['reset']
     gpio = {name: gpio_ports(layout) for name, layout in layouts.items()}
     if all(ports and all((name, port) in connected for port in ports)
            and not layouts[name].boot_service for name, ports in gpio.items()):
@@ -92,6 +96,8 @@ def bindings(selected, destination, case="reset"):
     signals = {}
     for name, layout in selected.layouts.items():
         index = indices[name]
+        for pin, port in layout.memory_ports.items():
+            links.append((f'{name}_{pin}', "'0" if port['direction'] == 'input' else ''))
         gpio = gpio_ports(layout)
         uart = uart_ports(layout)
         for ports, values in ((gpio, ('shared_input', f'outputs[{index}]', f'enables[{index}]')),

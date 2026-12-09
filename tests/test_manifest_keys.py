@@ -7,7 +7,7 @@ import tempfile
 import tomllib
 import unittest
 
-from tests.soc_inputs import fixture_input
+from tests.soc_inputs import supplied_configs
 from scripts.build import manifests
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -94,13 +94,18 @@ master_count_parameter = "NUM_MASTERS"
                     self.assertTrue(manifests.load(path, schema))
 
     def test_shipped_manifests_have_known_keys(self):
+        maps = set()
+        for config in supplied_configs():
+            if 'socs' not in manifests.read(config):
+                soc, _ = manifests.load_inherited(config, manifests.SOC, manifests.SOC_PATHS, ('peripherals',))
+                maps.update(manifests.memory_map(soc['memory'])[1])
         for path in (ROOT / 'source').rglob('*.toml'):
             schema = manifests.COMPONENT
             if path.name == 'trap_causes.toml':
                 schema = manifests.TRAPS
             elif path.name == 'tile.toml':
                 schema = manifests.TILE
-            elif path == fixture_input('scalar', 'memory'):
+            elif path in maps:
                 schema = manifests.MEMORY
             elif path.name.endswith('_tb.toml'):
                 # Bench descriptions carry their bench's name, including one

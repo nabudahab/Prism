@@ -85,6 +85,15 @@ module system_tb #(
             $fatal(1, "The SoC netlist view requires the RAM program case");
         end
     end
+`elsif PRISM_EXTERNAL_MEMORY
+    if (CASE == "application" || CASE == "uart_loader" || CASE == "boot_hart") begin : app
+        `include "system_tb_application.svh"
+    end
+    else begin : unsupported_storage_fixture
+        initial begin
+            $fatal(1, "Select a case that drives the external memory port");
+        end
+    end
 `else
 `ifdef PRISM_TILE_ARRAY
 `ifdef PRISM_FABRIC_COHERENT

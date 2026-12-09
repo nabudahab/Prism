@@ -72,7 +72,7 @@ def export(memory_map, march, output, *, abi=None, runtime=None, selected_layout
         raise ValueError('Runtime requires ISA extensions: ' + ', '.join(sorted(missing)))
     if profile.get('emulated_extensions'):
         raise ValueError('This exporter supplies no instruction-emulation runtime')
-    memory = manifests.load(memory_map, manifests.MEMORY)
+    memory = manifests.memory_map(memory_map)[0]
     stack = profile['stack_bytes']
     count = selected_layout.config.get('num_tiles', 1) if selected_layout is not None else hart_count
     if type(count) is not int or count < 1:

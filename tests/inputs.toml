@@ -16,3 +16,6 @@ bridged_pair = "../verification/configs/system_uart_bridge.toml"
 
 [components]
 noncoherent_data_cache = "../source/caches/live_data/component.toml"
+
+[external_storage]
+soc = "../configs/ddr.toml"

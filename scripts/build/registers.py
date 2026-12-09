@@ -222,7 +222,7 @@ def copy_map(source, destination):
     """Copy an editable map and its register descriptions as a portable bundle."""
     source, destination = Path(source).resolve(), Path(destination)
     text = source.read_text()
-    values = manifests.load(source, manifests.MEMORY)
+    values = manifests.memory_map(source)[0]
     from scripts.build.memory import exempt_words
     bindings = layouts(source, values['mmio'], array_counts={'exempt_words': exempt_words(values)})
     replacements = {}

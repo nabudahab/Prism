@@ -1,0 +1,2 @@
+extends = "../../memory.toml"
+ram_bytes = 0x20000000

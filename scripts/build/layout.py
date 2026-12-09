@@ -133,7 +133,7 @@ class Layout:
         from scripts.build.soc import configure
         component_defines = configure(self)
         from scripts.build.registers import layouts
-        self.manifests.extend([self.memory_path, ROOT / "scripts/build/memory.py",
+        self.manifests.extend([*manifests.memory_map(self.memory_path)[1], ROOT / "scripts/build/memory.py",
                                ROOT / 'scripts/build/registers.py'])
         for path, _ in layouts(self.memory_path, self.memory['mmio']).values():
             _, inputs = manifests.load_inherited(path, manifests.COMPONENT, ())

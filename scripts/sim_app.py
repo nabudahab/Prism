@@ -44,7 +44,8 @@ def prepare(layout, app, output, *, loopbacks=None, pin_expectations=None):
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     ram = output / 'application.mem'
-    ram.write_text(word_image(image, layout.memory['ram_bytes'], 0))
+    preload_bytes = len(image) if layout.external_memory else layout.memory['ram_bytes']
+    ram.write_text(word_image(image, preload_bytes, 0))
     prepare_instance(layout, output, loopbacks=loopbacks, pin_expectations=pin_expectations)
     return ram
 
@@ -108,6 +109,7 @@ def prepare_instance(layout, output, *, loopbacks=None, pin_expectations=None):
                    ".dbg_addr('0)", ".dbg_write(1'b0)", ".dbg_data_in('0)", '.dbg_data_out()',
                    '.RESTART_APPLICATION(restart_application)',
                    ".soft_irq(1'b0)", ".timer_irq(1'b0)", ".external_irq(1'b0)"]
+    connections.extend(f'.{name}({name})' for name in layout.memory_ports)
     for name, port in ports.items():
         if name == uart['tx']:
             value = 'uart_tx'

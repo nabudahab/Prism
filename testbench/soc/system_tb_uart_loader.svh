@@ -1,7 +1,7 @@
 // uart_loader case: serial host checks loader framing, validation, CRC, timeout and replacement.
 // Run: make sim configs/base.toml BENCH=system_tb CASE=uart_loader_25
-        byte unsigned image_a[soc_config_pkg::RAM_BYTES];
-        byte unsigned image_b[soc_config_pkg::RAM_BYTES];
+        byte unsigned image_a[int unsigned];
+        byte unsigned image_b[int unsigned];
         byte unsigned received[$];
         string file_a;
         string file_b;

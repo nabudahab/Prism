@@ -26,10 +26,29 @@ def configure(layout):
         path = (root / selected[role]).resolve()
         data = layout.components.load(path)
         entry = layout.components.entry(path, slot['entrypoint'])
-        if data.get('interfaces', {}).get(slot['interface_key']) != slot['interface']:
+        accepted = slot['interface']
+        if isinstance(accepted, str):
+            accepted = [accepted]
+        if data.get('interfaces', {}).get(slot['interface_key']) not in accepted:
             raise ValueError(f'{role}: incompatible component interface')
         layout.soc_components[role] = (path, slot['entrypoint'], data)
         defines += f"`define {slot['define']} {entry['top']}\n"
+    storage = layout.soc_components['ram'][2]
+    layout.external_memory = storage['interfaces']['memory'] == 'prism_external_ram64_v1'
+    layout.memory_ports = storage['ports'] if layout.external_memory else {}
+    declarations = []
+    connections = []
+    for name, port in layout.memory_ports.items():
+        if (not rtl_identifier(name) or port.get('direction') not in ('input', 'output') or
+                type(port.get('width')) is not int or port['width'] < 1):
+            raise ValueError(f'{name}: invalid external memory port')
+        width = f"[{port['width'] - 1}:0] " if port['width'] > 1 else ''
+        declarations.append(f"    {port['direction']} wire {width}{name},\n")
+        connections.append(f'        .{name}({name}),\n')
+    layout._write_generated(layout.generated / 'memory_ports.vh', ''.join(declarations))
+    layout._write_generated(layout.generated / 'memory_connections.vh', ''.join(connections))
+    if layout.external_memory:
+        defines += '`define PRISM_EXTERNAL_MEMORY\n'
     component_paths = (layout.assembly_path, *(path for path, _, _ in layout.soc_components.values()))
     mmio_components = dict.fromkeys(dependency for component in component_paths
                                     for dependency in layout.components.closure(component))
@@ -69,6 +88,7 @@ def configure(layout):
                          'devices', 'fabric', 'irq_sources', 'ENABLE_SERIAL', 'ENABLE_EXTERNAL',
                          'board_n_rst', 'soc_reset_request', 'source_n_rst', 'reset_active', 'reset_acknowledge',
                          'exempt_snapshot', 'watchdog_exempt', 'reset_observed', 'reset_released'}
+    reserved.update(layout.memory_ports)
     reserved.update(instance_reserved)
     generated_names = {name + suffix for name in instances
                        for suffix in ('_bus', '_reset', '_n_rst', '_observed', '_transport')}

@@ -167,6 +167,9 @@ def bench(path, layout):
         raise ValueError(f'{path}: runner.gls_scope must be core, tile or soc')
     if 'memory_latency' in data and not runner.get('accepts_latency'):
         raise ValueError(f'{path}: memory_latency requires runner.accepts_latency')
+    supported = runner.get('external_memory_cases', [])
+    if not isinstance(supported, list) or any(not isinstance(case, str) for case in supported):
+        raise ValueError(f'{path}: runner.external_memory_cases must be an array of case selectors')
     helpers = runner.get('helpers', [])
     if not isinstance(helpers, list) or any(not isinstance(item, str) or not item for item in helpers):
         raise ValueError(f'{path}: runner.helpers must be an array of source paths')

@@ -9,6 +9,7 @@ program = "c"
 finish_on_wfi = true
 gls_scope = "soc"
 integration_suite = true
+external_memory_cases = ["application", "uart_loader", "boot_hart"]
 
 [[cases]]
 covers = ["fabric", "ram", "rom", "system_bus", "peripheral_bus"]

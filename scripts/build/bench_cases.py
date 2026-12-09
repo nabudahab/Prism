@@ -470,8 +470,10 @@ def select(bench, layout, *, all_cases=False):
 
 
 def available(bench, layout, *, honor_description=True):
+    supported = bench.runner.get('external_memory_cases') if getattr(layout, 'external_memory', False) else None
     return [case for case in bench.cases
-            if (not honor_description or bench.case_name in (None, case['name']))
+            if (supported is None or case.get('case', case['name']) in supported)
+            and (not honor_description or bench.case_name in (None, case['name']))
             and (layout is None or applicable(case, layout))]
 
 
@@ -637,7 +639,8 @@ def prepare(bench, case, layout, output):
                 elf = work / 'program.elf'
                 payload = (work / 'program.bin').read_bytes()
             (work / 'payload.hex').write_text(''.join(f'{byte:02x}\n' for byte in payload))
-            image.write_text(word_image(payload, layout.memory['ram_bytes'], program.get('fill_word', 0)))
+            capacity = len(payload) if layout.external_memory else layout.memory['ram_bytes']
+            image.write_text(word_image(payload, capacity, program.get('fill_word', 0)))
             substitutions.update({f'{name}.elf': elf, f'{name}.payload': work / 'payload.hex',
                                   f'{name}.bytes': len(payload), f'{name}.crc': f'{zlib.crc32(payload):08x}'})
         if program.get('symbols'):

@@ -1,0 +1,23 @@
+name = "external_ddr"
+dependencies = ["../../contracts.toml"]
+test_dirs = ["tb"]
+unit_tests = ["ddr_ram_tb"]
+files = ["rtl/ddr_ram.sv"]
+
+[interfaces]
+memory = "prism_external_ram64_v1"
+
+[entrypoints.component]
+top = "ddr_ram"
+files = ["rtl/ddr_ram.sv"]
+
+[ports]
+mem_n_rst = { direction = "output", width = 1 }
+mem_valid = { direction = "output", width = 1 }
+mem_write = { direction = "output", width = 1 }
+mem_address = { direction = "output", width = 32 }
+mem_byte_enable = { direction = "output", width = 8 }
+mem_write_data = { direction = "output", width = 64 }
+mem_complete = { direction = "input", width = 1 }
+mem_error = { direction = "input", width = 1 }
+mem_read_data = { direction = "input", width = 64 }

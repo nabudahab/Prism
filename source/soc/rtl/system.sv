@@ -49,6 +49,7 @@ module system #(
     input logic [31:0] dbg_data_in,
     output logic [31:0] dbg_data_out,
     mmio_if.host mmio,
+`include "memory_ports.vh"
 `include "soc_ports.vh"
     input tri0 soft_irq,
     input tri0 timer_irq,
@@ -240,6 +241,14 @@ module system #(
         .timer_irq(core_timer_irq), .external_irq(core_external_irq)
     );
 
+`ifdef PRISM_EXTERNAL_MEMORY
+    assign dbg_data_out = '0;
+    `PRISM_RAM_MODULE RAM (
+`include "memory_connections.vh"
+        .n_rst(ram_n_rst),
+        .ramif(physical_ramif)
+    );
+`else
     `PRISM_RAM_MODULE #(.MEM_INIT_FILE(MEM_INIT_FILE), .LAT(RAM_LAT)) RAM (
         .clk(clk),
         .n_rst(ram_n_rst),
@@ -249,6 +258,8 @@ module system #(
         .dbg_data_in(dbg_data_in),
         .dbg_data_out(dbg_data_out)
     );
+
+`endif
 
     // A bridge restart or watchdog expiry re-enters ROM initialization at +0x40.
     // ROM rechecks the retained header and initializes application state
