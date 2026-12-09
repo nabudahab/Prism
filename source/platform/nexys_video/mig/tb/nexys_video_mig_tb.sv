@@ -9,14 +9,14 @@
 // identical consecutive requests, and a warm reset with work outstanding.
 // Run: make sim source/platform/nexys_video/mig/component.toml BENCH=nexys_video_mig_tb
 module nexys_video_mig_tb;
-    bit ref_clk;
-    bit cold_n_rst;
-    bit mem_n_rst;
-    bit mem_valid;
-    bit mem_write;
-    bit [31:0] mem_address;
-    bit [7:0] mem_byte_enable;
-    bit [63:0] mem_write_data;
+    logic ref_clk = 1'b0;
+    logic cold_n_rst = 1'b0;
+    logic mem_n_rst = 1'b0;
+    logic mem_valid = 1'b0;
+    logic mem_write = 1'b0;
+    logic [31:0] mem_address = '0;
+    logic [7:0] mem_byte_enable = '0;
+    logic [63:0] mem_write_data = '0;
     wire mem_clk;
     wire mem_complete;
     wire mem_ready;
