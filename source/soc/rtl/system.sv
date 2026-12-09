@@ -16,8 +16,10 @@
 // Board/bridge resets assert together across the MMIO crossing. The board-domain
 // sequencer snapshots watchdog EXEMPT, resets selected blocks and releases the tile
 // after every target releases. SEPARATE_BOARD_RESET preserves watchdog control
-// state across bridge resets. RAM contents survive each reset. On-chip RAM
-// provides the debug port in ram.sv. External RAM uses the board controller.
+// state across bridge resets. RAM contents survive each reset. With on-chip RAM,
+// the physical RAM debug port follows the host timing in ram.sv. With external
+// RAM (PRISM_EXTERNAL_MEMORY), the generated mem_* ports carry RAM beats, the
+// debug port reads zero and ignores writes, and MEM_INIT_FILE and RAM_LAT are unused.
 // test_port is the router's test requester. Tie its valid low when unused.
 // halted reports final stop and cleanup across all harts.
 module system #(

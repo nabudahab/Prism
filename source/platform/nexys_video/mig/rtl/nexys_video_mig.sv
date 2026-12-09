@@ -1,6 +1,6 @@
 // Translates one blocking 64-bit RAM beat in mem_clk to one masked DDR3 BL8
-// transfer. Supply the buffered 100 MHz oscillator on ref_clk. cold_n_rst resets the
-// PHY and its calibration. Hold request fields until the mem_complete edge.
+// transfer. Connect the board's 100 MHz oscillator input port to ref_clk; the
+// adapter's PLL takes it directly. cold_n_rst resets the PHY and its calibration. Hold request fields until the mem_complete edge.
 // A mem_n_rst pulse, even one shorter than a mem_clk period, cancels the
 // captured beat. A beat that has not reached a native FIFO is discarded; an
 // issued beat drains without completing before the adapter accepts work from
