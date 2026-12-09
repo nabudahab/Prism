@@ -10,6 +10,19 @@ from scripts.build.components import IDENTIFIER, rtl_identifier
 from scripts.build.memory import always_reset, dma_request_lines, interrupt_sources, exempt_words, generate
 from scripts.build.registers import load as register_description
 
+# Ports of prism_external_ram64_v1. Board controller adapters connect to these names.
+EXTERNAL_RAM_PORTS = {
+    'mem_n_rst': {'direction': 'output', 'width': 1},
+    'mem_valid': {'direction': 'output', 'width': 1},
+    'mem_write': {'direction': 'output', 'width': 1},
+    'mem_address': {'direction': 'output', 'width': 32},
+    'mem_byte_enable': {'direction': 'output', 'width': 8},
+    'mem_write_data': {'direction': 'output', 'width': 64},
+    'mem_complete': {'direction': 'input', 'width': 1},
+    'mem_error': {'direction': 'input', 'width': 1},
+    'mem_read_data': {'direction': 'input', 'width': 64},
+}
+
 
 def configure(layout):
     """Validate all component/device routes, then emit their decode, IRQ and pin wiring."""
@@ -33,15 +46,16 @@ def configure(layout):
             raise ValueError(f'{role}: incompatible component interface')
         layout.soc_components[role] = (path, slot['entrypoint'], data)
         defines += f"`define {slot['define']} {entry['top']}\n"
-    storage = layout.soc_components['ram'][2]
+    storage_path, _, storage = layout.soc_components['ram']
     layout.external_memory = storage['interfaces']['memory'] == 'prism_external_ram64_v1'
-    layout.memory_ports = storage['ports'] if layout.external_memory else {}
+    layout.memory_ports = storage.get('ports') if layout.external_memory else {}
+    if layout.external_memory and layout.memory_ports != EXTERNAL_RAM_PORTS:
+        raise ValueError(f'{storage_path}: prism_external_ram64_v1 requires exactly these [ports]: ' +
+                         ', '.join(f"{name} ({port['direction']} {port['width']})"
+                                   for name, port in EXTERNAL_RAM_PORTS.items()))
     declarations = []
     connections = []
     for name, port in layout.memory_ports.items():
-        if (not rtl_identifier(name) or port.get('direction') not in ('input', 'output') or
-                type(port.get('width')) is not int or port['width'] < 1):
-            raise ValueError(f'{name}: invalid external memory port')
         width = f"[{port['width'] - 1}:0] " if port['width'] > 1 else ''
         declarations.append(f"    {port['direction']} wire {width}{name},\n")
         connections.append(f'        .{name}({name}),\n')
@@ -94,6 +108,10 @@ def configure(layout):
                        for suffix in ('_bus', '_reset', '_n_rst', '_observed', '_transport')}
     if generated_names.intersection(instances):
         raise ValueError('Generated peripheral reset/transport names collide with instance names')
+    memory_collisions = layout.memory_ports.keys() & (generated_names | instances.keys())
+    if memory_collisions:
+        raise ValueError('Peripheral instance or generated names collide with external memory ports: ' +
+                         ', '.join(sorted(memory_collisions)))
     reserved.update(generated_names)
     for name in instances:
         if not rtl_identifier(name) or name in instance_reserved:

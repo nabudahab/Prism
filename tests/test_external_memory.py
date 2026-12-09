@@ -1,5 +1,6 @@
 """Check external storage selection, capacity, clock ownership and reset wiring."""
 from dataclasses import replace
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -96,3 +97,23 @@ data_pad = {{ direction = "inout", width = 16 }}
         self.controller.write_text(original)
         with self.assertRaisesRegex(ValueError, 'must bind the SoC with the external RAM port'):
             self.validate(replace(self.board, memory=replace(self.board.memory, soc='other')))
+
+    def test_reject_ram_ports_outside_the_contract_and_instances_that_shadow_them(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            parent = json.dumps(str(fixture_path('soc', section='external_storage')))
+            ram, gpio = (json.dumps(str(self.target.soc_components['ram'][0])),
+                         json.dumps(str(self.target.config_root / self.target.config['peripherals']['gpio_a']['component'])))
+            (root / 'ram.toml').write_text(f'extends = {ram}\n[ports.mem_error]\nwidth = 2\n')
+            soc = root / 'soc.toml'
+            soc.write_text(f'extends = {parent}\n[components]\nram = "ram.toml"\n')
+            with self.assertRaisesRegex(ValueError, r'requires exactly these \[ports\]'):
+                Layout(soc, build_root=root / 'ports')
+            # Instance mem generates mem_n_rst; instance mem_valid is itself a port name.
+            for name in ('mem', 'mem_valid'):
+                with self.subTest(name=name):
+                    soc.write_text(f'extends = {parent}\n[peripherals.{name}]\ncomponent = {gpio}\n'
+                                   'region = "gpio_a"\n'
+                                   'connections = { gpio_in = "spare_in", gpio_out = "spare_out", gpio_oe = "spare_oe" }\n')
+                    with self.assertRaisesRegex(ValueError, 'collide with external memory ports: mem_'):
+                        Layout(soc, build_root=root / name)
