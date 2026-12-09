@@ -778,7 +778,7 @@ file that supplies them.
 | `cache_dump` | Supplies the `+CACHE_DUMP` output path for RAM programs |
 | `helpers` | Extra simulation source paths relative to this bench manifest |
 | `integration_suite` | Includes a description under `testbench/soc/` in the SoC integration suite |
-| `external_memory_cases` | `case` selectors that connect the bench's external storage model; a SoC with external RAM runs only these |
+| `external_memory_cases` | `case` selectors that connect the bench's external storage model. On a SoC with external RAM, only these cases run. |
 | `report` | Set `required_text`, `line_prefix` and `title` to require a simulator output marker and write matching lines to `REPORT.md` |
 
 An included case file holds only `[[cases]]` entries. Their program `source`

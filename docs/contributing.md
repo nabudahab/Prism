@@ -45,7 +45,7 @@ The coverage inventory reads these tags, so a part that no applicable case tags 
 
 CI runs the SoC and system cases on the manifests listed in [`tests/ci.toml`](https://github.com/nabudahab/Prism/blob/main/tests/ci.toml).
 Its planner, `tests/ci_plan.py`, runs each case on the first listed SoC manifest where the case applies.
-On a SoC with external RAM, a case applies only when its bench lists the case's `case` selector in `runner.external_memory_cases`.
+On a SoC with external RAM, a bench that sets `runner.external_memory_cases` runs only the cases whose `case` selector it lists.
 It runs the case again on a later manifest only when that manifest installs a different implementation of a part the case covers.
 CI fails its plan when a case applies to no listed manifest, or when a listed manifest adds no run.
 Run the new case with `make sim configs/duo.toml CASE=<name>`, or on `configs/base.toml` for a case that needs one [hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts), and expect `PASS <bench> case=<name>`.
