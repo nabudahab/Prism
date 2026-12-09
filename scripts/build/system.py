@@ -228,7 +228,7 @@ class SystemLayout:
         internal_names += [f'{name}_{role}_release{suffix}' for name in self.uart_membership
                            for role in ('cpu', 'peripheral') for suffix in ('', '_allow')]
         internal_names += [f'{name}_restart_sync' for name in self.uart_membership]
-        occupied = generated_names + list(self.io) + list(self.instances)
+        occupied = top_names + list(self.io)
         if len(set(bridge_ports + internal_names)) != len(bridge_ports + internal_names) or set(bridge_ports + internal_names) & set(occupied):
             raise ValueError('UART bridge names collide with system ports or instances')
         drivers.update(record['spec'].tx for record in self.uart_bridges.values())

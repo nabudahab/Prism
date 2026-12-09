@@ -79,6 +79,11 @@ class SystemUARTBridgeTests(unittest.TestCase):
         self.reject(spec, 'collide')
         spec = replace(self.spec, routes=(Route('serial_rx', 'control', 'uart_rx'),))
         self.reject(spec, 'conflicts with direct routing')
+        # A bridge named experiment_mem generates experiment_mem_valid, an external RAM port.
+        storage = replace(self.spec.socs[1], config=str(fixture_path('soc', section='external_storage')))
+        spec = replace(self.spec, socs=(self.spec.socs[0], storage),
+                       uart_bridges=(replace(bridge, name=f'{storage.name}_mem'),))
+        self.reject(spec, 'UART bridge names collide')
 
     def test_service_execution_and_board_boundaries(self):
         soc = replace(self.spec.socs[0], config=parked_soc('cacheless', self.output))
