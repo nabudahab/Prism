@@ -582,7 +582,8 @@ connections = {{ gpio_in = "gpio_in", gpio_out = "gpio_out", gpio_oe = "gpio_oe"
 
     def external_ram_example(self):
         """Bind a parked external-RAM SoC to a probe controller with generated IP and init files."""
-        spec = System(socs=(SoC('mcu', parked_soc('ddr', self.root, root=self.root), 'cpu', 'cpu'),),
+        storage = fixture_path('soc', section='external_storage', root=self.root)
+        spec = System(socs=(SoC('mcu', parked_soc(str(storage), self.root, root=self.root), 'cpu', 'cpu'),),
                       clocks=(Clock('cpu'),))
         controller = self.root / 'controller/component.toml'
         controller.parent.mkdir()
@@ -655,12 +656,13 @@ strobe_pad = {{ direction = "output", width = 1 }}
 
     def test_external_ram_controller_reserves_its_hard_blocks_from_board_adapters(self):
         _, _, controller = self.external_ram_example()
-        config = self.root / 'configs/adc-ddr.toml'
-        config.write_text('extends = "base_peripherals.toml"\nboot_service = false\n'
-                          'memory = "../source/soc/memory/ddr/map.toml"\n'
-                          '[components]\nram = "../source/soc/memory/ddr/component.toml"\n')
-        path = self.root / 'adc-ddr-system.toml'
-        path.write_text(f'name = "adc_ddr"\n[clocks]\ncpu = 80\nperipheral = 100\n'
+        storage = tomllib.loads(fixture_path('soc', section='external_storage', root=self.root).read_text())
+        config = self.root / 'configs/adc-storage.toml'
+        config.write_text(f'extends = {json.dumps(fixture_path("extended_devices", root=self.root).name)}\n'
+                          f'boot_service = false\nmemory = {json.dumps(storage["memory"])}\n'
+                          f'[components]\nram = {json.dumps(storage["components"]["ram"])}\n')
+        path = self.root / 'adc-storage-system.toml'
+        path.write_text(f'name = "adc_storage"\n[clocks]\ncpu = 80\nperipheral = 100\n'
                         f'[socs.mcu]\nmanifest = "{config}"\nclock = "cpu"\nperipheral_clock = "peripheral"\n'
                         f'[board]\nplatform = "{fixture_board()}"\n'
                         f'[board.memory]\nsoc = "mcu"\ncontroller = "{controller}"\n'
