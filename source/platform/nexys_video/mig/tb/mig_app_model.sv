@@ -51,7 +51,7 @@ module mig_app_model (
     assign app_rdy = calibrated && phase[1:0] == 0;
     assign app_wdf_rdy = calibrated && phase[1:0] == 2 && !write_pending;
 
-    always @(posedge ui_clk) begin
+    always_ff @(posedge ui_clk) begin
         if (ui_clk_sync_rst) begin
             phase <= '0;
             calibrated <= 1'b0;
@@ -74,17 +74,24 @@ module mig_app_model (
                 assert (app_addr[28] == 0 && app_addr[2:0] == 0);
                 if (app_cmd == 0) begin
                     assert (write_pending);
-                    for (int lane = 0; lane < 16; lane++) begin
-                        if (!write_mask[lane]) begin
-                            storage[burst][8*lane +: 8] = write_data[8*lane +: 8];
-                        end
-                    end
                     write_pending <= 1'b0;
                 end
                 else begin
                     assert (app_cmd == 1 && read_pipe == 0);
                     read_pipe[0] <= 1'b1;
                     app_rd_data <= storage.exists(burst) != 0 ? storage[burst] : '0;
+                end
+            end
+        end
+    end
+
+    // Storage takes blocking element writes in its own process. One command
+    // is accepted per edge, so a write never shares an edge with a read.
+    always_ff @(posedge ui_clk) begin
+        if (!ui_clk_sync_rst && app_en && app_rdy && app_cmd == 0) begin
+            for (int lane = 0; lane < 16; lane++) begin
+                if (!write_mask[lane]) begin
+                    storage[burst][8*lane +: 8] = write_data[8*lane +: 8];
                 end
             end
         end

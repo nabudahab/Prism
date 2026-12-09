@@ -26,7 +26,7 @@ always_comb begin
     mem_read_data[63:32] = words.exists((mem_address >> 2) + 1) ? words[(mem_address >> 2) + 1] : '0;
 end
 
-always @(posedge clk or negedge mem_n_rst) begin
+always_ff @(posedge clk or negedge mem_n_rst) begin
     if (!mem_n_rst) begin
         memory_wait <= 0;
     end
@@ -38,6 +38,7 @@ always @(posedge clk or negedge mem_n_rst) begin
     end
 end
 
+// The initial preload also writes words, so this process cannot be always_ff.
 always @(posedge clk) begin
     if (mem_complete && !mem_error && mem_write) begin
         for (int lane = 0; lane < 8; lane++) begin
