@@ -635,7 +635,7 @@ Select the controller's user-clock rate for that SoC's CPU domain.
 | `entrypoints.adapter` | Controller wrapper top and compilation units |
 | `memory_controller.input_hz`, `.user_hz` | Platform oscillator and controller output rates |
 | `memory_controller.capacity_bytes` | Maximum installed size allowed by this controller |
-| `memory_controller.constraints` | Component-relative XDC fragments |
+| `memory_controller.constraints` | Component-relative XDC fragments; may be empty only with `generate_ip` |
 | `memory_controller.init_files` | Controller memory files used at synthesis, including calibration firmware |
 | `memory_controller.generate_ip`, `.ip_inputs` | Synthesis Tcl and its input files. The script runs in the board project before RTL synthesis. `$output` names the board build directory |
 | `memory_controller.exclusive_primitives` | Hard blocks the controller reserves against another board adapter |

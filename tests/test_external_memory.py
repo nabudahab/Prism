@@ -88,6 +88,11 @@ data_pad = {{ direction = "inout", width = 16 }}
             (pad, '', 'invalid controller pad declarations'),
             ('constraints = ["pins.xdc"]', 'constraints = ["missing.xdc"]', 'requires pad constraints'),
             ('constraints = ["pins.xdc"]', 'constraints = []', 'requires pad constraints'),
+            ('constraints = ["pins.xdc"]', 'constraints = "pins.xdc"', 'constraints must be an array'),
+            ('constraints = ["pins.xdc"]', 'constraints = ["pins.xdc"]\ninit_files = "calibration.mem"',
+             'init_files must be an array'),
+            ('constraints = ["pins.xdc"]', 'constraints = ["pins.xdc"]\nexclusive_primitives = "XADC"',
+             'exclusive_primitives must be an array'),
         )
         for anchor, replacement, message in edits:
             self.assertEqual(original.count(anchor), 1, anchor)
@@ -97,6 +102,18 @@ data_pad = {{ direction = "inout", width = 16 }}
         self.controller.write_text(original)
         with self.assertRaisesRegex(ValueError, 'must bind the SoC with the external RAM port'):
             self.validate(replace(self.board, memory=replace(self.board.memory, soc='other')))
+
+    def test_generated_ip_needs_no_constraints_and_fractional_user_clocks_match(self):
+        original = self.controller.read_text()
+        (self.controller.parent / 'ip.tcl').touch()
+        for anchor in ('constraints = ["pins.xdc"]', 'user_hz = 80000000'):
+            self.assertEqual(original.count(anchor), 1, anchor)
+        self.controller.write_text(original.replace('constraints = ["pins.xdc"]', 'generate_ip = "ip.tcl"')
+                                   .replace('user_hz = 80000000', 'user_hz = 66666667'))
+        # 66.666667 * 1000000 is 66666667.00000001 in binary floating point.
+        clocks = (ClockSource(self.board.clocks[0].domain, 66.666667),)
+        _, controller = self.validate(replace(self.board, clocks=clocks))
+        self.assertEqual(controller['memory_controller']['user_hz'], 66666667)
 
     def test_reject_ram_ports_outside_the_contract_and_instances_that_shadow_them(self):
         with tempfile.TemporaryDirectory() as directory:

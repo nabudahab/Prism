@@ -365,8 +365,11 @@ def memory_controller(layout, board, platform, clock):
            for key in ('input_hz', 'user_hz', 'capacity_bytes')):
         raise ValueError(f'{path}: controller requires positive clock rates and capacity')
     domain = layout.instances[binding.soc].clock
-    rates = {source.domain: source.mhz * 1000000 for source in board.clocks}
-    if clock['input_hz'] != settings['input_hz'] or rates.get(domain) != settings['user_hz']:
+    rates = {source.domain: source.mhz * 1000000 for source in board.clocks
+             if type(source.mhz) in (int, float)}
+    # Board rates are in MHz; tolerate representation error in the conversion to Hz.
+    if (clock['input_hz'] != settings['input_hz'] or domain not in rates or
+            not math.isclose(rates[domain], settings['user_hz'], rel_tol=1e-12, abs_tol=0)):
         raise ValueError(f'{path}: controller reference or user clock mismatch')
     if target.memory['ram_bytes'] > settings['capacity_bytes']:
         raise ValueError(f'{path}: installed RAM exceeds controller capacity')
@@ -374,10 +377,14 @@ def memory_controller(layout, board, platform, clock):
     if not pads or any(not rtl_identifier(name) or pad.get('direction') not in ('input', 'output', 'inout')
                        or type(pad.get('width')) is not int or pad['width'] < 1 for name, pad in pads.items()):
         raise ValueError(f'{path}: invalid controller pad declarations')
-    constraints = settings.get('constraints')
-    if not isinstance(constraints, list) or (not constraints and not settings.get('generate_ip')) or not all(
-            isinstance(name, str) and (path.parent / name).is_file() for name in constraints):
+    constraints = path_list(settings, 'constraints', path)
+    if (not constraints and not settings.get('generate_ip')) or not all(
+            (path.parent / name).is_file() for name in constraints):
         raise ValueError(f'{path}: controller requires pad constraints')
+    path_list(settings, 'init_files', path)
+    primitives = settings.get('exclusive_primitives', [])
+    if not isinstance(primitives, list) or not all(isinstance(name, str) and name for name in primitives):
+        raise ValueError(f'{path}: exclusive_primitives must be an array of nonempty primitive names')
     components.entry(path, 'adapter')
     return components, data
 
@@ -537,7 +544,7 @@ def bind_board(layout, board):
                 constraints.append(path)
     if controller:
         constraints += [(Path(board.memory.controller).parent / filename).resolve()
-                        for filename in controller[1]['memory_controller']['constraints']]
+                        for filename in controller[1]['memory_controller'].get('constraints', [])]
     return manifest, part, bindings, generated, selected_resources, links, constraints, driven
 
 
