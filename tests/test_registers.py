@@ -81,6 +81,29 @@ class RegisterGeneratorTests(unittest.TestCase):
         bundled = tomllib.loads((portable_map.parent / 'registers/gpio.toml').read_text())
         self.assertEqual(set(bundled), {'name', 'interfaces', 'registers'})
 
+    def test_inherited_map_copies_as_one_merged_portable_map(self):
+        from scripts.build import manifests
+        child = self.root / 'child/memory.toml'
+        child.parent.mkdir()
+        child.write_text('extends = "../memory.toml"\nram_bytes = 0x20000\n[interrupts]\nspare = 30\n')
+        portable = self.root / 'portable/memory.toml'
+        copy_map(child, portable)
+        merged, _ = manifests.memory_map(child)
+        copied, files = manifests.memory_map(portable)
+        self.assertEqual(files, [portable])
+        self.assertNotIn('extends', tomllib.loads(portable.read_text()))
+        self.assertEqual(copied['ram_bytes'], 0x20000)
+        self.assertEqual(copied['interrupts']['spare'], 30)
+        for name, region in merged['mmio']['regions'].items():
+            if 'registers' in region:
+                bundled = copied['mmio']['regions'][name].pop('registers')
+                self.assertTrue(re.fullmatch(r'registers/[a-z0-9_]+\.toml', bundled))
+                self.assertTrue((portable.parent / bundled).is_file())
+                region.pop('registers')
+        self.assertEqual(copied, merged)
+        export(portable, 'rv32i_zicsr', self.output)
+        self.assertIn('#define PRISM_RAM_BYTES 0x00020000', (self.output / 'prism_memory_map.h').read_text())
+
     def test_bundle_contains_only_portable_component_software_metadata(self):
         from scripts.build.registers import load
         memory = fixture_input('scalar', 'memory')

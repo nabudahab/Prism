@@ -218,11 +218,47 @@ def description(data):
     return '\n'.join(lines) + '\n'
 
 
+def _toml_key(key):
+    return key if re.fullmatch(r'[A-Za-z0-9_-]+', key) else json.dumps(key)
+
+
+def _toml_value(value):
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return json.dumps(value)
+    if isinstance(value, list):
+        return '[' + ', '.join(map(_toml_value, value)) + ']'
+    if not value:
+        return '{}'
+    return '{ ' + ', '.join(f'{_toml_key(key)} = {_toml_value(item)}' for key, item in value.items()) + ' }'
+
+
+def _toml_tables(data, prefix=()):
+    """Return TOML lines: scalars and leaf tables inline, other tables under headers."""
+    lines, nested = [], []
+    for key, value in data.items():
+        if isinstance(value, dict) and (not prefix or any(isinstance(item, dict) for item in value.values())):
+            nested.append((key, value))
+        else:
+            lines.append(f'{_toml_key(key)} = {_toml_value(value)}')
+    for key, value in nested:
+        lines += ['', '[' + '.'.join(_toml_key(part) for part in (*prefix, key)) + ']',
+                  *_toml_tables(value, (*prefix, key))]
+    return lines
+
+
 def copy_map(source, destination):
-    """Copy an editable map and its register descriptions as a portable bundle."""
+    """Copy an editable map and its register descriptions as a portable bundle.
+
+    A map without extends keeps its text. An inherited map has no single source
+    text, so the bundle holds its merged values without extends or comments.
+    """
     source, destination = Path(source).resolve(), Path(destination)
     text = source.read_text()
-    values = manifests.memory_map(source)[0]
+    values, files = manifests.memory_map(source)
     from scripts.build.memory import exempt_words
     bindings = layouts(source, values['mmio'], array_counts={'exempt_words': exempt_words(values)})
     replacements = {}
@@ -240,10 +276,17 @@ def copy_map(source, destination):
                 f'{key} = {json.dumps(value)}\n' for key, value in template['exemptions'].items())
         target.write_text(portable)
         replacements[values['mmio']['regions'][region]['registers']] = relative
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if len(files) > 1:
+        # Inherited register paths are absolute after merging; every one names a bound layout.
+        for reservation in values['mmio']['regions'].values():
+            if 'registers' in reservation:
+                reservation['registers'] = replacements[reservation['registers']]
+        destination.write_text('\n'.join(_toml_tables(values)) + '\n')
+        return
     # Preserve project comments and formatting; TOML permits basic/literal path strings.
     pattern = r"((?:\bregisters|\"registers\"|'registers')\s*=\s*)(\"(?:[^\"\\]|\\.)*\"|'[^']*')"
     def replace(match):
         value = tomllib.loads('path = ' + match[2])['path']
         return match[1] + json.dumps(replacements[value]) if value in replacements else match[0]
-    destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(re.sub(pattern, replace, text))
