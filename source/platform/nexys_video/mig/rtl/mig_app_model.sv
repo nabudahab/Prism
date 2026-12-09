@@ -1,0 +1,92 @@
+`ifndef SYNTHESIS
+// Native MiG port model for the board adapter. Calibration delays first use.
+// Command and write FIFOs stall on different cycles. Storage is allocated per
+// written BL8 burst and survives reset. Each accepted read returns one burst.
+module mig_app_model (
+    input logic sys_rst,
+    output wire ui_clk,
+    output wire ui_clk_sync_rst,
+    output wire init_calib_complete,
+    input logic [28:0] app_addr,
+    input logic [2:0] app_cmd,
+    input logic app_en,
+    output wire app_rdy,
+    input logic [127:0] app_wdf_data,
+    input logic [15:0] app_wdf_mask,
+    input logic app_wdf_wren,
+    input logic app_wdf_end,
+    output wire app_wdf_rdy,
+    output logic app_rd_data_valid,
+    output logic [127:0] app_rd_data
+);
+    timeunit 1ns;
+    timeprecision 1ps;
+    bit user_clock;
+    logic [2:0] reset_pipe = '1;
+
+    // The 4:1 user port completes one UI clock in 12.5 ns at DDR3-640.
+    always #6.25 user_clock = !user_clock;
+    always_ff @(posedge user_clock or negedge sys_rst) begin
+        if (!sys_rst) begin
+            reset_pipe <= '1;
+        end
+        else begin
+            reset_pipe <= {reset_pipe[1:0], 1'b0};
+        end
+    end
+
+    logic [127:0] storage [bit [25:0]];
+    logic [127:0] write_data;
+    logic [15:0] write_mask;
+    logic write_pending;
+    logic [2:0] phase;
+    logic calibrated;
+    logic [2:0] read_pipe;
+    wire [25:0] burst = app_addr[28:3];
+
+    assign ui_clk = user_clock;
+    assign ui_clk_sync_rst = reset_pipe[2];
+    assign init_calib_complete = calibrated;
+    assign app_rdy = calibrated && phase[1:0] == 0;
+    assign app_wdf_rdy = calibrated && phase[1:0] == 2 && !write_pending;
+
+    always @(posedge ui_clk) begin
+        if (ui_clk_sync_rst) begin
+            phase <= '0;
+            calibrated <= 1'b0;
+            write_pending <= 1'b0;
+            read_pipe <= '0;
+            app_rd_data_valid <= 1'b0;
+        end
+        else begin
+            phase <= phase + 1'b1;
+            calibrated <= calibrated || &phase;
+            app_rd_data_valid <= read_pipe[2];
+            read_pipe <= {read_pipe[1:0], 1'b0};
+            if (app_wdf_wren && app_wdf_rdy) begin
+                assert (app_wdf_end);
+                write_data <= app_wdf_data;
+                write_mask <= app_wdf_mask;
+                write_pending <= 1'b1;
+            end
+            if (app_en && app_rdy) begin
+                assert (app_addr[28] == 0 && app_addr[2:0] == 0);
+                if (app_cmd == 0) begin
+                    assert (write_pending);
+                    for (int lane = 0; lane < 16; lane++) begin
+                        if (!write_mask[lane]) begin
+                            storage[burst][8*lane +: 8] = write_data[8*lane +: 8];
+                        end
+                    end
+                    write_pending <= 1'b0;
+                end
+                else begin
+                    assert (app_cmd == 1 && read_pipe == 0);
+                    read_pipe[0] <= 1'b1;
+                    app_rd_data <= storage.exists(burst) != 0 ? storage[burst] : '0;
+                end
+            end
+        end
+    end
+endmodule
+`endif

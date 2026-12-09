@@ -417,9 +417,10 @@ own run. Hart 0 can wake itself after enabling `mie.MSIE` and `mstatus.MIE`.
 
 ## Repository examples
 
-The directories `examples/gpio_leds`, `pwm` and `standalone` are Make projects
-that build without `make sdk`. Pass `SOC` the SoC
-manifest your bitstream was built from, so the build uses its ISA, memory map and hart count:
+The Make projects under `examples/` include `gpio_leds`, `pwm`, `standalone` and
+[`ddr_check`](fpga.md#build-and-test-ddr3-on-nexys-video). Each builds directly
+from the repository. Set `SOC` to the SoC manifest used for your bitstream so the build
+uses its ISA, memory map and hart count.
 
 ```sh
 make -C examples/standalone SOC=configs/duo.toml

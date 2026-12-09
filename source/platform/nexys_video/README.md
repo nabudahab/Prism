@@ -70,3 +70,19 @@ negative input within 0–0.5 V relative to analog ground; consult
 [AMD UG480](https://docs.amd.com/r/en-US/ug480_7Series_XADC) for electrical limits.
 LVCMOS12 matches bank 15's default 1.2-V VADJ supply and the slide switches.
 Keep each auxiliary input at or below VADJ as well as within the analog limits.
+
+## DDR3 memory
+
+The [MiG adapter](mig/component.toml) connects the 512 MiB DDR3 device to the
+SoC in the 80 MHz MiG user clock domain. Its native port transfers eight
+16-bit words per command. Byte-offset bit 3 selects the lower or upper eight
+bytes of that burst. The adapter submits write data before the command and
+uses the native byte mask to preserve the other bytes.
+
+The [controller preset](mig/controller.prj) uses the pin map and 1.5 V I/O
+standards from [Digilent's Nexys Video board preset](https://github.com/Digilent/vivado-boards/blob/d8d43ed9f3f7e367ee3de82782ed601d88305677/new/board_files/nexys_video/A.0/1.2/mig.prj).
+It selects the native interface and strict command ordering. The MiG adapter's
+PLL generates the 160 MHz controller input and 200 MHz IDELAY reference from
+the board's 100 MHz oscillator. The 320 MHz DDR clock gives a 640 MT/s data rate.
+The IP supplies its PHY timing constraints and reserves the XADC for
+temperature monitoring. Attribution is in [mig/LICENSE](mig/LICENSE).

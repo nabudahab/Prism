@@ -96,6 +96,34 @@ If calibration fails, the controller holds the SoC in reset and the boot
 service stays silent. Reprogramming the FPGA starts calibration again.
 [Controller and reset contract](interfaces.md#external-ram-controller)
 
+### Build and test DDR3 on Nexys Video
+
+The supplied [DDR SoC manifest](../configs/ddr.toml) installs external RAM
+at `0x80000000`. The [MiG system manifest](../configs/system_mig.toml)
+connects it to the board's 512 MiB DDR3 device and uses the controller's
+80 MHz user clock for the CPU and peripherals. Connect J12 for programming
+and J13 for UART.
+
+```sh
+make check configs/system_mig.toml
+make bitstream configs/system_mig.toml EFFORT=high
+make program configs/system_mig.toml
+```
+
+Expect passing routed timing and a `PROGRAMMED:` line. After calibration, the
+CPU starts the boot service. Build the memory test, then replace `YOUR_DEVICE`
+with the serial device for J13 in the upload command.
+
+```sh
+make -C examples/ddr_check SOC=configs/ddr.toml
+make upload configs/system_mig.toml APP=examples/ddr_check/build/program.elf PORT=/dev/serial/by-id/YOUR_DEVICE MONITOR=1
+```
+
+Expect a CRC-verified upload followed by `DDR PASS`. The application runs
+from DDR. It writes address-dependent words and individual bytes at each
+MiB boundary from 1 through 511 MiB, then reads them back in a separate pass.
+A mismatch prints the byte offset. Press Ctrl-C to end monitoring.
+
 ## 2. Handle a clock or timing failure
 
 Read the reported domain and failure: an unsupported clock request and failed

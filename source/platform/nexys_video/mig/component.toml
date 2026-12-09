@@ -1,0 +1,77 @@
+name = "nexys_video_mig"
+part = "xc7a200tsbg484-1"
+files = ["rtl/mig_app_model.sv", "rtl/nexys_video_mig.sv"]
+test_dirs = ["tb"]
+unit_tests = ["nexys_video_mig_tb"]
+
+[interfaces]
+memory = "prism_external_ram64_v1"
+
+[entrypoints.adapter]
+top = "nexys_video_mig"
+files = ["rtl/mig_app_model.sv", "rtl/nexys_video_mig.sv"]
+
+[memory_controller]
+input_hz = 100000000
+user_hz = 80000000
+capacity_bytes = 536870912
+exclusive_primitives = ["XADC"]
+constraints = []
+generate_ip = "generate_ip.tcl"
+ip_inputs = ["controller.prj"]
+
+[pads.ddr3_addr]
+direction = "output"
+width = 15
+
+[pads.ddr3_ba]
+direction = "output"
+width = 3
+
+[pads.ddr3_cas_n]
+direction = "output"
+width = 1
+
+[pads.ddr3_ck_n]
+direction = "output"
+width = 1
+
+[pads.ddr3_ck_p]
+direction = "output"
+width = 1
+
+[pads.ddr3_cke]
+direction = "output"
+width = 1
+
+[pads.ddr3_dm]
+direction = "output"
+width = 2
+
+[pads.ddr3_dq]
+direction = "inout"
+width = 16
+
+[pads.ddr3_dqs_n]
+direction = "inout"
+width = 2
+
+[pads.ddr3_dqs_p]
+direction = "inout"
+width = 2
+
+[pads.ddr3_odt]
+direction = "output"
+width = 1
+
+[pads.ddr3_ras_n]
+direction = "output"
+width = 1
+
+[pads.ddr3_reset_n]
+direction = "output"
+width = 1
+
+[pads.ddr3_we_n]
+direction = "output"
+width = 1

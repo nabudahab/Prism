@@ -1,0 +1,21 @@
+name = "system_mig"
+
+[clocks]
+cpu = 80
+
+[socs.mcu]
+manifest = "ddr.toml"
+clock = "cpu"
+peripheral_clock = "cpu"
+
+[board]
+platform = "nexys_video"
+
+[board.memory]
+soc = "mcu"
+controller = "../source/platform/nexys_video/mig/component.toml"
+
+[board.pins]
+uart_rx = { input = "mcu.uart_rx" }
+uart_tx = { output = "mcu.uart_tx" }
+leds = { output = "mcu.gpio_out" }

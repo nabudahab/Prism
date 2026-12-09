@@ -18,6 +18,7 @@ Two components connect only when both manifests name the same interface ID.
 | `prism_blocking_memory_v2` | [memory_port_if.vh](../source/soc/interfaces/memory_port_if.vh) | Fabric and system bus `interfaces.memory`; SoC assembly `interfaces.fabric` |
 | `prism_external_ram64_v1` | [External RAM controller](#external-ram-controller) | RAM and board controller `interfaces.memory` |
 | `prism_ram64_debug_v3` | [memory_port_if.vh](../source/soc/interfaces/memory_port_if.vh) and the [RAM debug port](#physical-ram-debug-port) | RAM `interfaces.memory` |
+| `prism_external_ram64_v1` | [External RAM controller](#external-ram-controller) | RAM and board controller `interfaces.memory` |
 | `prism_rom64_v2` | [memory_port_if.vh](../source/soc/interfaces/memory_port_if.vh) | ROM `interfaces.memory` |
 | `prism_mmio64_v1` | [mmio_if.vh](../source/soc/interfaces/mmio_if.vh) | Peripheral `interfaces.mmio`; peripheral bus `interfaces.devices`; fabric `interfaces.master`; `bus_master.interface` |
 | `prism_dma_request_v1` | [DMA request lines](#dma-request-lines) | Peripheral `dma_requests.<output>.interface`; `dma_controller.interface` |

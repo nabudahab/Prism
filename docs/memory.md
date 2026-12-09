@@ -552,7 +552,11 @@ The on-chip RAM debug port reads the full installed RAM and accepts word writes 
 reset for [gate-level program loading](verification.md#8-compare-a-netlist-with-rtl),
 which needs a one-tile SoC such as `configs/base.toml`.
 
-The [bus contract](interfaces.md#system-bus-and-targets) gives RAM, ROM, system bus
+The [external DDR SoC](../configs/ddr.toml) uses the same blocking memory bus.
+Its system manifest binds the controller and its user clock. To run an application
+on the board, [build and test DDR3 on Nexys Video](fpga.md#build-and-test-ddr3-on-nexys-video).
+
+The [bus contract](interfaces.md#system-bus-and-targets) gives on-chip RAM, ROM, system bus
 and MMIO latencies counted from presentation, command stability through completion
 and the [RAM debug port](interfaces.md#physical-ram-debug-port) timing.
 

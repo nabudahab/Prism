@@ -637,7 +637,7 @@ Select the controller's user-clock rate for that SoC's CPU domain.
 | `memory_controller.capacity_bytes` | Maximum installed size allowed by this controller |
 | `memory_controller.constraints` | Component-relative XDC fragments |
 | `memory_controller.init_files` | Controller memory files used at synthesis, including calibration firmware |
-| `memory_controller.generate_ip`, `.ip_inputs` | Synthesis Tcl for generated IP and files it reads |
+| `memory_controller.generate_ip`, `.ip_inputs` | Synthesis Tcl and its input files. The script runs in the board project before RTL synthesis. `$output` names the board build directory |
 | `memory_controller.exclusive_primitives` | Hard blocks the controller reserves against another board adapter |
 | `pads.<port>.direction`, `.width` | Physical port direction and positive bit width |
 
@@ -657,7 +657,7 @@ Select the controller's user-clock rate for that SoC's CPU domain.
 | `system_clock.min_divider`, `.max_divider` | Yes | Inclusive integer output-divider limits |
 | `system_clock.primitive`, `.buffer` | Yes | RTL module names for the static MMCM and clock-buffer interfaces |
 | `system_clock.output_count`, `.inverted_output_count` | Yes | Counts of regular and inverted primitive output ports |
-| `system_clock.uncertainty_ns` | Yes | Nonnegative decimal string, in nanoseconds |
+| `system_clock.uncertainty_ns` | Yes | Nonnegative clock margin in nanoseconds. With external RAM it applies to the oscillator, system domains and forwarded SPI clocks. The controller supplies its internal PHY constraints. |
 | `system_clock.constraints` | Yes | Clock/reset XDC fragments beside a platform manifest of the chain |
 | `pin_buffers.bidirectional`, `.output` | For open-drain or forwarded clocks | RTL pad buffer module names matching the IOBUF and OBUF port contracts |
 | `configuration_properties.<name>` | No | [Vivado design property](https://docs.amd.com/r/en-US/ug912-vivado-properties) value as a string |

@@ -559,6 +559,19 @@ def clock_endpoint(clock, domain, divider, *, quiet=False):
     return 'get_pins ' + ('-quiet ' if quiet else '') + _tcl(f'clock_buffer_{domain}/O')
 
 
+def clock_uncertainty(clock, bindings, forwarded):
+    """Apply the platform margin to the clocks it owns and the external RAM user clock."""
+    command = f"set_clock_uncertainty {clock['uncertainty_ns']}"
+    if not any(isinstance(divider, ControllerClock) for divider in bindings.values()):
+        return [command + ' [get_clocks *]']
+    # The controller's scoped constraints govern its internal PHY clocks.
+    endpoints = [f"get_ports {clock['input_port']}"]
+    endpoints.extend(clock_endpoint(clock, name, divider) for name, divider in bindings.items())
+    lines = [f'{command} [get_clocks -of_objects [{endpoint}]]' for endpoint in dict.fromkeys(endpoints)]
+    lines.extend(f'{command} [get_clocks board_spi_{index}]' for index in range(forwarded))
+    return lines
+
+
 def controller_ip_inputs(manifest):
     """Resolve the controller's IP script and every input hashed for bitstream reuse."""
     config = Components().load(manifest)['memory_controller']
@@ -825,7 +838,7 @@ def render_board(layout, board, *, stage='synth', goal='fmax'):
         if timing.min_divider > 1:
             constraint_lines += [f'set_multicycle_path {timing.min_divider} -setup -end -from {selector}',
                                  f'set_multicycle_path {timing.min_divider - 1} -hold -end -from {selector}']
-    constraint_lines.append(f"set_clock_uncertainty {clock['uncertainty_ns']} [get_clocks *]")
+    constraint_lines.extend(clock_uncertainty(clock, bindings, len(spi_bindings)))
     # Constrain reviewed CDC endpoints individually; retain inter-domain timing
     # for the MMIO bundles and timing between IRQ synchronizer stages.
     synth_lines = ['# Hardware operation; no application images are selected.',

@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from scripts.build.system_platform import controller_ip_inputs
+from scripts.build.system_platform import ControllerClock, clock_uncertainty, controller_ip_inputs
 
 
 class ControllerIPTests(unittest.TestCase):
@@ -28,3 +28,16 @@ class ControllerIPTests(unittest.TestCase):
                 controller_ip_inputs(component)
             component.write_text('[memory_controller]\n')
             self.assertEqual(controller_ip_inputs(component), [])
+
+    def test_platform_margin_covers_user_clocks_and_forwarded_clocks(self):
+        clock = {'input_port': 'osc', 'uncertainty_ns': '0.200'}
+        bindings = {'device': 20, 'oscillator': None}
+        self.assertEqual(clock_uncertainty(clock, bindings, 1), ['set_clock_uncertainty 0.200 [get_clocks *]'])
+        bindings['processor'] = ControllerClock(80000000)
+        constraints = clock_uncertainty(clock, bindings, 1)
+        self.assertEqual(constraints, [
+            'set_clock_uncertainty 0.200 [get_clocks -of_objects [get_ports osc]]',
+            'set_clock_uncertainty 0.200 [get_clocks -of_objects [get_pins {clock_buffer_device/O}]]',
+            'set_clock_uncertainty 0.200 [get_clocks -of_objects [get_nets {domain_processor_clk}]]',
+            'set_clock_uncertainty 0.200 [get_clocks board_spi_0]',
+        ])
