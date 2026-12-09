@@ -4,8 +4,9 @@
 # then assert_system_timing.
 # report_system_clocks writes clock_timing_<stage>.csv and .txt and returns the text.
 #   domains   list of {domain clocks requested_mhz owners fixed peripheral}:
-#             clock objects, declared rate, CPU SoCs, whether a device requires
-#             a fixed rate, and whether the domain drives SoC peripherals
+#             clock objects, declared rate, CPU SoCs, whether a device or the
+#             memory controller fixes the rate, and whether the domain drives
+#             SoC peripherals
 #   vco_mhz, min_divider, max_divider  MMCM output grid for retry suggestions
 # Frequency estimates normalize each launch/capture edge pair, including
 # half-cycle paths, to its clock period. Inter-domain paths and hold remain
@@ -169,7 +170,7 @@ proc report_system_clocks {output stage domains vco_mhz min_divider max_divider}
                 }
             }
         }
-        if {$clock_fixed($clock)} {append text "; fixed-rate peripheral domain"}
+        if {$clock_fixed($clock)} {append text "; fixed-rate domain"}
         lappend lines $text
     }
     if {$worst_setup ne "" && $worst_setup < 0} {
