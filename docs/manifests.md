@@ -21,6 +21,7 @@ allowed keys for that table.
 | Peripheral | `source/soc/peripherals/uart/component.toml` | [Peripheral components and registers](#peripheral-components-and-registers) |
 | Assembly, storage and bus | `source/soc/component.toml`, `source/soc/memory/bram.toml`, `source/soc/buses/mmio.toml` | [Assembly, storage and buses](#assembly-storage-and-buses) |
 | Platform | `source/platform/nexys_video/platform.toml` | [Platforms](#platforms) |
+| Memory controller | `source/platform/nexys_video/mig/component.toml` | [Memory controllers](#memory-controllers) |
 | Boot service, runtime and UART bridge | `boot/service.toml`, `boot/runtime.toml`, `source/system/uart_bridge/component.toml` | [Runtime, boot service and UART bridge](#runtime-boot-service-and-uart-bridge) |
 | Bench description and case table | `testbench/soc/system_tb.toml` | [Bench](#bench) |
 | Trap constants | `source/contracts/trap_causes.toml` | [Trap constants](#trap-constants) |
@@ -32,7 +33,7 @@ Every component kind also takes the [shared component keys](#shared-component-ke
 Every manifest path resolves relative to the file containing it, including SoC,
 tile, component, memory-map register, platform, runtime and bench paths.
 
-A SoC, system, component or platform manifest can name one parent with
+A SoC, system, component, platform or memory-map manifest can name one parent with
 `extends = "<path>"`. Prism checks each file's keys on its own, then merges the
 chain from the first parent down:
 
@@ -141,6 +142,8 @@ works on both supplied fabrics.
 | `board.spi."<soc>.<device>".input_delay_ns` | For SPI inputs on pins | Maximum device and clock/data trace return delay; nonnegative and below the shortest SCK half-period |
 | `board.adc.resource` | For ADC | Analog resource, `"jxadc"` on Nexys Video |
 | `board.adc.peripheral` | For ADC | Installed consumer, such as `"mcu.adc"` |
+| `board.memory.soc` | For external RAM | SoC instance whose RAM declares `prism_external_ram64_v1` |
+| `board.memory.controller` | For external RAM | [Memory controller](#memory-controllers) component manifest |
 
 A system names its board even for one SoC. Endpoint names are `<instance>.<port>` or `<bridge>.rx`/`.tx`.
 A pin routed directly to an endpoint takes the width of that SoC port.
@@ -162,6 +165,9 @@ output and enable bind to the same pads. Firmware keeps DIVIDER at or above
 shorter than the minimum SCK half-period, the peripheral clock period times
 `min_divider`. ADC binds the complete sample/control bundle to one installed
 consumer; its analog resource is reserved from digital pin bindings.
+`[board.memory]` binds one SoC's external RAM to a board memory controller. The
+controller clocks that SoC's CPU domain, so set the domain's `[clocks]` rate to
+the controller's `user_hz` in MHz ([controller signals and reset](interfaces.md#external-ram-controller)).
 [Connect signals to board pins](fpga.md#4-connect-signals-to-board-pins) gives the
 rules for sharing a connector, and [UART bridge rules](uart_upload.md#3-upload-to-several-socs)
 cover bridge targets.
@@ -200,6 +206,7 @@ named counters whose cycle count matches the firmware measurement.
 
 | Key | Required | Meaning |
 | --- | --- | --- |
+| `extends` | No | Parent memory-map manifest |
 | `rom_base`, `ram_base` | Yes | Eight-byte-aligned storage origins |
 | `rom_bytes`, `ram_bytes` | Yes | Installed bytes; positive multiples of eight |
 | `rom_reserved_bytes`, `ram_reserved_bytes` | Yes | Decoded windows; at least installed sizes |
@@ -675,6 +682,26 @@ and adapter path stays relative to the manifest that declares it.
 A platform manifest also takes the shared `examples` and `[[test_runners]]` keys;
 `make sim` on the platform manifest checks them.
 
+### Memory controllers
+
+A memory controller component connects a SoC's external RAM port to board pads.
+Your system manifest selects it with [`board.memory`](#system).
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `part`, `interfaces.memory` | Yes | FPGA part and external memory interface ID |
+| `entrypoints.adapter` | Yes | Controller wrapper top and compilation units |
+| `memory_controller.input_hz`, `.user_hz` | Yes | Platform oscillator and controller output rates |
+| `memory_controller.capacity_bytes` | Yes | Maximum installed size allowed by this controller |
+| `memory_controller.constraints` | Unless `generate_ip` | Component-relative XDC fragments |
+| `memory_controller.init_files` | No | Controller memory files used at synthesis, including calibration firmware |
+| `memory_controller.generate_ip`, `.ip_inputs` | No | Synthesis Tcl and its input files |
+| `memory_controller.exclusive_primitives` | No | Hard blocks the controller reserves against another board adapter |
+| `pads.<port>.direction`, `.width` | Yes | Physical port direction and positive bit width |
+
+The `generate_ip` script runs in the board project before RTL synthesis;
+`$output` names the board build directory.
+
 ### Runtime, boot service and UART bridge
 
 | Key | Required | Meaning |
@@ -751,6 +778,7 @@ file that supplies them.
 | `cache_dump` | Supplies the `+CACHE_DUMP` output path for RAM programs |
 | `helpers` | Extra simulation source paths relative to this bench manifest |
 | `integration_suite` | Includes a description under `testbench/soc/` in the SoC integration suite |
+| `external_memory_cases` | `case` selectors that connect the bench's external storage model; a SoC with external RAM runs only these |
 | `report` | Set `required_text`, `line_prefix` and `title` to require a simulator output marker and write matching lines to `REPORT.md` |
 
 An included case file holds only `[[cases]]` entries. Their program `source`
