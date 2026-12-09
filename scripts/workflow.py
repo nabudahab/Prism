@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.build.artifacts import skip_line
 from scripts.build.platforms import platform_part
 from scripts.build.implementation import DEFAULT_EFFORT, DEFAULT_GOAL, EFFORTS, GOALS
+from scripts.build import toolchains
 
 
 @dataclass(frozen=True)
@@ -103,7 +104,7 @@ VARIABLES = {
     'TIMEOUT_MS': ('simulated APP timeout in ms; default 100', _positive),
     'SIMULATOR': ('verilator or xsim', _choice('verilator', 'xsim')),
     'GUI': ('1 opens the Xsim waveform viewer', _flag),
-    'THREADS': ('host worker threads for Vivado, 1..8; default 4', _threads),
+    'THREADS': ('host worker threads for Vivado or Placebo, 1..8; default 4', _threads),
     'JOBS': ('parallel C++ compile jobs per Verilator model; default: CPUs available', _positive),
     'GOAL': (f'synthesis goal: {", ".join(GOALS)}; default {DEFAULT_GOAL}', _choice(*GOALS)),
     'EFFORT': (f'place-and-route effort: {", ".join(EFFORTS)}; default {DEFAULT_EFFORT}', _choice(*EFFORTS)),
@@ -111,8 +112,13 @@ VARIABLES = {
     'PORT': ('serial device of the boot service UART', _text),
     'MONITOR': ('1 prints application UART output after upload', _flag),
     'RESTART': ('1 restarts retained applications through a UART bridge', _flag),
-    'HW_TARGET': ('JTAG target filter; default *', _text),
-    'HW_SERVER': ('Vivado hardware server; default localhost:3121', _text),
+    'TOOLCHAIN': (f'FPGA toolchain: {", ".join(toolchains.NAMES)}; default {toolchains.DEFAULT}',
+                  _choice(*toolchains.NAMES)),
+    'PROGRAMMER': (f'bitstream loader: {", ".join(toolchains.PROGRAMMERS)}; default {toolchains.DEFAULT_PROGRAMMER}',
+                   _choice(*toolchains.PROGRAMMERS)),
+    'HW_TARGET': ('JTAG target filter for PROGRAMMER=vivado; default *', _text),
+    'HW_SERVER': ('Vivado hardware server for PROGRAMMER=vivado; default localhost:3121', _text),
+    'CABLE': ('openFPGALoader cable for PROGRAMMER=openfpgaloader; default: its own choice', _text),
     'BITSTREAM': ('explicit bitstream; skips descriptor matching', _path),
     'OUTPUT': ('relocated output directory; repeat it on consuming verbs', lambda value: Path(_text(value)).expanduser().resolve()),
     'OUTPUT_DIR': ('application directory that sdk creates or refreshes', lambda value: Path(_text(value)).expanduser()),
@@ -121,11 +127,12 @@ VARIABLES = {
 
 # Host tool selections that Make exports to every command; accepted on any verb.
 ENVIRONMENT = {'CROSS_COMPILE', 'CXX', 'VERILATOR', 'VIVADO', 'XVLOG', 'XELAB', 'XSIM', 'SPIKE_ROOT', 'SPIKE_LIB',
-               'PIO', 'PRISM_VERIFY_ROOT', 'PRISM_VERIFY_KEEP_MODELS', 'PRISM_VERIFY_BUDGET_MIB'}
+               'PIO', 'PRISM_VERIFY_ROOT', 'PRISM_VERIFY_KEEP_MODELS', 'PRISM_VERIFY_BUDGET_MIB',
+               'PLACEBO', 'PLACEBO_GRAPH', 'PLACEBO_DB_ROOT', 'PLACEBO_FRONTEND', 'PLACEBO_YOSYS', 'OPENFPGALOADER'}
 
 VERBS = {
     'help': Verb((), (), 'Show verbs, variables and hardware boundaries'),
-    'check': Verb(('soc', 'system'), ('OUTPUT',), 'Validate a configuration and prepare generated inputs'),
+    'check': Verb(('soc', 'system'), ('TOOLCHAIN', 'OUTPUT'), 'Validate a configuration and prepare generated inputs'),
     'lint': Verb(('soc', 'system'), ('BENCH',), 'Elaborate connected RTL with Verilator'),
     'sim': Verb(('component', 'soc', 'system'),
                 ('BENCH', 'CASE', 'COVERS', 'PROGRAM', 'IMAGE', 'APP', 'EXPECT', 'TIMEOUT_MS',
@@ -133,15 +140,15 @@ VERBS = {
                 'Run the manifest suite, selected benches or programs, or a ROM-loaded application'),
     'benchmark': Verb(('soc',), ('PROGRAM', 'MAX_CYCLES', 'MAX_INSTRUCTIONS', 'JOBS', 'OUTPUT', 'ARGS'),
                       'Measure C workloads'),
-    'synth': Verb(('soc', 'system'), ('BOUNDARY', 'PLATFORM', 'GOAL', 'THREADS', 'OUTPUT'),
+    'synth': Verb(('soc', 'system'), ('BOUNDARY', 'PLATFORM', 'TOOLCHAIN', 'GOAL', 'THREADS', 'OUTPUT'),
                   'Netlist, utilization and timing estimate'),
-    'route': Verb(('soc', 'system'), ('BOUNDARY', 'PLATFORM', 'GOAL', 'EFFORT', 'THREADS', 'OUTPUT'),
+    'route': Verb(('soc', 'system'), ('BOUNDARY', 'PLATFORM', 'TOOLCHAIN', 'GOAL', 'EFFORT', 'THREADS', 'OUTPUT'),
                   'Placed and routed design with timing'),
     'gls': Verb(('soc',), ('BENCH', 'CASE', 'PROGRAM', 'BOUNDARY', 'PLATFORM', 'NETLIST', 'CYCLES', 'MAX_CYCLES',
-                           'GOAL', 'EFFORT', 'THREADS', 'OUTPUT'), 'Compare RTL with a gate-level netlist'),
-    'bitstream': Verb(('system',), ('GOAL', 'EFFORT', 'THREADS', 'OUTPUT'),
+                           'TOOLCHAIN', 'GOAL', 'EFFORT', 'THREADS', 'OUTPUT'), 'Compare RTL with a gate-level netlist'),
+    'bitstream': Verb(('system',), ('TOOLCHAIN', 'GOAL', 'EFFORT', 'THREADS', 'OUTPUT'),
                       'Timing-checked FPGA image and bitstream.json'),
-    'program': Verb(('system',), ('HW_TARGET', 'HW_SERVER', 'BITSTREAM', 'OUTPUT'),
+    'program': Verb(('system',), ('PROGRAMMER', 'HW_TARGET', 'HW_SERVER', 'CABLE', 'BITSTREAM', 'OUTPUT'),
                     'Program the matching bitstream through JTAG'),
     'upload': Verb(('soc', 'system'), ('APP', 'PORT', 'INSTANCE', 'MONITOR', 'RESTART', 'OUTPUT'),
                    'Upload an application to the boot service, or restart bridge applications', required=('PORT',)),
@@ -387,6 +394,8 @@ def check(verb, manifest, kind, values):
     # check takes the output lock that builds hold, without replacing their run.json.
     from scripts.build.implementation import directory_lock
     if kind == 'soc':
+        if 'TOOLCHAIN' in values:
+            raise ValueError('check: TOOLCHAIN applies to system manifests, whose board it checks')
         output = values.get('OUTPUT')
         with directory_lock(output) if output else nullcontext():
             layout = soc_layout(manifest, output)
@@ -394,12 +403,15 @@ def check(verb, manifest, kind, values):
         print(f'Generated inputs: {layout.generated}')
         return
     from scripts.build.system import SystemLayout, load_system
-    from scripts.build.system_platform import render_board
+    from scripts.build.system_platform import board_design
     name, specification, board, _ = load_system(manifest)
     output = values.get('OUTPUT') or system_output(name, manifest)
     with directory_lock(output):
         selected = SystemLayout(specification, output=output, synthesis=True, board=board)
-        render_board(selected, board, stage='synth')
+        tool = toolchains.load(values.get('TOOLCHAIN', toolchains.DEFAULT), output=output, threads=4, run=None)
+        design = board_design(selected, board)
+        tool.check(design)
+        tool.write(design, 'synth', DEFAULT_GOAL)
         print(f'PASS check: {manifest}')
         print(f'Generated inputs: {selected.generated}')
 
@@ -540,10 +552,23 @@ def synthesize(verb, manifest, kind, values):
     if kind == 'system':
         return build_system(verb, manifest, kind, values)
     from scripts.build import implementation
+    toolchain = values.get('TOOLCHAIN', toolchains.DEFAULT)
+    if toolchain == 'vivado-placebo' or (toolchain == 'placebo' and verb != 'synth'):
+        raise ValueError(f'{verb}: TOOLCHAIN={toolchain} builds a system manifest; a SoC {verb} uses '
+                         + ('TOOLCHAIN=vivado or placebo' if verb == 'synth' else 'TOOLCHAIN=vivado'))
     selected = boundary(verb, values)
     layout = soc_layout(manifest, single_tile=selected in ('core', 'tile'))
     part = platform_part(values.get('PLATFORM'))
     layout.synthesis_top(selected)
+    if toolchain == 'placebo':
+        from scripts.build.toolchains.placebo import soc_synthesis
+        output = values.get('OUTPUT') or layout.build_root / 'synth' / selected / 'placebo'
+        with Action(verb, manifest, values, output, layout=layout) as action:
+            def run(command, cwd, log):
+                return action.run(command, cwd=cwd, config=manifest, log=log)
+            soc_synthesis(layout, selected, output, part=part, goal=values.get('GOAL', DEFAULT_GOAL), run=run)
+            print(f'{verb}: {output / "post_synth.v"}')
+        return
     output = soc_output(layout, verb, values, selected)
     synthesis = values.get('OUTPUT') or layout.build_root / 'synth' / selected
     vivado = os.environ.get('VIVADO', 'vivado')
@@ -574,6 +599,8 @@ def synthesize(verb, manifest, kind, values):
 
 def gls(verb, manifest, kind, values):
     from scripts import gate_level
+    if values.get('TOOLCHAIN', toolchains.DEFAULT) != 'vivado':
+        raise ValueError(f'gls: TOOLCHAIN={values["TOOLCHAIN"]} writes no gate-level netlist; gls uses TOOLCHAIN=vivado')
     layout = soc_layout(manifest, single_tile=True)
     part = platform_part(values.get('PLATFORM'))
     selected = boundary(verb, values)
@@ -601,90 +628,69 @@ def gls(verb, manifest, kind, values):
 
 
 def build_system(verb, manifest, kind, values):
-    """synth, route or bitstream for a system; bitstream also writes bitstream.json.
+    """synth, route or bitstream for a system with the TOOLCHAIN backend; bitstream also writes bitstream.json.
 
-    Synthesis writes the board directory and is reused while its inputs are
-    unchanged. route and bitstream run the same attempts in
-    board/implementation/ and reuse unchanged ones. bitstream writes
-    prism_system.bit from each passing attempt's routed checkpoint in strategy
+    Synthesis writes the backend's directory (board/ for Vivado,
+    board/<toolchain>/ otherwise) and is reused while its inputs are
+    unchanged. route and bitstream run the same attempts in its
+    implementation/ directory and reuse unchanged ones. bitstream writes
+    prism_system.bit from each passing attempt's routed result in strategy
     order and keeps the first attempt whose export succeeds.
     """
     from scripts.build import implementation
     from scripts.build.system import SystemLayout, load_system
-    from scripts.build.system_platform import render_board
+    from scripts.build.system_platform import board_design
     boundary(verb, values, 'system')
     if 'PLATFORM' in values:
         raise ValueError(f'{verb}: PLATFORM applies to SoC manifests. The system board selects its platform')
     name, specification, board, files = load_system(manifest)
     output = values.get('OUTPUT') or system_output(name, manifest)
     stage = {'synth': 'synth', 'route': 'implement', 'bitstream': 'bitstream'}[verb]
-    threads = values.get('THREADS', 4)
-    vivado = os.environ.get('VIVADO', 'vivado')
     with Action(verb, manifest, values, output) as action:
-        selected = SystemLayout(specification, output=output, synthesis=True, board=board)
-        board_files = render_board(selected, board, stage=stage, goal=values.get('GOAL', DEFAULT_GOAL))
-        directory = board_files['synthesis_tcl'].parent
-        if verb != 'synth':
-            (output / 'bitstream.json').unlink(missing_ok=True)
-
         def run(command, cwd, log):
             if verb == 'synth':
                 (output / 'bitstream.json').unlink(missing_ok=True)
             return action.run(command, cwd=cwd, log=log)
-        launcher = output / 'vivado.tcl'
-        launcher.write_text(f'set_param general.maxThreads {threads}\n'
-                            f'source {{{board_files["synthesis_tcl"]}}}\n')
-        tool = implementation.vivado_identity(vivado)
-        key = implementation.digest(board_files['synthesis_inputs'], {'tool': tool})
-        implementation.synthesize(directory, [vivado, '-mode', 'batch', '-source', launcher,
-                                              '-log', directory / 'vivado.log', '-journal', directory / 'vivado.jou'],
-                                  key, run=run)
+        tool = toolchains.load(values.get('TOOLCHAIN', toolchains.DEFAULT), output=output,
+                               threads=values.get('THREADS', 4), run=run)
+        selected = SystemLayout(specification, output=output, synthesis=True, board=board)
+        design = board_design(selected, board)
+        tool.check(design)
+        board_files = tool.write(design, stage, values.get('GOAL', DEFAULT_GOAL))
+        if verb != 'synth':
+            (output / 'bitstream.json').unlink(missing_ok=True)
+        record = tool.synthesize()
         if verb == 'synth':
-            print(f'{verb}: {directory / "post_synth.dcp"}')
+            print(f'{verb}: {tool.directory / tool.synthesis_checkpoint}')
             return
-        implemented = directory / 'implementation'
+        implemented = tool.directory / 'implementation'
         image = implemented / 'prism_system.bit'
         image.unlink(missing_ok=True)
-
-        def command(target, strategy):
-            return [vivado, '-mode', 'batch', '-log', target / 'vivado.log', '-journal', target / 'vivado.jou',
-                    '-source', board_files['tcl'], '-tclargs', threads, target, strategy]
-
-        def export(attempt):
-            # A failed export removes its image, so the image left belongs to the kept attempt.
-            target = Path(attempt['directory'])
-            returncode, _ = run([vivado, '-mode', 'batch', '-nojournal', '-log', target / 'bitstream.vivado.log',
-                                 '-source', board_files['bitstream_tcl'], '-tclargs', threads, target / 'post_route.dcp',
-                                 image], target, target / 'bitstream.log')
-            if returncode == 0 and image.is_file():
-                return True
-            image.unlink(missing_ok=True)
-            return False
         effort = values.get('EFFORT', DEFAULT_EFFORT)
         kept = implementation.implement(
-            implemented, effort, 'all', command, run=run, export=export if verb == 'bitstream' else None,
-            inputs=[directory / 'post_synth.dcp', board_files['tcl'], ROOT / 'scripts/vivado/system_clocks.tcl',
-                    ROOT / 'scripts/vivado/strategy_steps.tcl'],
-            settings={'synthesis': key, 'tool': tool})
+            implemented, effort, 'all', tool.attempt_command, run=run,
+            export=partial(tool.export, image=image) if verb == 'bitstream' else None,
+            inputs=tool.attempt_inputs(), settings={'synthesis': record['key'], 'tool': tool.identity()},
+            strategies=tool.strategies_path, routed=tool.routed_artifact, names=tool.strategy_names(effort))
         attempts = json.loads((implemented / 'effort.json').read_text())['attempts']
 
         def logs(status, name):
             return ', '.join(str(Path(attempt['directory']) / name) for attempt in attempts
                              if attempt['status'] == status)
         if kept['status'] == 'export failed':
-            raise RuntimeError(f'{verb}: Vivado could not write the bitstream of any routed design that meets '
+            raise RuntimeError(f'{verb}: {tool.label} could not write the bitstream of any routed design that meets '
                                f'timing; see {logs("export failed", "bitstream.log")}')
         if kept['status'] == 'misses timing':
             failed = logs('tool failed', 'run.log')
             raise RuntimeError(f'{verb}: timing does not close at the declared clocks with EFFORT={effort}; '
                                f'see {Path(kept["directory"]) / "run.log"}' +
-                               (f'. Vivado failed in {failed}' if failed else ''))
-        artifact = image if verb == 'bitstream' else implemented / 'post_route.dcp'
+                               (f'. {tool.label} failed in {failed}' if failed else '') + tool.timing_advice(kept))
+        artifact = image if verb == 'bitstream' else implemented / tool.routed_artifact
         if not artifact.is_file():
             raise RuntimeError(f'{verb} did not produce {artifact}')
         print(f'{verb}: {artifact}')
         if verb == 'bitstream':
-            descriptor = write_descriptor(manifest, files, selected, board, board_files, artifact, output)
+            descriptor = write_descriptor(manifest, files, selected, board, board_files, artifact, output, tool)
             print(f'Bitstream descriptor: {descriptor}')
 
 
@@ -713,24 +719,24 @@ def descriptor_inputs(files, selected, board_files):
     return sorted({str(path) for path in map(Path.resolve, map(Path, inputs)) if path.suffix != '.py'})
 
 
-def write_descriptor(manifest, files, selected, board, board_files, bitstream, output):
-    """Record what a bitstream was built from; program and upload re-check it."""
+def write_descriptor(manifest, files, selected, board, board_files, bitstream, output, tool):
+    """Record what a bitstream was built from and with which toolchain; program and upload re-check it.
+
+    The toolchain identity records large device data, such as a Placebo
+    graph, by path, size and time rather than by hash."""
     def digest(path):
         return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-    from scripts.build.implementation import vivado_identity
-    vivado = vivado_identity(os.environ.get('VIVADO', 'vivado'))
     bridges = {}
     for name, record in selected.uart_bridges.items():
         path = selected.generated / name / 'bridge-target.json'
         bridges[name] = {'path': str(path), 'sha256': digest(path), 'targets': list(record['spec'].targets)}
     descriptor = {
-        'schema': 'prism_bitstream_v1',
+        'schema': 'prism_bitstream_v2',
         'manifest': str(manifest),
         'part': platform_part(board.platform),
-        'vivado': (vivado.get('version') or 'unavailable').splitlines()[0] if vivado.get('version') else 'unavailable',
+        'toolchain': {'name': tool.name, 'version': tool.version(), 'identity': tool.identity()},
         'bitstream': {'path': str(bitstream), 'sha256': digest(bitstream)},
-        'reports': {name: str(bitstream.parent / name) for name in
-                    ('timing_summary.rpt', 'utilization.rpt', 'route_status.rpt', 'drc.rpt')},
+        'reports': {name: str(bitstream.parent / name) for name in tool.reports},
         'clocks': {source.domain: source.mhz for source in board.clocks},
         'inputs': {path: digest(path) for path in descriptor_inputs(files, selected, board_files)},
         'upload_targets': {name: {'path': record['software_target'], 'sha256': digest(record['software_target'])}
@@ -742,6 +748,10 @@ def write_descriptor(manifest, files, selected, board, board_files, bitstream, o
     return path
 
 
+# bitstream.json schemas that program and upload accept; v1 predates the toolchain record.
+DESCRIPTOR_SCHEMAS = ('prism_bitstream_v1', 'prism_bitstream_v2')
+
+
 def matching_descriptor(manifest, output):
     """Return bitstream.json for this manifest after re-hashing every recorded input."""
     from scripts.build.system import load_system
@@ -751,8 +761,8 @@ def matching_descriptor(manifest, output):
         raise ValueError(f'No bitstream for {manifest} in {output}; run make bitstream {manifest}'
                          ' (with the same OUTPUT)')
     descriptor = json.loads(path.read_text())
-    if descriptor.get('schema') != 'prism_bitstream_v1':
-        raise ValueError(f'{path}: not a prism_bitstream_v1 descriptor')
+    if descriptor.get('schema') not in DESCRIPTOR_SCHEMAS:
+        raise ValueError(f'{path}: not a ' + ' or '.join(DESCRIPTOR_SCHEMAS) + ' descriptor')
     if descriptor['manifest'] != str(manifest):
         raise ValueError(f'{path} was built from {descriptor["manifest"]}, not {manifest}')
     if descriptor['part'] != platform_part(board.platform):
@@ -772,18 +782,23 @@ def matching_descriptor(manifest, output):
 
 
 def program(verb, manifest, kind, values):
+    """Load the bitstream that bitstream.json matches, or BITSTREAM, with PROGRAMMER."""
     from scripts.build.system import load_system
+    programmer = values.get('PROGRAMMER', toolchains.DEFAULT_PROGRAMMER)
+    _, rejected = toolchains.program_command(programmer, '', values)
+    misplaced = [key for key in rejected if key in values]
+    if misplaced:
+        raise ValueError(f'program: {", ".join(misplaced)} selects a device for another programmer; '
+                         f'PROGRAMMER={programmer} does not accept it')
     name, _, _, _ = load_system(manifest)
     output = values.get('OUTPUT') or system_output(name, manifest)
     if 'BITSTREAM' in values:
         bitstream = values['BITSTREAM']
     else:
         bitstream = Path(matching_descriptor(manifest, output)['bitstream']['path'])
+    command, _ = toolchains.program_command(programmer, bitstream, values)
     with Action(verb, manifest, values, output / 'program') as action:
-        action.run([os.environ.get('VIVADO', 'vivado'), '-mode', 'batch', '-notrace', '-nojournal',
-                    '-log', 'program_board.log', '-source', ROOT / 'scripts/vivado/program_board.tcl',
-                    '-tclargs', bitstream, values.get('HW_TARGET', '*'), values.get('HW_SERVER', 'localhost:3121')],
-                   cwd=output / 'program')
+        action.run(command, cwd=output / 'program')
         action.record['programmed_bitstream'] = str(bitstream)
 
 

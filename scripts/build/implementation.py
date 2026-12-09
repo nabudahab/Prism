@@ -1,17 +1,21 @@
-"""Synthesis reuse and the GOAL and EFFORT choices of the Vivado flow.
+"""Synthesis reuse and the GOAL and EFFORT choices of the FPGA toolchains.
 
-scripts/vivado/strategies.toml chooses the Vivado settings behind each GOAL
-and EFFORT value; this module validates that table and runs it.
+A strategy table chooses the tool settings behind each GOAL and EFFORT value;
+this module validates that table and runs it. scripts/vivado/strategies.toml,
+the default, lists Vivado commands; a toolchain such as Placebo names its own
+table, whose strategies are option lists (see table()).
 
 Synthesis runs once per set of inputs. A synthesis directory's
 synthesis.json records the key of the netlist it holds, and a caller that asks
-for the same key reuses post_synth.dcp instead of running Vivado again.
+for the same key reuses that netlist (post_synth.dcp for Vivado) instead of
+running the tool again.
 
 Implementation runs the strategies of one EFFORT level in order, each in its
-own Vivado process under attempts/<strategy>/, so a tool failure in one
+own tool process under attempts/<strategy>/, so a tool failure in one
 attempt leaves the others. It stops at the first attempt that passes: timing
-met, Vivado exited successfully, post_route.dcp written and, when the caller
-exports a product such as a bitstream from it, that export succeeded.
+met, the tool exited successfully, the routed artifact (post_route.dcp for
+Vivado) written and, when the caller exports a product such as a bitstream
+from it, that export succeeded.
 Otherwise it keeps the completed attempt with the best slack; an attempt whose
 tool failed is never kept. The implementation directory links to the kept
 attempt's files (copies them if linking fails), and effort.json records every
@@ -55,6 +59,8 @@ SYNTHESIS_SCRIPTS = (*(ROOT / 'scripts/vivado' / name for name in (
 AUDIT_FAILURE = 'Structural audit failed: '
 # Words that reach Tcl unquoted: command names, options and directive names.
 WORD = re.compile(r'^-?[A-Za-z][A-Za-z0-9_]*$')
+# Words of an option-list strategy: options and their values, passed as argv.
+OPTION = re.compile(r'^(--?[a-z][a-z0-9-]*|[A-Za-z0-9_.]+)$')
 # Timing criteria: which worst slacks an attempt must keep non-negative.
 CRITERIA = {'internal': ('internal_setup', 'internal_hold'), 'all': ('setup', 'hold')}
 # The routed checkpoint every implementation attempt writes beside timing.json.
@@ -72,42 +78,87 @@ SELECTED = (ROUTED, 'post_place.dcp', 'timing.json', MISSED, 'summary.txt', 'tim
             'clocks.rpt', 'setup_by_edge.csv', 'clock_timing_post_route.csv', 'clock_timing_post_route.txt')
 
 
-def table():
-    """Return the validated strategy table."""
-    data = tomllib.loads(TABLE.read_text())
+def options_table(data):
+    """Whether a loaded table uses the option-list schema: every strategy is a list."""
+    strategies = data.get('strategy', {})
+    return bool(strategies) and all(isinstance(strategy, list) for strategy in strategies.values())
+
+
+def _words(value, pattern):
+    return isinstance(value, list) and all(isinstance(word, str) and pattern.match(word) for word in value)
+
+
+def table(path=None):
+    """Return the validated strategy table at PATH, by default TABLE.
+
+    The Vivado schema gives every GOAL a [goal.NAME] synth_design word list and
+    each [strategy.NAME] place and route command lists. The option-list schema
+    gives [goal] NAME = options for the goals the tool offers, [strategy]
+    NAME = options, and netlist = the strategies tried at every EFFORT when
+    the design is a synthesized netlist (default: default). Both list [effort].
+    """
+    path = Path(TABLE if path is None else path)
+    data = tomllib.loads(path.read_text())
     goals = data.get('goal', {})
     strategies = data.get('strategy', {})
     efforts = data.get('effort', {})
-    for goal in GOALS:
-        options = goals.get(goal, {}).get('synth_design')
-        if not isinstance(options, list) or not all(isinstance(word, str) and WORD.match(word) for word in options):
-            raise ValueError(f'{TABLE}: goal.{goal}.synth_design must be a list of option words')
-    for name, strategy in strategies.items():
-        for stage in ('place', 'route'):
-            commands = strategy.get(stage)
-            if not isinstance(commands, list) or not commands or not all(
-                    isinstance(command, list) and command and
-                    all(isinstance(word, str) and WORD.match(word) for word in command) for command in commands):
-                raise ValueError(f'{TABLE}: strategy.{name}.{stage} must list commands of option words')
+    if options_table(data):
+        if not goals or not set(goals) <= set(GOALS) or not all(_words(value, OPTION) for value in goals.values()):
+            raise ValueError(f'{path}: [goal] must map goals among {", ".join(GOALS)} to option lists')
+        for name, options in strategies.items():
+            if not _words(options, OPTION):
+                raise ValueError(f'{path}: strategy.{name} must be a list of option words')
+        netlist = data.setdefault('netlist', ['default'])
+        if not isinstance(netlist, list) or not netlist or any(name not in strategies or strategies[name]
+                                                                 for name in netlist):
+            raise ValueError(f'{path}: netlist must list known strategies that pass no options')
+    else:
+        for goal in GOALS:
+            if not _words(goals.get(goal, {}).get('synth_design'), WORD):
+                raise ValueError(f'{path}: goal.{goal}.synth_design must be a list of option words')
+        for name, strategy in strategies.items():
+            for stage in ('place', 'route'):
+                commands = strategy.get(stage)
+                if not isinstance(commands, list) or not commands or not all(
+                        command and _words(command, WORD) for command in commands):
+                    raise ValueError(f'{path}: strategy.{name}.{stage} must list commands of option words')
     for level in EFFORTS:
         names = efforts.get(level)
         if not isinstance(names, list) or not names:
-            raise ValueError(f'{TABLE}: effort.{level} must list at least one strategy')
+            raise ValueError(f'{path}: effort.{level} must list at least one strategy')
         unknown = [name for name in names if name not in strategies]
         if unknown:
-            raise ValueError(f'{TABLE}: effort.{level} names unknown strategies ' + ', '.join(unknown))
+            raise ValueError(f'{path}: effort.{level} names unknown strategies ' + ', '.join(unknown))
     return data
 
 
-def synth_options(goal):
-    """synth_design options for GOAL, as separate words."""
-    return list(table()['goal'][goal]['synth_design'])
+def synth_options(goal, path=None):
+    """Synthesis options for GOAL, as separate words; a goal the table omits raises ValueError."""
+    data = table(path)
+    if not options_table(data):
+        return list(data['goal'][goal]['synth_design'])
+    if goal not in data['goal']:
+        raise ValueError(f'GOAL={goal} is unavailable with this toolchain; its strategy table offers ' +
+                         ', '.join(data['goal']))
+    return list(data['goal'][goal])
 
 
-def strategy_tcl(name):
+def strategy_file(name, path=None):
+    """(file name, text) of the strategy file that one attempt's command reads.
+
+    A Vivado strategy is Tcl that the attempt script sources; an option-list
+    strategy is JSON {"strategy": NAME, "options": [...]}.
+    """
+    data = table(path)
+    if options_table(data):
+        return 'strategy.json', json.dumps({'strategy': name, 'options': data['strategy'][name]}) + '\n'
+    return 'strategy.tcl', strategy_tcl(name, path)
+
+
+def strategy_tcl(name, path=None):
     """Tcl that sets prism_place_steps and prism_route_steps for one strategy."""
-    strategy = table()['strategy'][name]
-    lines = [f'# Strategy {name} from {TABLE.relative_to(ROOT)}']
+    strategy = table(path)['strategy'][name]
+    lines = [f'# Strategy {name} from {Path(TABLE if path is None else path).relative_to(ROOT)}']
     for stage in ('place', 'route'):
         commands = ' '.join('{' + ' '.join(command) + '}' for command in strategy[stage])
         lines.append(f'set prism_{stage}_steps {{{commands}}}')
@@ -180,17 +231,18 @@ def run_logged(command, cwd, log, *, echo=False, record=None, env=None, check=Fa
     return returncode, Path(log).read_text(errors='replace')
 
 
-def synthesize(directory, command, key, *, run):
+def synthesize(directory, command, key, *, run, checkpoint='post_synth.dcp'):
     """Run COMMAND in DIRECTORY unless its synthesis.json holds KEY; return the synthesis record.
 
-    run(command, cwd, log) returns (returncode, output text). A failed
+    run(command, cwd, log) returns (returncode, output text). CHECKPOINT names
+    the netlist file that COMMAND writes in DIRECTORY. A failed
     cache-boundary audit that left a checkpoint is returned in
     record['audit_failure'] as its failing categories; any other failure
     raises RuntimeError.
     """
     directory.mkdir(parents=True, exist_ok=True)
     record_path = directory / 'synthesis.json'
-    checkpoint = directory / 'post_synth.dcp'
+    checkpoint = directory / checkpoint
     if record_path.is_file():
         record = json.loads(record_path.read_text())
         if record.get('key') == key and checkpoint.is_file():
@@ -246,10 +298,10 @@ def score(timing, criterion):
     return (hold is not None and hold >= 0, setup if setup is not None else float('-inf'))
 
 
-def classify(attempt, criterion):
+def classify(attempt, criterion, routed=ROUTED):
     """Set an attempt record's met and status from its timing, return code and files.
 
-    passed: timing met, the tool exited 0 and the run produced a routed checkpoint.
+    passed: timing met, the tool exited 0 and the run produced ROUTED.
     misses timing: routed, with slack that misses CRITERION, and an exit of 0
     or the timing assertion's exit: status ASSERTED, MISSED written and a
     negative slack.
@@ -261,7 +313,7 @@ def classify(attempt, criterion):
     target = Path(attempt['directory'])
     timing = attempt['timing']
     attempt['met'] = met(timing, criterion)
-    routed = timing is not None and ((target / ROUTED).is_file() or attempt.get('pruned', False))
+    routed = timing is not None and ((target / routed).is_file() or attempt.get('pruned', False))
     negative = routed and any(timing[name] is not None and timing[name] < 0 for name in CRITERIA[criterion])
     # The timing assertion writes MISSED only after finding both worst paths.
     complete = timing is not None and all(timing[name] is not None for name in CRITERIA[criterion])
@@ -275,7 +327,7 @@ def classify(attempt, criterion):
     return attempt
 
 
-def outcome(attempt):
+def outcome(attempt, routed=ROUTED):
     """The words that follow 'Strategy <name>: ' for an attempt."""
     if attempt['status'] == 'passed':
         return 'meets timing'
@@ -285,12 +337,12 @@ def outcome(attempt):
         return 'misses timing'
     if attempt['timing'] is None:
         return 'no timing result'
-    if not (Path(attempt['directory']) / ROUTED).is_file():
-        return f'no {ROUTED}'
+    if not (Path(attempt['directory']) / routed).is_file():
+        return f'no {routed}'
     return f'tool failed after timing analysis (exit {attempt["returncode"]})'
 
 
-def attempt_result(target, strategy, returncode, criterion, *, pruned=False):
+def attempt_result(target, strategy, returncode, criterion, *, pruned=False, routed=ROUTED):
     """The classified record of the attempt in TARGET, with the slack its timing.json reports."""
     try:
         timing = json.loads((target / 'timing.json').read_text())
@@ -305,23 +357,23 @@ def attempt_result(target, strategy, returncode, criterion, *, pruned=False):
     attempt = {'strategy': strategy, 'directory': str(target), 'returncode': returncode, 'timing': timing}
     if pruned:
         attempt['pruned'] = True
-    return classify(attempt, criterion)
+    return classify(attempt, criterion, routed)
 
 
-def outcome_files(target):
+def outcome_files(target, routed=ROUTED):
     """sha256 of each file in TARGET that decides an attempt's status."""
     return {name: hashlib.sha256((target / name).read_bytes()).hexdigest()
-            for name in (ROUTED, 'timing.json', MISSED) if (target / name).is_file()}
+            for name in (routed, 'timing.json', MISSED) if (target / name).is_file()}
 
 
-def recorded(target, fingerprint=None):
+def recorded(target, fingerprint=None, routed=ROUTED):
     """Return TARGET's record if its files and requested fingerprint match."""
     try:
         record = json.loads((target / 'attempt.json').read_text())
         if (fingerprint is None or record['fingerprint'] == fingerprint) and \
                 isinstance(record['fingerprint'], str) and type(record['returncode']) is int and \
-                record['outputs'] == outcome_files(target) and type(record.get('pruned', False)) is bool and \
-                (not record.get('pruned') or (ROUTED not in record['outputs'] and 'timing.json' in record['outputs'])):
+                record['outputs'] == outcome_files(target, routed) and type(record.get('pruned', False)) is bool and \
+                (not record.get('pruned') or (routed not in record['outputs'] and 'timing.json' in record['outputs'])):
             return record
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -335,54 +387,56 @@ def write_attempt_record(target, record):
     staged.replace(target / 'attempt.json')
 
 
-def prune_checkpoints(target, status):
+def prune_checkpoints(target, status, routed=ROUTED):
     """Discard checkpoints while preserving a matching completed attempt's outcome."""
-    if (target / ROUTED).is_file():
-        record = recorded(target)
-        (target / ROUTED).unlink()
+    if (target / routed).is_file():
+        record = recorded(target, routed=routed)
+        (target / routed).unlink()
         if record is not None:
             # Validate before deletion, so pruning cannot certify changed results.
-            record['outputs'].pop(ROUTED)
+            record['outputs'].pop(routed)
             record['pruned'] = True
             record['export_failed'] = status == 'export failed'
             write_attempt_record(target, record)
     (target / 'post_place.dcp').unlink(missing_ok=True)
 
 
-def implement(directory, effort, criterion, command, *, run, inputs, settings, export=None):
+def implement(directory, effort, criterion, command, *, run, inputs, settings, export=None,
+              strategies=None, routed=ROUTED, names=None):
     """Run EFFORT's strategies into DIRECTORY, reusing unchanged attempts; return the kept attempt.
 
-    command(attempt_directory, strategy_file) returns the Vivado argv of one
-    attempt without writing files; the attempt writes post_route.dcp and
-    timing.json beside its reports. run(command, cwd, log) returns
+    STRATEGIES is the strategy table, by default TABLE; NAMES, when given,
+    replaces its EFFORT list. command(attempt_directory, strategy_file)
+    returns the tool argv of one attempt without writing files; the attempt
+    writes ROUTED and timing.json beside its reports. run(command, cwd, log) returns
     (returncode, output text). CRITERION names the slacks an attempt must keep
     non-negative: 'internal' for register-to-register paths or 'all' for every
     constrained path. INPUTS and SETTINGS are the files and values an attempt
     depends on that its argv and strategy do not show: the synthesis key, the
-    checkpoint it opens, the scripts it sources and the Vivado identity.
+    checkpoint it opens, the scripts it sources and the tool identity.
     export(attempt), when given, returns whether an attempt that meets timing
     wrote its product. A failed export advances to the next strategy; a pruned
     export failure is reused until that attempt needs its checkpoint.
     Raises RuntimeError when no attempt completes.
     """
-    names = table()['effort'][effort]
+    names = table(strategies)['effort'][effort] if names is None else names
     key = digest(inputs, settings)
     directory.mkdir(parents=True, exist_ok=True)
     # Withdraw published files before any attempt writes to their linked inodes,
     # so a failed run leaves none looking selected. The caller's own files stay.
     published = {path.name for path in directory.glob('attempts/*/*') if path.is_file()}
-    for name in published | set(SELECTED):
+    for name in published | set(SELECTED) | {routed}:
         (directory / name).unlink(missing_ok=True)
 
     def run_attempt(name, *, reuse=True):
         target = directory / 'attempts' / name
-        strategy = strategy_tcl(name)
-        strategy_file = target / 'strategy.tcl'
-        argv = [str(part) for part in command(target, strategy_file)]
+        filename, strategy = strategy_file(name, strategies)
+        strategy_path = target / filename
+        argv = [str(part) for part in command(target, strategy_path)]
         fingerprint = digest([], {'inputs': key, 'argv': argv, 'strategy': strategy})
-        record = recorded(target, fingerprint) if reuse else None
+        record = recorded(target, fingerprint, routed) if reuse else None
         attempt = None if record is None else attempt_result(
-            target, name, record['returncode'], criterion, pruned=record.get('pruned', False))
+            target, name, record['returncode'], criterion, pruned=record.get('pruned', False), routed=routed)
         if attempt is not None and attempt.get('pruned') and attempt['status'] == 'passed':
             if export is not None and record.get('export_failed') is True:
                 attempt['status'] = 'export failed'
@@ -399,16 +453,16 @@ def implement(directory, effort, criterion, command, *, run, inputs, settings, e
             for path in target.iterdir():
                 if path.is_file():
                     path.unlink()
-            strategy_file.write_text(strategy)
+            strategy_path.write_text(strategy)
             returncode, _ = run(argv, target, target / 'run.log')
-            attempt = attempt_result(target, name, returncode, criterion)
+            attempt = attempt_result(target, name, returncode, criterion, routed=routed)
             attempt['reused'] = False
             if attempt['status'] != 'tool failed':
                 write_attempt_record(target, {'fingerprint': fingerprint, 'returncode': returncode,
-                                              'outputs': outcome_files(target)})
+                                              'outputs': outcome_files(target, routed)})
         if attempt['status'] == 'passed' and export is not None and not export(attempt):
             attempt['status'] = 'export failed'
-        print(f'Strategy {name}: {outcome(attempt)}', flush=True)
+        print(f'Strategy {name}: {outcome(attempt, routed)}', flush=True)
         return attempt
 
     attempts = []
@@ -431,7 +485,7 @@ def implement(directory, effort, criterion, command, *, run, inputs, settings, e
     statuses = {attempt['strategy']: attempt['status'] for attempt in attempts}
     for target in (directory / 'attempts').iterdir():
         if target.is_dir() and target.name != kept['strategy']:
-            prune_checkpoints(target, statuses.get(target.name))
+            prune_checkpoints(target, statuses.get(target.name), routed)
     for path in Path(kept['directory']).iterdir():
         if path.is_file():
             destination = directory / path.name

@@ -4,7 +4,7 @@ Build a bitstream for your [system](glossary.md), program a Nexys Video, handle 
 
 ## Before you start
 
-- [Install the tools](getting-started.md#2-install-the-tools), including Vivado and its cable drivers
+- [Install the tools](getting-started.md#2-install-the-tools), including Vivado and its cable drivers, or Placebo and openFPGALoader
 - [Build and program the FPGA](nexys_video_quickstart.md#2-build-and-program-the-fpga)
 - [Nexys Video reference manual](https://digilent.com/reference/_media/reference/programmable-logic/nexys-video/nexys-video_rm.pdf)
 
@@ -95,6 +95,27 @@ running application and the boot stacks.
 If calibration fails, the controller holds the SoC in reset and the boot
 service stays silent. Reprogramming the FPGA starts calibration again.
 [Controller and reset contract](interfaces.md#external-ram-controller)
+
+### Build with Placebo
+
+`TOOLCHAIN` chooses the tools that build the bitstream. Install Placebo and its
+device data for the board's part ([install the tools](getting-started.md#2-install-the-tools)),
+then build with Placebo's place and route on Vivado's netlist:
+
+```sh
+export PLACEBO_GRAPH=/path/to/device.pdb PLACEBO_DB_ROOT=/path/to/database
+make bitstream configs/system.toml TOOLCHAIN=vivado-placebo
+```
+
+Expect `bitstream: …/generated/synth/board/vivado-placebo/implementation/prism_system.bit`
+and `Bitstream descriptor: …/bitstream.json`. Vivado synthesizes in this
+mode, so its clock-crossing exceptions reach place and route.
+`TOOLCHAIN=placebo` builds without Vivado. It reads only the board's constraint
+files, so it times clock-domain crossings between different board clocks as
+ordinary paths; when such a path misses timing, the failure message lists the
+worst paths and suggests `TOOLCHAIN=vivado-placebo`.
+[FPGA toolchains](build-system.md#fpga-toolchains) lists what each toolchain
+builds and rejects.
 
 ## 2. Handle a clock or timing failure
 
@@ -276,6 +297,20 @@ one matching cable must open and contain one FPGA.
 `HW_SERVER` names another Vivado hardware server; the default is `localhost:3121`.
 `BITSTREAM=<file>` programs that image without matching it to the manifest.
 A build relocated with `OUTPUT` needs the same `OUTPUT` on `program` and `upload`.
+
+To program without Vivado, use [openFPGALoader](https://trabucayre.github.io/openFPGALoader/)
+with the board's cable name:
+
+```sh
+make program configs/system.toml PROGRAMMER=openfpgaloader CABLE=digilent
+```
+
+Expect `Running: openFPGALoader --cable digilent …/prism_system.bit`, then the
+harts start in the boot service as with Vivado. `program` checks
+`bitstream.json` the same way for either programmer and stops when
+openFPGALoader fails. `CABLE` is optional;
+[openFPGALoader's cable list](https://trabucayre.github.io/openFPGALoader/compatibility/cable.html)
+names the values. `HW_TARGET` and `HW_SERVER` apply only to `PROGRAMMER=vivado`.
 
 Use J13 for applications: [firmware](firmware.md) covers builds and
 [UART upload](uart_upload.md) covers upload and recovery. Press CPU_RESETN to

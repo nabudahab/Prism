@@ -50,12 +50,21 @@ def spike_available():
                 for name in ('riscv', 'fesvr', 'softfloat', 'disasm')))
 
 
+def placebo_available():
+    """Check the Placebo executable, its compiled device graph with .nodes index, and its device database."""
+    graph, database = os.environ.get('PLACEBO_GRAPH'), os.environ.get('PLACEBO_DB_ROOT')
+    return (_tool('PLACEBO', 'placebo')() and bool(graph) and Path(graph).is_file() and
+            Path(graph).with_suffix('.nodes').is_file() and bool(database) and Path(database).is_dir())
+
+
 # name: (available?, optional, how to provide it)
 REQUIREMENTS = {
     'verilator': (_tool('VERILATOR', 'verilator'), False, 'install Verilator (docs/getting-started.md)'),
     'riscv-gcc': (_tool('CROSS_COMPILE', 'riscv-none-elf-', 'gcc'), False,
                   'set CROSS_COMPILE to a RISC-V GCC prefix (docs/getting-started.md)'),
     'vivado': (_tool('VIVADO', 'vivado'), True, 'put Vivado on PATH'),
+    'placebo': (placebo_available, True,
+                'put placebo on PATH and set PLACEBO_GRAPH and PLACEBO_DB_ROOT (docs/build-system.md)'),
     'spike': (spike_available, True,
               'set SPIKE_ROOT and SPIKE_LIB to built Spike headers and libraries (docs/verification.md)'),
 }

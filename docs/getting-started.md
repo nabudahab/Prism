@@ -68,6 +68,18 @@ that use the tool.
   [Install Vivado](https://docs.amd.com/r/2025.2-English/ug973-vivado-release-notes-install-license/Installing-the-Vivado-Design-Suite-Tools).
   - **Cable drivers** let `make program` reach the board through JTAG.
     [Install cable drivers](https://docs.amd.com/r/2025.2-English/ug973-vivado-release-notes-install-license/Installing-Cable-Drivers).
+- **Placebo**, optional, places, routes and writes bitstreams with
+  `TOOLCHAIN=placebo` or `TOOLCHAIN=vivado-placebo`, and synthesizes with
+  `TOOLCHAIN=placebo`. It needs a compiled device graph with its `.nodes` index
+  and a device database for the board's part. `PLACEBO` names the command; the
+  default is `placebo`. `PLACEBO_GRAPH` and `PLACEBO_DB_ROOT` locate the device
+  data ([FPGA toolchains](build-system.md#fpga-toolchains)). With its Yosys
+  frontend, `PLACEBO_YOSYS` names Yosys; the default is `yosys`.
+  [Install Yosys](https://yosyshq.readthedocs.io/projects/yosys/en/latest/getting_started/installation.html).
+- **openFPGALoader**, optional, programs the board with
+  `PROGRAMMER=openfpgaloader` and needs no Vivado installation.
+  `OPENFPGALOADER` names the command; the default is `openFPGALoader`.
+  [Install openFPGALoader](https://trabucayre.github.io/openFPGALoader/guide/install.html).
 - **Spike**, for program comparisons, built at the revision that CI pins as
   `SPIKE_REVISION` in [its workflow](../.github/workflows/verification.yml).
   `SPIKE_ROOT` and `SPIKE_LIB` locate its headers and libraries. `sim` with

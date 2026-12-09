@@ -173,7 +173,11 @@ class HandlerTests(unittest.TestCase):
         if 'log' not in options:
             return None
         directory = Path(options['cwd'])
-        if any(word.endswith('synthesize.tcl') for word in command):
+        if command[1:2] == ['synth']:
+            # placebo synth writes its netlist and ends its log with a line of resource counts.
+            Path(command[command.index('--output') + 1]).write_text(' '.join(command))
+            Path(options['log']).write_text('{"luts": 12, "ffs": 34, "carry4": 0}\n')
+        elif any(word.endswith('synthesize.tcl') for word in command):
             # The netlist differs with the synthesis command, as a GOAL change makes it.
             (directory / 'post_synth.dcp').write_text(' '.join(command))
             (directory / 'summary.txt').write_text('synthesis estimate\n')
@@ -522,6 +526,27 @@ class HandlerTests(unittest.TestCase):
         self.assertEqual(command[-3:], ['soc', '-directive', 'AreaOptimized_high'])
         with self.assertRaisesRegex(ValueError, 'GOAL: expected one of fmax, area'):
             self.invoke('synth', str(BASE), PLATFORM, 'GOAL=power')
+
+    @patch.dict(os.environ, {'PLACEBO': 'placebo', 'PLACEBO_FRONTEND': 'slang'})
+    def test_soc_synthesis_with_placebo_writes_a_design_file_and_reuses_the_netlist(self):
+        self.invoke('synth', str(BASE), PLATFORM, 'TOOLCHAIN=placebo', 'BOUNDARY=tile')
+        command, options = self.commands[-1]
+        self.assertEqual(command[:4], ['placebo', 'synth', '--design', str(self.output / 'design.toml')])
+        self.assertEqual(command[4:], ['--output', str(self.output / 'post_synth.v'), '--frontend', 'slang'])
+        self.assertEqual(options['cwd'], self.output)
+        design = (self.output / 'design.toml').read_text()
+        self.assertIn('schema_version = 1', design)
+        self.assertIn(f'part = "{workflow.platform_part(fixture_board())}"', design)
+        self.assertIn('defines = ["SYNTHESIS"]', design)
+        self.assertNotIn('constraints', design)
+        self.assertEqual(json.loads((self.output / 'utilization.json').read_text())['luts'], 12)
+        self.invoke('synth', str(BASE), PLATFORM, 'TOOLCHAIN=placebo', 'BOUNDARY=tile')
+        self.assertEqual(len(self.commands), 1)
+        with self.assertRaisesRegex(ValueError, 'GOAL=area is unavailable with this toolchain'):
+            self.invoke('synth', str(BASE), PLATFORM, 'TOOLCHAIN=placebo', 'GOAL=area')
+        with patch.dict(os.environ, {'PLACEBO_FRONTEND': 'other'}), \
+                self.assertRaisesRegex(ValueError, 'PLACEBO_FRONTEND must be yosys or slang'):
+            self.invoke('synth', str(BASE), PLATFORM, 'TOOLCHAIN=placebo')
 
     def test_effort_tries_strategies_in_order_until_one_meets_timing(self):
         def strategies():
