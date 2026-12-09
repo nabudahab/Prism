@@ -48,6 +48,18 @@ class SoftwareTargetTests(unittest.TestCase):
         self.assertEqual(path.stat().st_mtime_ns, published.st_mtime_ns)
         self.assertEqual(path.read_bytes(), b'second')
 
+    def test_inherited_map_parent_is_a_target_input(self):
+        child = self.directory / 'child/memory.toml'
+        child.parent.mkdir()
+        child.write_text('extends = "../memory.toml"\nram_bytes = 0x20000\n')
+        parent = str(self.map.resolve())
+        first = export(child, 'rv32i_zicsr', self.output)
+        self.assertIn(str(child.resolve()), first['inputs'])
+        self.assertIn(parent, first['inputs'])
+        self.map.write_text(self.map.read_text() + '# Parent edit\n')
+        second = export(child, 'rv32i_zicsr', self.output)
+        self.assertNotEqual(first['inputs'][parent], second['inputs'][parent])
+
     def test_exports_without_rtl_or_cpu_configuration(self):
         target = export(self.map, 'rv32i_zicsr', self.output)
         self.assertEqual(target['compiler'], {'march': 'rv32i_zicsr', 'abi': 'ilp32'})

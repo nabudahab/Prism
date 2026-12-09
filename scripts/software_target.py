@@ -72,7 +72,7 @@ def export(memory_map, march, output, *, abi=None, runtime=None, selected_layout
         raise ValueError('Runtime requires ISA extensions: ' + ', '.join(sorted(missing)))
     if profile.get('emulated_extensions'):
         raise ValueError('This exporter supplies no instruction-emulation runtime')
-    memory = manifests.memory_map(memory_map)[0]
+    memory, map_files = manifests.memory_map(memory_map)
     stack = profile['stack_bytes']
     count = selected_layout.config.get('num_tiles', 1) if selected_layout is not None else hart_count
     if type(count) is not int or count < 1:
@@ -136,7 +136,7 @@ def export(memory_map, march, output, *, abi=None, runtime=None, selected_layout
             ('header', 'prism_memory_map.h'), ('isa_header', 'riscv.h'), ('linker_regions', 'memory.ld'),
             ('runtime_linker', 'runtime.ld'), ('linker', 'linker.ld'))},
         'inputs': {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
-                   for path in (memory_map, runtime, *sources.values(), *extras, *headers, *register_inputs)},
+                   for path in (*map_files, runtime, *sources.values(), *extras, *headers, *register_inputs)},
         'limitations': [
             'ISA selection is a compiler request; hardware compatibility is not checked.',
             'The map declares address reservations, not installed peripheral presence.',
