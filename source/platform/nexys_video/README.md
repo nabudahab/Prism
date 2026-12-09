@@ -71,8 +71,9 @@ negative input within 0–0.5 V relative to analog ground; consult
 LVCMOS12 matches bank 15's default 1.2-V VADJ supply and the slide switches.
 Keep each auxiliary input at or below VADJ as well as within the analog limits.
 
-## DDR3 memory
+## DDR3 through MiG
 
+The [LiteDRAM core](litedram/README.md) is the other supplied DDR3 controller.
 The [MiG adapter](mig/component.toml) connects the 512 MiB DDR3 device to the
 SoC in the 80 MHz MiG user clock domain. Its native port transfers eight
 16-bit words per command. Byte-offset bit 3 selects the lower or upper eight

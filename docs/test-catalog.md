@@ -133,7 +133,7 @@ components runs the same cases.
 | `source/soc/peripherals/adc/tb/adc_tb.sv` | Sample slots, channel IDs, IRQ masking, DMA request level | `source/soc/peripherals/adc/component.toml` | [ADC](adc.md#test-it) |
 | `source/soc/peripherals/dma/tb/dma_tb.sv` | Registers, transfers, pacing, channels, errors, REPEAT passes and rings | `source/soc/peripherals/dma/component.toml` | [DMA](dma.md#test-it) |
 | `source/platform/nexys_video/adc/tb/nexys_video_adc_tb.sv` | XADC adapter at dividers 2, 4 and 255 | `source/platform/nexys_video/adc/component.toml` | [ADC](adc.md#test-it) |
-| `source/platform/nexys_video/mig/tb/nexys_video_mig_tb.sv` | Native DDR bursts, byte masks, backpressure and warm reset | `source/platform/nexys_video/mig/component.toml` | [DDR3 on Nexys Video](fpga.md#build-and-test-ddr3-on-nexys-video) |
+| `source/platform/nexys_video/mig/tb/nexys_video_mig_tb.sv` | Native DDR bursts, byte masks, backpressure and warm reset | `source/platform/nexys_video/mig/component.toml` | [DDR3 on the Nexys Video](fpga.md#use-ddr3-on-the-nexys-video) |
 
 The SPI and I2C suites also compile their
 [C examples](manifests.md#shared-component-keys), which need the RISC-V GCC.

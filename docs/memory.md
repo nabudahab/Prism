@@ -48,7 +48,7 @@ Use `configs/ddr.toml` for the supplied DDR SoC. Its RAM component exports the
 blocking memory port, and its memory map inherits the address reservations
 from the supplied map. The installed RAM covers `0x80000000` through
 `0x9fffffff`. Your system manifest binds the external port to a board controller.
-[Build and test the LiteDRAM system](fpga.md#use-ddr3-on-the-nexys-video)
+[Build and test a DDR system](fpga.md#use-ddr3-on-the-nexys-video)
 
 ```sh
 make check configs/ddr.toml
@@ -551,10 +551,6 @@ The map supplies both storage depths and the software memory bounds;
 The on-chip RAM debug port reads the full installed RAM and accepts word writes during
 reset for [gate-level program loading](verification.md#8-compare-a-netlist-with-rtl),
 which needs a one-tile SoC such as `configs/base.toml`.
-
-The [external DDR SoC](../configs/ddr.toml) uses the same blocking memory bus.
-Its system manifest binds the controller and its user clock. To run an application
-on the board, [build and test DDR3 on Nexys Video](fpga.md#build-and-test-ddr3-on-nexys-video).
 
 The [bus contract](interfaces.md#system-bus-and-targets) gives on-chip RAM, ROM, system bus
 and MMIO latencies counted from presentation, command stability through completion

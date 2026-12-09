@@ -65,10 +65,17 @@ list every command and option on this page.
 
 ### Use DDR3 on the Nexys Video
 
-The supplied [DDR system manifest](../configs/system_litedram.toml) binds
-LiteDRAM to the [DDR SoC](../configs/ddr.toml). LiteDRAM supplies the SoC's
-100 MHz clock. The Prism boot service takes the application over the J13
-UART. Connect the board as in the
+Two supplied system manifests bind the [DDR SoC](../configs/ddr.toml) to the
+board's 512 MiB DDR3 device. Each controller supplies the SoC's clock.
+
+| System manifest | Controller | CPU clock |
+| --- | --- | --- |
+| [`configs/system_litedram.toml`](../configs/system_litedram.toml) | [LiteDRAM](../source/platform/nexys_video/litedram/README.md) | 100 MHz |
+| [`configs/system_mig.toml`](../configs/system_mig.toml) | [Vivado MiG](../source/platform/nexys_video/README.md#ddr3-through-mig) | 80 MHz |
+
+The commands use LiteDRAM. For MiG, name `configs/system_mig.toml` instead;
+Vivado generates the MiG IP during the build. The Prism boot service takes the
+application over the J13 UART. Connect the board as in the
 [quickstart](nexys_video_quickstart.md).
 
 ```sh
@@ -80,7 +87,8 @@ make program configs/system_litedram.toml
 Expect a bitstream for the requested clocks and a programmed FPGA. The boot
 service starts after the controller trains the DDR3 lanes. To test the address
 bits, byte lanes and instruction fetches in upper memory, build and upload the
-supplied application. Use the serial device for J13 on your computer.
+supplied application with the system manifest you built. Use the serial
+device for J13 on your computer.
 
 ```sh
 make -C examples/ddr_memory
@@ -95,34 +103,6 @@ running application and the boot stacks.
 If calibration fails, the controller holds the SoC in reset and the boot
 service stays silent. Reprogramming the FPGA starts calibration again.
 [Controller and reset contract](interfaces.md#external-ram-controller)
-
-### Build and test DDR3 on Nexys Video
-
-The supplied [DDR SoC manifest](../configs/ddr.toml) installs external RAM
-at `0x80000000`. The [MiG system manifest](../configs/system_mig.toml)
-connects it to the board's 512 MiB DDR3 device and uses the controller's
-80 MHz user clock for the CPU and peripherals. Connect J12 for programming
-and J13 for UART.
-
-```sh
-make check configs/system_mig.toml
-make bitstream configs/system_mig.toml EFFORT=high
-make program configs/system_mig.toml
-```
-
-Expect passing routed timing and a `PROGRAMMED:` line. After calibration, the
-CPU starts the boot service. Build the memory test, then replace `YOUR_DEVICE`
-with the serial device for J13 in the upload command.
-
-```sh
-make -C examples/ddr_check SOC=configs/ddr.toml
-make upload configs/system_mig.toml APP=examples/ddr_check/build/program.elf PORT=/dev/serial/by-id/YOUR_DEVICE MONITOR=1
-```
-
-Expect a CRC-verified upload followed by `DDR PASS`. The application runs
-from DDR. It writes address-dependent words and individual bytes at each
-MiB boundary from 1 through 511 MiB, then reads them back in a separate pass.
-A mismatch prints the byte offset. Press Ctrl-C to end monitoring.
 
 ## 2. Handle a clock or timing failure
 
