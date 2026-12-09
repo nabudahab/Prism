@@ -1,0 +1,38 @@
+name = "nexys_video_litedram"
+part = "xc7a200tsbg484-1"
+test_dirs = ["tb"]
+unit_tests = ["litedram_port_tb"]
+
+[entrypoints.user_port]
+top = "litedram_port"
+files = ["rtl/litedram_port.sv"]
+
+[interfaces]
+memory = "prism_external_ram64_v1"
+
+[entrypoints.adapter]
+top = "nexys_video_litedram"
+files = ["upstream/VexRiscv_Min.v", "upstream/prism_litedram.v", "rtl/litedram_port.sv", "rtl/nexys_video_litedram.sv"]
+
+[memory_controller]
+input_hz = 100000000
+user_hz = 100000000
+capacity_bytes = 536870912
+constraints = ["ddr3.xdc", "upstream/prism_litedram.xdc"]
+init_files = ["upstream/prism_litedram_rom.init", "upstream/prism_litedram_sram.init"]
+
+[pads]
+ddram_a = { direction = "output", width = 15 }
+ddram_ba = { direction = "output", width = 3 }
+ddram_cas_n = { direction = "output", width = 1 }
+ddram_cke = { direction = "output", width = 1 }
+ddram_clk_n = { direction = "output", width = 1 }
+ddram_clk_p = { direction = "output", width = 1 }
+ddram_dm = { direction = "output", width = 2 }
+ddram_dq = { direction = "inout", width = 16 }
+ddram_dqs_n = { direction = "inout", width = 2 }
+ddram_dqs_p = { direction = "inout", width = 2 }
+ddram_odt = { direction = "output", width = 1 }
+ddram_ras_n = { direction = "output", width = 1 }
+ddram_reset_n = { direction = "output", width = 1 }
+ddram_we_n = { direction = "output", width = 1 }

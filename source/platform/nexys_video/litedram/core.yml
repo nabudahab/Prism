@@ -1,0 +1,22 @@
+speedgrade: -1
+cpu: vexriscv
+cpu_variant: minimal
+memtype: DDR3
+uart: fifo
+cmd_latency: 0
+sdram_module: MT41K256M16
+sdram_module_nb: 2
+sdram_rank_nb: 1
+sdram_phy: A7DDRPHY
+rtt_nom: 60ohm
+rtt_wr: 60ohm
+ron: 34ohm
+input_clk_freq: 100e6
+sys_clk_freq: 100e6
+iodelay_clk_freq: 200e6
+cmd_buffer_depth: 16
+user_ports:
+    memory:
+        type: wishbone
+        data_width: 64
+        block_until_ready: True

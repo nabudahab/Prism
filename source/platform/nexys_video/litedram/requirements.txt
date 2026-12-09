@@ -1,0 +1,9 @@
+-e git+https://github.com/enjoy-digital/litex.git@210fd960858244439d7cb0d3a5073fa0803930a5#egg=litex
+-e git+https://github.com/enjoy-digital/litedram.git@17c5b519091b4b13e53b3df00c9be17f70139ecd#egg=litedram
+migen @ git+https://github.com/m-labs/migen.git@e19524c963a8342952840983047557707fbe0b6a
+pythondata-software-picolibc @ git+https://github.com/litex-hub/pythondata-software-picolibc.git@6a13ccce7c575b32c102dd9dc52178505b81fe39
+pythondata-software-compiler-rt==0.0.post6206
+pythondata-cpu-vexriscv==1.0.1.post407
+PyYAML==6.0.4
+meson==1.12.1
+ninja==1.13.2

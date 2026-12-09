@@ -63,6 +63,38 @@ example `make synth configs/base.toml BOUNDARY=tile PLATFORM=nexys_video`.
 values; [verbs](build-system.md#verbs) and [variables](build-system.md#variables)
 list every command and option on this page.
 
+### Use DDR3 on the Nexys Video
+
+The supplied [DDR system manifest](../configs/system_litedram.toml) binds
+LiteDRAM to the [DDR SoC](../configs/ddr.toml). Its boot service takes the
+application over the J13 UART. Connect the board as in the
+[quickstart](nexys_video_quickstart.md).
+
+```sh
+make check configs/system_litedram.toml
+make bitstream configs/system_litedram.toml EFFORT=max
+make program configs/system_litedram.toml
+```
+
+Expect a bitstream for the requested clocks and a programmed FPGA. The boot
+service starts after the controller trains the DDR3 lanes. To test the address
+bits, byte lanes and instruction fetches in upper memory, build and upload the
+supplied application. Use the serial device for J13 on your computer.
+
+```sh
+make -C examples/ddr_memory
+make upload configs/system_litedram.toml APP=examples/ddr_memory/build/program.elf PORT=/dev/serial/by-id/YOUR_DEVICE MONITOR=1
+```
+
+Expect `DDR PASS` on the UART. Press CPU_RESETN to return to the boot service.
+For a capacity test, build with `make -C examples/ddr_memory SWEEP=1` and
+repeat the upload. Expect `DDR SWEEP PASS` followed by `DDR PASS`. The sweep
+writes and reads each word between the two 64 KiB areas reserved for the
+running application and the boot stacks.
+If calibration fails, the controller holds the SoC in reset and the boot
+service stays silent. Reprogramming the FPGA starts calibration again.
+[Controller and reset contract](interfaces.md#external-ram-controller)
+
 ## 2. Handle a clock or timing failure
 
 Read the reported domain and failure: an unsupported clock request and failed

@@ -16,6 +16,7 @@ Two components connect only when both manifests name the same interface ID.
 | `prism_coherent_bus_v1` | [coherent_bus_if.vh](../source/contracts/interfaces/coherent_bus_if.vh) | Core, data cache and fabric `interfaces.coherent` |
 | `prism_retirement_v1` | [datapath_report_if.vh](../source/contracts/interfaces/datapath_report_if.vh) | Core and SoC assembly `interfaces.report` |
 | `prism_blocking_memory_v2` | [memory_port_if.vh](../source/soc/interfaces/memory_port_if.vh) | Fabric and system bus `interfaces.memory`; SoC assembly `interfaces.fabric` |
+| `prism_external_ram64_v1` | [External RAM controller](#external-ram-controller) | RAM and board controller `interfaces.memory` |
 | `prism_ram64_debug_v3` | [memory_port_if.vh](../source/soc/interfaces/memory_port_if.vh) and the [RAM debug port](#physical-ram-debug-port) | RAM `interfaces.memory` |
 | `prism_rom64_v2` | [memory_port_if.vh](../source/soc/interfaces/memory_port_if.vh) | ROM `interfaces.memory` |
 | `prism_mmio64_v1` | [mmio_if.vh](../source/soc/interfaces/mmio_if.vh) | Peripheral `interfaces.mmio`; peripheral bus `interfaces.devices`; fabric `interfaces.master`; `bus_master.interface` |
@@ -358,7 +359,7 @@ hart has halted and finished cleanup.
 
 ### Physical RAM debug port
 
-The separate RAM debug port indexes 32-bit words from the start of physical RAM.
+The on-chip RAM debug port indexes 32-bit words from the start of physical RAM.
 `dbg_addr` has `$clog2(RAM_BYTES / 4)` bits. A rising `clk` edge samples the address
 and updates `dbg_data_out`. An address outside installed RAM reads as zero.
 Clean dirty caches before observing their stores through this port.

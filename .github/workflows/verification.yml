@@ -79,6 +79,7 @@ jobs:
           python3 tests/check_platformio.py --scons "$PLATFORMIO_CORE_DIR/packages/tool-scons"
           make -C examples/pwm SOC=configs/duo.toml
           make -C examples/gpio_leds SOC=configs/duo.toml
+          make -C examples/ddr_memory SWEEP=1
 
       - name: Initialize the pinned Hazard3 submodule
         if: matrix.group == 'rtl' || matrix.group == 'components' || startsWith(matrix.group, 'integration-')

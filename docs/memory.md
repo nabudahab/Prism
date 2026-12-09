@@ -42,6 +42,22 @@ git restore source/soc/memory.toml
 
 [Memory map rules](#memory-map-rules) lists what a map must keep.
 
+## Select external RAM
+
+Use `configs/ddr.toml` for the supplied DDR SoC. Its RAM component exports the
+blocking memory port, and its memory map inherits the address reservations
+from the supplied map. The installed RAM covers `0x80000000` through
+`0x9fffffff`. Your system manifest binds the external port to a board controller.
+[Build and test the LiteDRAM system](fpga.md#use-ddr3-on-the-nexys-video)
+
+```sh
+make check configs/ddr.toml
+make sim configs/ddr.toml BENCH=system_tb CASE=uart_loader_25
+```
+
+Expect the boot-service fixture to accept the UART upload and run its RAM
+application against the external storage model.
+
 ## Choose the clean-line source
 
 When another cache holds a requested line clean, `atomic_snoop` takes the line from
@@ -532,7 +548,7 @@ ROM is read-only during execution and holds the [boot service](glossary.md) or a
 Accesses outside installed storage, writes to ROM, and instruction fetches from MMIO return bus errors.
 The map supplies both storage depths and the software memory bounds;
 [change RAM or ROM size](configuration.md#4-change-ram-or-rom-size) to resize them.
-The RAM debug port reads the full installed RAM and accepts word writes during
+The on-chip RAM debug port reads the full installed RAM and accepts word writes during
 reset for [gate-level program loading](verification.md#8-compare-a-netlist-with-rtl),
 which needs a one-tile SoC such as `configs/base.toml`.
 
