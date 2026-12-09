@@ -803,6 +803,11 @@ def render_board(layout, board, *, stage='synth', goal='fmax'):
         constraint_lines.append(f'set_property {key} {value} [current_design]')
     constraint_lines += ['# Asynchronous inputs use false paths; SPI returns are timed below.',
                          f'set_false_path -from [get_ports {reset_port}]']
+    if controller:
+        # storage_ready launches in the controller's user clock and reaches
+        # every domain's release chain, which synchronizes reset_ready itself.
+        constraint_lines.append('set_false_path -to [get_pins -filter {REF_PIN_NAME == CLR} '
+                                '-of_objects [get_cells {domain_*_release_reg[*]}]]')
     timed_pads = {(resource['port'], pin.bit + bit)
                   for _, _, returns in spi_bindings for pin, resource, width in returns for bit in range(width)}
     for resource in selected_resources.values():

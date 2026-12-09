@@ -630,6 +630,8 @@ strobe_pad = {{ direction = "output", width = 1 }}
             self.assertIn(f'.{pin}(storage_{pin})', source)
             self.assertIn(f'.mcu_{pin}(storage_{pin})', source)
         self.assertIn('# probe pins.xdc', xdc)
+        self.assertIn('set_false_path -to [get_pins -filter {REF_PIN_NAME == CLR} '
+                      '-of_objects [get_cells {domain_*_release_reg[*]}]]', xdc)
         directory = controller.parent
         lines = synthesis.splitlines()
         first_read = next(index for index, line in enumerate(lines) if line.startswith('read_verilog'))
@@ -720,6 +722,7 @@ strobe_pad = {{ direction = "output", width = 1 }}
         self.assertIn(str(ROOT / 'scripts/vivado/interrupt_cdc.tcl'),
                       json.loads(result['manifest'].read_text())['inputs'])
         self.assertNotIn('set_clock_groups', xdc)
+        self.assertNotIn('_release_reg', xdc)
         self.assertNotIn('write_bitstream', tcl)
         source = result['source'].read_text()
         self.assertIn("assign ja[2] = 1'b1 ? io_tx0 : 1'bz;", source)
