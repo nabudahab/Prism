@@ -4,12 +4,17 @@ Run: PYTHONPATH=.:verification python3 -m unittest tests.test_ci_plan
 """
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import json
 from pathlib import Path
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from scripts.build.bench_cases import integration_benches
+from scripts.build.layout import Layout
 from tests import ci_plan
+from tests.soc_inputs import fixture_path
 
 
 class CIPlanTests(unittest.TestCase):
@@ -32,6 +37,31 @@ class CIPlanTests(unittest.TestCase):
                                    cache_components={'data': ('/cache.toml', 'data_cache', {})})
         self.assertEqual(ci_plan.implementations(tile('/parent/core.toml', ['rtl/core.sv']), 'tile'),
                          ci_plan.implementations(tile('/variants/core.toml', ['/parent/rtl/core.sv']), 'tile'))
+
+    def test_external_ram_soc_plans_only_cases_its_runner_connects(self):
+        storage = fixture_path('soc', section='external_storage')
+        planned = []
+
+        def schedule(names, keys, identity):
+            result = original(names, keys, identity)
+            planned.extend(result[0])
+            return result
+
+        original = ci_plan.schedule
+        with tempfile.TemporaryDirectory() as directory:
+            listing = Path(directory) / 'ci.toml'
+            listing.write_text(f'socs = [{json.dumps(str(storage))}]\nsystems = []\n')
+            # One SoC leaves other cases unplanned; the runs it does plan are under test.
+            with patch.object(ci_plan, 'CI', listing), patch.object(ci_plan, 'schedule', schedule), \
+                    self.assertRaisesRegex(ValueError, 'applies to no manifest'):
+                ci_plan.plan()
+            layout = Layout(storage, build_root=Path(directory) / 'layout')
+            connected = {(bench.top, case['name']): bench.runner.get('external_memory_cases') is None
+                         or case.get('case', case['name']) in bench.runner['external_memory_cases']
+                         for bench in integration_benches(layout) for case in bench.cases}
+        self.assertTrue(planned)
+        for _, bench, case in planned:
+            self.assertTrue(connected[(bench, case)], f'{bench} CASE={case}')
 
     def test_a_planned_run_that_skips_fails(self):
         def result(output):
