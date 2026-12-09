@@ -1,5 +1,6 @@
 // Sparse external storage for the application and UART upload cases. Requests
 // wait three clocks. The word-indexed preload uses the application's hex image.
+// Words outside the image read as zero until written.
 logic mem_n_rst;
 logic mem_valid;
 logic mem_write;
@@ -20,7 +21,10 @@ end
 
 assign mem_complete = mem_n_rst && mem_valid && memory_wait == 3;
 assign mem_error = mem_complete && mem_address >= soc_config_pkg::RAM_BYTES;
-assign mem_read_data = {words[(mem_address >> 2) + 1], words[mem_address >> 2]};
+always_comb begin
+    mem_read_data[31:0] = words.exists(mem_address >> 2) ? words[mem_address >> 2] : '0;
+    mem_read_data[63:32] = words.exists((mem_address >> 2) + 1) ? words[(mem_address >> 2) + 1] : '0;
+end
 
 always @(posedge clk or negedge mem_n_rst) begin
     if (!mem_n_rst) begin
@@ -38,6 +42,9 @@ always @(posedge clk) begin
     if (mem_complete && !mem_error && mem_write) begin
         for (int lane = 0; lane < 8; lane++) begin
             if (mem_byte_enable[lane]) begin
+                if (!words.exists((mem_address + lane) >> 2)) begin
+                    words[(mem_address + lane) >> 2] = '0;
+                end
                 words[(mem_address + lane) >> 2][8*(lane % 4) +: 8] = mem_write_data[8*lane +: 8];
             end
         end
