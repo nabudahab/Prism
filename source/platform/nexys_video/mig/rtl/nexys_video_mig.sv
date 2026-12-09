@@ -1,8 +1,10 @@
 // Translates one blocking 64-bit RAM beat in mem_clk to one masked DDR3 BL8
 // transfer. Supply the buffered 100 MHz oscillator on ref_clk. cold_n_rst resets the
 // PHY and its calibration. Hold request fields until the mem_complete edge.
-// A warm mem_n_rst pulse discards the response to a captured beat. The
-// controller drains an issued beat before accepting work from the restarted SoC.
+// A mem_n_rst pulse, even one shorter than a mem_clk period, cancels the
+// captured beat. A beat that has not reached a native FIFO is discarded; an
+// issued beat drains without completing before the adapter accepts work from
+// the restarted SoC.
 module nexys_video_mig (
     input wire ref_clk,
     input wire cold_n_rst,
@@ -39,9 +41,13 @@ module nexys_video_mig (
     wire read_valid;
     wire [127:0] read_data;
 
-    // DATA reserves the write FIFO entry before COMMAND issues its address.
-    // READ waits for the sole outstanding return. REPLY occupies one clock
-    // edge even when the requester holds valid for an identical next beat.
+    // IDLE moves to CONFIRM on the edge after a capture, and CONFIRM drops a
+    // beat that a reset cancelled. DATA reserves the write FIFO entry before
+    // COMMAND issues its address. READ waits for the sole outstanding return.
+    // REPLY occupies one clock edge even when the requester holds valid for an
+    // identical next beat. A reset changes request inputs asynchronously, so
+    // capture loads only response_wanted and the payload registers; state
+    // follows registered signals.
     typedef enum logic [2:0] {IDLE, CONFIRM, DATA, COMMAND, READ, REPLY} state_t;
     state_t state;
     logic [24:0] burst_address;
@@ -50,8 +56,14 @@ module nexys_video_mig (
     logic [7:0] lanes;
     logic [63:0] payload;
     logic rejected;
-    logic response_wanted;
-    wire capture = state == IDLE && mem_valid && mem_ready && mem_n_rst;
+    logic response_wanted; // captured beat whose completion the requester still awaits
+    // reset_pending latches any low mem_n_rst and releases on the first
+    // mem_clk edge that samples it high; it suppresses completion at once.
+    // reset_active, its mem_clk-aligned copy, clears response_wanted and
+    // blocks capture through the edge after that release.
+    (* ASYNC_REG = "TRUE" *) logic reset_pending = 1'b1;
+    (* ASYNC_REG = "TRUE" *) logic reset_active = 1'b1;
+    wire capture = state == IDLE && !response_wanted && !reset_active && mem_valid && mem_ready;
     wire legal = mem_address[31:29] == 0 && mem_address[2:0] == 0;
     wire [15:0] write_mask = upper_half ? {~lanes, 8'hff} : {8'hff, ~lanes};
     // MiG addresses count x16 memory words. BL8 selects a 16-byte boundary.
@@ -61,15 +73,30 @@ module nexys_video_mig (
     wire app_wdf_wren = state == DATA;
 
     assign mem_ready = calibrated && !ui_reset;
-    assign mem_complete = state == REPLY && response_wanted && mem_n_rst && mem_ready;
+    assign mem_complete = state == REPLY && response_wanted && !reset_pending && !reset_active && mem_ready;
     assign mem_error = mem_complete && rejected;
 
     always_ff @(posedge mem_clk or negedge mem_n_rst) begin
         if (!mem_n_rst) begin
+            reset_pending <= 1'b1;
+        end
+        else begin
+            reset_pending <= 1'b0;
+        end
+    end
+
+    always_ff @(posedge mem_clk) begin
+        reset_active <= reset_pending;
+    end
+
+    // Reset takes priority over capture. The REPLY edge retires the beat
+    // whether or not its completion was suppressed.
+    always_ff @(posedge mem_clk) begin
+        if (ui_reset || reset_active || state == REPLY) begin
             response_wanted <= 1'b0;
         end
-        else if (capture || ui_reset) begin
-            response_wanted <= capture;
+        else if (capture) begin
+            response_wanted <= 1'b1;
         end
     end
 
@@ -80,22 +107,25 @@ module nexys_video_mig (
         else begin
             case (state)
                 IDLE: begin
-                    if (capture) begin
+                    if (response_wanted) begin
+                        state <= CONFIRM;
+                    end
+                    else if (capture) begin
                         burst_address <= mem_address[28:4];
                         upper_half <= mem_address[3];
                         is_write <= mem_write;
                         lanes <= mem_byte_enable;
                         payload <= mem_write_data;
                         rejected <= !legal;
-                        state <= CONFIRM;
                     end
                 end
 
-                // Warm reset may coincide with the edge sampling a request.
-                // Its asynchronous clear invalidates that sample before any
-                // part of the payload can reach either native FIFO.
+                // reset_active sampled reset_pending one edge after capture,
+                // so a reset that coincided with the capture edge discards
+                // the beat before any part of its payload reaches either
+                // native FIFO.
                 CONFIRM: begin
-                    if (!response_wanted) begin
+                    if (!response_wanted || reset_active) begin
                         state <= IDLE;
                     end
                     else if (rejected) begin
