@@ -21,6 +21,9 @@ module ddr_ram_tb;
     always #5 clk = !clk;
 
     initial begin
+        n_rst = 0;
+        mem_complete = 0;
+        mem_error = 0;
         ramif.valid = 1;
         ramif.address = 32'h1fff_fff8;
         ramif.write_data = 64'h11223344_aabbccdd;
