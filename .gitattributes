@@ -1,0 +1,2 @@
+# Generated and vendored LiteDRAM files are pinned by SHA256SUMS; keep their whitespace as is.
+source/platform/nexys_video/litedram/upstream/** -whitespace
