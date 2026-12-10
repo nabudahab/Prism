@@ -1,12 +1,14 @@
 // RAM program case: selected SoC, 100-MHz fabric and peripheral clock, tile
 // clocks from TILE_HALF_PS, UART/SPI loopbacks and an erroring external MMIO
-// target. Cycle counts, traces and probes use hart 0's clock. +IMAGE starts all harts at RAM_BASE.
+// target. Cycle counts and probes use hart 0's clock, and the trace samples
+// each hart on its own clock. +IMAGE starts all harts at RAM_BASE.
 // +FINISH_ON_WFI requests terminal cleanup on every hart before EXPECTED
 // comparison or DUMP publication.
 // EXPECTED_MASK skips final-RAM words marked 0. Omit it to compare every word.
-// TRACE emits hart-0 retirement records; METRICS counts the optional retirement
-// window MEASURE_START..MEASURE_END. REGION_START..REGION_END selects passive
-// Base pipeline/cache counters when PROFILE_BASE=1; RAM_LAT sets memory latency.
+// TRACE emits every hart's retirement records (system_tb_retirement_trace.svh);
+// METRICS counts hart 0's optional retirement window MEASURE_START..MEASURE_END.
+// REGION_START..REGION_END selects passive Base pipeline/cache counters when
+// PROFILE_BASE=1; RAM_LAT sets memory latency.
 // Retirement and cycle counts use only the SoC's report and halt signals. Stall,
 // redirect and miss counters read hart 0's private signals, so each needs a probe
 // define from the manifest that owns them: the core's integration.defines or the
@@ -72,15 +74,16 @@
     `undef PRISM_CONNECT_gpio_in
     `undef PRISM_CONNECT_gpio_b_in
     `undef PRISM_CONNECT_gpio_out
+`define PRISM_TRACE_REPORTS system_tb.program_mode.DUT.CPU.reports
+`include "system_tb_retirement_trace.svh"
+`undef PRISM_TRACE_REPORTS
     word_t expected[soc_config_pkg::RAM_BYTES/4];
     bit expected_mask[soc_config_pkg::RAM_BYTES/4];
     string image_path;
     string expected_path;
     string expected_mask_path;
-    string trace_path;
     string metrics_path;
     string dump_path;
-    int trace_file;
     int cycles;
     int retired;
     int max_cycles = 5000000;
@@ -228,8 +231,6 @@
         if (!$value$plusargs("IMAGE=%s", image_path)) begin
             $fatal(1, "Supply IMAGE for RAM execution");
         end
-        trace_path = "/dev/null";
-        void'($value$plusargs("TRACE=%s", trace_path));
         void'($value$plusargs("DUMP=%s", dump_path));
         void'($value$plusargs("MAX_CYCLES=%d", max_cycles));
         max_cycles *= TILE_CYCLE_SCALE;
@@ -238,11 +239,6 @@
         if (measure_region && !$value$plusargs("MEASURE_END=%h", region_end_pc)) begin
             $fatal(1, "MEASURE_START requires MEASURE_END");
         end
-        trace_file = $fopen(trace_path, "w");
-        if (trace_file == 0) begin
-            $fatal(1, "Cannot open trace");
-        end
-        $fdisplay(trace_file, "order,pc,instruction,pc_after,rd_write,rd,rd_value,memory_completed,memory_address,read_mask,write_mask,read_value,write_value,trap,cause,halt");
         #1;
         system_tb.program_mode.DUT.RAM.load_image(image_path);
         if ($value$plusargs("EXPECTED=%s", expected_path)) begin
@@ -312,15 +308,7 @@
                         saw_halt = 1;
                     end
                 end
-                if (entry.valid) begin
-                    $fdisplay(trace_file, "%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x",
-                        entry.order, entry.pc, entry.instruction, entry.pc_after,
-                        entry.rd_write, entry.rd, entry.rd_value, entry.memory_completed,
-                        entry.memory_address, entry.read_mask, entry.write_mask,
-                        entry.read_value, entry.write_value, entry.trap, entry.cause, entry.halt);
-                end
             end
-            $fflush(trace_file);
             // halted covers cleanup on every hart. Single-hart retirement
             // checks also require the terminal record from the report stream.
             if (system_tb.program_mode.halted && (NUM_HARTS > 1 || !CHECK_RETIREMENT || saw_halt)) begin
@@ -359,7 +347,7 @@
 
                     $fclose(stream);
                 end
-                $fclose(trace_file);
+                retirement_trace_finish();
                 if (measure_region && !region_finished) begin
                     $fatal(1, "Measurement region did not finish");
                 end

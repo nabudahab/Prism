@@ -850,7 +850,7 @@ address, so cases that run it set `service_irq = true`.
 | `defines` | No | Compiler definitions for raw images, RAM assembly, file-source applications and uploads, and program-case RAM inputs; a directory build takes them in `build` |
 | `symbols` | No | ELF symbol names exported to input placeholders |
 | `fill_word` | No | Unsigned 32-bit fill for application RAM after the payload; defaults to zero |
-| `reference` | No | Compare a program case's RAM input with Spike. Defaults to true there; other inputs reject `true`. |
+| `reference` | No | Compare a program case's RAM input, or a C `application` that the case passes as `image`, with Spike. Defaults to true for a program case's RAM input; other inputs reject `true`. |
 | `clock_hz`, `peripheral_hz` | No | Boot service clocks; each defaults to 100000000 |
 | `baud`, `timeout_ms` | No | Boot service timing; defaults to 115200 and 1000 |
 | `build`, `elf` | For directory | Build argument array and resulting ELF path, relative to the directory |
@@ -897,6 +897,10 @@ sets `reference = false`; use that for a program whose environment prevents
 comparison, and record the reason. The runner supplies `FINISH_ON_WFI`, `IMAGE`,
 `TRACE`, `DUMP`, `MAX_CYCLES`, `LATENCY`, `CACHE_DUMP`, `EXPECTED` and
 `EXPECTED_MASK` to a compared case, so its `plusargs` must not name them.
+An `application` input with `reference = true` boots Spike and the bench from the
+boot service ROM when every tile publishes retirement records and your SoC
+manifest selects a boot service. Elsewhere its case runs without Spike, and the
+runner supplies `FINISH_ON_WFI` when the bench's runner sets `finish_on_wfi`.
 [How the Spike comparison works](verification.md#how-the-spike-comparison-works) describes the comparison.
 
 A case with `sources` or `stress_seeds` expands into one case per program,

@@ -51,6 +51,27 @@ if mode=='error': sys.exit(7)
 if mode=='reported': print('FAIL: an assertion failed without a nonzero exit status')
 '''
 
+# Two harts alternate with the same PCs; each hart's last row halts it. The
+# modes change one hart's records, the header or the model summary.
+HART_PRODUCER = r'''
+import json,sys
+path,mode,total=sys.argv[1:]
+total=int(total)
+fields='order,pc,instruction,pc_after,rd_write,rd,rd_value,memory_completed,memory_address,read_mask,write_mask,read_value,write_value,trap,cause,halt'
+with open(path,'w',buffering=1) as f:
+ f.write(fields+('\n' if mode=='single' else ',hart\n'))
+ for i in range(total):
+  for hart in (0,1):
+   values=[i,i*4,19,i*4+4,1,1,i+hart,0,0,0,0,0,0,0,0,int(i==total-1),hart]
+   if mode=='single': values.pop()
+   if mode=='order' and hart==1 and i==3: values[0]+=1
+   if mode=='name' and hart==1 and i==3: values[-1]=2
+   if mode=='early' and hart==0: values[-2]=int(i==total-2)
+   if mode=='awake' and hart==1: values[-2]=0
+   f.write(','.join(format(v,'x') for v in values)+'\n')
+ if mode=='model': open('spike.model.json','w').write(json.dumps({'relaxed_loads':3,'racy_words':2}))
+'''
+
 
 class StreamTests(unittest.TestCase):
     """Check bounded stream comparison and process/artifact cleanup with synthetic producers."""
@@ -124,6 +145,35 @@ class StreamTests(unittest.TestCase):
                              ('trailing', 'Retirement after the final halt record'), ('error', 'status 7')]:
             with self.subTest(mode=mode), self.assertRaisesRegex(RuntimeError, message):
                 self.compare(mode, 'trailing' if mode == 'trailing' else 'normal')
+
+    def compare_harts(self, a='normal', b='normal', total=8, **kwargs):
+        def command(mode):
+            return [sys.executable, '-c', HART_PRODUCER, '{trace}', mode, str(total)]
+        return compare_streams(command(a), command(b), self.root / 'artifacts/tmp/case', timeout=5,
+                               harts=kwargs.pop('harts', 2), **kwargs)
+
+    def test_several_harts_share_one_stream(self):
+        """Each hart counts its own order and halts separately; region counts hart 0."""
+        result = self.compare_harts('normal', 'model', region=(4, 16))
+        self.assertEqual(result['matched_records'], 16)
+        self.assertEqual(result['matched_records_per_hart'], [8, 8])
+        self.assertEqual(result['region_instructions'], 3)
+        self.assertEqual((result['relaxed_loads'], result['racy_words']), (3, 2))
+        stream = json.loads((self.root / 'artifacts/tmp/case/stream.json').read_text())
+        self.assertEqual((stream['relaxed_loads'], stream['racy_words']), (3, 2))
+        # A later comparison without a model summary reports no model counters.
+        self.assertNotIn('relaxed_loads', self.compare_harts())
+
+    def test_bad_multihart_streams(self):
+        for (a, b, harts), message in [
+                (('single', 'single', 2), 'invalid retirement header'),
+                (('normal', 'normal', 1), 'invalid retirement header'),
+                (('order', 'normal', 2), 'order discontinuity on hart 1'),
+                (('name', 'normal', 2), 'names hart 2 of 2'),
+                (('early', 'early', 2), 'Retirement after the final halt record of hart 0'),
+                (('awake', 'awake', 2), 'did not publish the final halt record of hart 1')]:
+            with self.subTest(mode=a, harts=harts), self.assertRaisesRegex(RuntimeError, message):
+                self.compare_harts(a, b, harts=harts)
 
     def test_timeout_before_fifo_open(self):
         began = time.monotonic()

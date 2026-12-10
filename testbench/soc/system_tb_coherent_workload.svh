@@ -5,6 +5,8 @@
 // ASYNC_PERIPHERALS=1 selects a 71.4-MHz device clock.
 // DMA_UART_LOOPBACK checks eight 8N1 frames at 64 device clocks per bit;
 // DMA_RESET_TEST interrupts a stalled cacheable write before serial traffic.
+// +TRACE writes every hart's retirement records for a Spike comparison
+// (system_tb_retirement_trace.svh); +DUMP writes final RAM after the report check.
 // Run: make sim verification/configs/base_peripherals.toml BENCH=system_tb CASE=dma_workload_ram1_async0
             import riscv_pkg::*;
             import datapath_report_pkg::*;
@@ -214,6 +216,7 @@
                     diagnostics();
                     $fatal(1, "FAIL coherent workload status=%08x", report_word(4));
                 end
+                retirement_trace_finish();
                 $display("PASS system_tb CASE=coherent_program CHECK_FIXTURE=0");
             endtask
 
@@ -275,6 +278,10 @@
                     $display("COVER complete SoC reset interrupted a cacheable DMA write");
                 end
             end
+
+`define PRISM_TRACE_REPORTS system_tb.coherent_program.workload.DUT.CPU.reports
+`include "system_tb_retirement_trace.svh"
+`undef PRISM_TRACE_REPORTS
 
             for (genvar hart = 0; hart < NUM_HARTS; hart++) begin : monitor
                 always @(negedge tile_clk[hart]) begin

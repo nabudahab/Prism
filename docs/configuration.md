@@ -75,8 +75,9 @@ Some choices work only together:
 - A UART bridge needs every target SoC on one 100-MHz peripheral clock, each with a
   [boot service](glossary.md).
 - The supplied interrupt controller serves up to 32 harts.
-- Spike comparison checks every retirement record on one hart and compares final
-  RAM on several harts. The Prism Hazard3 tile publishes no retirement records.
+- Spike comparison checks every hart's retirement records and final RAM. The
+  Prism Hazard3 tile publishes no retirement records, so a SoC with it compares
+  final RAM only, and only on several harts.
 - Each Pmod pin has one driver, and an eight-bit GPIO bank on one Pmod uses all
   eight of its pins ([pin rules](fpga.md#4-connect-signals-to-board-pins)).
 

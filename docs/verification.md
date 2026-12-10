@@ -164,7 +164,7 @@ make sim configs/base.toml PROGRAM=verification/programs/single_core/test_alu_fw
 
 Expect `PASS core_tile_tb case=test_alu_fwd`. Loads and stores go through the data cache that the tile manifest names; add `BENCH=datapath_tb` to run the core alone.
 `PROGRAM` takes C (`.c`) for `system_tb` and assembly (`.S`, `.s` or `.asm`) for the core and tile benches.
-On `configs/duo.toml`, a C `PROGRAM` runs on both harts and Prism compares final RAM only.
+On `configs/duo.toml`, a C `PROGRAM` runs on both harts, and Prism compares the retirement records of both with Spike, then final RAM ([several harts](#several-harts)).
 
 ### Check scheduled machine interrupts
 
@@ -197,7 +197,7 @@ Its suite runs the programs below as the `coherent_*` [SoC cases](test-catalog.m
 `verification/configs/hazard3_pair.toml` has two cached Hazard3 tiles, and
 `verification/configs/heterogeneous.toml` has a Base, a Singlecycle and a Hazard3
 tile; their suites run the same programs with the profile every hart implements.
-These programs check their own results without a Spike comparison.
+These programs check their own results. On tiles that all publish retirement records, such as Base, the `coherent_parallel`, `coherent_atomics`, `coherent_atomics_tile_clocks` and `coherent_litmus` cases also boot Spike from the boot service and compare every hart's retirement records and final RAM ([several harts](#several-harts)); `stream.json` in the case's `inputs/app` output directory gives the counts.
 
 ### Two-hart shared-memory program
 
@@ -511,7 +511,7 @@ Prism passes `+FINISH_ON_WFI`, so a WFI with `mie = 0` ends the simulation, clea
 A store can retire while its line is dirty in a cache, so the retirement-record check and the final-RAM check establish different effects.
 Install a trap handler in RAM and set `mtvec` before taking a trap; trap entries count toward `MAX_INSTRUCTIONS`.
 
-On several harts, Prism compares final RAM only, so write race-free workloads with deterministic values in the checked words.
+On several harts, the final-RAM comparison skips each word that harts store to concurrently, so give each result you want checked one final store that synchronization orders after the others.
 The C startup reserves a private 4 KiB stack for each hart in the unchecked range.
 Mark values that legitimately differ from Spike, such as a cycle count, as `.unchecked`. In C, declare the variable at file scope without an initializer:
 
@@ -547,7 +547,22 @@ The adapter checks each RTL record's PC and encoding before it uses any of the r
 - For loads outside RAM, the adapter takes the bytes from the RTL memory effect.
 - For stores outside RAM, the comparator checks the address, mask and data. Device state is not modeled, so check device behavior with a directed bench.
 
-On several harts, `system_tb` compares final RAM with Spike's image, word by word outside `.unchecked`.
 The shared program cases of `datapath_tb` and `core_tile_tb` come from `verification/program_cases.toml`; [core tiles](test-catalog.md#core-tiles) lists them.
 An entry with `sources` or `stress_seeds` expands into one case per program, named `<case>/<source stem>` or `<case>/seed<NN>`.
 Program cases with the same bench and parameter values share one compiled model, which Prism rebuilds when a source, tool or option changes.
+
+### Several harts
+
+When every tile publishes retirement records, the bench writes one stream for all harts, with a `hart` column. Records appear in the order the bench samples them, the lower hart first when two coincide, and each hart's `order` counts its own records from zero.
+The adapter steps the hart that each record names, so Spike runs the harts in RTL retirement order, and an LR reservation survives steps of other harts.
+A store can become visible to other harts after it retires, so the adapter keeps the recent stores to each word.
+A hart's store stays pending until an ordering point of that hart publishes it: a FENCE, FENCE.I, atomic access, MMIO access, trap entry or MRET, followed by the visibility slack of 8 records for each hart, 16 on two harts.
+
+- A load may return the word's newest published store, any later store, or another hart's pending store. One hart's reads of a word never move back in coherence order or before its own newest store. When the RTL value differs from Spike's RAM, the adapter uses the RTL value for that step and counts the load in `relaxed_loads`.
+- An SC that fails on the RTL fails in Spike. An SC that succeeds needs a Spike reservation and no peer store to the word published after the store that the LR read.
+- A software interrupt entry needs another hart's store to the interrupt controller's `msip_set` before it or within the slack after it, because that store retires after its write completes.
+- A store to a word while another hart's store to it is pending makes the word racy. The final-RAM comparison skips racy words, and `racy_words` counts them.
+
+`stream.json` adds `matched_records_per_hart`, `relaxed_loads` and `racy_words`.
+A boot-service application, such as the program of `coherent_parallel`, boots Spike from the boot service ROM: every hart starts at the ROM base and takes the same restart jump that the SoC serves to its first fetch, and a store to ROM faults.
+Harts on a tile without retirement records, such as Hazard3, compare final RAM only: `system_tb` checks it against Spike's image, word by word outside `.unchecked`, and boot-service applications run without Spike.

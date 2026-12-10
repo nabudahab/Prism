@@ -4,7 +4,9 @@ Called by the program and benchmark runners with producer commands containing
 {trace} FIFO placeholders. Writes stream.json and failure history; rejects bad
 records, unequal events/lengths, a missing final halt record, failed exits and
 deadlines.
-Producers must write zeroes for absent effects. The caller checks final RAM."""
+Producers must write zeroes for absent effects. The caller checks final RAM.
+Several harts share one stream in global retirement order, with a hart column;
+each hart's order counts from zero and ends with its own halt record."""
 from collections import deque
 import hashlib
 import json
@@ -21,21 +23,28 @@ from scripts.build.artifacts import TailLog, store, terminate
 FIELDS = ('order', 'pc', 'instruction', 'pc_after', 'rd_write', 'rd', 'rd_value',
           'memory_completed', 'memory_address', 'read_mask', 'write_mask',
           'read_value', 'write_value', 'trap', 'cause', 'halt')
+# Several harts add the hart column; order then counts each hart's records.
+HART_FIELDS = FIELDS + ('hart',)
 HISTORY = 128  # recent matches kept for failure diagnostics
 QUEUE_RECORDS = 128  # unmatched parsed records allowed per producer
 MAX_LINE = 1024  # byte ceiling for one record, including a partial read
-WIDTHS = (64, 32, 32, 32, 1, 5, 32, 1, 32, 4, 4, 32, 32, 1, 32, 1)
+WIDTHS = (64, 32, 32, 32, 1, 5, 32, 1, 32, 4, 4, 32, 32, 1, 32, 1, 5)
 TRAP = FIELDS.index('trap')
+HALT = FIELDS.index('halt')
+# The adapter reports its store-visibility counters here, beside the FIFOs.
+MODEL_SUMMARY = 'spike.model.json'
 
 
 def compare_streams(rtl_command, reference_command, work, *, timeout=180,
-                    max_instructions=5000000, region=None):
+                    max_instructions=5000000, region=None, harts=1):
     """Compare contiguous retirement order through bounded FIFO queues.
 
     Commands use {trace} as the FIFO placeholder. Backpressure bounds the faster
     producer. A reference requesting --rtl-stdin receives each parsed RTL row
-    before it has a matching reference row. The limit applies to both
-    retirement records and trap entries."""
+    before it has a matching reference row. The limit applies to the records
+    and trap entries of all harts together. With several harts both producers
+    write HART_FIELDS; the comparison completes once every hart has halted, and
+    region counts hart 0's retirements."""
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
     budget = store()
@@ -44,7 +53,9 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
     selector = selectors.DefaultSelector()
     count = 0
     trap_count = 0
-    seen_halt = False
+    halted = set()
+    per_hart = [0] * harts
+    header = HART_FIELDS if harts > 1 else FIELDS
     started = False
     finished = False
     measured = 0
@@ -55,6 +66,7 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
     pending_input = bytearray()
     spike_input = None
     input_registered = False
+    (work / MODEL_SUMMARY).unlink(missing_ok=True)
 
     def close_input():
         nonlocal spike_input, input_registered
@@ -74,12 +86,13 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
             if len(line) > MAX_LINE:
                 raise RuntimeError(f'{name}: oversized retirement record')
             if not s['header']:
-                if tuple(line.decode('ascii').strip().split(',')) != FIELDS:
+                names = tuple(line.decode('ascii').strip().split(','))
+                if names != header:
                     raise RuntimeError(f'{name}: invalid retirement header')
                 s['header'] = True
                 continue
             parts = line.decode('ascii').strip().split(',')
-            if len(parts) != len(FIELDS):
+            if len(parts) != len(header):
                 raise RuntimeError(f'{name}: invalid retirement field count')
             try:
                 values = tuple(int(v, 16) for v in parts)
@@ -87,8 +100,13 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
                 raise RuntimeError(f'{name}: invalid hexadecimal retirement field') from None
             if any(v < 0 or v >= 1 << bits for v, bits in zip(values, WIDTHS)):
                 raise RuntimeError(f'{name}: retirement field out of range')
-            if values[0] != s['rows']:
-                raise RuntimeError(f'{name}: retirement order discontinuity')
+            hart = values[-1] if harts > 1 else 0
+            if hart >= harts:
+                raise RuntimeError(f'{name}: retirement record names hart {hart} of {harts}')
+            if values[0] != s['orders'][hart]:
+                raise RuntimeError(f'{name}: retirement order discontinuity' +
+                                   (f' on hart {hart}' if harts > 1 else ''))
+            s['orders'][hart] += 1
             s['rows'] += 1
             if s['rows'] > max_instructions:
                 raise RuntimeError(f'{name}: instruction limit exceeded')
@@ -106,7 +124,8 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
             # Open the read end before launching the writer without waiting for it.
             fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
             state = {'fifo': fifo, 'fd': fd, 'queue': deque(), 'buffer': bytearray(),
-                     'header': False, 'eof': False, 'rows': 0, 'registered': True, 'peak_queue': 0, 'peak_buffer': 0}
+                     'header': False, 'eof': False, 'rows': 0, 'orders': [0] * harts,
+                     'registered': True, 'peak_queue': 0, 'peak_buffer': 0}
             states[name] = state
             selector.register(fd, selectors.EVENT_READ, name)
             pipe_input = name == 'spike' and forward
@@ -186,23 +205,28 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
                 actual = a['queue'].popleft()
                 expected = b['queue'].popleft()
                 if actual != expected:
-                    mismatching = {'rtl': dict(zip(FIELDS, actual)), 'spike': dict(zip(FIELDS, expected))}
-                    differences = [f'{k}: RTL=0x{x:x}, Spike=0x{y:x}' for k, x, y in zip(FIELDS, actual, expected) if x != y]
+                    mismatching = {'rtl': dict(zip(header, actual)), 'spike': dict(zip(header, expected))}
+                    differences = [f'{k}: RTL=0x{x:x}, Spike=0x{y:x}' for k, x, y in zip(header, actual, expected) if x != y]
                     event = 'trap record' if actual[TRAP] or expected[TRAP] else 'instruction'
-                    raise RuntimeError(f'{event} {count} (Spike PC 0x{expected[1]:08x}): ' + '; '.join(differences))
-                if seen_halt:
-                    raise RuntimeError('Retirement after the final halt record')
-                seen_halt = bool(expected[-1])
+                    where = f'hart {expected[-1]} ' if harts > 1 else ''
+                    raise RuntimeError(f'{event} {count} ({where}Spike PC 0x{expected[1]:08x}): ' + '; '.join(differences))
+                hart = expected[-1] if harts > 1 else 0
+                if hart in halted:
+                    raise RuntimeError('Retirement after the final halt record' +
+                                       (f' of hart {hart}' if harts > 1 else ''))
+                if expected[HALT]:
+                    halted.add(hart)
+                per_hart[hart] += 1
                 # Match the harness boundary convention: include the first
                 # start-PC retirement, but exclude the first end-PC retirement.
-                if region and not expected[TRAP]:
+                if region and not expected[TRAP] and hart == 0:
                     started |= expected[1] == region[0]
                     if started and not finished:
                         if expected[1] == region[1]:
                             finished = True
                         else:
                             measured += 1
-                history.append(dict(zip(FIELDS, expected)))
+                history.append(dict(zip(header, expected)))
                 digest.update(b''.join(v.to_bytes(8, 'little') for v in expected))
                 count += 1
                 trap_count += expected[TRAP]
@@ -214,8 +238,10 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
             if a['eof'] and b['eof']:
                 if a['queue'] or b['queue']:
                     raise RuntimeError('Unequal retirement stream lengths')
-                if not seen_halt:
-                    raise RuntimeError('Reference did not publish the final halt record')
+                if len(halted) != harts:
+                    missing = sorted(set(range(harts)) - halted)
+                    raise RuntimeError('Reference did not publish the final halt record' +
+                                       (f' of hart {missing[0]}' if harts > 1 else ''))
                 if region and not finished:
                     raise RuntimeError('Reference did not complete measurement region')
                 break
@@ -252,6 +278,13 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
             'queue_capacity_records': QUEUE_RECORDS, 'error': error,
             'peak_queue_records': {k: s['peak_queue'] for k, s in states.items()},
             'peak_buffer_bytes': {k: s['peak_buffer'] for k, s in states.items()}}
+    if harts > 1:
+        result['matched_records_per_hart'] = per_hart
+    # Spike writes its store-visibility counters before closing its stream.
+    summary = work / MODEL_SUMMARY
+    if summary.is_file():
+        model = json.loads(summary.read_text())
+        result.update({key: model[key] for key in ('relaxed_loads', 'racy_words') if key in model})
     (work / 'stream.json').write_text(json.dumps(result, indent=2) + '\n')
     failure = work / 'failure.json'
     if error:

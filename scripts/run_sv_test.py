@@ -144,6 +144,36 @@ def design(layout, description, *, system_program):
     return sources, helpers, includes
 
 
+def case_defines(top, parameters):
+    """Return the macros that select a system_tb case's fixture before elaboration.
+
+    parameters holds the top's elaboration values as SystemVerilog text."""
+    if top != "system_tb":
+        return []
+    system_case = parameters.get("CASE", '""').strip('"')
+    defines = []
+    # Exclude the fixed two-hart fixture's private hierarchy before elaboration;
+    # some simulators resolve its tile_1 references even in an inactive branch.
+    if system_case == "coherent_program" and str(parameters.get("CHECK_FIXTURE", "1")) == "0":
+        defines.append("+define+PRISM_SYSTEM_WORKLOAD")
+    if system_case == "assembly_trap":
+        defines.append("+define+PRISM_SYSTEM_TRAP")
+    if system_case == "boot_hart":
+        defines.append("+define+PRISM_SYSTEM_BOOT_HART")
+    return defines
+
+
+def boot_rom(layout):
+    """Build the configured boot service for system_tb's 100-MHz CPU and
+    peripheral clocks into the layout's verify/boot_rom_100mhz; return it.
+
+    One ROM path per layout lets every coherent program case share a model."""
+    from scripts.firmware import build
+    rom = layout.verify_dir / 'boot_rom_100mhz'
+    build('loader', rom, selected_layout=layout, clock_hz=100_000_000, peripheral_hz=100_000_000)
+    return rom
+
+
 def verilator_design(layout, bench, top, parameters, includes, *, defines=(), output=None):
     """Return Verilator options shared by simulation, lint preflight and cached program models."""
     return [*layout.verilator_flags(), *defines, *(["-I" + str(output)] if output is not None else []),
@@ -181,24 +211,11 @@ def run(args, bench, top, name, overrides):
     if dual_mode:
         parameters["PROGRAM"] = str(int(args.image is not None))
     system_case = parameters.get("CASE", '""').strip('"')
-    workload = (top == "system_tb" and system_case == "coherent_program" and
-                parameters.get("CHECK_FIXTURE", "1") == "0")
-    # Exclude the fixed two-hart fixture's private hierarchy before elaboration;
-    # some simulators resolve its tile_1 references even in an inactive branch.
-    workload_define = ["+define+PRISM_SYSTEM_WORKLOAD"] if workload else []
+    workload_define = case_defines(top, parameters)
     if top == "system_tb" and system_case == "coherent_program":
-        from scripts.firmware import build
-        # One ROM path per layout lets every coherent program case share a model.
-        rom = layout.verify_dir / 'boot_rom_100mhz'
-        build('loader', rom, selected_layout=layout,
-              clock_hz=100_000_000, peripheral_hz=100_000_000)
-        parameters['BOOT_ROM_INIT_FILE'] = '"' + str(rom / 'boot_rom.mem') + '"'
+        parameters['BOOT_ROM_INIT_FILE'] = '"' + str(boot_rom(layout) / 'boot_rom.mem') + '"'
     system_program = top == "system_tb" and args.image is not None and system_case in ("", "program")
     application = top == "system_tb" and system_case in ("application", "uart_loader", "boot_hart")
-    if top == "system_tb" and system_case == "assembly_trap":
-        workload_define += ["+define+PRISM_SYSTEM_TRAP"]
-    if top == "system_tb" and system_case == "boot_hart":
-        workload_define += ["+define+PRISM_SYSTEM_BOOT_HART"]
     if application:
         from scripts.sim_app import prepare_instance
         loops = ({'gpio_in': ('gpio_out', 'gpio_oe'), 'spi_miso': ('spi_mosi',)}

@@ -3,8 +3,9 @@
 Cases expand over matrix axes, repository globs and stress seeds. Included
 case files append cases. Input preparation resolves ELF symbols and images.
 Models are keyed by elaboration values, and run_program picks the streamed or
-final-RAM comparison by hart count. The simulator, Spike and model builds are
-mocked.
+final-RAM comparison by hart count and retirement streams, and boots
+applications from the boot service ROM. The simulator, Spike and model builds
+are mocked.
 Run: PYTHONPATH=.:verification python3 -m unittest tests.test_program_records
 """
 import contextlib
@@ -169,6 +170,8 @@ class ExpansionTests(unittest.TestCase):
                            'programs': [{'name': 'app', 'source': c_source}]}, 'supplies FINISH_ON_WFI'),
             (self.system, {'case': 'program', 'programs': [{'name': 'app', 'source': c_source,
                                                             'parameter': 'MEM_INIT_FILE'}]}, 'IMAGE, not parameter'),
+            (self.system, {'programs': [{'name': 'app', 'kind': 'application', 'source': c_source,
+                                         'reference': True}]}, 'passes as image'),
         )
         for bench, fields, message in cases:
             with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, message):
@@ -308,7 +311,8 @@ class CounterBenchmarkTests(unittest.TestCase):
 
 
 class ProgramRunnerTests(unittest.TestCase):
-    """Exercise single-hart stream and multi-hart RAM checks and their diagnostics."""
+    """Exercise single-hart and merged multi-hart streams, multi-hart RAM checks,
+    booted applications and their diagnostics."""
 
     def setUp(self):
         (ROOT / 'local').mkdir(exist_ok=True)
@@ -320,11 +324,12 @@ class ProgramRunnerTests(unittest.TestCase):
         self.native = Bench(self.native_source, manifest=self.output / 'bench.toml', top='fixture_pipeline_tb', runner=ASSEMBLY_RUNNER)
         self.system = Bench(SYSTEM_BENCH, manifest=self.output / 'bench.toml', top='system_tb', runner=SYSTEM_RUNNER)
 
-    def layout(self, harts):
+    def layout(self, harts, streams=False):
         return SimpleNamespace(config={'num_tiles': harts}, verify_dir=self.output / 'verify',
-                               bench_parameters=lambda source: {})
+                               bench_parameters=lambda source: {}, core={'retirement_stream': streams},
+                               boot_service={'name': 'loader'})
 
-    def run_program(self, bench, record, harts, spike_dump=True, **mocks):
+    def run_program(self, bench, record, harts, spike_dump=True, streaming=False, **mocks):
         case = bench_cases.load_cases([record], bench)[0]
         work = self.output / 'inputs' / case['programs'][0]['name']
         work.mkdir(parents=True, exist_ok=True)
@@ -340,6 +345,7 @@ class ProgramRunnerTests(unittest.TestCase):
             stack.enter_context(patch.object(bench_cases, 'program_model', return_value=Path('/model/simulate')))
             stack.enter_context(patch.object(bench_cases.artifacts, 'finish_case'))
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            boot = stack.enter_context(patch('scripts.run_sv_test.boot_rom', return_value=self.output / 'boot'))
             streams = stack.enter_context(patch('verification.stream_compare.compare_streams',
                                                 side_effect=defaults['compare_streams']))
             reference = stack.enter_context(patch('verification.program_io.reference_command',
@@ -350,10 +356,12 @@ class ProgramRunnerTests(unittest.TestCase):
             final = stack.enter_context(patch('verification.program_io.run_reference'))
             execute = stack.enter_context(patch.object(bench_cases.artifacts, 'execute',
                                                        side_effect=defaults['execute']))
+            model = stack.enter_context(patch.object(bench_cases, 'model_parameters',
+                                                     side_effect=lambda bench, case, layout, parameters: parameters))
             mocked = SimpleNamespace(streams=streams, reference=reference, final=final, execute=execute,
-                                     memory=memory)
+                                     memory=memory, boot=boot, model=model)
             try:
-                bench_cases.run_program(bench, case, self.layout(harts), self.output)
+                bench_cases.run_program(bench, case, self.layout(harts, streaming), self.output)
             finally:
                 self.mocked = mocked
         return work
@@ -411,6 +419,42 @@ class ProgramRunnerTests(unittest.TestCase):
         self.assertIn(f'+EXPECTED_MASK={work / "spike.mask"}', command)
         self.assertNotIn('+TRACE={trace}', command)
         self.assertFalse(any(str(value).startswith('+LATENCY') for value in command))
+
+    def test_several_streaming_harts_compare_one_merged_stream(self):
+        work = self.run_program(self.system, self.system_record(), harts=2, streaming=True)
+        self.mocked.final.assert_not_called()
+        self.mocked.execute.assert_not_called()
+        self.mocked.boot.assert_not_called()
+        command = self.mocked.streams.call_args.args[0]
+        self.assertIn('+TRACE={trace}', command)
+        self.assertNotIn(f'+EXPECTED={work / "spike.hex"}', command)
+        self.assertEqual(self.mocked.streams.call_args.kwargs['harts'], 2)
+        self.assertEqual(self.mocked.reference.call_args.kwargs['harts'], 2)
+        self.assertIsNone(self.mocked.reference.call_args.kwargs['boot'])
+        self.assertEqual(self.mocked.memory.call_args.kwargs['racy_path'], work / 'spike.racy')
+
+    def application_record(self):
+        return {'name': 'parallel', 'case': 'coherent_program', 'image': '{app.image}', 'programs': [
+            {'name': 'app', 'kind': 'application', 'source': str(ROOT / 'benchmarks/parallel.c'),
+             'reference': True}]}
+
+    def test_an_application_boots_from_the_boot_service_rom_on_both_sides(self):
+        self.run_program(self.system, self.application_record(), harts=2, streaming=True)
+        self.mocked.boot.assert_called_once()
+        self.assertEqual(self.mocked.reference.call_args.kwargs['boot'], self.output / 'boot')
+        parameters = self.mocked.model.call_args.args[3]
+        self.assertEqual(parameters['BOOT_ROM_INIT_FILE'], f'"{self.output / "boot/boot_rom.mem"}"')
+        self.assertEqual(self.mocked.streams.call_args.kwargs['harts'], 2)
+
+    def test_an_application_compares_only_where_every_tile_streams_and_a_boot_service_runs(self):
+        case = bench_cases.load_cases([self.application_record()], self.system)[0]
+        self.assertIsNotNone(bench_cases.reference_program(case, self.layout(2, streams=True)))
+        self.assertIsNone(bench_cases.reference_program(case, self.layout(2, streams=False)))
+        layout = self.layout(2, streams=True)
+        layout.boot_service = None
+        self.assertIsNone(bench_cases.reference_program(case, layout))
+        native = bench_cases.load_cases([self.native_record()], self.native)[0]
+        self.assertIsNotNone(bench_cases.reference_program(native, self.layout(1, streams=False)))
 
     def test_a_multi_hart_mismatch_reports_the_bench_message(self):
         def simulate(command, log, **options):

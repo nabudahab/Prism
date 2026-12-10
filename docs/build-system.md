@@ -161,8 +161,9 @@ bench description or case to change the latency for that run.
 A RAM-linked C program uses `system_tb`'s `RAM_LAT` parameter, which defaults
 to one cycle. An explicit bench description with `CASE = '"coherent_program"'`
 in its `[parameters]` runs C through the coherent application fixture.
-Prism compares every retirement record with Spike when the program runs on one
-hart; on a SoC with several harts, `system_tb` compares final RAM only.
+Prism compares every retirement record with Spike, then final RAM; on a SoC
+with several harts and a tile that publishes no retirement records, `system_tb`
+compares final RAM only ([several harts](verification.md#several-harts)).
 [Run one bench or case](verification.md#4-run-one-bench-or-case) shows a
 `BENCH` and `CASE` run.
 

@@ -190,9 +190,9 @@ support for those crossings, and at most four harts.
 | `peripheral_gpio_single` | One GPIO bank's registers and RAM routing | GPIO A |
 | `watchdog_exempt` | Retained devices across watchdog reset, 25- and 100-MHz CPU clocks | Watchdog and UART with their interrupts, GPIO A, timer, controller and a reset source; EXEMPT bits for GPIO A, UART and timer |
 | `watchdog_restart`, `_tile_clocks` | Three restarts of an uploaded application; `_tile_clocks` runs the tile at four times the fabric clock | One hart, boot service, service controller, watchdog, GPIO A, reset source, UART with an EXEMPT bit |
-| `coherent_parallel` | Six parallel kernels in `benchmarks/parallel.c` | Coherent workload requirements below, 1–4 harts |
-| `coherent_litmus`, `_tile_clocks` | [RVWMO litmus suite](verification.md#rvwmo-litmus-suite) | Coherent workload requirements, 1–4 harts. Tests needing more harts print `SKIP` |
-| `coherent_atomics`, `_ram1_async0`, `_tile_clocks` | [Atomics across harts](verification.md#atomics-across-harts); `_ram1_async0` at RAM latency 1 with the peripherals on the CPU clock | Coherent workload requirements, A and `shared_memory_atomics`, 1–4 harts |
+| `coherent_parallel` | Six parallel kernels in `benchmarks/parallel.c`, [booted in Spike](verification.md#several-harts) on tiles with retirement records | Coherent workload requirements below, 1–4 harts |
+| `coherent_litmus`, `_tile_clocks` | [RVWMO litmus suite](verification.md#rvwmo-litmus-suite); `coherent_litmus` boots in Spike on tiles with retirement records | Coherent workload requirements, 1–4 harts. Tests needing more harts print `SKIP` |
+| `coherent_atomics`, `_ram1_async0`, `_tile_clocks` | [Atomics across harts](verification.md#atomics-across-harts); `_ram1_async0` at RAM latency 1 with the peripherals on the CPU clock; `coherent_atomics` and `_tile_clocks` boot in Spike on tiles with retirement records | Coherent workload requirements, A and `shared_memory_atomics`, 1–4 harts |
 | `coherent_handoff` | [Shared reads and partial writes](verification.md#uncached-tiles) | Coherent workload requirements, 2 harts |
 | `dma_workload_ram<1,3>_async<0,1>`, `dma_workload_tile_clocks` | [DMA program](dma.md#test-it) at two RAM latencies and two clock modes | Coherent workload requirements, 1–2 harts, DMA with its interrupt, UART RX and TX request routes |
 | `uart_loader_25`, `_50` | Serial upload with 25- and 50-MHz CPU clocks | Boot service, UART, controller |
@@ -208,7 +208,7 @@ support for those crossings, and at most four harts.
 | `unchecked_memory` | `mcycle` replay and the final-RAM mask for `.unchecked` | One hart with Zicsr and retirement records |
 | `trap_replay` | ECALL and software-interrupt entry, cycle reads and MMIO against Spike | One hart with I, Zicsr and retirement records; controller |
 | `interrupt_schedule_lat<2,7>_seed<1,17,103>`, `interrupt_schedule_tile_clocks` | [Seeded interrupt entry and return](verification.md#check-scheduled-machine-interrupts), exactly-once service and priority | One hart with I, Zicsr and retirement records; GPIO A and B with interrupts, timer interrupt, controller, at least 2 KiB of RAM |
-| `multihart_memory`, `_tile_clocks` | Partial sums, completion flags and total in final RAM against Spike | Two or more harts with I, M and Zicsr |
+| `multihart_memory`, `_tile_clocks` | Partial sums, completion flags and total against Spike: every hart's retirement records and final RAM, or final RAM alone on a tile without retirement records | Two or more harts with I, M and Zicsr |
 | `store_queue` | Retirement records and final RAM against Spike | One hart with I, Zifencei and retirement records; data cache with `store_queue` |
 | `store_queue_fault` | Store and load faults against Spike | One hart with I, Zifencei and retirement records; data cache with `allocates_lines = false`; at most 128 KiB of RAM |
 | `trap_<program>_lat1`, `_lat7` | [Base trap programs](../verification/programs/base/traps/README.md) at RAM latencies 1 and 7 | One hart with `trap_state_probe`, I and retirement records; `instruction_misaligned` needs no C; `c_handler` also needs the boot service |
