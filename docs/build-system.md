@@ -165,7 +165,8 @@ to one cycle. An explicit bench description with `CASE = '"coherent_program"'`
 in its `[parameters]` runs C through the coherent application fixture.
 Prism compares every retirement record with Spike; on a SoC with several harts,
 Spike steps the harts in RTL retirement order and Prism checks shared-memory
-values against store visibility.
+values against store visibility, or compares final RAM only when a tile
+publishes no retirement records ([Compare several harts with Spike](verification.md#compare-several-harts-with-spike)).
 [Run one bench or case](verification.md#4-run-one-bench-or-case) shows a
 `BENCH` and `CASE` run.
 
