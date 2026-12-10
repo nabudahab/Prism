@@ -527,6 +527,18 @@ class HandlerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'GOAL: expected one of fmax, area'):
             self.invoke('synth', str(BASE), PLATFORM, 'GOAL=power')
 
+    def test_openxc7_tool_selections_are_host_tool_assignments(self):
+        tools = {'YOSYS': '/opt/yosys', 'NEXTPNR_XILINX': '/opt/nextpnr-xilinx', 'FASM2FRAMES': '/opt/fasm2frames',
+                 'XC7FRAMES2BIT': '/opt/xc7frames2bit', 'OPENXC7_CHIPDB': '/data/part.bin',
+                 'OPENXC7_DB_ROOT': '/data/prjxray-db'}
+        argv = ['check', str(SYSTEM), 'TOOLCHAIN=openxc7', *(f'{key}={value}' for key, value in tools.items())]
+        _, _, values = workflow.parse(argv, {})
+        self.assertEqual(values, {'TOOLCHAIN': 'openxc7'})
+        self.assertEqual(workflow.host_tools(argv), tools)
+        # Host tool selections apply to every verb, including those without TOOLCHAIN.
+        self.assertEqual(workflow.parse(['lint', str(SYSTEM), 'YOSYS=/opt/yosys'], {})[2], {})
+        self.assertIn('nextpnr-xilinx', workflow.help_text())
+
     @patch.dict(os.environ, {'PLACEBO': 'placebo', 'PLACEBO_FRONTEND': 'slang'})
     def test_soc_synthesis_with_placebo_writes_a_design_file_and_reuses_the_netlist(self):
         self.invoke('synth', str(BASE), PLATFORM, 'TOOLCHAIN=placebo', 'BOUNDARY=tile')

@@ -61,8 +61,9 @@ AUDIT_FAILURE = 'Structural audit failed: '
 WORD = re.compile(r'^-?[A-Za-z][A-Za-z0-9_]*$')
 # Words of an option-list strategy: options and their values, passed as argv.
 OPTION = re.compile(r'^(--?[a-z][a-z0-9-]*|[A-Za-z0-9_.]+)$')
-# Timing criteria: which worst slacks an attempt must keep non-negative.
-CRITERIA = {'internal': ('internal_setup', 'internal_hold'), 'all': ('setup', 'hold')}
+# Timing criteria: which worst slacks an attempt must keep non-negative, setup first.
+# 'setup' serves a toolchain whose routed analysis estimates setup slack only.
+CRITERIA = {'internal': ('internal_setup', 'internal_hold'), 'all': ('setup', 'hold'), 'setup': ('setup',)}
 # The routed checkpoint every implementation attempt writes beside timing.json.
 ROUTED = 'post_route.dcp'
 # Written only by a timing assertion that found the routed design missing
@@ -292,10 +293,10 @@ def met(timing, criterion):
 
 def score(timing, criterion):
     """Order attempts that miss timing: non-negative hold first, then the larger setup slack."""
-    setup_name, hold_name = CRITERIA[criterion]
+    setup_name, *hold_names = CRITERIA[criterion]
     setup = timing.get(setup_name)
-    hold = timing.get(hold_name)
-    return (hold is not None and hold >= 0, setup if setup is not None else float('-inf'))
+    hold = all(timing.get(name) is not None and timing[name] >= 0 for name in hold_names)
+    return (hold, setup if setup is not None else float('-inf'))
 
 
 def classify(attempt, criterion, routed=ROUTED):
@@ -410,8 +411,8 @@ def implement(directory, effort, criterion, command, *, run, inputs, settings, e
     returns the tool argv of one attempt without writing files; the attempt
     writes ROUTED and timing.json beside its reports. run(command, cwd, log) returns
     (returncode, output text). CRITERION names the slacks an attempt must keep
-    non-negative: 'internal' for register-to-register paths or 'all' for every
-    constrained path. INPUTS and SETTINGS are the files and values an attempt
+    non-negative: 'internal' for register-to-register paths, 'all' for every
+    constrained path or 'setup' for setup slack alone. INPUTS and SETTINGS are the files and values an attempt
     depends on that its argv and strategy do not show: the synthesis key, the
     checkpoint it opens, the scripts it sources and the tool identity.
     export(attempt), when given, returns whether an attempt that meets timing

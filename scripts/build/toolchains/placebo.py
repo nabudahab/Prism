@@ -145,6 +145,8 @@ def utilization(directory):
 class Placebo:
     """TOOLCHAIN=placebo, or TOOLCHAIN=vivado-placebo with netlist=True; files under board/<name>/."""
     label = 'Placebo'
+    criterion = 'all'
+    timing_check = 'setup-hold'
     strategies_path = STRATEGIES
     routed_artifact = 'routed.bit'
     reports = ('report.json', 'summary.txt', 'timing.json')

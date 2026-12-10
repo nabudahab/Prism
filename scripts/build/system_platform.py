@@ -19,6 +19,8 @@ from scripts.build.manifests import write_changed
 from scripts.build.platforms import load_platform, part_number, platform_path
 
 ROOT = Path(__file__).resolve().parents[2]
+# Pad level that holds the system in reset, from system_clock.reset_active; default low.
+RESET_LEVELS = ('low', 'high')
 
 
 @dataclass(frozen=True)
@@ -170,6 +172,8 @@ def clock_resources(platform):
             type(inverted) is not int or not 0 <= inverted <= clock['output_count'] or
             not isinstance(uncertainty, str) or not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', uncertainty)):
         raise ValueError('Platform requires valid system_clock pads, primitives, limits and uncertainty')
+    if clock.get('reset_active', 'low') not in RESET_LEVELS:
+        raise ValueError('Platform system_clock.reset_active must be "low" or "high"')
     limits = clock.get('feedback_multiplier_range', [])
     step = clock.get('feedback_multiplier_step')
     multiplier = Fraction(clock['vco_hz'] * clock['input_divider'], clock['input_hz'])
@@ -179,6 +183,14 @@ def clock_resources(platform):
             (multiplier / Fraction(str(step))).denominator != 1):
         raise ValueError('Platform VCO requires a realizable feedback multiplier within its declared limits')
     return clock
+
+
+def reset_levels(clock):
+    """(released, asserted): RTL expressions of the reset pad for its declared reset_active level."""
+    port = clock['reset_port']
+    if clock.get('reset_active', 'low') == 'low':
+        return port, f'!{port}'
+    return f'!{port}', port
 
 
 def clock_hz(clock, divider):
@@ -733,13 +745,14 @@ def board_design(layout, board):
         direction = 'inout' if {'input', 'output'} <= directions else ('input' if 'input' in directions else 'output')
         width = f"[{resource['width'] - 1}:0] " if resource['width'] > 1 else ''
         declarations.append(f"{direction} wire {width}{resource['port']}")
+    released, asserted = reset_levels(clock)
     body = ['// Static clock domains; reset assertion is coordinated across CPU and peripherals.',
-            'wire locked;', f'wire reset_ready = {reset_port} && locked;']
+            'wire locked;', f'wire reset_ready = {released} && locked;']
     controller = memory_controller(layout, board, platform, clock)
     memory_domain = layout.instances[board.memory.soc].clock if controller else None
     if controller:
         body = ['wire locked;', 'wire storage_ready;',
-                f'wire reset_ready = {reset_port} && locked && storage_ready;']
+                f'wire reset_ready = {released} && locked && storage_ready;']
     # The static adapter uses the MMCM port contract. CLKOUT0 takes a real
     # divider literal and the other outputs take integer literals.
     if generated:
@@ -754,7 +767,7 @@ def board_design(layout, board):
         body += ['wire feedback_raw, feedback;', f'wire [{len(generated) - 1}:0] clock_raw;',
                  f"{clock['buffer']} feedback_buffer(.I(feedback_raw), .O(feedback));"]
         ports = [f'.CLKIN1({input_port})', '.CLKFBIN(feedback)', '.CLKFBOUT(feedback_raw)', '.CLKFBOUTB()',
-                 '.LOCKED(locked)', ".PWRDWN(1'b0)", f'.RST(!{reset_port})']
+                 '.LOCKED(locked)', ".PWRDWN(1'b0)", f'.RST({asserted})']
         for index in range(clock['output_count']):
             ports.append(f'.CLKOUT{index}(' + (f'clock_raw[{index}]' if index < len(generated) else '') + ')')
         ports += [f'.CLKOUT{index}B()' for index in range(clock['inverted_output_count'])]

@@ -196,6 +196,8 @@ class Vivado:
     """TOOLCHAIN=vivado: board synthesis and implementation in the board directory itself."""
     name = 'vivado'
     label = 'Vivado'
+    criterion = 'all'
+    timing_check = 'setup-hold'
     strategies_path = implementation.TABLE
     routed_artifact = implementation.ROUTED
     synthesis_checkpoint = 'post_synth.dcp'

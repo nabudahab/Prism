@@ -57,6 +57,15 @@ def placebo_available():
             Path(graph).with_suffix('.nodes').is_file() and bool(database) and Path(database).is_dir())
 
 
+def openxc7_available():
+    """Check Yosys, nextpnr-xilinx, the frame tools, the prjxray-db directory and any chip database override."""
+    chipdb, database = os.environ.get('OPENXC7_CHIPDB'), os.environ.get('OPENXC7_DB_ROOT')
+    return (all(_tool(variable, default)() for variable, default in (
+                ('YOSYS', 'yosys'), ('NEXTPNR_XILINX', 'nextpnr-xilinx'), ('FASM2FRAMES', 'fasm2frames'),
+                ('XC7FRAMES2BIT', 'xc7frames2bit'))) and
+            (not chipdb or Path(chipdb).is_file()) and bool(database) and Path(database).is_dir())
+
+
 # name: (available?, optional, how to provide it)
 REQUIREMENTS = {
     'verilator': (_tool('VERILATOR', 'verilator'), False, 'install Verilator (docs/getting-started.md)'),
@@ -65,6 +74,9 @@ REQUIREMENTS = {
     'vivado': (_tool('VIVADO', 'vivado'), True, 'put Vivado on PATH'),
     'placebo': (placebo_available, True,
                 'put placebo on PATH and set PLACEBO_GRAPH and PLACEBO_DB_ROOT (docs/build-system.md)'),
+    'openxc7': (openxc7_available, True,
+                'put yosys with the slang plugin, nextpnr-xilinx, fasm2frames and xc7frames2bit on PATH and set '
+                'OPENXC7_DB_ROOT (docs/build-system.md)'),
     'spike': (spike_available, True,
               'set SPIKE_ROOT and SPIKE_LIB to built Spike headers and libraries (docs/verification.md)'),
 }

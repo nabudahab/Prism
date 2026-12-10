@@ -104,7 +104,7 @@ VARIABLES = {
     'TIMEOUT_MS': ('simulated APP timeout in ms; default 100', _positive),
     'SIMULATOR': ('verilator or xsim', _choice('verilator', 'xsim')),
     'GUI': ('1 opens the Xsim waveform viewer', _flag),
-    'THREADS': ('host worker threads for Vivado or Placebo, 1..8; default 4', _threads),
+    'THREADS': ('host worker threads for Vivado, Placebo or nextpnr-xilinx, 1..8; default 4', _threads),
     'JOBS': ('parallel C++ compile jobs per Verilator model; default: CPUs available', _positive),
     'GOAL': (f'synthesis goal: {", ".join(GOALS)}; default {DEFAULT_GOAL}', _choice(*GOALS)),
     'EFFORT': (f'place-and-route effort: {", ".join(EFFORTS)}; default {DEFAULT_EFFORT}', _choice(*EFFORTS)),
@@ -128,7 +128,8 @@ VARIABLES = {
 # Host tool selections that Make exports to every command; accepted on any verb.
 ENVIRONMENT = {'CROSS_COMPILE', 'CXX', 'VERILATOR', 'VIVADO', 'XVLOG', 'XELAB', 'XSIM', 'SPIKE_ROOT', 'SPIKE_LIB',
                'PIO', 'PRISM_VERIFY_ROOT', 'PRISM_VERIFY_KEEP_MODELS', 'PRISM_VERIFY_BUDGET_MIB',
-               'PLACEBO', 'PLACEBO_GRAPH', 'PLACEBO_DB_ROOT', 'PLACEBO_FRONTEND', 'PLACEBO_YOSYS', 'OPENFPGALOADER'}
+               'PLACEBO', 'PLACEBO_GRAPH', 'PLACEBO_DB_ROOT', 'PLACEBO_FRONTEND', 'PLACEBO_YOSYS', 'OPENFPGALOADER',
+               'YOSYS', 'NEXTPNR_XILINX', 'OPENXC7_CHIPDB', 'OPENXC7_DB_ROOT', 'FASM2FRAMES', 'XC7FRAMES2BIT'}
 
 VERBS = {
     'help': Verb((), (), 'Show verbs, variables and hardware boundaries'),
@@ -553,7 +554,7 @@ def synthesize(verb, manifest, kind, values):
         return build_system(verb, manifest, kind, values)
     from scripts.build import implementation
     toolchain = values.get('TOOLCHAIN', toolchains.DEFAULT)
-    if toolchain == 'vivado-placebo' or (toolchain == 'placebo' and verb != 'synth'):
+    if toolchain in ('vivado-placebo', 'openxc7') or (toolchain == 'placebo' and verb != 'synth'):
         raise ValueError(f'{verb}: TOOLCHAIN={toolchain} builds a system manifest; a SoC {verb} uses '
                          + ('TOOLCHAIN=vivado or placebo' if verb == 'synth' else 'TOOLCHAIN=vivado'))
     selected = boundary(verb, values)
@@ -668,7 +669,7 @@ def build_system(verb, manifest, kind, values):
         image.unlink(missing_ok=True)
         effort = values.get('EFFORT', DEFAULT_EFFORT)
         kept = implementation.implement(
-            implemented, effort, 'all', tool.attempt_command, run=run,
+            implemented, effort, tool.criterion, tool.attempt_command, run=run,
             export=partial(tool.export, image=image) if verb == 'bitstream' else None,
             inputs=tool.attempt_inputs(), settings={'synthesis': record['key'], 'tool': tool.identity()},
             strategies=tool.strategies_path, routed=tool.routed_artifact, names=tool.strategy_names(effort))
@@ -689,6 +690,8 @@ def build_system(verb, manifest, kind, values):
         if not artifact.is_file():
             raise RuntimeError(f'{verb} did not produce {artifact}')
         print(f'{verb}: {artifact}')
+        if tool.timing_check != 'setup-hold':
+            print(f'Timing check: {tool.timing_check}; see {implemented / "summary.txt"}')
         if verb == 'bitstream':
             descriptor = write_descriptor(manifest, files, selected, board, board_files, artifact, output, tool)
             print(f'Bitstream descriptor: {descriptor}')
@@ -734,7 +737,8 @@ def write_descriptor(manifest, files, selected, board, board_files, bitstream, o
         'schema': 'prism_bitstream_v2',
         'manifest': str(manifest),
         'part': platform_part(board.platform),
-        'toolchain': {'name': tool.name, 'version': tool.version(), 'identity': tool.identity()},
+        'toolchain': {'name': tool.name, 'version': tool.version(), 'identity': tool.identity(),
+                      'timing_check': tool.timing_check},
         'bitstream': {'path': str(bitstream), 'sha256': digest(bitstream)},
         'reports': {name: str(bitstream.parent / name) for name in tool.reports},
         'clocks': {source.domain: source.mhz for source in board.clocks},
