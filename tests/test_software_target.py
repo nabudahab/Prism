@@ -237,8 +237,9 @@ class SoftwareTargetTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('verilator') and
                          shutil.which(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'),
                          'Verilator or the RISC-V compiler unavailable')
-    @unittest.skipUnless((ROOT / 'source/core_tiles/hazard3/upstream/hdl').is_dir(),
-                         'optional Hazard3 submodule not checked out')
+    @unittest.skipUnless(all(any((ROOT / path).glob('*')) for path in
+                             re.findall(r'path = (\S+)', (ROOT / '.gitmodules').read_text())),
+                         'optional submodules not checked out')
     def test_soc_harts_dispatch_functions_built_for_their_own_isa(self):
         script = ROOT / 'scripts/software_target.py'
         subprocess.run([sys.executable, script, '--soc', fixture_path('mixed_cores'), '--output', self.output],
