@@ -219,6 +219,7 @@ supports every FPGA verb.
 | `vivado` | Vivado | Vivado | Every FPGA verb |
 | `vivado-placebo` | Vivado, written as EDIF with its constraints | `placebo bitstream` | System `synth`, `route`, `bitstream` |
 | `placebo` | `placebo synth` | `placebo bitstream` | System `synth`, `route`, `bitstream`; SoC `synth` |
+| `openxc7` | Yosys with the yosys-slang frontend | nextpnr-xilinx, fasm2frames and xc7frames2bit | System `synth`, `route`, `bitstream` |
 
 Placebo builds use the device data that `PLACEBO_GRAPH` and `PLACEBO_DB_ROOT`
 name ([environment](#environment)), and `THREADS` sets its worker count.
@@ -251,6 +252,51 @@ Both Placebo toolchains check the board before any tool runs and stop when:
 | Clocks | One `create_clock`, `create_generated_clock`, `set_clock_uncertainty` on `[get_clocks *]` |
 | Paths | `set_input_delay`, `set_multicycle_path`, `set_max_delay -datapath_only -from`, `set_false_path` without `-through` |
 | Tcl | `set` variables and `current_instance -quiet` |
+
+`TOOLCHAIN=openxc7` builds 7-series parts without Vivado. A system `synth` runs
+Yosys's `synth_xilinx` on the board top and writes `post_synth.json` and
+`utilization.json` in `board/openxc7/`. The yosys-slang plugin reads the SoC
+sources and Yosys's own Verilog frontend reads the board top, which holds the
+clock manager. Each `route` and `bitstream` attempt places and routes that
+netlist with nextpnr-xilinx, then converts its FASM output to `routed.bit` with
+the Project X-Ray tools fasm2frames and xc7frames2bit. Prism uses the command
+lines of the [openXC7 distribution](https://github.com/openXC7/distribution),
+whose nextpnr-xilinx finds the chip database for the part; `OPENXC7_CHIPDB`
+names another database. `OPENXC7_DB_ROOT` names the prjxray-db directory; Prism
+takes the family directory (`artix7`, `kintex7`, `spartan7` or `zynq7`) from
+the part number. `THREADS` sets the nextpnr-xilinx thread count, and each
+strategy of a higher `EFFORT` tries another placer seed.
+
+The yosys-slang plugin of OSS CAD Suite 2026-12-09 cannot yet read Prism's SoC
+RTL: it rejects the `tri0` and `tri1` SoC input nets and cannot evaluate the
+boot ROM's initial image. Until it can, a system `synth` with
+`TOOLCHAIN=openxc7` stops in `read_slang`.
+
+Prism gives nextpnr-xilinx the board's pad assignments and reference clock,
+and a clock constraint for each domain that the clock generator supplies.
+nextpnr-xilinx names each clock after its net, such as `domain_cpu_clk`. From
+the achieved frequency of each clock in nextpnr-xilinx's report, Prism computes
+the setup slack of paths within that clock, less the platform's
+`uncertainty_ns`, and accepts an attempt whose worst slack is not negative.
+These builds check no hold timing and no paths between different clocks.
+`bitstream.json` records `"timing_check": "setup-estimate"` for these builds,
+and the build prints `Timing check: setup-estimate`. Vivado builds and Placebo
+builds record `"setup-hold"`.
+
+`TOOLCHAIN=openxc7` checks the board before any tool runs and stops when:
+
+- the platform part is not a 7-series part;
+- a selected board resource uses a platform adapter, or `board.memory` binds an
+  external RAM controller;
+- the platform's `[configuration_properties]` hold anything other than `CFGBVS`
+  and `CONFIG_VOLTAGE`;
+- a constraint line is anything other than `PACKAGE_PIN`, an `IOSTANDARD` from
+  `LVCMOS12` to `LVCMOS33`, `CFGBVS` or `CONFIG_VOLTAGE` with `set_property`; one
+  `create_clock` on the reference clock port; `set_false_path` without
+  `-through`; or `set_clock_uncertainty` on `[get_clocks *]`. The return timing
+  of `[board.spi]` uses other commands, so a system with SPI inputs on board
+  pins builds with Vivado;
+- a physical port lacks `PACKAGE_PIN` or `IOSTANDARD`.
 
 `gls` and SoC `route` use `TOOLCHAIN=vivado`.
 
@@ -369,8 +415,8 @@ Placebo applies these options during its own synthesis, so
 | `EXPECT` | `sim APP=...` | UART text that completes the test. Omit it to finish on WFI with interrupts masked |
 | `TIMEOUT_MS` | `sim APP=...` | Simulated timeout. Default 100 ms |
 | `SIMULATOR`, `GUI` | Directed SoC runs | Default is Verilator in batch mode. Use `SIMULATOR=xsim GUI=1` for the Xsim viewer |
-| `TOOLCHAIN` | `check`, `synth`, `route`, `gls`, `bitstream` | [FPGA toolchain](#fpga-toolchains): `vivado` (default), `placebo` or `vivado-placebo`. `check` applies it to a system manifest |
-| `THREADS` | `synth`, `route`, `gls`, `bitstream` | Vivado threads or Placebo workers, 1–8, default 4. SoC place and route uses a fixed limit of four |
+| `TOOLCHAIN` | `check`, `synth`, `route`, `gls`, `bitstream` | [FPGA toolchain](#fpga-toolchains): `vivado` (default), `placebo`, `vivado-placebo` or `openxc7`. `check` applies it to a system manifest |
+| `THREADS` | `synth`, `route`, `gls`, `bitstream` | Vivado threads, Placebo workers or nextpnr-xilinx threads, 1–8, default 4. SoC place and route uses a fixed limit of four |
 | `JOBS` | `sim`, `benchmark` | Parallel C++ compile jobs for each Verilator model. Default is the number of CPUs the command may use. A model built with another value is reused |
 | `GOAL` | `synth`, `route`, `gls`, `bitstream` | [Synthesis goal](#synthesis-goal-and-effort): `fmax` (default) or `area` |
 | `EFFORT` | `route`, `gls`, `bitstream` | [Place-and-route effort](#synthesis-goal-and-effort): `low`, `medium` (default), `high` or `max` |
@@ -404,6 +450,8 @@ SoC synthesis, GLS and `sim APP=...`. A system's `[clocks]` supplies board clock
 | `PLACEBO`, `PLACEBO_YOSYS`, `OPENFPGALOADER` | Placebo, the Yosys that Placebo's Yosys frontend runs, and openFPGALoader executables |
 | `PLACEBO_GRAPH`, `PLACEBO_DB_ROOT` | Placebo's compiled device graph, with its `.nodes` index beside it, and its device database directory. Required for Placebo place and route |
 | `PLACEBO_FRONTEND` | Placebo's RTL frontend, `yosys` or `slang`. Default lets Placebo choose |
+| `YOSYS`, `NEXTPNR_XILINX`, `FASM2FRAMES`, `XC7FRAMES2BIT` | Executables of `TOOLCHAIN=openxc7`; the defaults are `yosys`, `nextpnr-xilinx`, `fasm2frames` and `xc7frames2bit`. Yosys loads the yosys-slang plugin as `slang` |
+| `OPENXC7_DB_ROOT`, `OPENXC7_CHIPDB` | The prjxray-db directory that holds one directory per device family, required for OpenXC7 place and route; and, optionally, a nextpnr-xilinx chip database that replaces the one installed for the board's part |
 | `SPIKE_ROOT`, `SPIKE_LIB` | Spike headers and libraries |
 | `PIO` | PlatformIO executable for SDK preparation and application Makefiles |
 | `PRISM_VERIFY_ROOT` | Test artifact store. Defaults to `build/verification`. After you change it, each output link moves to the new store on its next run unless a session using the old store holds it |
@@ -505,9 +553,9 @@ with the same store; Prism rejects a directory that the store did not create.
 | Change a generated input | The generator in `scripts/build/` for that part: `isa.py`, `microarchitecture.py`, `fabric.py`, `dcache.py`, `tiles.py`, `multitile.py`, `soc.py`, `registers.py`, `memory.py`, `software.py` | `test_isa_config.py`, `test_fabric_config.py`, `test_dcache_config.py`, `test_tiles.py`, `test_multitile.py`, `test_soc_composition.py`, `test_registers.py`, `test_software_target.py` |
 | Change which benches `make sim` runs | `scripts/build/component_tests.py`, `bench_cases.py`, `system_tests.py`, `test_inventory.py` | `test_component_tests.py`, `test_system_tests.py`, `test_test_inventory.py` |
 | Change synthesis or its reports | `scripts/vivado/synthesize.tcl`, `synthesis_reports.tcl` | `test_workflow.py`, `test_tcl_audits.py` |
-| Change what `GOAL` or `EFFORT` runs | `scripts/vivado/strategies.toml`, or `scripts/placebo/strategies.toml` for Placebo | `test_implementation.py`, `test_placebo_backend.py` |
-| Change a toolchain or programmer | `scripts/build/toolchains/`: `vivado.py`, `placebo.py`, and `__init__.py` for the list and `program` | `test_placebo_backend.py`, `test_system_operations.py` |
-| Change how a Placebo attempt is run or judged | `scripts/placebo/attempt.py` | `test_placebo_backend.py` |
+| Change what `GOAL` or `EFFORT` runs | `scripts/vivado/strategies.toml`, or `strategies.toml` in `scripts/placebo/` or `scripts/openxc7/` | `test_implementation.py`, `test_placebo_backend.py`, `test_openxc7_backend.py` |
+| Change a toolchain or programmer | `scripts/build/toolchains/`: `vivado.py`, `placebo.py`, `openxc7.py`, and `__init__.py` for the list and `program` | `test_placebo_backend.py`, `test_openxc7_backend.py`, `test_system_operations.py` |
+| Change how a Placebo or OpenXC7 attempt is run or judged | `scripts/placebo/attempt.py`, `scripts/openxc7/attempt.py` | `test_placebo_backend.py`, `test_openxc7_backend.py` |
 | Change synthesis or attempt reuse, or how the kept attempt is chosen | `scripts/build/implementation.py` | `test_implementation.py`, `test_gate_level.py` |
 | Change place and route of a SoC | `scripts/vivado/implement_checkpoint.tcl`, `strategy_steps.tcl` | `test_workflow.py` |
 | Change board builds | `scripts/build/system_platform.py` and `source/platform/<board>/` | `test_system_platform.py`, `test_system_operations.py`, `test_placebo_backend.py` |
@@ -550,8 +598,8 @@ Expect `make route configs/duo.toml EFFORT=max PLATFORM=nexys_video` to try
 
 ## Use another FPGA toolchain
 
-A system build drives one backend in `scripts/build/toolchains/`; `vivado.py`
-and `placebo.py` are the supplied ones. Another toolchain adds a backend there
+A system build drives one backend in `scripts/build/toolchains/`; `vivado.py`,
+`placebo.py` and `openxc7.py` are the supplied ones. Another toolchain adds a backend there
 and its name to `NAMES` and `load()` in `__init__.py`. It keeps the same `GOAL`
 and `EFFORT` values, so Make commands, manifests and guides stay the same. The
 `Toolchain` protocol in `__init__.py` lists what a backend provides:
@@ -562,6 +610,7 @@ and `EFFORT` values, so Make commands, manifests and guides stay the same. The
 | Synthesis | `write()`, `synthesize()` | Scripts or a design file under `board/<toolchain>/`, and a synthesis record whose key changes with every input |
 | Place and route | `attempt_command()`, `strategies_path` | One command per strategy, run in its attempt directory, and a strategy table |
 | Image | `export()`, `routed_artifact`, `reports` | The bitstream from a kept attempt and the reports `bitstream.json` lists |
+| Timing gate | `criterion`, `timing_check` | The slacks an attempt keeps non-negative, and what `bitstream.json` records about the analysis |
 
 `board_design()` in `scripts/build/system_platform.py` gives every backend the
 same board top, constraint lines, clocks and inputs. A strategy table either
@@ -574,9 +623,12 @@ and unchanged attempts, and chooses between attempts from each attempt's exit
 status, its routed artifact and its `timing.json`: worst `setup` and `hold` slack
 over every constrained path, and `internal_setup` and `internal_hold` over
 register-to-register paths, in ns. Each slack is a number, or `null` where no
-path exists. An attempt that fails because timing missed writes
-`timing_miss.txt` and exits with status 1, with a negative slack in
-`timing.json`; any other nonzero exit is a tool failure.
-`scripts/placebo/attempt.py` writes these files from Placebo's report.
+path exists. A backend's `criterion` selects the slacks an attempt must keep
+non-negative: `all` for `setup` and `hold`, or `setup` for a tool that
+estimates setup slack only and writes `null` for hold. An attempt that fails
+because timing missed writes `timing_miss.txt` and exits with status 1, with a
+negative slack in `timing.json`; any other nonzero exit is a tool failure.
+`scripts/placebo/attempt.py` and `scripts/openxc7/attempt.py` write these files
+from their tools' reports.
 SoC builds, gate-level simulation and the Vivado programmer use the Vivado
 scripts in `scripts/vivado/` directly.

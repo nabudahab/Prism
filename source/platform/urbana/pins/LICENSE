@@ -1,0 +1,22 @@
+Pin constraint fragments for the RealDigital Urbana board (V2I1)
+
+The constraint fragments in this directory are part of Prism and are
+distributed under the Apache License, Version 2.0, in the repository's
+LICENSE file.
+
+They record package pins and I/O standards that Real Digital publishes for
+the Urbana board. No file was copied: each assignment was checked against
+these Real Digital documents.
+
+- "URBANA BOARD CONSTRAINTS V2I1 1/3/2023", the Urbana master XDC linked
+  from https://www.realdigital.org/hardware/urbana and downloaded from
+  https://www.realdigital.org/downloads/1f07b1146ec59e165634a5b6c782a17d.txt
+  (SHA-256 cffacac8a62db03721e2c155e4be7c7d04c9775ab6eae773078cf9742c063f48).
+  The file carries no licence or copyright notice; the realdigital.org page
+  footer reads "Copyright 2026 Real Digital. All rights reserved."
+- The Urbana V2I1 schematic,
+  https://www.realdigital.org/downloads/064514e67fbab05a00650ce69af02486.pdf,
+  (c) 2022 Real Digital. It is not redistributed here.
+- The Urbana reference manual,
+  https://www.realdigital.org/doc/496fed57c6b275735fe24c85de5718c2,
+  published under the Creative Commons Attribution-ShareAlike 4.0 licence.

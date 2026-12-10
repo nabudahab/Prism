@@ -252,6 +252,7 @@ A missing optional tool prints `SKIP`; a missing required tool stops the run.
 | --- | --- | --- | --- |
 | `scripts/run_board_bench.py` | `prism_system_fpga_tb` on two board systems | `source/platform/nexys_video/platform.toml` | Verilator, Vivado |
 | `verification/check_system_netlist.py` | Ports, clock periods and storage primitives of the synthesized UART-bridge system | `source/platform/nexys_video/platform.toml` | Verilator, RISC-V GCC, Vivado |
+| `verification/check_system_netlist.py` | Ports, clock periods and storage primitives of the synthesized Urbana system | `source/platform/urbana/platform.toml` | Verilator, RISC-V GCC, Vivado |
 
 ## Benches you create
 

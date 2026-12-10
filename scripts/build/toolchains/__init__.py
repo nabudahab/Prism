@@ -23,7 +23,7 @@ import shutil
 import subprocess
 from typing import Protocol
 
-NAMES = ('vivado', 'placebo', 'vivado-placebo')
+NAMES = ('vivado', 'placebo', 'vivado-placebo', 'openxc7')
 DEFAULT = 'vivado'
 PROGRAMMERS = ('vivado', 'openfpgaloader')
 DEFAULT_PROGRAMMER = 'vivado'
@@ -33,6 +33,9 @@ class Toolchain(Protocol):
     """What workflow.py and bitstream.json use from a backend.
 
     name: the TOOLCHAIN value. label: the tool's name in messages.
+    criterion: the implementation.CRITERIA slacks an attempt must keep
+    non-negative. timing_check: what routed timing analysis covers, recorded
+    in bitstream.json: 'setup-hold', or 'setup-estimate' for setup slack alone.
     strategies_path: the strategy table that implementation.table() reads.
     routed_artifact: the file each attempt writes for its routed design.
     synthesis_checkpoint: the netlist file that synthesis writes in directory.
@@ -43,6 +46,8 @@ class Toolchain(Protocol):
     """
     name: str
     label: str
+    criterion: str
+    timing_check: str
     strategies_path: Path
     routed_artifact: str
     synthesis_checkpoint: str
@@ -90,6 +95,9 @@ def load(name, *, output, threads, run, environ=None):
     if name in ('placebo', 'vivado-placebo'):
         from scripts.build.toolchains.placebo import Placebo
         return Placebo(output=output, threads=threads, run=run, environ=environ, netlist=name == 'vivado-placebo')
+    if name == 'openxc7':
+        from scripts.build.toolchains.openxc7 import OpenXC7
+        return OpenXC7(output=output, threads=threads, run=run, environ=environ)
     raise ValueError('TOOLCHAIN must be one of ' + ', '.join(NAMES))
 
 

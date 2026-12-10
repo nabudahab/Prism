@@ -33,7 +33,7 @@ Prism supplies three cores, Base, Singlecycle and Hazard3; [Choose a core](docs/
 | Copy RAM and send UART data with DMA | [DMA](docs/dma.md) |
 | Add a peripheral | [PWM walkthrough](docs/integration.md) |
 | Build firmware and upload it | [Firmware](docs/firmware.md), [UART upload](docs/uart_upload.md) |
-| Build hardware or port a board | [FPGA](docs/fpga.md) |
+| Build hardware for a Nexys Video or RealDigital Urbana, or port a board | [FPGA](docs/fpga.md) |
 | Check a change or measure a benchmark | [Verification](docs/verification.md), [bench lookup](docs/test-catalog.md) |
 | Set up your editor for RTL and C | [Set up your editor](docs/development.md) |
 | Contribute a change | [Contribute a change](docs/contributing.md) |
@@ -44,5 +44,6 @@ Prism supplies three cores, Base, Singlecycle and Hazard3; [Choose a core](docs/
 Prism is distributed under the terms in [LICENSE](LICENSE).
 [Hazard3](docs/hazard3.md), which Prism fetches as a submodule, keeps its own Apache-2.0 licence.
 The Nexys Video pin constraints keep Digilent's [MIT licence](source/platform/nexys_video/pins/LICENSE).
+The Urbana pin constraints list their RealDigital sources in [their notice](source/platform/urbana/pins/LICENSE).
 The [LiteDRAM integration](source/platform/nexys_video/litedram/README.md)
 includes upstream licences for the DDR controller and its calibration firmware.

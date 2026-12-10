@@ -671,7 +671,8 @@ Select the controller's user-clock rate for that SoC's CPU domain.
 | `name` | No | Descriptive platform name; the system manifest's `board.platform` selects the platform by its directory name |
 | `part` | Yes | FPGA device identifier |
 | `extends` | No | Parent platform manifest |
-| `system_clock.input_port`, `.reset_port` | Yes | Oscillator input and active-low reset port names |
+| `system_clock.input_port`, `.reset_port` | Yes | Oscillator input and reset port names |
+| `system_clock.reset_active` | No | Reset button level that holds the system in reset: `"low"` (default) or `"high"` |
 | `system_clock.input_hz`, `.vco_hz` | Yes | Reference and selected VCO frequencies in Hz |
 | `system_clock.vco_range_hz` | Yes | Inclusive VCO frequency limits in Hz |
 | `system_clock.input_divider` | Yes | Reference divider before the feedback multiplier |

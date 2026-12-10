@@ -75,7 +75,7 @@ COMPONENT = fields('''name extends dependencies files include_dirs test_dirs ver
     memory_controller=fields('input_hz user_hz capacity_bytes constraints init_files generate_ip ip_inputs exclusive_primitives'),
     pads=Named(fields('direction width')),
     adapter_pins=fields('pad_ports grounded_ports'),
-    system_clock=fields('input_port reset_port input_hz vco_hz vco_range_hz input_divider '
+    system_clock=fields('input_port reset_port reset_active input_hz vco_hz vco_range_hz input_divider '
                         'feedback_multiplier_range feedback_multiplier_step '
                         'max_generated_domains min_divider max_divider constraints primitive '
                         'buffer output_count inverted_output_count uncertainty_ns'),
