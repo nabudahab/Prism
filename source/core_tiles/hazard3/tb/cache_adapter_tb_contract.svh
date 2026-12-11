@@ -1,5 +1,7 @@
 // Uncached transports check phases, lanes, faults, reservations, word and halfword
 // instruction fetches, reset, and halt deferred behind an outstanding data read.
+// Exclusives reach the cache only under a granted line lock, and a successful
+// SC completes an edge after its fabric write, when lock_wait rises.
 // Run: make sim source/core_tiles/hazard3/core.toml BENCH=cache_adapter_tb
 
         logic done = 1'b0;
@@ -46,9 +48,12 @@
                 if (contract.dut.access.probe_accept) begin
                     probes++;
                 end
-                assert (!contract.dut.access.lock)
-                else begin
-                    $fatal(1, "Local exclusives reached the cache as locked requests");
+                if ((contract.dut.access.read_enable || contract.dut.access.write_enable) &&
+                        contract.dut.data_port.command.hexcl) begin
+                    assert (contract.dut.access.lock && !contract.dut.access.lock_wait)
+                    else begin
+                        $fatal(1, "Exclusive reached the cache outside a granted line lock");
+                    end
                 end
             end
         end
@@ -149,6 +154,15 @@
                 end
             end
             else begin
+                // A successful SC completes once its locked write has reached
+                // the line, an edge after the fabric completes it.
+                if (write && expected_exclusive) begin
+                    assert (!data_response.hready && contract.dut.access.lock)
+                    else begin
+                        $fatal(1, "Locked write completed before lock_wait rose");
+                    end
+                    cycle();
+                end
                 assert (data_response.hready && !data_response.hresp &&
                         data_response.hexokay == expected_exclusive)
                 else begin
@@ -301,7 +315,7 @@
             transfer(memory_map_pkg::RAM_BASE, 2, 0, 0, 0, 1);
             transfer(memory_map_pkg::RAM_BASE, 2, 1, 0, 0, 1);
 
-            // Reservations are local 16-byte granules with matching size/privilege.
+            // Reservations are 16-byte coherence lines with matching size/privilege.
             transfer(memory_map_pkg::RAM_BASE, 2, 0, 1, 1);
             transfer(memory_map_pkg::RAM_BASE + 4, 2, 1, 1, 1);
             failed_store(memory_map_pkg::RAM_BASE);

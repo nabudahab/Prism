@@ -7,6 +7,8 @@ socs = [
     "../configs/duo.toml",
     "../configs/ddr.toml",
     "../verification/configs/mixed_cache.toml",
+    "../verification/configs/heterogeneous.toml",
+    "../verification/configs/hazard3_pair.toml",
     "../verification/configs/base_peripherals.toml",
     "../verification/configs/base_dma.toml",
     "../verification/configs/singlecycle.toml",

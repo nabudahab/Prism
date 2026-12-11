@@ -4,19 +4,23 @@
 // bench-driven witnesses that stand in for soc_reset_leaf instances. Fast
 // witnesses rise before the first sequencer edge after reset_active, as from a
 // leaf clock much faster than the sequencer's; late and stopped witnesses hold
-// one block or the CPU back.
+// one block or one tile leaf back. With CPU_BLOCKS > 1 the last tile leaf
+// stands for a tile on its own clock, which the bench can stop.
 // Checks the documented sequence: a request snapshots EXEMPT and asserts
 // reset_active and cpu_hold; acknowledge waits for every assertion witness and
 // at least four sequencer edges with reset_active high; reset_active holds
 // until the request drops; cpu_hold releases only after every block's release
 // witness; a stopped local clock never acknowledges; a second request follows
-// a completed sequence, and one that arrives while a stopped CPU clock withholds
-// the CPU release witness waits for that witness.
-// Trial key: BLOCKS=1/EXEMPT_WORDS=1 is the smallest instance; BLOCKS=4/
-// EXEMPT_WORDS=2 delays a middle block's witnesses independently.
+// a completed sequence, and one that arrives while a stopped tile clock
+// withholds one tile leaf's release witness, the others released, waits for
+// that witness.
+// Trial key: BLOCKS=1/CPU_BLOCKS=1/EXEMPT_WORDS=1 is the smallest instance;
+// BLOCKS=4/CPU_BLOCKS=1/EXEMPT_WORDS=2 delays a middle block's witnesses
+// independently; BLOCKS=2/CPU_BLOCKS=3 adds two tile clock domains.
 // Run: make sim source/soc/component.toml BENCH=soc_reset_controller_tb
 module soc_reset_controller_trial #(
     parameter int BLOCKS = 1,
+    parameter int CPU_BLOCKS = 1,
     parameter int EXEMPT_WORDS = 1
 ) (
     output bit done
@@ -31,14 +35,16 @@ module soc_reset_controller_trial #(
     logic [EXEMPT_WORDS-1:0][31:0] exempt = '0;
     logic [BLOCKS-1:0] observed = '0;
     logic [BLOCKS-1:0] released = '0;
-    logic cpu_observed = 0;
-    logic cpu_released = 0;
+    logic [CPU_BLOCKS-1:0] cpu_observed = '0;
+    logic [CPU_BLOCKS-1:0] cpu_released = '0;
+    // The tile leaf whose clock the bench stops.
+    localparam logic [CPU_BLOCKS-1:0] STOPPED_LEAF = CPU_BLOCKS'(1) << (CPU_BLOCKS - 1);
     logic [EXEMPT_WORDS-1:0][31:0] exempt_snapshot;
     logic reset_active;
     logic cpu_hold;
     logic acknowledge;
 
-    soc_reset_controller #(.BLOCKS(BLOCKS), .EXEMPT_WORDS(EXEMPT_WORDS)) dut (
+    soc_reset_controller #(.BLOCKS(BLOCKS), .CPU_BLOCKS(CPU_BLOCKS), .EXEMPT_WORDS(EXEMPT_WORDS)) dut (
         .clk(clk), .board_n_rst(board_n_rst), .request(request), .exempt(exempt),
         .observed(observed), .released(released), .cpu_observed(cpu_observed),
         .cpu_released(cpu_released), .exempt_snapshot(exempt_snapshot),
@@ -47,8 +53,8 @@ module soc_reset_controller_trial #(
 
     task automatic check(input bit condition, input string message);
         if (!condition) begin
-            $fatal(1, "soc_reset_controller_tb BLOCKS=%0d: %s (reset_active=%0b cpu_hold=%0b acknowledge=%0b)",
-                   BLOCKS, message, reset_active, cpu_hold, acknowledge);
+            $fatal(1, "soc_reset_controller_tb BLOCKS=%0d CPU_BLOCKS=%0d: %s (reset_active=%0b cpu_hold=%0b acknowledge=%0b)",
+                   BLOCKS, CPU_BLOCKS, message, reset_active, cpu_hold, acknowledge);
         end
     endtask
 
@@ -71,10 +77,11 @@ module soc_reset_controller_trial #(
 
     // Release every block and the CPU, as leaves report after reset_active
     // and cpu_hold fall, and wait for the sequencer to return to IDLE.
-    // With early_request, the CPU clock stops after cpu_hold falls: its leaf
-    // keeps the stale assertion witness and reports no release while the
-    // request for the sequence seeded by next_seed arrives. The sequencer
-    // holds that request until the CPU release witness returns.
+    // With early_request, the stopped leaf's clock stops after cpu_hold falls:
+    // that leaf keeps the stale assertion witness and reports no release while
+    // the other tile leaves release and the request for the sequence seeded by
+    // next_seed arrives. The sequencer holds that request until the stopped
+    // leaf's release witness returns.
     task automatic finish_release(input string label, input bit early_request = 0,
         input logic [31:0] next_seed = '0);
         int edges;
@@ -86,25 +93,26 @@ module soc_reset_controller_trial #(
             check(edges <= 8, $sformatf("%s: cpu_hold stays set after every block released", label));
         end
         if (early_request) begin
-            cpu_observed = 1;
+            cpu_observed = STOPPED_LEAF;
+            cpu_released = ~STOPPED_LEAF;
             exempt = pattern(next_seed);
             request = 1;
             repeat (12) begin
                 cycle();
                 check(!reset_active && !acknowledge && !cpu_hold,
-                      $sformatf("%s: request accepted before the CPU release witness", label));
+                      $sformatf("%s: request accepted before every tile release witness", label));
             end
-            cpu_observed = 0;
+            cpu_observed = '0;
         end
-        cpu_released = 1;
+        cpu_released = '1;
         repeat (4) begin
             cycle();
         end
     endtask
 
-    // A complete sequence. The blocks in late_mask, and the CPU with late_cpu,
-    // report assertion late_edges sequencer edges after reset_active rises;
-    // the others report before the first edge.
+    // A complete sequence. The blocks in late_mask, and the stopped tile leaf
+    // with late_cpu, report assertion late_edges sequencer edges after
+    // reset_active rises; the others report before the first edge.
     task automatic sequence_reset(input string label, input logic [31:0] seed,
         input logic [BLOCKS-1:0] late_mask, input bit late_cpu, input int late_edges,
         input bit early_next = 0, input logic [31:0] next_seed = '0);
@@ -125,10 +133,10 @@ module soc_reset_controller_trial #(
         check(exempt_snapshot == requested, $sformatf("%s: EXEMPT snapshot differs from the request value", label));
         exempt = ~requested;
         released = '0;
-        cpu_released = 0;
+        cpu_released = '0;
         #1;
         observed = ~late_mask;
-        cpu_observed = !late_cpu;
+        cpu_observed = late_cpu ? ~STOPPED_LEAF : '1;
 
         // Count sequencer edges with reset_active high, including the edge
         // that raises acknowledge.
@@ -139,7 +147,7 @@ module soc_reset_controller_trial #(
             check(reset_active, $sformatf("%s: reset_active fell before acknowledge", label));
             check(held_edges <= late_edges + 12, $sformatf("%s: no acknowledge after every witness", label));
             if (acknowledge) begin
-                check(&observed && cpu_observed,
+                check(&observed && &cpu_observed,
                       $sformatf("%s: acknowledge before every block reported assertion", label));
                 check(held_edges >= MINIMUM_HOLD_EDGES,
                       $sformatf("%s: acknowledge after %0d held edges, before the minimum hold of %0d",
@@ -147,7 +155,7 @@ module soc_reset_controller_trial #(
             end
             if (held_edges == late_edges) begin
                 observed = '1;
-                cpu_observed = 1;
+                cpu_observed = '1;
             end
         end
         check(exempt_snapshot == requested, $sformatf("%s: EXEMPT snapshot follows EXEMPT during reset", label));
@@ -168,7 +176,7 @@ module soc_reset_controller_trial #(
         check(!acknowledge, $sformatf("%s: acknowledge outlives reset_active", label));
         #1;
         observed = '0;
-        cpu_observed = 0;
+        cpu_observed = '0;
 
         // Blocks release in turn; the CPU stays held until the last reports.
         for (int block = 0; block < BLOCKS; block++) begin
@@ -202,10 +210,11 @@ module soc_reset_controller_trial #(
         sequence_reset("fast witnesses", 32'h1234abcd, '0, 0, 0);
         sequence_reset("repeat fast witnesses", 32'h0f0f5a5a, '0, 0, 0);
         sequence_reset("late block", 32'h80000001, BLOCKS'(1) << (BLOCKS / 2), 0, 9);
-        sequence_reset("stopped CPU clock", 32'hfedcba98, '0, 1, 40);
+        sequence_reset("stopped tile clock", 32'hfedcba98, '0, 1, 40);
         sequence_reset("request before CPU release", 32'h3c3c9696, '0, 0, 0, 1, 32'h5aa5c33c);
         sequence_reset("early request sequence", 32'h5aa5c33c, '0, 0, 0);
-        $display("PASS soc_reset_controller_tb BLOCKS=%0d EXEMPT_WORDS=%0d", BLOCKS, EXEMPT_WORDS);
+        $display("PASS soc_reset_controller_tb BLOCKS=%0d CPU_BLOCKS=%0d EXEMPT_WORDS=%0d", BLOCKS, CPU_BLOCKS,
+            EXEMPT_WORDS);
         done = 1;
     end
 endmodule
@@ -213,12 +222,14 @@ endmodule
 module soc_reset_controller_tb;
     bit narrow_done;
     bit wide_done;
+    bit tiles_done;
 
-    soc_reset_controller_trial #(.BLOCKS(1), .EXEMPT_WORDS(1)) narrow (.done(narrow_done));
-    soc_reset_controller_trial #(.BLOCKS(4), .EXEMPT_WORDS(2)) wide (.done(wide_done));
+    soc_reset_controller_trial #(.BLOCKS(1), .CPU_BLOCKS(1), .EXEMPT_WORDS(1)) narrow (.done(narrow_done));
+    soc_reset_controller_trial #(.BLOCKS(4), .CPU_BLOCKS(1), .EXEMPT_WORDS(2)) wide (.done(wide_done));
+    soc_reset_controller_trial #(.BLOCKS(2), .CPU_BLOCKS(3), .EXEMPT_WORDS(1)) tiles (.done(tiles_done));
 
     initial begin
-        wait (narrow_done && wide_done);
+        wait (narrow_done && wide_done && tiles_done);
         $display("PASS soc_reset_controller_tb: minimum hold, witnesses, EXEMPT snapshot, ordered release");
         $finish;
     end

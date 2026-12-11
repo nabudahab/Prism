@@ -1,0 +1,5 @@
+# configs/duo.toml with two cached Hazard3 tiles sharing coherent memory.
+# Key reference: docs/manifests.md.
+extends = "../../configs/duo.toml"
+name = "hazard3_pair"
+tile = "hazard3/tile.toml"

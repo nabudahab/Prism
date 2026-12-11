@@ -59,7 +59,8 @@ that use the tool.
   [Use Hazard3](hazard3.md) needs.
   [Install Git](https://git-scm.com/book/en/v2/Getting-Started-Installing-Git).
 - **AMD Vivado**, for FPGA work, with Artix-7 device support for the Nexys
-  Video's `xc7a200tsbg484-1`. `synth`, `route`, `gls`, `bitstream` and
+  Video's `xc7a200tsbg484-1`, or Spartan-7 support for the Urbana's
+  `xc7s50csga324-1`. `synth`, `route`, `gls`, `bitstream` and
   `program` use it, as does `sim` with `SIMULATOR=xsim`. Suites print `SKIP`
   for checks that need it when it is missing. `VIVADO`, `XVLOG`, `XELAB` and
   `XSIM` name its commands; the defaults are `vivado`, `xvlog`, `xelab` and
@@ -68,6 +69,31 @@ that use the tool.
   [Install Vivado](https://docs.amd.com/r/2025.2-English/ug973-vivado-release-notes-install-license/Installing-the-Vivado-Design-Suite-Tools).
   - **Cable drivers** let `make program` reach the board through JTAG.
     [Install cable drivers](https://docs.amd.com/r/2025.2-English/ug973-vivado-release-notes-install-license/Installing-Cable-Drivers).
+- **Placebo**, optional, places, routes and writes bitstreams with
+  `TOOLCHAIN=placebo` or `TOOLCHAIN=vivado-placebo`, and synthesizes with
+  `TOOLCHAIN=placebo`. It needs a compiled device graph with its `.nodes` index
+  and a device database for the board's part. `PLACEBO` names the command; the
+  default is `placebo`. `PLACEBO_GRAPH` and `PLACEBO_DB_ROOT` locate the device
+  data ([FPGA toolchains](build-system.md#fpga-toolchains)). With its Yosys
+  frontend, `PLACEBO_YOSYS` names Yosys; the default is `yosys`.
+  [Install Yosys](https://yosyshq.readthedocs.io/projects/yosys/en/latest/getting_started/installation.html).
+- **OpenXC7 tools**, optional, synthesize, place, route and write bitstreams
+  with `TOOLCHAIN=openxc7` for 7-series parts: Yosys with the
+  [yosys-slang](https://github.com/povik/yosys-slang) plugin, which
+  [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) includes;
+  and the [openXC7 distribution](https://github.com/openXC7/distribution) of
+  nextpnr-xilinx with its chip databases, the fasm2frames and xc7frames2bit
+  tools of [Project X-Ray](https://github.com/f4pga/prjxray) and the
+  [prjxray-db](https://github.com/openXC7/prjxray-db) device database.
+  `YOSYS`, `NEXTPNR_XILINX`, `FASM2FRAMES` and `XC7FRAMES2BIT` name the
+  commands; the defaults are their names. `OPENXC7_DB_ROOT` locates the
+  device database, and `OPENXC7_CHIPDB` can name another chip database
+  ([FPGA toolchains](build-system.md#fpga-toolchains)). Prism's SoC RTL does
+  not yet synthesize through yosys-slang.
+- **openFPGALoader**, optional, programs the board with
+  `PROGRAMMER=openfpgaloader` and needs no Vivado installation.
+  `OPENFPGALOADER` names the command; the default is `openFPGALoader`.
+  [Install openFPGALoader](https://trabucayre.github.io/openFPGALoader/guide/install.html).
 - **Spike**, for program comparisons, built at the revision that CI pins as
   `SPIKE_REVISION` in [its workflow](../.github/workflows/verification.yml).
   `SPIKE_ROOT` and `SPIKE_LIB` locate its headers and libraries. `sim` with

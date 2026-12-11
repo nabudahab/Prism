@@ -1,11 +1,15 @@
 """Check system synth/route/bitstream outputs, bitstream.json matching, program and upload selection.
 
 The system and its boot services are generated for real; Action.run stands in
-for Vivado and the uploader. The Vivado stand-in writes post_synth.dcp for
+for Vivado, openFPGALoader and the uploader. The Vivado stand-in writes post_synth.dcp for
 synthesis; timing.json and post_route.dcp, named after the strategy, for each
 implementation attempt, with the exit and slack a test sets in self.routes; and
 a bitstream that names the routed checkpoint it came from, or a partial one and
-a failure for the strategies in self.unexportable.
+a failure for the strategies in self.unexportable. With TOOLCHAIN=placebo or
+vivado-placebo, scripts/placebo/attempt.py and tests/placebo_stub.py run as
+subprocesses, with slacks from the stub's control file; with TOOLCHAIN=openxc7,
+scripts/openxc7/attempt.py and tests/openxc7_stub.py do, with clock frequencies
+from theirs.
 No FPGA is programmed and no serial port is opened.
 Run: PYTHONPATH=.:verification python3 -m unittest tests.test_system_operations"""
 from contextlib import redirect_stdout, redirect_stderr
@@ -16,6 +20,7 @@ import os
 import re
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -26,6 +31,12 @@ from tests.soc_inputs import fixture_board, fixture_input, fixture_path
 from scripts.build import manifests, system_platform
 
 ROOT = workflow.ROOT
+STUB = ROOT / 'tests/placebo_stub.py'
+ATTEMPT = ROOT / 'scripts/placebo/attempt.py'
+OPENXC7_STUB = ROOT / 'tests/openxc7_stub.py'
+OPENXC7_ATTEMPT = ROOT / 'scripts/openxc7/attempt.py'
+# The tests replace Action.run; Placebo and OpenXC7 attempts and stubs run through the original.
+ACTION_RUN = workflow.Action.run
 GCC = os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'
 
 
@@ -59,6 +70,7 @@ class SystemOperationTests(unittest.TestCase):
         self.routes = {}
         self.unexportable = set()
         self.tool = self.vivado
+        self.stubs = {str(STUB)}
         runner = patch.object(workflow.Action, 'run', autospec=True,
                               side_effect=lambda *args, **options: self.tool(*args, **options))
         runner.start()
@@ -67,12 +79,20 @@ class SystemOperationTests(unittest.TestCase):
     def vivado(self, action, command, **options):
         command = list(map(str, command))
         self.commands.append(command)
+        if command[0] in self.stubs or command[:3] in ([sys.executable, '-I', str(ATTEMPT)],
+                                                       [sys.executable, '-I', str(OPENXC7_ATTEMPT)]):
+            return ACTION_RUN(action, command, **options)
         if command[0] != os.environ.get('VIVADO', 'vivado'):
             return None
         directory = Path(options['cwd'])
         script = Path(command[command.index('-source') + 1])
         if script == self.output / 'vivado.tcl':
             (directory / 'post_synth.dcp').write_bytes(b'tool artifact synth')
+            return 0, ''
+        if script.name == 'vivado.tcl':
+            # Synthesis for Placebo exports the netlist and the constraints Vivado applied.
+            (directory / 'post_synth.edf').write_text('(edif prism_system_fpga)\n')
+            shutil.copyfile(next(self.output.rglob('board.xdc')), directory / 'post_synth.xdc')
             return 0, ''
         if script.name == 'bitstream.tcl':
             if Path(command[-2]).parent.name in self.unexportable:
@@ -199,6 +219,181 @@ class SystemOperationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'timing does not close'):
             self.make('route', 'EFFORT=high')
         self.assertEqual(self.attempts(), ['default'])
+
+    def placebo(self, control=None):
+        """Point PLACEBO at the stub with a device graph, database and the slacks in CONTROL."""
+        graph = self.root / 'device/device.pdb'
+        graph.parent.mkdir(exist_ok=True)
+        graph.write_bytes(b'graph')
+        graph.with_suffix('.nodes').write_bytes(b'nodes')
+        (self.root / 'database').mkdir(exist_ok=True)
+        report = self.root / 'placebo-control.json'
+        report.write_text(json.dumps(control or {}))
+        environment = patch.dict(os.environ, {
+            'PLACEBO': str(STUB), 'PLACEBO_GRAPH': str(graph), 'PLACEBO_DB_ROOT': str(self.root / 'database'),
+            'PLACEBO_STUB_PART': workflow.platform_part(fixture_board()), 'PLACEBO_STUB_REPORT': str(report),
+            'PLACEBO_FRONTEND': 'slang'})
+        environment.start()
+        self.addCleanup(environment.stop)
+        return report
+
+    def placebo_attempts(self):
+        return [Path(command[command.index('--output-dir') + 1]).name for command in self.commands
+                if '--output-dir' in command]
+
+    def test_placebo_builds_a_bitstream_recorded_with_its_toolchain_and_programs_it(self):
+        self.placebo()
+        self.make('synth', 'TOOLCHAIN=placebo')
+        directory = self.output / 'generated/synth/board/placebo'
+        self.assertTrue((directory / 'post_synth.v').is_file())
+        self.assertIn('luts', json.loads((directory / 'utilization.json').read_text()))
+        self.assertFalse(self.output_synthesis().exists())
+        self.make('bitstream', 'TOOLCHAIN=placebo', 'EFFORT=high')
+        self.assertEqual(self.placebo_attempts(), ['default'])
+        descriptor = workflow.matching_descriptor(self.system, self.output)
+        self.assertEqual(descriptor['schema'], 'prism_bitstream_v2')
+        image = Path(descriptor['bitstream']['path'])
+        self.assertEqual(image, directory / 'implementation/prism_system.bit')
+        self.assertEqual(image.read_bytes(), (directory / 'implementation/attempts/default/routed.bit').read_bytes())
+        toolchain = descriptor['toolchain']
+        self.assertEqual((toolchain['name'], toolchain['version']), ('placebo', 'placebo 0.0.0-stub'))
+        # Device data is recorded by path, size and time rather than hashed.
+        self.assertEqual(toolchain['identity']['graph']['path'], os.environ['PLACEBO_GRAPH'])
+        self.assertEqual(set(toolchain['identity']['graph']), {'path', 'bytes', 'mtime_ns'})
+        self.assertEqual(sorted(descriptor['reports']), ['report.json', 'summary.txt', 'timing.json'])
+        for path in descriptor['reports'].values():
+            self.assertTrue(Path(path).is_file(), path)
+        self.assertNotIn(str(STUB), descriptor['inputs'])
+        design = (directory / 'design.toml').read_text()
+        self.assertIn('constraints = ', design)
+        self.assertIn('top = "prism_system_fpga"', design)
+        command = next(command for command in self.commands if '--output-dir' in command)
+        self.assertEqual(command[command.index('--') + 1:], ['--frontend', 'slang'])
+        # Vivado's output is untouched and a Vivado build keeps its own directory.
+        self.assertFalse((self.output / 'generated/synth/board/implementation').exists())
+        self.commands.clear()
+        self.make('program', 'PROGRAMMER=openfpgaloader', 'CABLE=probe_cable')
+        self.assertEqual(self.commands, [['openFPGALoader', '--cable', 'probe_cable', str(image)]])
+        # A rerun reuses the attempt; another toolchain's build replaces the descriptor.
+        self.commands.clear()
+        self.make('bitstream', 'TOOLCHAIN=placebo', 'EFFORT=high')
+        self.assertEqual(self.placebo_attempts(), [])
+        self.make('bitstream')
+        descriptor = workflow.matching_descriptor(self.system, self.output)
+        self.assertEqual(descriptor['toolchain']['name'], 'vivado')
+        self.assertEqual(Path(descriptor['bitstream']['path']).parent, self.output / 'generated/synth/board/implementation')
+
+    def test_placebo_timing_miss_names_paths_and_the_netlist_flow(self):
+        self.placebo({'default': {'setup_ps': -400}, '--lut-depth-target': {'setup_ps': -300}})
+        with self.assertRaises(RuntimeError) as raised:
+            self.make('route', 'TOOLCHAIN=placebo', 'EFFORT=high')
+        message = str(raised.exception)
+        self.assertIn('timing does not close at the declared clocks with EFFORT=high', message)
+        self.assertIn('attempts/depth5/run.log', message)
+        self.assertIn('setup -0.300 ns: launch_q -> capture_d', message)
+        self.assertIn('TOOLCHAIN=vivado-placebo', message)
+        self.assertEqual(self.placebo_attempts(), ['default', 'depth5'])
+        self.assertFalse((self.output / 'bitstream.json').exists())
+
+    def test_vivado_placebo_routes_the_vivado_netlist_with_one_strategy(self):
+        self.placebo({'default': {'setup_ps': -100}})
+        with self.assertRaises(RuntimeError) as raised:
+            self.make('bitstream', 'TOOLCHAIN=vivado-placebo', 'EFFORT=max')
+        self.assertNotIn('TOOLCHAIN=vivado-placebo keeps', str(raised.exception))
+        self.placebo({'default': {'setup_ps': 100}})
+        self.commands.clear()
+        self.make('bitstream', 'TOOLCHAIN=vivado-placebo', 'EFFORT=max')
+        directory = self.output / 'generated/synth/board/vivado-placebo'
+        self.assertEqual(self.placebo_attempts(), ['default'])
+        self.assertIn('write_edif', (directory / 'synthesize.tcl').read_text())
+        design = (directory / 'design.toml').read_text()
+        self.assertIn('netlist = "post_synth.edf"', design)
+        self.assertIn('constraints = "post_synth.xdc"', design)
+        command = next(command for command in self.commands if '--output-dir' in command)
+        self.assertEqual(command[-1], '--')
+        descriptor = workflow.matching_descriptor(self.system, self.output)
+        self.assertEqual(descriptor['toolchain']['name'], 'vivado-placebo')
+        self.assertIn('vivado', descriptor['toolchain']['identity'])
+
+    def test_placebo_rejects_area_goals_and_missing_device_data(self):
+        self.placebo()
+        with self.assertRaisesRegex(ValueError, 'GOAL=area is unavailable with this toolchain'):
+            self.make('synth', 'TOOLCHAIN=placebo', 'GOAL=area')
+        with patch.dict(os.environ, {'PLACEBO_GRAPH': str(self.root / 'missing.pdb')}), \
+                self.assertRaisesRegex(ValueError, 'PLACEBO_GRAPH must name the compiled device graph'):
+            self.make('route', 'TOOLCHAIN=placebo')
+        self.assertEqual(self.placebo_attempts(), [])
+
+    def openxc7(self, control=None):
+        """Link the OpenXC7 stub under each tool name, with device data for the fixture part."""
+        from scripts.build.toolchains.openxc7 import family
+        tools = self.root / 'openxc7'
+        tools.mkdir(exist_ok=True)
+        environment = {}
+        for variable, name in (('YOSYS', 'yosys'), ('NEXTPNR_XILINX', 'nextpnr-xilinx'),
+                               ('FASM2FRAMES', 'fasm2frames'), ('XC7FRAMES2BIT', 'xc7frames2bit')):
+            link = tools / name
+            shutil.copy2(OPENXC7_STUB, link)
+            environment[variable] = str(link)
+            self.stubs.add(str(link))
+        part = workflow.platform_part(fixture_board())
+        database = self.root / 'prjxray-db'
+        (database / family(part) / part.lower()).mkdir(parents=True, exist_ok=True)
+        (database / family(part) / part.lower() / 'part.yaml').write_text('idcode: 0\n')
+        (self.root / 'device.bin').write_bytes(b'chipdb')
+        report = self.root / 'openxc7-control.json'
+        report.write_text(json.dumps(control or {}))
+        environment.update(OPENXC7_CHIPDB=str(self.root / 'device.bin'), OPENXC7_DB_ROOT=str(database),
+                           OPENXC7_STUB_REPORT=str(report))
+        patched = patch.dict(os.environ, environment)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def test_openxc7_builds_a_setup_checked_bitstream_and_programs_it(self):
+        self.openxc7()
+        self.make('synth', 'TOOLCHAIN=openxc7')
+        directory = self.output / 'generated/synth/board/openxc7'
+        self.assertTrue((directory / 'post_synth.json').is_file())
+        self.assertEqual(json.loads((directory / 'utilization.json').read_text())['luts'], 4)
+        script = (directory / 'synthesize.ys').read_text()
+        self.assertIn('synth_xilinx -flatten -abc9 -arch xc7 -top prism_system_fpga', script)
+        constraints = (directory / 'nextpnr.xdc').read_text()
+        # cpu = 25 MHz comes from the clock generator, so its buffered net is constrained.
+        self.assertIn('create_clock -period 40.000000 [get_nets domain_cpu_clk]', constraints)
+        self.assertNotIn('set_false_path', constraints)
+        self.make('bitstream', 'TOOLCHAIN=openxc7', 'THREADS=2')
+        descriptor = workflow.matching_descriptor(self.system, self.output)
+        image = Path(descriptor['bitstream']['path'])
+        self.assertEqual(image, directory / 'implementation/prism_system.bit')
+        toolchain = descriptor['toolchain']
+        self.assertEqual((toolchain['name'], toolchain['timing_check']), ('openxc7', 'setup-estimate'))
+        self.assertEqual(set(toolchain['identity']['chipdb']), {'path', 'bytes', 'mtime_ns'})
+        self.assertEqual(sorted(descriptor['reports']), ['report.json', 'summary.txt', 'timing.json'])
+        timing = json.loads((directory / 'implementation/timing.json').read_text())
+        self.assertIsNone(timing['hold'])
+        attempt = next(command for command in self.commands if command[:3] == [sys.executable, '-I',
+                                                                               str(OPENXC7_ATTEMPT)])
+        self.assertEqual(attempt[attempt.index('--threads') + 1], '2')
+        self.commands.clear()
+        self.make('program', 'PROGRAMMER=openfpgaloader')
+        self.assertEqual(self.commands, [['openFPGALoader', str(image)]])
+        # A Vivado build records full setup and hold analysis.
+        self.make('bitstream')
+        self.assertEqual(workflow.matching_descriptor(self.system, self.output)['toolchain']['timing_check'],
+                         'setup-hold')
+
+    def test_openxc7_setup_miss_and_rejected_spi_timing(self):
+        self.openxc7({'default': {'*': 20.0}})
+        with self.assertRaises(RuntimeError) as raised:
+            self.make('route', 'TOOLCHAIN=openxc7', 'EFFORT=high')
+        message = str(raised.exception)
+        self.assertIn('timing does not close at the declared clocks with EFFORT=high', message)
+        self.assertIn('nextpnr-xilinx estimate', message)
+        self.assertFalse((self.output / 'bitstream.json').exists())
+        self.assertIn('spi', tomllib.loads(fixture_path('board').read_text())['board'],
+                      'the fixture board binds SPI return timing')
+        with self.assertRaisesRegex(ValueError, 'TOOLCHAIN=openxc7 cannot apply; use TOOLCHAIN=vivado'):
+            self.make('check', 'TOOLCHAIN=openxc7', manifest=fixture_path('board'))
 
     def test_check_preserves_a_current_bitstream(self):
         self.make('bitstream')

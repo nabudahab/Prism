@@ -90,6 +90,53 @@ def format_march(extensions):
     return 'rv32' + letters + named
 
 
+def minimal_march(extensions):
+    """Format extensions as a march without named extensions that a listed one implies."""
+    implied = {name for required, names in IMPLICATIONS.items()
+               if all(extension in extensions for extension in required) for name in names}
+    return format_march([extension for extension in extensions
+                         if len(extension) == 1 or extension not in implied])
+
+
+def common_profile(capabilities_list):
+    """Return the compiler profile that every hart with these capabilities executes.
+
+    The base is E when any hart uses RV32E, whose registers RV32I harts also
+    have, and I otherwise. native_extensions holds the extensions every hart
+    implements, after implications; a custom extension stays only when every
+    hart implements it. march holds those that every hart's compiler_march
+    requests, or its native_extensions when it has no compiler_march, so the
+    compiler accepts it. The ABI is the one all harts declare when the common
+    extensions support it, and the base's default otherwise. Returns march,
+    abi, native_extensions and custom_extensions.
+    """
+    if not capabilities_list:
+        raise ValueError('A common ISA profile needs at least one hart')
+    natives = [implied_extensions(capabilities['native_extensions']) for capabilities in capabilities_list]
+    requests = [implied_extensions(parse(capabilities['compiler_march'])) if 'compiler_march' in capabilities
+                else native for capabilities, native in zip(capabilities_list, natives)]
+    base = 'e' if any('e' in native for native in natives) else 'i'
+
+    def held_by_every(sets):
+        return implied_extensions((base, *(extension for extension in sets[0]
+                                           if extension not in ('i', 'e') and
+                                           all(extension in other for other in sets[1:]))))
+
+    native_extensions = held_by_every(natives)
+    extensions = held_by_every(requests)
+    custom = [extension for extension in capabilities_list[0].get('custom_extensions', [])
+              if all(extension in capabilities.get('custom_extensions', []) for capabilities in capabilities_list)]
+    abis = {capabilities.get('compiler_abi') for capabilities in capabilities_list}
+    abi = validate_abi(extensions)
+    if len(abis) == 1:
+        try:
+            abi = validate_abi(extensions, abis.pop())
+        except ValueError:
+            pass
+    return {'march': minimal_march(extensions), 'abi': abi,
+            'native_extensions': list(native_extensions), 'custom_extensions': custom}
+
+
 def validate_abi(extensions, abi=None):
     """Return an ABI that the requested RV32 profile can execute."""
     reduced = extensions[0] == 'e'

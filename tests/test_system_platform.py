@@ -205,6 +205,30 @@ connections = {{ gpio_in = "gpio_in", gpio_out = "gpio_out", gpio_oe = "gpio_oe"
         self.assertIn('[get_ports -quiet {RESET_N}]', audit)
         self.assertIn('[get_pins {clock_buffer_peripheral/O}]', audit)
 
+    def test_reset_active_level_sets_release_and_clock_manager_reset(self):
+        # The 50-MHz cpu domain needs the clock manager, so both reset uses appear.
+        manifest = self.root / 'reset-platform.toml'
+        parent = json.dumps(str(platform_path(self.board.platform)))
+        rejected = self.build()
+        with patch.object(system_platform, 'platform_path', return_value=manifest):
+            for value in ('"HIGH"', '"active_low"', 'true', '0'):
+                with self.subTest(value=value):
+                    manifest.write_text(f'extends = {parent}\n[system_clock]\nreset_active = {value}\n')
+                    self.reject(rejected, self.board, 'reset_active must be "low" or "high"')
+            selected = self.build()
+            for level, released, asserted in ((None, 'BOARD_RESET', '!BOARD_RESET'),
+                                              ('low', 'BOARD_RESET', '!BOARD_RESET'),
+                                              ('high', '!BOARD_RESET', 'BOARD_RESET')):
+                with self.subTest(level=level):
+                    manifest.write_text(f'extends = {parent}\n[system_clock]\nreset_port = "BOARD_RESET"\n' +
+                                        (f'reset_active = "{level}"\n' if level else ''))
+                    result = render_board(selected, self.board)
+                    source = result['source'].read_text()
+                    self.assertIn(f"input wire {self.clock['input_port']}, BOARD_RESET", source)
+                    self.assertIn(f'wire reset_ready = {released} && locked;', source)
+                    self.assertIn(f'.RST({asserted})', source)
+                    self.assertIn('set_false_path -from [get_ports BOARD_RESET]', result['xdc'].read_text())
+
     def test_soc_ram_can_use_register_storage(self):
         soc, = self.spec.socs[:1]
         config = layout.Layout(soc.config, build_root=self.root / 'ram-source')
@@ -730,7 +754,10 @@ strobe_pad = {{ direction = "output", width = 1 }}
         self.assertIn('set_false_path -to [get_ports {ja[*]}]', xdc)
         self.assertIn('constrain_mmio_cdc', tcl)
         self.assertIn('constrain_interrupt_cdc', tcl)
+        self.assertIn('constrain_tile_cdc', tcl)
         self.assertIn(str(ROOT / 'scripts/vivado/interrupt_cdc.tcl'),
+                      json.loads(result['manifest'].read_text())['inputs'])
+        self.assertIn(str(ROOT / 'scripts/vivado/tile_cdc.tcl'),
                       json.loads(result['manifest'].read_text())['inputs'])
         self.assertNotIn('set_clock_groups', xdc)
         self.assertNotIn('_release_reg', xdc)
@@ -738,6 +765,15 @@ strobe_pad = {{ direction = "output", width = 1 }}
         source = result['source'].read_text()
         self.assertIn("assign ja[2] = 1'b1 ? io_tx0 : 1'bz;", source)
         self.assertIn("assign ja[0] = 1'bz;", source)
+
+    def test_tile_clock_domain_names_each_tile_as_an_owner(self):
+        left, right = self.spec.socs
+        selected = self.build(replace(self.spec, socs=(left, replace(right, tile_clocks=('peripheral',)))))
+        tcl = render_board(selected, self.board)['tcl'].read_text()
+        domains = next(line for line in tcl.splitlines() if line.startswith('set system_clock_domains'))
+        self.assertRegex(domains, r'\{cpu\} .* \{left right\} ')
+        self.assertIn('right.tile0', domains)
+        self.assertNotIn('left.tile0', domains)
 
     def test_operation_errors_and_timing_failures_reach_the_caller(self):
         selected = self.build()

@@ -72,8 +72,8 @@ these cases too. The `assembly`, `lrsc`, `amo` and `stress` names end with a pro
 | `source/core_tiles/singlecycle/tb/core_tile_tb.sv` | Interrupts, rate, memory, FENCE.I, cache faults, atomics with modeled DMA, C fetch | `source/core_tiles/singlecycle/core.toml` | [Choose a core](cores.md#choose-a-core) |
 | `source/core_tiles/singlecycle/checks/core_synthesis_top_tb.sv` | `atomics` case: LR/SC, AMOs and atomic traps through the flat core boundary | A Singlecycle SoC with A, this bench's path as `BENCH`, `CASE=atomics` | [Singlecycle atomics](cores.md#how-singlecycle-executes-atomics) |
 | `source/core_tiles/hazard3/tb/core_tile_tb.sv` | Masked WFI with selected caches | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
-| `source/core_tiles/hazard3/tb/ahb_to_blocking_tb.sv` | AHB phases, byte lanes, LR/SC, exclusives outside installed RAM, errors, backpressure | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
-| `source/core_tiles/hazard3/tb/cache_adapter_tb.sv` | Adapter contract, fence readiness and cache maintenance | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
+| `source/core_tiles/hazard3/tb/ahb_to_blocking_tb.sv` | AHB phases, byte lanes, LR/SC, exclusives outside installed RAM, errors, backpressure, line locks, the lock hold after LR and snoop invalidation of the reservation | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
+| `source/core_tiles/hazard3/tb/cache_adapter_tb.sv` | Adapter contract, fence readiness, cache maintenance, bus snoops clearing the reservation and exclusives under the bus line lock | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
 
 Hazard3's two adapter benches run on their own with the uncached transports and
 compile no upstream RTL. Its `core_tile_tb` prints `SKIP` until the
@@ -91,8 +91,8 @@ A cache manifest's `test_tile` key supplies the tile its benches run in.
 | `source/caches/store_queue/tb/store_queue_tb.sv` | FIFO order, byte overlap and youngest-store forwarding through the final RV32 word | `source/caches/store_queue/component.toml` | [Store queue](memory.md#store-queue) |
 | `source/caches/uncached/tb/uncached_instruction_tb.sv` | Uncached fetch completion, redirects, faults, reset | `source/caches/uncached/component.toml` | [Change caches](configuration.md#change-caches) |
 | `source/caches/uncached/tb/uncached_data_tb.sv` | Uncached load/store lanes, faults, clean and halt | `source/caches/uncached/component.toml` | [Change caches](configuration.md#change-caches) |
-| `source/memory_fabrics/direct/tb/cache_fabric_tb.sv` | Data priority, fetch ownership, errors, reset; snooped master beats, dirty drains, line atomicity, fairness, locks and upgrades | `source/memory_fabrics/direct/fabric.toml` | [Change the fabric](configuration.md#3-change-the-tile-count-or-fabric) |
-| `source/memory_fabrics/atomic_snoop/tb/atomic_snoop_bus_tb.sv` | Snooped and master beats, stages, line locks and handoffs, holder diagnostics | `source/memory_fabrics/atomic_snoop/fabric.toml` | [Bus masters and coherence](memory.md#bus-masters-and-cache-coherence) |
+| `source/memory_fabrics/direct/tb/cache_fabric_tb.sv` | Data priority, fetch ownership, errors, reset; snooped master beats, dirty drains, line atomicity, paced write-backs, fairness, locks and upgrades | `source/memory_fabrics/direct/fabric.toml` | [Change the fabric](configuration.md#3-change-the-tile-count-or-fabric) |
+| `source/memory_fabrics/atomic_snoop/tb/atomic_snoop_bus_tb.sv` | Snooped and master beats, stages, paced write-backs, line locks and handoffs, holder diagnostics | `source/memory_fabrics/atomic_snoop/fabric.toml` | [Bus masters and coherence](memory.md#bus-masters-and-cache-coherence) |
 
 ## SoC building blocks
 
@@ -105,9 +105,10 @@ A cache manifest's `test_tile` key supplies the tile its benches run in.
 | `source/soc/buses/tb/system_bus_tb.sv` | Routing, target isolation, exactly-once MMIO and same-edge RAM/ROM | `source/soc/buses/blocking.toml` | [System bus](interfaces.md#system-bus-and-targets) |
 | `source/soc/buses/tb/mmio_decode_bus_tb.sv` | Decode holes, registered responses, exactly-once writes | `source/soc/buses/mmio.toml` | [MMIO](interfaces.md#mmio-and-clock-crossing) |
 | `source/soc/buses/tb/mmio_cdc_tb.sv` | MMIO crossing at three clock ratios and a stopped clock | `source/soc/component.toml` | [MMIO](interfaces.md#mmio-and-clock-crossing) |
+| `source/soc/buses/tb/tile_fabric_cdc_tb.sv` | Tile clock crossing at seven clock ratios, with and without the coherence sideband and fabric stages: beats, refills, write-backs, snoops, locks and reset | `source/soc/component.toml` | [Tile clock crossing](interfaces.md#tile-clock-crossing) |
 | `source/soc/buses/tb/mmio_exempt_adapter_tb.sv` | Reset-exempt MMIO transport | `source/soc/component.toml` | [Reset exemptions](memory.md#watchdog-reset-exemptions) |
 | `testbench/soc/soc_reset_leaf_tb.sv` | Per-block reset: asynchronous assertion, third-edge release, witnesses | `source/soc/component.toml` | [Clocks and reset](interfaces.md#clocks-and-reset) |
-| `testbench/soc/soc_reset_controller_tb.sv` | Reset sequencer: minimum hold, witnesses, EXEMPT snapshot, ordered release | `source/soc/component.toml` | [SoC reset sources](interfaces.md#soc-reset-sources) |
+| `testbench/soc/soc_reset_controller_tb.sv` | Reset sequencer: minimum hold, witnesses, EXEMPT snapshot, ordered release, several tile clock domains and a stopped tile clock | `source/soc/component.toml` | [SoC reset sources](interfaces.md#soc-reset-sources) |
 | `testbench/common/mmio_device_model_tb.sv` | The `system_tb` MMIO device model's register effects | `source/soc/component.toml` | [MMIO](interfaces.md#mmio-and-clock-crossing) |
 | `testbench/soc/soc_peripherals_tb.sv` | Generated peripheral bank: clock crossing, routes, interrupts, DMA reset | Your SoC manifest | [SoC cases](#soc-cases) |
 | `testbench/soc/system_tb.sv` | Complete SoC: boot, programs, applications, peripherals | Your SoC manifest | [SoC cases](#soc-cases) |
@@ -176,22 +177,26 @@ The suite of `configs/duo.toml` leaves out cases that need one hart.
 cases need more hardware, such as a second GPIO bank, or another core.
 In a name, `<1,3>` lists the values to choose from, as in `dma_workload_ram1_async0`,
 and `<program>` is a program's file name without its extension, as in `trap_ecall_lat1`.
+A `_tile_clocks` case repeats its base case with tiles on their own clocks through
+[tile clock crossings](interfaces.md#tile-clock-crossing), slower than, faster than
+and equal to the fabric clock. It also needs `tile_clocks`, the fabric and assembly
+support for those crossings, and at most four harts.
 
 | Case | Checks | Applies when |
 | --- | --- | --- |
 | `directed` | Address decode and ROM execution | Fabric without coherence |
-| `directed_array` | Fetch and retirement progress on every hart | Coherent fabric |
+| `directed_array`, `_tile_clocks` | Fetch progress on every hart; retirement progress on each hart with retirement records | Coherent fabric |
 | `boot`, `fpga` | ROM-to-RAM boot images and signatures; `fpga` repeats boot after a board reset | One hart, at least 4120 bytes of RAM |
 | `peripheral_<device>` | ADC, DMA, I2C, PWM, SPI (including quad-SPI) or watchdog through the SoC | That device and the controller, with the device's interrupt |
 | `peripheral_gpio` | Two GPIO banks through the SoC | GPIO A and GPIO B |
 | `peripheral_gpio_single` | One GPIO bank's registers and RAM routing | GPIO A |
 | `watchdog_exempt` | Retained devices across watchdog reset, 25- and 100-MHz CPU clocks | Watchdog and UART with their interrupts, GPIO A, timer, controller and a reset source; EXEMPT bits for GPIO A, UART and timer |
-| `watchdog_restart` | Three restarts of an uploaded application | One hart, boot service, service controller, watchdog, GPIO A, reset source, UART with an EXEMPT bit |
+| `watchdog_restart`, `_tile_clocks` | Three restarts of an uploaded application; `_tile_clocks` runs the tile at four times the fabric clock | One hart, boot service, service controller, watchdog, GPIO A, reset source, UART with an EXEMPT bit |
 | `coherent_parallel` | Six parallel kernels in `benchmarks/parallel.c` | Coherent workload requirements below, 1–4 harts |
-| `coherent_litmus` | [RVWMO litmus suite](verification.md#rvwmo-litmus-suite) | Coherent workload requirements, 1–4 harts. Tests needing more harts print `SKIP` |
-| `coherent_atomics`, `_ram1_async0` | [Atomics across harts](verification.md#atomics-across-harts); `_ram1_async0` at RAM latency 1 with the peripherals on the CPU clock | Coherent workload requirements, A and `shared_memory_atomics`, 1–4 harts |
+| `coherent_litmus`, `_tile_clocks` | [RVWMO litmus suite](verification.md#rvwmo-litmus-suite) | Coherent workload requirements, 1–4 harts. Tests needing more harts print `SKIP` |
+| `coherent_atomics`, `_ram1_async0`, `_tile_clocks` | [Atomics across harts](verification.md#atomics-across-harts); `_ram1_async0` at RAM latency 1 with the peripherals on the CPU clock | Coherent workload requirements, A and `shared_memory_atomics`, 1–4 harts |
 | `coherent_handoff` | [Shared reads and partial writes](verification.md#uncached-tiles) | Coherent workload requirements, 2 harts |
-| `dma_workload_ram<1,3>_async<0,1>` | [DMA program](dma.md#test-it) at two RAM latencies and two clock modes | Coherent workload requirements, 1–2 harts, DMA with its interrupt, UART RX and TX request routes |
+| `dma_workload_ram<1,3>_async<0,1>`, `dma_workload_tile_clocks` | [DMA program](dma.md#test-it) at two RAM latencies and two clock modes | Coherent workload requirements, 1–2 harts, DMA with its interrupt, UART RX and TX request routes |
 | `uart_loader_25`, `_50` | Serial upload with 25- and 50-MHz CPU clocks | Boot service, UART, controller |
 | `boot_hart` | Hart 0 handoff and secondary parking | One hart with `boot_hart_probe`, boot service, UART, GPIO output, controller |
 | `application_interrupts` | Timer, GPIO A, UART and SPI handlers called through the boot service | One hart without Xh3irq; boot service, timer, GPIO A, UART, SPI and controller, with their interrupts |
@@ -204,8 +209,8 @@ and `<program>` is a program's file name without its extension, as in `trap_ecal
 | `cache_fixtures/<program>` | `cache_smoke`, `dirty_eviction`, `final_set_flush` and `subword_eviction` in cacheable RAM, against Spike | One hart with retirement records |
 | `unchecked_memory` | `mcycle` replay and the final-RAM mask for `.unchecked` | One hart with Zicsr and retirement records |
 | `trap_replay` | ECALL and software-interrupt entry, cycle reads and MMIO against Spike | One hart with I, Zicsr and retirement records; controller |
-| `interrupt_schedule_lat<2,7>_seed<1,17,103>` | [Seeded interrupt entry and return](verification.md#check-scheduled-machine-interrupts), exactly-once service and priority | One hart with I, Zicsr and retirement records; GPIO A and B with interrupts, timer interrupt, controller, at least 2 KiB of RAM |
-| `multihart_memory` | Partial sums, completion flags and total in final RAM against Spike | Two or more harts with I, M and Zicsr |
+| `interrupt_schedule_lat<2,7>_seed<1,17,103>`, `interrupt_schedule_tile_clocks` | [Seeded interrupt entry and return](verification.md#check-scheduled-machine-interrupts), exactly-once service and priority | One hart with I, Zicsr and retirement records; GPIO A and B with interrupts, timer interrupt, controller, at least 2 KiB of RAM |
+| `multihart_memory`, `_tile_clocks` | Partial sums, completion flags and total in final RAM against Spike | Two or more harts with I, M and Zicsr |
 | `store_queue` | Retirement records and final RAM against Spike | One hart with I, Zifencei and retirement records; data cache with `store_queue` |
 | `store_queue_fault` | Store and load faults against Spike | One hart with I, Zifencei and retirement records; data cache with `allocates_lines = false`; at most 128 KiB of RAM |
 | `trap_<program>_lat1`, `_lat7` | [Base trap programs](../verification/programs/base/traps/README.md) at RAM latencies 1 and 7 | One hart with `trap_state_probe`, I and retirement records; `instruction_misaligned` needs no C; `c_handler` also needs the boot service |
@@ -216,8 +221,10 @@ and `<program>` is a program's file name without its extension, as in `trap_ecal
 | `peripheral_irq` | GPIO, UART, SPI and timer interrupts at the peripheral bank | GPIO A, UART, SPI, timer and controller, each with its interrupt |
 | `dma_reset_direct`, `_crossed` | DMA master reset during reads and writes | DMA with its interrupt, watchdog, controller, reset source |
 
-The coherent workloads require retirement records on every tile, a coherent
-fabric, the boot service, a UART, the service controller and at least 64 KiB of RAM.
+The coherent workloads require a coherent fabric, the boot service, a UART, the
+service controller and at least 64 KiB of RAM. A hart with retirement records
+must also retire instructions and report its terminal WFI; the SoC's halt covers
+a hart without them.
 
 ## System cases
 
@@ -247,6 +254,7 @@ A missing optional tool prints `SKIP`; a missing required tool stops the run.
 | --- | --- | --- | --- |
 | `scripts/run_board_bench.py` | `prism_system_fpga_tb` on two board systems | `source/platform/nexys_video/platform.toml` | Verilator, Vivado |
 | `verification/check_system_netlist.py` | Ports, clock periods and storage primitives of the synthesized UART-bridge system | `source/platform/nexys_video/platform.toml` | Verilator, RISC-V GCC, Vivado |
+| `verification/check_system_netlist.py` | Ports, clock periods and storage primitives of the synthesized Urbana system | `source/platform/urbana/platform.toml` | Verilator, RISC-V GCC, Vivado |
 
 ## Benches you create
 

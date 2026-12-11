@@ -179,6 +179,20 @@ class SystemUARTBridgeTests(unittest.TestCase):
             render_board(repeated, self.board)
         self.assertEqual(before, {p: p.read_bytes() for p in paths})
 
+    @unittest.skipUnless(HAS_GCC, 'RISC-V GCC unavailable')
+    def test_tile_clock_gets_its_own_gated_reset_release(self):
+        # The experiment tile runs on the control SoC's CPU domain.
+        experiment = replace(self.spec.socs[1], tile_clocks=('control_cpu',))
+        spec = replace(self.spec, socs=(self.spec.socs[0], experiment))
+        with contextlib.redirect_stdout(io.StringIO()):
+            selected = SystemLayout(spec, output=self.output, board=self.board, synthesis=True)
+        top = (selected.generated / 'prism_system.sv').read_text()
+        self.assertIn('wire experiment_tile_control_cpu_release_allow = control_cpu_n_rst && !serial_reset[1]', top)
+        self.assertIn('.tile_n_rst({experiment_tile_control_cpu_release[2]})', top)
+        self.assertNotIn('control_tile_', top)
+        # The boot service runs on hart 0, so it is built for the tile clock.
+        target = json.loads((selected.generated / 'experiment/software-target.json').read_text())
+        self.assertEqual(target['loader']['clock_hz'], 25000000)
 
 if __name__ == '__main__':
     unittest.main()

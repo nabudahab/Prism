@@ -1,12 +1,13 @@
 # Build and program an FPGA
 
-Build a bitstream for your [system](glossary.md), program a Nexys Video, handle clock and timing failures, connect board pins and port Prism to another board.
+Build a bitstream for your [system](glossary.md), program a Nexys Video or RealDigital Urbana, handle clock and timing failures, connect board pins and port Prism to another board.
 
 ## Before you start
 
-- [Install the tools](getting-started.md#2-install-the-tools), including Vivado and its cable drivers
+- [Install the tools](getting-started.md#2-install-the-tools), including Vivado and its cable drivers, or Placebo or the OpenXC7 tools, and openFPGALoader
 - [Build and program the FPGA](nexys_video_quickstart.md#2-build-and-program-the-fpga)
 - [Nexys Video reference manual](https://digilent.com/reference/_media/reference/programmable-logic/nexys-video/nexys-video_rm.pdf)
+- [Urbana reference manual](https://www.realdigital.org/doc/496fed57c6b275735fe24c85de5718c2) and [Urbana platform notes](../source/platform/urbana/README.md)
 
 ## 1. Build a bitstream
 
@@ -104,15 +105,78 @@ If calibration fails, the controller holds the SoC in reset and the boot
 service stays silent. Reprogramming the FPGA starts calibration again.
 [Controller and reset contract](interfaces.md#external-ram-controller)
 
+### Build for the RealDigital Urbana
+
+The [Urbana system manifest](../verification/configs/system_urbana.toml) runs
+the duo SoC on a RealDigital Urbana at a 50 MHz CPU clock, with GPIO A on LD0–LD7
+and SW0–SW7, the UART on the board's USB-UART and PWM on Pmod A. Build it as
+the Nexys Video system:
+
+```sh
+make check verification/configs/system_urbana.toml
+make bitstream verification/configs/system_urbana.toml EFFORT=high
+make program verification/configs/system_urbana.toml
+```
+
+Expect `PASS check:`, a `bitstream:` line and a programmed FPGA, as in the
+steps above. The Urbana has no dedicated reset button, so its platform uses
+BTN0, which reads high while pressed: hold BTN0 to reset the SoC, and release it
+to start the boot service. Where other steps say to press CPU_RESETN, press and
+release BTN0. The [platform notes](../source/platform/urbana/README.md) list its
+resources and header pins.
+
+### Build with Placebo
+
+`TOOLCHAIN` chooses the tools that build the bitstream. Install Placebo and its
+device data for the board's part ([install the tools](getting-started.md#2-install-the-tools)),
+then build with Placebo's place and route on Vivado's netlist:
+
+```sh
+export PLACEBO_GRAPH=/path/to/device.pdb PLACEBO_DB_ROOT=/path/to/database
+make bitstream configs/system.toml TOOLCHAIN=vivado-placebo
+```
+
+Expect `bitstream: …/generated/synth/board/vivado-placebo/implementation/prism_system.bit`
+and `Bitstream descriptor: …/bitstream.json`. Vivado synthesizes in this
+mode, so its clock-crossing exceptions reach place and route.
+`TOOLCHAIN=placebo` builds without Vivado. It reads only the board's constraint
+files, so it times clock-domain crossings between different board clocks as
+ordinary paths; when such a path misses timing, the failure message lists the
+worst paths and suggests `TOOLCHAIN=vivado-placebo`.
+[FPGA toolchains](build-system.md#fpga-toolchains) lists what each toolchain
+builds and rejects.
+
+### Build with OpenXC7
+
+`TOOLCHAIN=openxc7` builds without Vivado, with Yosys, nextpnr-xilinx and the
+Project X-Ray tools. Install them with device data for the board's part
+([install the tools](getting-started.md#2-install-the-tools)), then build:
+
+```sh
+export OPENXC7_DB_ROOT=/path/to/prjxray-db
+make bitstream verification/configs/system_urbana.toml TOOLCHAIN=openxc7
+```
+
+Today this build stops in synthesis: the yosys-slang plugin cannot yet read
+Prism's SoC RTL ([FPGA toolchains](build-system.md#fpga-toolchains)). Once it
+can, expect `bitstream: …/generated/synth/board/openxc7/implementation/prism_system.bit`,
+`Timing check: setup-estimate; see …/summary.txt` and
+`Bitstream descriptor: …/bitstream.json`. This build checks setup timing within
+each clock domain only; a Vivado build of the same system also checks hold
+timing and clock-domain crossings. `configs/system.toml`
+binds SPI return timing on JA, which this toolchain rejects.
+[FPGA toolchains](build-system.md#fpga-toolchains) lists what it checks and
+rejects. Program the image with either programmer.
+
 ## 2. Handle a clock or timing failure
 
 Read the reported domain and failure: an unsupported clock request and failed
 timing need different edits.
 
 `make check` rejects a clock that the board cannot generate before any synthesis
-runs, and suggests the nearest accepted rates. The Nexys Video accepts `1000 / N`
-MHz for integer `N` from 8 through 128 for domains supplied by the board clock
-generator. [Change the CPU clock](configuration.md#6-change-the-cpu-clock)
+runs, and suggests the nearest accepted rates. The Nexys Video and the Urbana
+accept `1000 / N` MHz for integer `N` from 8 through 128 for domains supplied by
+the board clock generator. [Change the CPU clock](configuration.md#6-change-the-cpu-clock)
 shows the message. The board can use its 100 MHz oscillator directly and
 generate up to six other domains. An external RAM controller supplies its
 bound CPU domain at the rate in `memory_controller.user_hz`. A component
@@ -285,6 +349,20 @@ one matching cable must open and contain one FPGA.
 `BITSTREAM=<file>` programs that image without matching it to the manifest.
 A build relocated with `OUTPUT` needs the same `OUTPUT` on `program` and `upload`.
 
+To program without Vivado, use [openFPGALoader](https://trabucayre.github.io/openFPGALoader/)
+with the board's cable name:
+
+```sh
+make program configs/system.toml PROGRAMMER=openfpgaloader CABLE=digilent
+```
+
+Expect `Running: openFPGALoader --cable digilent …/prism_system.bit`, then the
+harts start in the boot service as with Vivado. `program` checks
+`bitstream.json` the same way for either programmer and stops when
+openFPGALoader fails. `CABLE` is optional;
+[openFPGALoader's cable list](https://trabucayre.github.io/openFPGALoader/compatibility/cable.html)
+names the values. `HW_TARGET` and `HW_SERVER` apply only to `PROGRAMMER=vivado`.
+
 Use J13 for applications: [firmware](firmware.md) covers builds and
 [UART upload](uart_upload.md) covers upload and recovery. Press CPU_RESETN to
 return a system whose UART connects directly to J13 to its boot service after an
@@ -355,7 +433,8 @@ replace each with your board's, from its reference manual and schematic.
 
    [system_clock] # Static clock generator; requested clocks are vco_hz / N.
    input_port = "CLK_100MHZ" # Oscillator input port, constrained in clock_reset.xdc.
-   reset_port = "CPU_RESETN" # Active-low reset button port, constrained in clock_reset.xdc.
+   reset_port = "CPU_RESETN" # Reset button port, constrained in clock_reset.xdc.
+   reset_active = "low" # The button reads low while pressed; use "high" for the opposite.
    input_hz = 100000000 # Oscillator frequency.
    vco_hz = 1000000000 # input_hz / input_divider times a feedback multiplier.
    vco_range_hz = [600000000, 1200000000] # VCO limits of the FPGA's clock primitive.
@@ -494,6 +573,8 @@ Inherited constraint files stay in the parent's directory.
 
 ## Board resources
 
+These are the Nexys Video's resources; the Urbana's are in its
+[platform notes](../source/platform/urbana/README.md#pin-constraints).
 The last column shows what `configs/system.toml` connects.
 
 | Resource | Width | Direction | In `configs/system.toml` |

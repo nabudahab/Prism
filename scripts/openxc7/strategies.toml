@@ -1,0 +1,23 @@
+# OpenXC7 options behind the GOAL and EFFORT Make variables for
+# TOOLCHAIN=openxc7 (docs/build-system.md).
+#
+# [goal] NAME: options added to Yosys synth_xilinx for GOAL=NAME. A goal
+#   missing here is rejected.
+# [strategy] NAME: nextpnr-xilinx options of one place-and-route attempt.
+# [effort] LEVEL: the strategies EFFORT=LEVEL may try, in order.
+
+[goal]
+fmax = []
+
+[strategy]
+default = []
+# Placement depends on its seed; another seed can meet timing that the default misses.
+seed2 = ["--seed", "2"]
+seed3 = ["--seed", "3"]
+seed4 = ["--seed", "4"]
+
+[effort]
+low = ["default"]
+medium = ["default"]
+high = ["default", "seed2"]
+max = ["default", "seed2", "seed3", "seed4"]

@@ -24,9 +24,10 @@ def runtime_profile(layout, path=None):
         raise ValueError('Runtime stack_bytes must be a multiple of 16, at least 512 and smaller than RAM')
     if profile.get('emulated_extensions'):
         raise ValueError('No implemented instruction-emulation runtime is provided by this exporter')
-    missing = set(profile['required_native_extensions']) - set(layout.core['capabilities']['native_extensions'])
-    if missing:
-        raise ValueError('Runtime requires unavailable native extensions: ' + ', '.join(sorted(missing)))
+    for hart, capabilities in enumerate(hart_capabilities(layout)):
+        missing = set(profile['required_native_extensions']) - set(capabilities['native_extensions'])
+        if missing:
+            raise ValueError(f'Runtime requires native extensions that hart {hart} lacks: ' + ', '.join(sorted(missing)))
     if profile.get('application_abi') != 'prism_ram_app_v4' or 'startup' in profile:
         raise ValueError('Runtime must use prism_ram_app_v4 with ROM startup')
     for key in ('linker',):
@@ -54,18 +55,23 @@ def boot_service(layout, path=None):
         path = layout.boot_service
     path = Path(path).resolve()
     service = manifests.load(path, manifests.SERVICE)
-    capabilities = layout.core['capabilities']
-    missing = set(service['required_native_extensions']) - set(capabilities['native_extensions'])
-    if missing:
-        raise ValueError('Boot service requires unavailable native extensions: ' + ', '.join(sorted(missing)))
-    if capabilities.get('mmio') != 'implemented':
-        raise ValueError(f'{layout.core_path}: the boot service reaches its UART through MMIO and needs '
-                         'capabilities.mmio = "implemented"; set boot_service = false in the SoC '
-                         'manifest for a core without MMIO')
-    contracts = capabilities.get('validated_execution_contracts', [])
-    string_list(contracts, f'{layout.core_path}: capabilities.validated_execution_contracts')
-    if service['required_execution_contract'] not in contracts:
-        raise ValueError('Boot service requires the validated RAM code-loading execution contract; this tile has not established it')
+    # Every hart runs the boot service from the shared reset vector.
+    tiles = layout.tiles if getattr(layout, 'multitile', False) else [layout]
+    for tile in tiles:
+        capabilities = tile.core['capabilities']
+        missing = set(service['required_native_extensions']) - set(capabilities['native_extensions'])
+        if missing:
+            raise ValueError(f'{tile.core_path}: boot service requires unavailable native extensions: ' +
+                             ', '.join(sorted(missing)))
+        if capabilities.get('mmio') != 'implemented':
+            raise ValueError(f'{tile.core_path}: the boot service reaches its UART through MMIO and needs '
+                             'capabilities.mmio = "implemented"; set boot_service = false in the SoC '
+                             'manifest for a core without MMIO')
+        contracts = capabilities.get('validated_execution_contracts', [])
+        string_list(contracts, f'{tile.core_path}: capabilities.validated_execution_contracts')
+        if service['required_execution_contract'] not in contracts:
+            raise ValueError(f'{tile.core_path}: boot service requires the validated RAM code-loading '
+                             'execution contract; this tile has not established it')
     interfaces = service.get('required_interfaces', {})
     for name, interface in interfaces.items():
         if not isinstance(interface, str) or not interface:
@@ -163,6 +169,23 @@ def validate_compiler(capabilities, march, abi=None):
     return {'march': march, 'abi': abi}
 
 
+def hart_capabilities(layout):
+    """Each hart's core capabilities, in mhartid order."""
+    if getattr(layout, 'multitile', False):
+        return [tile.core['capabilities'] for tile in layout.tiles]
+    return [layout.core['capabilities']] * layout.config.get('num_tiles', 1)
+
+
+def hart_profiles(layout):
+    """Each hart's core, compiler march, MISA value and native extensions, in mhartid order."""
+    tiles = layout.tiles if getattr(layout, 'multitile', False) else [layout] * layout.config.get('num_tiles', 1)
+    return [{'hart': hart, 'core': tile.core['name'],
+             'march': tile.core['capabilities']['compiler_march'],
+             'misa': (1 << 30) | tile.extensions,
+             'native_extensions': list(tile.core['capabilities']['native_extensions'])}
+            for hart, tile in enumerate(tiles)]
+
+
 def json_metadata(value):
     """Preserve TOML metadata in JSON, spelling date/time values as ISO strings."""
     if isinstance(value, (date, datetime, time)):
@@ -185,10 +208,14 @@ def target_description(layout, *, march=None, abi=None, runtime=None):
     layout._write_generated(directory / 'runtime.ld',
                             '/* Generated software runtime allocation. */\n'
                             f"STACK_SIZE = {profile['stack_bytes']};\n")
+    from scripts.software_target import harts_header
+    harts = hart_profiles(layout)
+    layout._write_generated(directory / 'prism_harts.h', harts_header(harts))
     compiler = validate_compiler(capabilities, march or capabilities['compiler_march'],
                                  abi or capabilities['compiler_abi'])
     description = {'schema_version': 1, 'soc': layout.name, 'hart_count': layout.config.get('num_tiles', 1),
             'tile': layout.tile['name'], 'core': layout.core['name'], 'isa': layout.isa, 'extensions': layout.extensions, 'interfaces': layout.core['interfaces'],
+            'harts': harts,
             'hardware': json_metadata(capabilities), 'compiler': compiler,
             'capability_evidence': 'source review; no full ISA compliance certification',
             'runtime': profile,
@@ -199,19 +226,17 @@ def target_description(layout, *, march=None, abi=None, runtime=None):
                              **({'interrupt': d['interrupt']} if d.get('interrupt') else {})} for d in layout.peripherals],
             'memory_map': json.loads((layout.generated / 'memory-map.json').read_text()),
             'artifacts': {'header': str(layout.generated / 'prism_memory_map.h'),
+                          'harts_header': str(directory / 'prism_harts.h'),
                           'linker_regions': str(layout.generated / 'memory.ld'),
                           'runtime_linker': str(directory / 'runtime.ld')},
             'limitations': ['MMIO map entries describe reservations; the peripherals list identifies installed controllers.',
                             'Boot-service compatibility is separate and is not established by compiler ISA selection.',
                             'Runtime startup, section placement, libraries and compiler overrides belong to the firmware project.']}
     if getattr(layout, 'multitile', False):
-        # Shared hardware keeps only the capabilities every slot reports; tiles has each slot's record.
+        # Shared hardware keeps only the capabilities every slot reports, with the
+        # common compiler profile; tiles has each slot's record.
         description['tiles'] = layout.tile_records
-        description['hardware'] = {key: value for key, value in description['hardware'].items()
-                                   if key != 'evidence' and all(json_metadata(tile.core['capabilities']).get(key) == value
-                                                               for tile in layout.tiles)}
-        description['hardware']['evidence'] = list(dict.fromkeys(
-            path for tile in layout.tiles for path in tile.core['capabilities']['evidence']))
+        description['cores'] = [tile.core['name'] for tile in layout.tiles]
         description['capability_evidence'] = 'source review across all tiles; per-slot hardware and cache capabilities are in tiles'
         description['limitations'] += [
             'All harts share a reset vector; only hart 0 enters main. Secondary harts run software_irq_handler on MSIP.',

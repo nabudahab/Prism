@@ -67,6 +67,7 @@ def export_target(layout, target_dir):
     target = export(layout.memory_path, compiler['march'], target_dir,
                     abi=compiler['abi'], runtime=profile['profile'], selected_layout=layout)
     target.update(soc=layout.name, core=layout.core['name'],
+                  cores=[hart['core'] for hart in target['harts']],
                   native_isa=layout.core['capabilities']['native_march'],
                   peripherals=layout.software_target['peripherals'])
     target['runtime']['sources'] = [Path(source).name for source in target['runtime']['sources']]

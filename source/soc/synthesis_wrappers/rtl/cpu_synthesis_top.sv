@@ -36,8 +36,10 @@ module cpu_synthesis_top (
 
     cpu #(.NUM_HARTS(`PRISM_NUM_HARTS), .NUM_MASTERS(0)) processor (
         .clk(clk), .n_rst(n_rst), .fabric_n_rst(n_rst),
+        .tile_clk({`PRISM_NUM_HARTS{clk}}), .tile_n_rst({`PRISM_NUM_HARTS{n_rst}}),
         .halt(halted), .ramif(memory), .masters(masters),
-        .soft_irq({`PRISM_NUM_HARTS{soft_irq}}), .timer_irq(timer_irq), .external_irq(external_irq)
+        .soft_irq({`PRISM_NUM_HARTS{soft_irq}}), .timer_irq({`PRISM_NUM_HARTS{timer_irq}}),
+        .external_irq({`PRISM_NUM_HARTS{external_irq}}), .watch_fetch_address('0), .watch_fetched()
     );
     assign memory_valid = memory.valid;
     assign memory_operation = memory.operation;

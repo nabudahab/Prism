@@ -5,12 +5,19 @@
 `include "coherence_pkg.vh"
 
 // Coherence sideband for one tile's cache_fabric_if data channel. Both ports
-// share rising clk and asynchronous active-low n_rst with the tile and bus.
+// share rising clk and asynchronous active-low n_rst with the tile's
+// cache_fabric_if.vh channels and the bus. A tile in another clock domain
+// connects through tile_fabric_cdc.sv, whose fabric half is the requester here.
 // Every data beat, including uncached accesses, uses cache_fabric_if.vh.
 //
 // An allocating cache drives request to qualify its registered data beat. COHERENT_READ
 // (BusRd) and COHERENT_READ_EXCLUSIVE (BusRdX) read a line, low beat then high;
 // COHERENT_WRITEBACK writes both beats. Keep request stable with each beat.
+// After a write-back's low beat completes, a requester may hold both data
+// enables low, with request still COHERENT_WRITEBACK, until it presents the
+// high beat with data_write. A bus whose manifest declares paced_line_beats
+// waits for that data_write and keeps the line transaction atomic meanwhile;
+// with any other bus, present the high beat on the edge after the low beat.
 // COHERENT_NONE identifies a nonallocating data beat or an idle data channel.
 // For a nonallocating beat inside cacheable memory, the bus snoops peers and
 // writes any dirty line to memory before completing the masked beat there.

@@ -1,0 +1,87 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "urbana"
+# RealDigital's Urbana DDR test project selects speed grade -1.
+part = "xc7s50csga324-1"
+
+# Static adapter generates requested rates as vco_hz / integer divider.
+# A divider of 10 uses the 100-MHz input directly; other domains consume MMCM outputs.
+# vco_range_hz is the Spartan-7 -1 MMCM VCO range (DS189).
+[system_clock]
+input_port = "CLK_100MHZ"
+# BTN0 has no dedicated reset role on the board; a pressed button reads high.
+reset_port = "BTN0"
+reset_active = "high"
+input_hz = 100000000
+vco_hz = 1000000000
+vco_range_hz = [600000000, 1200000000]
+input_divider = 1
+feedback_multiplier_range = [2, 64]
+feedback_multiplier_step = 0.125
+max_generated_domains = 6
+min_divider = 8
+max_divider = 128
+primitive = "MMCME2_BASE"
+buffer = "BUFG"
+output_count = 7
+inverted_output_count = 4
+uncertainty_ns = "0.200"
+constraints = ["pins/clock_reset.xdc"]
+
+[pin_buffers]
+bidirectional = "IOBUF"
+output = "OBUF"
+
+# Bank 0 VCCO and CFGBVS are tied to 3.3 V.
+[configuration_properties]
+CFGBVS = "VCCO"
+CONFIG_VOLTAGE = "3.3"
+
+[resources.switches]
+port = "sw"
+width = 16
+directions = ["input"]
+constraints = ["pins/sw.xdc"]
+
+# Bits 0..2 are BTN1, BTN2 and BTN3; pressed buttons read high.
+[resources.buttons]
+port = "btn"
+width = 3
+directions = ["input"]
+constraints = ["pins/buttons.xdc"]
+
+[resources.leds]
+port = "led"
+width = 16
+directions = ["output"]
+constraints = ["pins/led.xdc"]
+
+# Pmod A and Pmod B of header J1; README.md maps bits to header pins.
+# enable permits per-bit tri-state output control through Board Pin bindings.
+[resources.ja]
+port = "ja"
+width = 8
+directions = ["input", "output", "enable"]
+constraints = ["pins/ja.xdc"]
+
+[resources.jb]
+port = "jb"
+width = 8
+directions = ["input", "output", "enable"]
+constraints = ["pins/jb.xdc"]
+
+[resources.uart_rx]
+port = "uart_rx"
+width = 1
+directions = ["input"]
+constraints = ["pins/uart_rx.xdc"]
+
+[resources.uart_tx]
+port = "uart_tx"
+width = 1
+directions = ["output"]
+constraints = ["pins/uart_tx.xdc"]
+
+[[test_runners]]
+script = "../../../verification/check_system_netlist.py"
+system = "../../../verification/configs/system_urbana.toml"
+requires = ["verilator", "riscv-gcc", "vivado"]

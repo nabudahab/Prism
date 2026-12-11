@@ -241,7 +241,7 @@ connections = {{ reset_request = "supervisor_request" }}
 
     def test_reserved_and_invalid_port_names_are_rejected(self):
         self.assertIn('rx = "uart_rx"', self.original)
-        for name in ('clk', 'dbg_data_out', 'test_port', 'halted', 'a-b', ''):
+        for name in ('clk', 'dbg_data_out', 'test_port', 'halted', 'tile_clk', 'tile_n_rst', 'hart_n_rst', 'a-b', ''):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'invalid or reserved SoC logical port'):
                 self.select(self.original.replace('rx = "uart_rx"', f'rx = "{name}"'))
 

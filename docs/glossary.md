@@ -39,6 +39,7 @@ Each term links to the section that explains it.
 | Test SoC | A SoC or system manifest under `verification/configs/` or `testbench/` that tests build. | [Find a test bench](test-catalog.md) |
 | Tile | A core with its instruction and data cache choices, described by a tile manifest; each tile runs one hart. | [Locate the parts](architecture.md#1-locate-the-parts) |
 | Tile array | A SoC whose fabric declares `integration.tile_array`, such as `atomic_snoop`; the build places each tile in a numbered slot, even when `num_tiles = 1`. | [Change the tile count or fabric](configuration.md#3-change-the-tile-count-or-fabric) |
+| Tile clock crossing | The bridge that carries one tile's memory channels and coherence sideband between that tile's own clock domain and the fabric clock, placed when your system manifest's `tile_clocks` gives the tile a domain other than the SoC's CPU clock. | [Tile clock crossing](interfaces.md#tile-clock-crossing) |
 | Uncached transport | The `uncached` component, which fills a tile's `instruction_cache` or `data_cache` key and passes each core access to the fabric as one beat without storing lines. | [Change caches](configuration.md#change-caches) |
 
 ## RISC-V, FPGA and tool terms

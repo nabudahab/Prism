@@ -194,6 +194,9 @@ Case names choose RAM latency 2 or 7 and seed 1, 17 or 103. For another seed, [c
 
 `configs/duo.toml` has two Base tiles with caches on the coherent `atomic_snoop` fabric.
 Its suite runs the programs below as the `coherent_*` [SoC cases](test-catalog.md#soc-cases). They use `RAM_LAT = 3` with the peripherals on their own clock, except `coherent_atomics_ram1_async0`, which repeats the atomics program with `RAM_LAT = 1` and the peripherals on the CPU clock. `CASE` runs one alone; a bench description runs a program at the RAM latency and clock mode you choose.
+`verification/configs/hazard3_pair.toml` has two cached Hazard3 tiles, and
+`verification/configs/heterogeneous.toml` has a Base, a Singlecycle and a Hazard3
+tile; their suites run the same programs with the profile every hart implements.
 These programs check their own results without a Spike comparison.
 
 ### Two-hart shared-memory program
@@ -216,7 +219,11 @@ make sim configs/duo.toml BENCH=local/bench.toml PROGRAM=verification/programs/c
 
 Expect `PASS system_tb CASE=coherent_program` with cycle and transaction counts, then `PASS system_tb case=coherent_dual`.
 The program checks mutual exclusion, message passing, false sharing and software-interrupt completion on both harts.
+Tiles 0 and 1 need line-allocating data caches that their core manifests name in
+`integration.data_cache_instance`. A hart without retirement records skips the
+entry, stack and halt checks that read them.
 Set `RAM_LAT = 3` or `7` to vary RAM timing. Add `ASYNC_PERIPHERALS = 1` to put the peripherals on their own clock, which exercises the interrupt synchronizers and MMIO clock crossing.
+To run each hart on its own clock through a [tile clock crossing](interfaces.md#tile-clock-crossing), add `TILE_HALF_PS = "64'h208d0bb8"`: each 16 bits from the low end set one hart's half-period in picoseconds, here 3 ns for hart 0 and 8.333 ns for hart 1 against the 5-ns fabric half-period, and zero keeps a hart on the fabric clock.
 
 ### Uncached tiles
 
@@ -401,7 +408,7 @@ The bench counts these from signals inside the tile, so each count needs a probe
 | --- | --- | --- | --- |
 | `PRISM_PROBE_TILE_CHANNELS` | Base, Singlecycle | The tile's `icache_if` instance `fetch` and `dcache_if` instance `data` | Instruction stalls; data stalls without the next define |
 | `PRISM_PROBE_BASE_PIPELINE` | Base | The tile's datapath instance `core` | Data stalls and redirects |
-| `PRISM_PROBE_DCACHE_CAPTURE_MISS` | `probed_data` and `live_data` data caches | `data_cache.capture_miss`, high on the edge a demand miss captures its line | Load and store misses in Base's counter profile |
+| `PRISM_PROBE_DCACHE_CAPTURE_MISS` | `probed_data` and `live_data` data caches | `capture_miss` in the data cache instance that the core manifest's `integration.data_cache_instance` names, high on the edge a demand miss captures its line | Load and store misses in Base's counter profile |
 
 For a core without retirement records, such as Hazard3, or with `ARGS=--counters`, the command skips Spike and measures the region with `mcycle` and `minstret` deltas, which include the counter reads.
 It runs each workload once, checks its status word and nonzero counts, and writes `results.json`. Compare counter results only with other counter results.

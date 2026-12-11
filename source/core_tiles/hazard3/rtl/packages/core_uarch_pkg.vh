@@ -30,6 +30,9 @@ package core_uarch_pkg;
     parameter int EXTENSION_XH3PMPM = (`PRISM_CORE_XH3PMPM) ? 1 : 0; // PMP enforcement in M mode without locking
     parameter int EXTENSION_XH3POWER = (`PRISM_CORE_XH3POWER) ? 1 : 0; // custom power-management controls
     parameter int U_MODE = (`PRISM_CORE_U_MODE) ? 1 : 0;
+    // Cycles the data port holds a line lock after an exclusive read while
+    // the paired exclusive write is awaited.
+    parameter int EXCLUSIVE_HOLD_CYCLES = `PRISM_CORE_EXCLUSIVE_HOLD_CYCLES;
 
     // The package sets the remaining CPU options, including machine CSRs.
     parameter int CSR_M_MANDATORY = 1;

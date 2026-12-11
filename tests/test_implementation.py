@@ -1,6 +1,6 @@
-"""Check the GOAL/EFFORT strategy table, synthesis reuse, implementation attempts and their reuse.
+"""Check the GOAL/EFFORT strategy tables, synthesis reuse, implementation attempts and their reuse.
 
-A Python function stands in for Vivado, writing the files each step writes.
+A Python function stands in for the FPGA tool, writing the files each step writes.
 Run: PYTHONPATH=.:verification python3 -m unittest tests.test_implementation"""
 from contextlib import redirect_stdout
 import io
@@ -18,8 +18,25 @@ def quiet(function, *args, **kwargs):
         return function(*args, **kwargs)
 
 
+OPTIONS = """netlist = ["plain"]
+
+[goal]
+fmax = ["--speed"]
+
+[strategy]
+plain = []
+deep = ["--depth", "5"]
+
+[effort]
+low = ["plain"]
+medium = ["plain"]
+high = ["plain", "deep"]
+max = ["plain", "deep"]
+"""
+
+
 class TableTests(unittest.TestCase):
-    """Verify Vivado strategy defaults, effort ordering and table validation."""
+    """Verify Vivado and option strategy tables, effort ordering and table validation."""
 
     def test_strategy_file_sets_both_stages_for_tcl(self):
         fixture = {'strategy': {'probe': {'place': [['first', '-directive', 'Value'], ['second']],
@@ -45,6 +62,29 @@ class TableTests(unittest.TestCase):
                     table.write_text(original.replace(anchor, replacement))
                     with self.assertRaisesRegex(ValueError, message):
                         implementation.table()
+
+    def test_option_tables_pass_command_options_as_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            table = Path(directory) / 'options.toml'
+            table.write_text(OPTIONS)
+            self.assertTrue(implementation.options_table(implementation.table(table)))
+            self.assertFalse(implementation.options_table(implementation.table()))
+            name, text = implementation.strategy_file('deep', table)
+            self.assertEqual((name, json.loads(text)), ('strategy.json', {'strategy': 'deep',
+                                                                          'options': ['--depth', '5']}))
+            self.assertEqual(implementation.strategy_file('default')[0], 'strategy.tcl')
+            self.assertEqual(implementation.synth_options('fmax', table), ['--speed'])
+            with self.assertRaisesRegex(ValueError, 'GOAL=area is unavailable with this toolchain'):
+                implementation.synth_options('area', table)
+            for anchor, replacement, message in (('netlist = ["plain"]', 'netlist = ["deep"]', 'pass no options'),
+                                                 ('netlist = ["plain"]', 'netlist = []', 'netlist'),
+                                                 ('deep = ["--depth", "5"]', 'deep = ["--depth; exit"]',
+                                                  'strategy.deep'),
+                                                 ('fmax = ["--speed"]', 'fmax = "--speed"', 'goal')):
+                with self.subTest(message=message):
+                    table.write_text(OPTIONS.replace(anchor, replacement))
+                    with self.assertRaisesRegex(ValueError, message):
+                        implementation.table(table)
 
 
 class SynthesisTests(unittest.TestCase):
@@ -76,6 +116,14 @@ class SynthesisTests(unittest.TestCase):
         (self.directory / 'post_synth.dcp').unlink()
         quiet(implementation.synthesize, self.directory, ['vivado'], 'two', run=self.run_tool())
         self.assertEqual(self.runs, 3)
+
+    def test_the_checkpoint_name_is_the_backend_netlist(self):
+        record = quiet(implementation.synthesize, self.directory, ['tool'], 'one', run=self.run_tool(),
+                       checkpoint='post_synth.dcp')
+        self.assertFalse(record['reused'])
+        with self.assertRaisesRegex(RuntimeError, 'did not produce'):
+            quiet(implementation.synthesize, self.directory, ['tool'], 'one', run=self.run_tool(),
+                  checkpoint='post_synth.edf')
 
     def test_audit_failure_is_recorded_and_other_failures_raise(self):
         category = 'reset release reaches CPU data inputs (reset_data_paths.rpt)'
@@ -150,6 +198,35 @@ class ImplementTests(unittest.TestCase):
         self.assertEqual((self.directory / 'post_route.dcp').read_text(), 'default')
         self.assertTrue((self.directory / 'post_route.dcp').samefile(
             self.directory / 'attempts/default/post_route.dcp'))
+
+    def test_option_tables_route_named_strategies_to_a_backend_artifact(self):
+        table = self.directory.parent / 'options.toml'
+        table.write_text(OPTIONS)
+
+        def command(target, strategy):
+            return ['tool', str(target), str(strategy)]
+
+        def run(argv, cwd, log):
+            options = json.loads(Path(argv[2]).read_text())
+            self.attempted.append((Path(argv[2]).name, options['strategy'], options['options']))
+            setup = 0.2 if options['options'] else -0.2
+            (cwd / 'timing.json').write_text(json.dumps(self.timing(setup)))
+            (cwd / 'routed.bit').write_text(options['strategy'])
+            log.write_text('')
+            return 0, ''
+        settings = dict(run=run, inputs=[self.checkpoint], settings=self.settings, strategies=table,
+                        routed='routed.bit')
+        kept = quiet(implementation.implement, self.directory, 'high', 'all', command, **settings)
+        self.assertEqual(kept['strategy'], 'deep')
+        self.assertEqual(self.attempted, [('strategy.json', 'plain', []), ('strategy.json', 'deep', ['--depth', '5'])])
+        self.assertEqual((self.directory / 'routed.bit').read_text(), 'deep')
+        self.assertFalse((self.directory / 'attempts/plain/routed.bit').exists())
+        self.assertFalse((self.directory / 'post_route.dcp').exists())
+        # names replaces the effort list; the pruned plain attempt routes again and is kept.
+        kept = quiet(implementation.implement, self.directory, 'high', 'all', command, names=['plain'], **settings)
+        self.assertEqual((kept['strategy'], kept['met']), ('plain', False))
+        self.assertEqual(len(self.attempted), 3)
+        self.assertEqual((self.directory / 'routed.bit').read_text(), 'plain')
 
     def test_publishing_copies_files_if_hardlinks_fail(self):
         with patch.object(implementation.os, 'link', side_effect=OSError('link unavailable')):

@@ -3,14 +3,21 @@ name = "blocking_soc"
 max_harts = 1
 synthesis_component = "synthesis_wrappers/component.toml"
 test_dirs = ["buses/tb", "../../testbench/soc", "../../testbench/common", "../../verification"]
-unit_tests = ["mmio_cdc_tb", "mmio_exempt_adapter_tb", "mmio_device_model_tb", "soc_reset_leaf_tb", "soc_reset_controller_tb"]
+unit_tests = ["mmio_cdc_tb", "tile_fabric_cdc_tb", "mmio_exempt_adapter_tb", "mmio_device_model_tb", "soc_reset_leaf_tb", "soc_reset_controller_tb"]
 dependencies = ["contracts.toml"]
-files = ["rtl/cpu.sv", "rtl/system.sv", "rtl/soc_reset_leaf.sv", "rtl/soc_reset_controller.sv", "buses/rtl/mmio_cdc.sv", "buses/rtl/mmio_exempt_adapter.sv"]
+files = ["rtl/cpu.sv", "rtl/system.sv", "rtl/soc_reset_leaf.sv", "rtl/soc_reset_controller.sv", "buses/rtl/mmio_cdc.sv", "buses/rtl/tile_fabric_cdc.sv", "buses/rtl/mmio_exempt_adapter.sv"]
 
 [tile_array]
 supported = true
 # The scalar hierarchy's request-bank audit does not match generated tile wrappers.
 cache_boundary = false
+
+# Interfaces that buses/rtl/tile_fabric_cdc.sv carries between a tile on its
+# own clock and the fabric. A system manifest's tile_clocks may give tiles
+# their own clocks only when every cache and coherent interface the fabric
+# declares appears here.
+[tile_clock_crossing]
+interfaces = ["prism_cache_fabric_v1", "prism_coherent_bus_v1"]
 
 [interfaces]
 fabric = "prism_blocking_memory_v2"
@@ -25,16 +32,20 @@ slot_bytes = 4096
 [entrypoints.cpu]
 top = "cpu"
 components = ["tile", "fabric"]
-files = ["rtl/cpu.sv"]
+files = ["buses/rtl/tile_fabric_cdc.sv", "rtl/cpu.sv"]
 
 [entrypoints.soc]
 top = "system"
 components = ["tile", "fabric"]
-files = ["buses/rtl/mmio_cdc.sv", "buses/rtl/mmio_exempt_adapter.sv", "rtl/soc_reset_leaf.sv", "rtl/soc_reset_controller.sv", "rtl/cpu.sv", "rtl/system.sv"]
+files = ["buses/rtl/mmio_cdc.sv", "buses/rtl/tile_fabric_cdc.sv", "buses/rtl/mmio_exempt_adapter.sv", "rtl/soc_reset_leaf.sv", "rtl/soc_reset_controller.sv", "rtl/cpu.sv", "rtl/system.sv"]
 
 [entrypoints.mmio_cdc]
 top = "mmio_cdc"
 files = ["buses/rtl/mmio_cdc.sv"]
+
+[entrypoints.tile_fabric_cdc]
+top = "tile_fabric_cdc"
+files = ["buses/rtl/tile_fabric_cdc.sv"]
 
 [entrypoints.mmio_exempt_adapter]
 top = "mmio_exempt_adapter"

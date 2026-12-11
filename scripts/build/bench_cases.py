@@ -328,7 +328,8 @@ def _load_case(case, bench, label):
     when = case.get('when', {})
     manifests.validate(when, manifests.BENCH_WHEN, label)
     for field, value in when.items():
-        if field in ('coherent', 'reset_source', 'boot_service', 'retirement_stream', 'timer_irq', 'service_irq'):
+        if field in ('coherent', 'reset_source', 'boot_service', 'retirement_stream', 'timer_irq', 'service_irq',
+                     'tile_clocks'):
             if type(value) is not bool:
                 raise ValueError(f'{label}: when.{field} must be true or false')
         elif field in ('min_harts', 'max_harts', 'min_ram_bytes', 'max_ram_bytes'):
@@ -457,6 +458,7 @@ def applicable(case, layout):
                          device['data'].get('interrupt', {}).get('kind') == 'timer' for device in devices),
         'boot_service': bool(layout.boot_service),
         'retirement_stream': all(tile.core.get('retirement_stream', False) for tile in tiles),
+        'tile_clocks': not layout.tile_clock_gaps(),
     }
     return (all(key not in when or when[key] == value for key, value in values.items()) and
             when.get('min_harts', 1) <= count <= when.get('max_harts', sys.maxsize))

@@ -95,8 +95,13 @@ The boot service manifest names the UART region and port roles it requires.
 A SoC with `boot_service = false` has no boot service, so `make upload`,
 `make sim APP=...` and UART bridges reject it.
 A system's `[clocks]` sets the board clocks; `target_clock_mhz` does not change them.
-A tile array uses one core and ISA across its slots. Slot order assigns [hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts) IDs.
-With `tiles`, omit both `tile` and `num_tiles` throughout the inheritance chain.
+Each tile-array slot selects its own tile, so slots can use different cores and ISAs.
+Slot order assigns [hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts) IDs.
+A manifest that sets `tiles` drops an inherited `tile` and `num_tiles`, and one that
+sets `tile` drops an inherited `tiles`. Do not set `tiles` together with `tile` or
+`num_tiles` in one manifest.
+Software for the SoC uses the ISA profile that every slot implements; see
+[Code for one hart's ISA](firmware.md#code-for-one-harts-isa).
 The [multi-tile recipe](configuration.md#3-change-the-tile-count-or-fabric) gives its hardware choices.
 
 DMA request bindings name outputs from the component's `[dma_requests.<name>]`
@@ -122,6 +127,7 @@ works on both supplied fabrics.
 | `socs.<instance>.manifest` | Per SoC | SoC manifest |
 | `socs.<instance>.clock` | Per SoC | CPU domain name |
 | `socs.<instance>.peripheral_clock` | Per SoC | Peripheral domain name. Its rate must satisfy the components using it. |
+| `socs.<instance>.tile_clocks` | No | One domain name per tile slot, in slot order; default every tile on `clock` |
 | `nets.<name>.direction` | Per net | `"input"` or `"output"` |
 | `nets.<name>.width` | No | Signal width; default 1 |
 | `nets.<name>.to` | Input net | Receiving `<instance>.<port>` endpoints |
@@ -156,6 +162,15 @@ An output net names one output in `from`. An input net lists one or more inputs
 of the net's width in `to`. To share one sampled input level, set `sample_clock`
 to the peripheral domain common to its receivers. Each peripheral input routed
 to a pin needs `asynchronous_input = true` or the SPI return timing contract.
+
+`tile_clocks` lists exactly one `[clocks]` domain for each tile the SoC manifest
+resolves. A tile on a domain other than `clock` connects through a
+[tile clock crossing](interfaces.md#tile-clock-crossing), so the SoC's assembly
+must list the fabric's `interfaces.cache` and `interfaces.coherent` IDs in
+`tile_clock_crossing.interfaces` and the fabric must declare
+`capabilities.paced_line_beats = true`. Each such domain gets its own tile reset,
+which a UART bridge target gates like its CPU reset. The boot service's
+`clock_hz` is the realized rate of tile 0's domain, because hart 0 runs it.
 
 `drive_low` uses a bidirectional resource with `input` and replaces
 `output`/`enable`; fit external pull-ups. SPI returning inputs require a
@@ -346,6 +361,7 @@ requires = ["verilator", "riscv-gcc", "vivado"]
 | `entrypoints.core_gate_level` | For core GLS | Bench sources and top |
 | `entrypoints.core_gate_level.boundary` | No | `registered` or `same_cycle`; default `registered` |
 | `integration.defines` | No | RTL defines for this component, such as the [benchmark probes](verification.md#measure-a-benchmark) |
+| `integration.data_cache_instance` | No | Dotted instance path of the data cache below the tile's entry module, such as `data_cache`; benches reach slot n's cache through `PRISM_SLOT<n>_DCACHE` |
 | `retirement_stream` | Yes | Whether the tile publishes retirement records |
 | `unit_full_sources` | No | Use the complete SoC source set in place of the private unit list |
 | `[vendor]` | Upstream cores | Pinned sources for this core's generated build copies |
@@ -484,6 +500,11 @@ cache whose line differs from its fabric's `capabilities.coherent_line_bytes`.
 Each tile-array slot uses its own cache manifest and generated headers. The array
 defines a name from a cache entry point's `integration.defines` only when the
 selected cache entry points of every slot declare it, even when the core declares it too.
+It defines a core's `integration.defines` name only when every slot's core declares it.
+Every slot's own names stay available as `PRISM_SLOT<n>_<NAME>` without the
+`PRISM_` prefix, beside `PRISM_SLOT<n>_EXTENSIONS`, that slot's MISA extension
+bits. `PRISM_CORE_EXTENSIONS` holds the bits every slot sets, and bit n of
+`PRISM_RETIREMENT_HARTS` is set when hart n writes retirement records.
 The same settings reach lint, simulation, component tests
 and synthesis. See [Choose the coherence protocol](memory.md#choose-the-coherence-protocol).
 
@@ -515,6 +536,7 @@ macro. A component with no settings can omit both tables.
 | `integration.master_count_parameter` | For bus masters | `"NUM_MASTERS"`; number of installed master ports |
 | `capabilities.coherence` | Coherent fabric | Protocol identifiers the fabric supports |
 | `capabilities.coherent_line_bytes` | Snooping fabric | Bytes in each coherent line transaction; coherent caches use this line size |
+| `capabilities.paced_line_beats` | For tile clocks | `true` when a write-back's high beat waits for the requester's `data_write` ([coherent bus](interfaces.md#coherent-bus)) |
 | `microarchitecture.CLEAN_LINE_SOURCE` | `atomic_snoop` | `"FROM_MEMORY"` or `"FROM_PEER"` |
 | `microarchitecture.REGISTERED_REQUEST` | `atomic_snoop` | Boolean; capture each selected beat before memory |
 | `microarchitecture.REGISTERED_RESPONSE` | `atomic_snoop` | Boolean; deliver each saved completion one cycle later |
@@ -614,6 +636,7 @@ Their timing obligations are in [DMA request lines](interfaces.md#dma-request-li
 | `synthesis_component` | Assembly | Manifest-relative component with the `tile`, `cpu` and `soc` synthesis entry points |
 | `tile_array.supported` | For tile arrays | `true`: `cpu` and `soc` accept a generated cluster |
 | `tile_array.cache_boundary` | For tile arrays | `false`; the registered-cache audit skips clusters |
+| `tile_clock_crossing.interfaces` | For tile clocks | Fabric interface IDs the [tile clock crossing](interfaces.md#tile-clock-crossing) carries |
 | `interfaces.fabric`, `.report` | Assembly | Fabric and report interfaces |
 | `interfaces.application_restart` | For restart | `prism_rv32_rom_restart_v2` |
 | `entrypoints.cpu.components`, `.soc.components` | Assembly | `["tile", "fabric"]` |
@@ -634,7 +657,8 @@ follow [integration](integration.md#4-expose-the-output). Storage capacity comes
 | `name` | No | Descriptive platform name; the system manifest's `board.platform` selects the platform by its directory name |
 | `part` | Yes | FPGA device identifier |
 | `extends` | No | Parent platform manifest |
-| `system_clock.input_port`, `.reset_port` | Yes | Oscillator input and active-low reset port names |
+| `system_clock.input_port`, `.reset_port` | Yes | Oscillator input and reset port names |
+| `system_clock.reset_active` | No | Reset button level that holds the system in reset: `"low"` (default) or `"high"` |
 | `system_clock.input_hz`, `.vco_hz` | Yes | Reference and selected VCO frequencies in Hz |
 | `system_clock.vco_range_hz` | Yes | Inclusive VCO frequency limits in Hz |
 | `system_clock.input_divider` | Yes | Reference divider before the feedback multiplier |
@@ -810,6 +834,7 @@ tables run in a SoC or tile context reject `memory`.
 | `retirement_stream` | Boolean; every tile supplies retirement records |
 | `timer_irq` | Boolean; an installed timer drives the `timer` interrupt |
 | `service_irq` | Boolean; a bench role binds an interrupt controller at the map's `irq` region base |
+| `tile_clocks` | Boolean; a tile can run on its own clock: the fabric declares `capabilities.paced_line_beats` and the assembly's `tile_clock_crossing.interfaces` lists the fabric's interfaces |
 
 A bench role connects the bench's test host to one installed peripheral. Each
 component's `[[bench_roles]]` entries bind devices in the order listed. For each

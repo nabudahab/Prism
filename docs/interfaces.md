@@ -64,15 +64,19 @@ forwards each access to the fabric as one beat and stores no lines. Base,
 Singlecycle and Hazard3 declare both interfaces.
 
 A tile-array fabric, such as the `atomic_snoop` fabric of `configs/duo.toml`, requires
-both channel interfaces, the same core component and ISA in every slot, and a
-data cache whose `interfaces.coherent` matches the fabric's. It also rejects a
-core with `[vendor]` sources, such as Hazard3. The supplied SoC assembly accepts
-one tile on any other fabric. A direct-adapter or pinned upstream core therefore
-runs as one tile on a fabric such as `direct`, whose
-[bus master ports](#bus-master-ports) serve DMA when the tile's data cache declares
-`interfaces.coherent`.
-With A in its ISA, a core runs on several tiles only when its manifest declares
-`capabilities.shared_memory_atomics = true`.
+both channel interfaces in every slot and a data cache whose `interfaces.coherent`
+matches the fabric's. Slots may use different cores and ISAs. Each slot compiles
+its own copy of its core's and caches' Prism sources, under slot-prefixed module
+names, with the packages and interfaces that differ between slots made private
+to the slot. `cache_fabric_if`, `coherent_bus_if` and `datapath_report_if` cross
+the slot boundary, so every slot must use identical definitions of them. Slots
+with `[vendor]` sources, such as Hazard3, share one unmodified copy of those
+sources, so their `[vendor]` tables must match. The supplied SoC assembly accepts
+one tile on any other fabric. A direct-adapter core therefore runs as one tile on
+a fabric such as `direct`, whose [bus master ports](#bus-master-ports) serve DMA
+when the tile's data cache declares `interfaces.coherent`.
+With A in its ISA, a slot's core runs beside other tiles only when its manifest
+declares `capabilities.shared_memory_atomics = true`.
 
 ## Core and cache channels
 
@@ -105,7 +109,9 @@ queue before it locks, then passes the lock to the fabric through the coherent
 bus. `snooped` and `snooped_address` report each lookup another requester makes,
 so the core can end an LR reservation in that line. A core whose atomics need no
 lock, because no other hart or bus master writes the RAM they use, ties `lock` low
-and ignores `lock_wait`; Hazard3 does this.
+and ignores `lock_wait`. Hazard3's adapter raises `lock` at its exclusive read
+and holds it for a bounded window while it waits for the paired exclusive write,
+as [Hazard3's native CPU reference](hazard3.md#native-cpu-reference) describes.
 Hold clean and invalidate requests until their completion, then release each before
 another request. Hold `halt`, the terminal cleanup request, until reset; it has
 priority over `clean`. The headers define the precise
@@ -168,6 +174,8 @@ Contracts: [coherent_bus_if.vh](../source/contracts/interfaces/coherent_bus_if.v
 Instruction and data beats use `cache_bus`; `coherent` qualifies line transactions
 and carries peer lookups. `atomic_snoop` connects each tile's `coherent` port.
 All participants share `clk` and asynchronous active-low `n_rst`; reset them together.
+A tile on its own clock reaches the bus through a
+[tile clock crossing](#tile-clock-crossing), which is the participant on `clk`.
 
 | Signals | Driven by | Meaning |
 | --- | --- | --- |
@@ -181,6 +189,11 @@ All participants share `clk` and asynchronous active-low `n_rst`; reset them tog
 `COHERENT_READ` (BusRd), `COHERENT_READ_EXCLUSIVE` (BusRdX) and
 `COHERENT_WRITEBACK` qualify two data beats, low then high. Keep the qualifier
 stable with each beat and present the high beat after the low beat completes.
+On a fabric that declares `capabilities.paced_line_beats`, a write-back may hold
+both data enables low, with `COHERENT_WRITEBACK` still requested, between the
+low-beat completion and the high beat; the line transaction stays atomic until
+the high beat completes. On any other fabric, present the high beat on the edge
+after the low beat completes.
 `data_wait` and `data_error` define completion and failure as above; a low-beat
 error ends the line transaction. `COHERENT_NONE` accompanies a
 [nonallocating beat](#nonallocating-beats) or an idle data channel.
@@ -227,6 +240,29 @@ its line and report the loss to its hart. A failed low-beat supply falls back to
 memory; a failed high beat fails the requester's refill. A queued store whose
 refill fails reports a lost store through the cache's writeback-error channel.
 The header defines all completion, reset and forward-progress obligations.
+
+### Tile clock crossing
+
+Contract: [tile_fabric_cdc.sv](../source/soc/buses/rtl/tile_fabric_cdc.sv).
+Your system manifest's [`tile_clocks`](manifests.md#system) can run each tile on
+its own clock domain. The SoC then places one crossing between that tile and the
+fabric. The tile sees the crossing as its fabric; the fabric sees it as the tile.
+The crossing carries both `cache_bus` channels and, on a coherent fabric, the
+`coherent` sideband. Each direction of each channel is one toggle with a held
+payload, as in the [MMIO clock bridge](#mmio-and-clock-crossing).
+
+| Rule | Reason |
+| --- | --- |
+| The fabric declares `capabilities.paced_line_beats` | A write-back's high beat arrives some fabric cycles after the low beat |
+| The assembly lists the fabric's cache and coherent interfaces in `tile_clock_crossing.interfaces` | Only listed interfaces cross |
+| Reset the tile and fabric together; release the fabric first | Reset discards transport state |
+| Keep the tile clock running while the SoC resets | The reset sequencer waits for an edge in every domain |
+
+The crossing reads both beats of a line refill without waiting for the tile, and
+it answers each snoop with the tile's registered answer. While the tile is held in
+reset the crossing answers `SNOOP_MISS` itself. Each crossed transaction costs
+synchronizer edges in both domains, so a tile on its own clock sees longer
+memory latency than a tile on `clk`.
 
 ### Nonallocating beats
 
@@ -445,7 +481,8 @@ See [Nexys Video timing](../source/platform/nexys_video/README.md#spi-and-qspi-r
 
 A SoC's tiles, fabric, system bus, RAM and ROM share the CPU clock `clk`.
 Peripherals can run on a separate peripheral clock that your system manifest
-assigns with `peripheral_clock`. Each block receives its own asynchronous
+assigns with `peripheral_clock`, and each tile can run on its own clock that
+`tile_clocks` assigns. Each block receives its own asynchronous
 active-low reset with synchronous release in its own clock domain.
 When the peripheral clock differs from `clk`, signals cross into the CPU domain
 as follows:
@@ -457,6 +494,9 @@ as follows:
 | Each hart's software interrupt and the shared timer and external levels | Two receiving-clock flops per level |
 | Direct `soft_irq`, `timer_irq` and `external_irq` SoC inputs | None; drive them synchronous to `clk` |
 | [DMA request lines](#dma-request-lines) | None; source and DMA share the peripheral clock |
+| A tile's memory channels and coherence sideband, on its own clock | One [tile clock crossing](#tile-clock-crossing) per tile |
+| Interrupt levels into a tile on its own clock | Two tile-clock flops per level, from any source domain |
+| Halted and flushed from a tile on its own clock | Two `clk` flops |
 
 Assert both resets of an MMIO clock crossing together, then release each in its
 receiving clock domain. Reset clears control and cache state and discards dirty

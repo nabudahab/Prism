@@ -53,8 +53,9 @@ COMPONENT = fields('''name extends dependencies files include_dirs test_dirs ver
     mmio_requirements=fields('required_regions slot_bytes'),
     entrypoints=Named(ENTRY),
     interfaces=Named(),
-    integration=fields('defines tile_array tile_count_parameter master_count_parameter'),
+    integration=fields('defines data_cache_instance tile_array tile_count_parameter master_count_parameter'),
     tile_array=fields('supported cache_boundary'),
+    tile_clock_crossing=fields('interfaces'),
     capabilities=Named(ANY_VALUE),
     ports=Named(PORT),
     component_slots=Named(fields('entrypoint interface_key interface define region instance')),
@@ -74,7 +75,7 @@ COMPONENT = fields('''name extends dependencies files include_dirs test_dirs ver
     memory_controller=fields('input_hz user_hz capacity_bytes constraints init_files generate_ip ip_inputs exclusive_primitives'),
     pads=Named(fields('direction width')),
     adapter_pins=fields('pad_ports grounded_ports'),
-    system_clock=fields('input_port reset_port input_hz vco_hz vco_range_hz input_divider '
+    system_clock=fields('input_port reset_port reset_active input_hz vco_hz vco_range_hz input_divider '
                         'feedback_multiplier_range feedback_multiplier_step '
                         'max_generated_domains min_divider max_divider constraints primitive '
                         'buffer output_count inverted_output_count uncertainty_ns'),
@@ -85,12 +86,15 @@ SOC = fields('''name extends tile tiles fabric num_tiles memory assembly files i
     boot_service target_clock_mhz''',
     components=Named(),
     peripherals=Named(fields('component interrupt region offset', connections=Named(), dma_requests=Named())))
+# A SoC that declares one of these keys drops the inherited alternatives: a
+# tiles list names every slot, and tile repeats one manifest num_tiles times.
+SOC_ALTERNATIVES = {'tiles': ('tile', 'num_tiles'), 'tile': ('tiles',)}
 # Path-valued SoC keys; '*' matches every entry of a named table.
 SOC_PATHS = ('tile', 'tiles', 'fabric', 'memory', 'assembly', 'boot_service', 'files', 'include_dirs', 'test_dirs',
              'components.*', 'peripherals.*.component')
 SYSTEM = fields('name extends comparative',
     clocks=Named(),
-    socs=Named(fields('manifest clock peripheral_clock')),
+    socs=Named(fields('manifest clock peripheral_clock tile_clocks')),
     nets=Named(fields('direction width to from sample_clock')),
     uart_bridges=Named(fields('targets component')),
     board=fields('platform', pins=Named(fields('resource input output enable drive_low bit source_bit width')),
@@ -111,7 +115,7 @@ SERVICE = fields('name transport startup source sources headers linker runtime r
     uart=fields('region rx tx register_bytes base_symbol'))
 BENCH_PROGRAM = fields('name source kind region parameter elf clock_hz peripheral_hz baud timeout_ms fill_word reference '
     'stress_seeds stress_length', defines=None, build=None, symbols=None, sources=None, exclude=None)
-BENCH_WHEN = fields('peripherals regions ports interrupts coherent min_harts max_harts reset_source boot_service retirement_stream extensions absent_extensions dma_requests devices device_interrupts exempt min_ram_bytes max_ram_bytes timer_irq service_irq',
+BENCH_WHEN = fields('peripherals regions ports interrupts coherent min_harts max_harts reset_source boot_service retirement_stream extensions absent_extensions dma_requests devices device_interrupts exempt min_ram_bytes max_ram_bytes timer_irq service_irq tile_clocks',
     core_capabilities=Named(), data_cache_capabilities=Named())
 BENCH_CASE = fields('name case image plusargs max_cycles max_instructions memory_latency timeout memory covers covers_interfaces',
     parameters=Named(), matrix=Named(ANY_VALUE),
@@ -231,7 +235,8 @@ def load_inherited(path, schema, paths, removable=(), _chain=()):
     Each file is validated before merging, so an unknown key cites the file that
     declares it. Keys listed in paths become absolute relative to the file that
     declares them. Tables merge by key; scalars and arrays replace. In a table
-    named in removable, `<entry> = false` deletes the inherited entry.
+    named in removable, `<entry> = false` deletes the inherited entry. A SoC key
+    in SOC_ALTERNATIVES also deletes the inherited keys it replaces.
     """
     path = Path(path).resolve()
     if path in _chain:
@@ -267,4 +272,10 @@ def load_inherited(path, schema, paths, removable=(), _chain=()):
             raise ValueError(f'{path}: {table}.{name} = false removes nothing; '
                              f'{parent_path} and its parents define no such entry')
         del entries[name]
+    if schema is SOC:
+        for key, replaced in SOC_ALTERNATIVES.items():
+            if key in data:
+                for name in replaced:
+                    if name not in data:
+                        merged.pop(name, None)
     return _merge(merged, data), [*files, path]

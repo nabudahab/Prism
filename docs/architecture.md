@@ -112,7 +112,9 @@ Use a core's fence and cleanup rules when software needs memory visibility.
 ## 4. Connect clocks and reset
 
 The tiles, fabric, RAM and ROM of a SoC share its CPU clock. Peripherals can use
-a separate clock that your system manifest assigns. Each block has its own reset,
+a separate clock that your system manifest assigns, and so can each tile. A tile
+on its own clock reaches the fabric through a
+[tile clock crossing](interfaces.md#tile-clock-crossing). Each block has its own reset,
 released in its own clock domain. One sequencer per SoC asserts these resets
 together and releases the tiles last. An installed [watchdog](watchdog.md)
 resets only its own SoC, and its EXEMPT bits can keep the timer and selected

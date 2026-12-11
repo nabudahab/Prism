@@ -39,12 +39,14 @@
 // stage. Each takes line locks and checks that the first read after a grant
 // waits for every peer answer and returns the supplier's line, and that a peer can
 // write back its dirty line while the other tile holds a lock on it.
+// Paced-beat trials: an owner holds both enables low between the beats of its
+// write-back; bit 0 request stage, bit 1 response stage.
 // Lock handoff trials: a waiter on a line that another tile keeps
 // relocking is served within a bound, with mutual exclusion on every edge.
 // +trace prints sampled beats.
 // Stubs bound these checks to bus protocol/routing; dcache_tb checks cache behavior.
 // Case files beside this bench use atomic_snoop_bus_tb_<case>.svh.
-// Cases: holder_diagnostics, environments, lock, lock_handoff.
+// Cases: holder_diagnostics, environments, lock, lock_handoff, paced_beats.
 // Run: make sim source/memory_fabrics/atomic_snoop/fabric.toml BENCH=atomic_snoop_bus_tb
 // Run: make sim configs/duo.toml BENCH=atomic_snoop_bus_tb.sv
 module atomic_snoop_bus_tb #(
@@ -68,6 +70,7 @@ module atomic_snoop_bus_tb #(
     wire [7:0] diagnostic_done;
     wire [7:0] lock_done;
     wire [11:0] lock_handoff_done;
+    wire [3:0] paced_done;
     for (genvar diagnostic = 0; diagnostic < 8; diagnostic++) begin : holder_diagnostics
         `include "atomic_snoop_bus_tb_holder_diagnostics.svh"
     end
@@ -77,14 +80,17 @@ module atomic_snoop_bus_tb #(
     for (genvar variant = 0; variant < 8; variant++) begin : lock_trials
         `include "atomic_snoop_bus_tb_lock.svh"
     end
+    for (genvar variant = 0; variant < 4; variant++) begin : paced_beats
+        `include "atomic_snoop_bus_tb_paced_beats.svh"
+    end
     for (genvar environment_index = 0; environment_index < ENVIRONMENTS;
             environment_index++) begin : environments
         `include "atomic_snoop_bus_tb_environments.svh"
     end
 
     initial begin
-        wait (&environments_done && &diagnostic_done && &lock_done && &lock_handoff_done);
-        $display("PASS atomic_snoop_bus_tb: all 48 environments, 8 holder diagnostics, 8 lock trials and 12 lock handoffs");
+        wait (&environments_done && &diagnostic_done && &lock_done && &lock_handoff_done && &paced_done);
+        $display("PASS atomic_snoop_bus_tb: all 48 environments, 8 holder diagnostics, 8 lock trials, 12 lock handoffs and 4 paced-beat trials");
         $finish;
     end
 endmodule

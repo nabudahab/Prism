@@ -1,7 +1,7 @@
 """Check tile-array validation, sources, hart IDs, coherent wiring and metadata.
 
-Covers tiles lists and repeated tiles, generated module isolation and shared
-types, and 1/2/7-tile elaboration. Benches under
+Covers tiles lists and repeated tiles, slots with different cores, generated
+module isolation and shared types, and 1/2/7-tile elaboration. Benches under
 source/memory_fabrics/atomic_snoop/tb check transport.
 Run: PYTHONPATH=.:verification python3 -m unittest tests.test_multitile
 """
@@ -100,6 +100,10 @@ class MultitileTests(unittest.TestCase):
         self.assertIn('coherent_bus_if.cache coherent[NUM_HARTS]', text)
         self.assertEqual(text.count('.coherent(coherent),'), 2)
         self.assertIn('.coherent(coherent[1])', text)
+        # Each slot runs on its own clock and reset, which cpu.sv crosses to the fabric.
+        self.assertIn('input logic [NUM_HARTS-1:0] clk', text)
+        self.assertIn('.clk(clk[1]), .n_rst(n_rst[1])', text)
+        self.assertIn('.timer_irq(timer_irq[1]), .external_irq(external_irq[1])', text)
         fabric_top = selected.fabric['entrypoints']['fabric']['top']
         self.assertNotIn(f'{fabric_top} ', text)
         self.assertEqual([record['coherent_interface'] for record in selected.tile_records],
@@ -115,7 +119,8 @@ class MultitileTests(unittest.TestCase):
         for record in selected.tile_records:
             self.assertEqual(record['cache_capabilities']['coherence'], cache['capabilities']['coherence'])
             self.assertEqual(record['cache_capabilities']['coherence_protocol'], expected)
-        generated = {p for p in selected.synthesis_sources('cpu') if p.name.startswith('tile_') and p.stem != 'tile_cluster'}
+        generated = {p for p in selected.synthesis_sources('cpu')
+                     if p.is_relative_to(selected.generated) and p.name.startswith('tile_') and p.stem != 'tile_cluster'}
         self.assertEqual(len(generated), 2)
 
     def test_default_single_tile_stays_scalar(self):
@@ -208,10 +213,17 @@ class MultitileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'requires a tile-array fabric'):
             Layout(path, build_root=self.root / 'direct-build')
 
-    def test_cluster_rejects_incompatible_slots_and_scalar_scopes(self):
-        path = self.manifest([COHERENT_TILE, fixture_tile('cacheless')], name='mixed')
-        with self.assertRaisesRegex(ValueError, 'same core component and ISA'):
-            Layout(path, build_root=self.root / 'mixed-build')
+    def test_cluster_composes_different_cores_and_rejects_scalar_scopes(self):
+        mixed = self.selected(self.manifest([COHERENT_TILE, fixture_tile('cacheless')], name='mixed'),
+                              name='mixed-build')
+        slots = mixed.tiles
+        self.assertNotEqual(*(record['core_name'] for record in mixed.tile_records))
+        header = (mixed.generated / 'tile_selection.vh').read_text()
+        self.assertIn(f"`define PRISM_CORE_EXTENSIONS 26'h{slots[0].extensions & slots[1].extensions:07x}\n", header)
+        for hart, slot in enumerate(slots):
+            self.assertIn(f"`define PRISM_SLOT{hart}_EXTENSIONS 26'h{slot.extensions:07x}\n", header)
+        self.assertEqual(mixed.extensions, slots[0].extensions & slots[1].extensions)
+        self.assertEqual(mixed.core['name'], '+'.join(record['core_name'] for record in mixed.tile_records))
         selected = self.selected()
         for scope in ('core', 'tile'):
             with self.assertRaisesRegex(ValueError, 'cluster'):
@@ -345,8 +357,13 @@ endmodule
             module_sources(text.replace(anchor, 'logic [1:0] alu;'), 'second_', shared)
         interface = 'shared::packet control;'
         self.assertEqual(text.count(interface), 1)
+        private, _ = module_sources(text.replace(interface, 'logic control;'), 'third_', shared)
+        self.assertIn('interface third_control_if;', private)
+        self.assertIn('module third_control #(parameter bit ENABLE=1)(third_control_if cif);', private)
+        self.assertIn('third_control_if control_port()', private)
+        self.assertIn('cif.control.alu', private)
         with self.assertRaisesRegex(ValueError, 'identical shared interface control_if'):
-            module_sources(text.replace(interface, 'logic control;'), 'third_', shared)
+            module_sources(text.replace(interface, 'logic control;'), 'fourth_', shared, ('control_if',))
 
     def test_explicit_lifetimes_preserve_names_and_private_package_references(self):
         for lifetime in ('automatic', 'static'):
@@ -476,6 +493,7 @@ module user; localparam int D = private_pkg::DEPTH; endmodule
             if Path(path).resolve() == scalar_core:
                 record = deepcopy(record)
                 record['isa'] = 'rv32ia_zicsr_zifencei'
+                record['capabilities']['shared_memory_atomics'] = False
             return record
         tile = self.root / 'atomic_probe.toml'
         tile.write_text(f'name = "atomic_probe"\ncore = {json.dumps(str(scalar_core))}\n'

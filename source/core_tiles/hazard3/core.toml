@@ -16,14 +16,19 @@ hdl = "hdl"
 file_list = "hazard3.f"
 include_dirs = [".", "arith"]
 
+# SoC benches find the tile's data cache at data_cache_instance.
 [integration]
 defines = ["PRISM_NATIVE_HAZARD3"]
+data_cache_instance = "caches.data_cache"
 
 [microarchitecture]
 # No RTL reads DIV_BITS here; MULDIV_UNROLL in rtl/packages/core_uarch_pkg.vh
 # sets the bits per clock of Hazard3's multiply/divide circuit.
 DIV_BITS = 3
 U_MODE = true
+# Cycles the line lock of an LR or AMO read waits for its SC or AMO write
+# (rtl/cache_adapter.sv); other harts wait for that line meanwhile.
+EXCLUSIVE_HOLD_CYCLES = 16
 XH3BEXTM = true
 XH3IRQ = true
 XH3PMPM = true
@@ -52,15 +57,19 @@ interrupt_inputs = ["software", "timer", "external"]
 instruction_access_faults = true
 data_access_faults = true
 mmio = "implemented"
+# The data port's exclusives hold the line through dcache_if.vh's lock and
+# the bus lock; snoops clear the reservation (rtl/ahb_to_blocking.sv).
+shared_memory_atomics = true
 evidence = [
   "rtl/hazard3_tile.sv",
   "rtl/core_tile.sv",
   "rtl/ahb_to_blocking.sv",
+  "rtl/cache_adapter.sv",
   "rtl/packages/core_uarch_pkg.vh",
 ]
 limitations = [
   "PMP provides eight programmable NAPOT entries with a 32-byte minimum region; TOR is unavailable.",
-  "Atomic reservations cover local installed cacheable RAM only, with a 16-byte granule and no external invalidation.",
+  "Atomic reservations cover installed RAM only, with a 16-byte granule.",
   "Native extension selection is RTL configuration evidence, not full ISA compliance verification.",
   "Prism retirement reporting is inactive.",
   "Selected D-cache writeback failures have no native CPU notification; MWBERR is unavailable.",
@@ -88,10 +97,10 @@ files = ["rtl/ahb_to_blocking.sv", "rtl/cache_adapter.sv", "checks/core_synthesi
 # their own, with the uncached transports, and compile no upstream CPU RTL.
 [entrypoints.ahb_to_blocking]
 top = "ahb_to_blocking"
-dependencies = ["../../soc/contracts.toml"]
+dependencies = ["../../soc/contracts.toml", "../../contracts/coherence.toml"]
 files = ["rtl/ahb_to_blocking.sv"]
 
 [entrypoints.cache_adapter]
 top = "cache_adapter"
-dependencies = ["../../soc/contracts.toml", "../../caches/uncached/component.toml"]
+dependencies = ["../../soc/contracts.toml", "../../contracts/coherence.toml", "../../caches/uncached/component.toml"]
 files = ["rtl/ahb_to_blocking.sv", "rtl/cache_adapter.sv"]

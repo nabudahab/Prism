@@ -304,7 +304,7 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(validate_compiler(capabilities, march)['march'], march)
         self.assertIn(service['required_execution_contract'], capabilities['validated_execution_contracts'])
         selected.core['capabilities']['native_extensions'] = [base]
-        with self.assertRaisesRegex(ValueError, 'Boot service requires unavailable native'):
+        with self.assertRaisesRegex(ValueError, 'boot service requires unavailable native'):
             boot_service(selected)
 
     def test_mmio_and_interrupt_contracts_are_not_inferred_from_ports(self):

@@ -5,8 +5,9 @@ Run: python3 scripts/software_target.py --march ISA --output DIR --memory-map FI
      python3 scripts/software_target.py --soc SOC.toml --output DIR
 The default runtime is boot/runtime.toml and the default hart count is one. --soc takes the ISA, ABI,
 map, hart count and boot service runtime from that SoC manifest, as make sdk does. sdk.py, firmware.py app
-and the PlatformIO SDK call export(). Writes headers, linker inputs, runtime
-copies and software-target.json; rejects invalid RAM/stack bounds, register
+and the PlatformIO SDK call export(). Writes headers, including prism_harts.h
+with each hart's ISA, compiler.mk, linker inputs, runtime copies and
+software-target.json; rejects invalid RAM/stack bounds, register
 layouts and unmet runtime ISA requirements."""
 import argparse
 import hashlib
@@ -48,6 +49,49 @@ def export_interrupt_handlers(output, interrupts):
     return str(dispatcher)
 
 
+def misa_value(extensions):
+    """MISA for RV32 with these extensions: MXL=1 in bits 31:30, one bit per letter A-Z."""
+    value = 1 << 30
+    for extension in extensions:
+        if len(extension) == 1:
+            value |= 1 << (ord(extension) - ord('a'))
+        elif extension.startswith('x'):
+            value |= 1 << (ord('x') - ord('a'))
+    return value
+
+
+def compiler_makefile(target):
+    """Render compiler.mk: the profile every hart runs and each hart's own march."""
+    lines = ['# Generated compiler recommendations; projects own their build flags.',
+             f"PRISM_MARCH := {target['compiler']['march']}",
+             f"PRISM_ABI := {target['compiler']['abi']}"]
+    lines += [f"PRISM_HART{hart['hart']}_MARCH := {hart['march']}" for hart in target['harts']]
+    return '\n'.join(lines) + '\n'
+
+
+def harts_header(harts):
+    """Render prism_harts.h, which names each hart's ISA for mhartid dispatch.
+
+    PRISM_HART<n>_HAS_<EXT> is 1 or 0 for every extension that any hart
+    implements, so code can test an extension that only some harts have.
+    prism_memory_map.h defines PRISM_HART_COUNT.
+    """
+    extensions = list(dict.fromkeys(extension for hart in harts for extension in hart['native_extensions']))
+    lines = ['/* Generated per-hart ISA profiles; regenerate them with the SoC. */',
+             '#ifndef PRISM_HARTS_H', '#define PRISM_HARTS_H', '', '#include <stdint.h>']
+    for hart in harts:
+        number = hart['hart']
+        lines += ['', f'#define PRISM_HART{number}_MARCH "{hart["march"]}"',
+                  f'#define PRISM_HART{number}_MISA 0x{hart["misa"]:08x}u']
+        lines += [f'#define PRISM_HART{number}_HAS_{extension.upper()} '
+                  f'{int(extension in hart["native_extensions"])}' for extension in extensions]
+    values = ', '.join(f'0x{hart["misa"]:08x}u' for hart in harts)
+    lines += ['', '/* MISA of each hart, indexed by mhartid. */',
+              f'static const uint32_t prism_hart_misa[] __attribute__((unused)) = {{{values}}};',
+              '', '#endif']
+    return '\n'.join(lines) + '\n'
+
+
 def export(memory_map, march, output, *, abi=None, runtime=None, selected_layout=None, hart_count=1):
     """Write the target into output and return the software-target.json descriptor.
 
@@ -87,7 +131,7 @@ def export(memory_map, march, output, *, abi=None, runtime=None, selected_layout
               for group in ('sources', 'headers') for name in profile.get(group, [])]
     if len({p.name for p in extras}) != len(extras) or any(p.name in
             ('ram_start.S', 'linker.ld', 'riscv.h', 'unchecked.h', 'prism_memory_map.h',
-             'prism_irq_handlers.h', 'prism_irq_dispatch.c') for p in extras):
+             'prism_irq_handlers.h', 'prism_irq_dispatch.c', 'prism_harts.h') for p in extras):
         raise ValueError('Runtime source/header basenames must be unique and not reserved')
     for path in extras:
         if not path.is_file():
@@ -115,7 +159,15 @@ def export(memory_map, march, output, *, abi=None, runtime=None, selected_layout
     register_inputs = [source for path in register_inputs
                        for source in manifests.load_inherited(path, manifests.COMPONENT, ())[1]]
     write_changed(output / 'runtime.ld', f'/* Software-owned stack/workspace allocation. */\nSTACK_SIZE = {stack};\n')
-    write_changed(output / 'compiler.mk', f'PRISM_MARCH := {march}\nPRISM_ABI := {abi}\n')
+    # A SoC supplies each hart's own profile; a standalone target runs march on every hart.
+    if selected_layout is not None:
+        from scripts.build.software import hart_profiles
+        harts = hart_profiles(selected_layout)
+    else:
+        harts = [{'hart': hart, 'core': None, 'march': march, 'misa': misa_value(extensions),
+                  'native_extensions': list(isa.implied_extensions(requested))} for hart in range(count)]
+    write_changed(output / 'prism_harts.h', harts_header(harts))
+    write_changed(output / 'compiler.mk', compiler_makefile({'compiler': {'march': march, 'abi': abi}, 'harts': harts}))
     destination = output / 'linker.ld'
     if sources['linker'] != destination:
         write_changed(destination, sources['linker'].read_bytes())
@@ -127,13 +179,15 @@ def export(memory_map, march, output, *, abi=None, runtime=None, selected_layout
         'schema': 'prism_software_target_v1',
         'hart_count': count,
         'compiler': {'march': march, 'abi': abi},
+        'harts': harts,
         'memory_map': memory_description,
         'runtime': {'name': profile['name'], 'stack_bytes': stack,
                     'application_abi': profile['application_abi'],
                     'required_native_extensions': profile['required_native_extensions'],
                     'emulated_extensions': [], 'sources': runtime_sources},
         'artifacts': {key: str(output / filename) for key, filename in (
-            ('header', 'prism_memory_map.h'), ('isa_header', 'riscv.h'), ('linker_regions', 'memory.ld'),
+            ('header', 'prism_memory_map.h'), ('isa_header', 'riscv.h'), ('harts_header', 'prism_harts.h'),
+            ('linker_regions', 'memory.ld'),
             ('runtime_linker', 'runtime.ld'), ('linker', 'linker.ld'))},
         'inputs': {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
                    for path in (*map_files, runtime, *sources.values(), *extras, *headers, *register_inputs)},

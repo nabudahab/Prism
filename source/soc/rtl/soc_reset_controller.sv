@@ -3,10 +3,13 @@
 // ASSERT_RESET holds selected blocks until local-clock witnesses return and
 // at least four clocks pass. ACKNOWLEDGE clears the source request.
 // RELEASE_BLOCKS waits until every block, the fabric included, reports release,
-// then lets the tiles leave reset. RELEASE_CPU waits for the tiles' release
-// witness.
+// then lets the tiles leave reset. RELEASE_CPU waits for every tile leaf's
+// release witness. CPU_BLOCKS counts the tile reset leaves, one per tile clock
+// domain; each block and tile witness has its own two-flop synchronizer and is
+// combined only after it, so a stopped tile clock holds the sequence.
 module soc_reset_controller #(
     parameter int BLOCKS = 1,
+    parameter int CPU_BLOCKS = 1,
     parameter int EXEMPT_WORDS = 1
 ) (
     input logic clk,
@@ -15,8 +18,8 @@ module soc_reset_controller #(
     input logic [EXEMPT_WORDS-1:0][31:0] exempt,
     input logic [BLOCKS-1:0] observed,
     input logic [BLOCKS-1:0] released,
-    input logic cpu_observed,
-    input logic cpu_released,
+    input logic [CPU_BLOCKS-1:0] cpu_observed,
+    input logic [CPU_BLOCKS-1:0] cpu_released,
     output logic [EXEMPT_WORDS-1:0][31:0] exempt_snapshot,
     output logic reset_active,
     output logic cpu_hold,
@@ -25,10 +28,10 @@ module soc_reset_controller #(
     typedef enum logic [2:0] {IDLE, CAPTURE, ASSERT_RESET, ACKNOWLEDGE, RELEASE_BLOCKS, RELEASE_CPU} state_t;
     state_t state;
     logic [2:0] hold_count; // saturates at four peripheral clocks
-    (* ASYNC_REG = "TRUE" *) logic [BLOCKS:0] observed_meta;
-    (* ASYNC_REG = "TRUE" *) logic [BLOCKS:0] observed_sync;
-    (* ASYNC_REG = "TRUE" *) logic [BLOCKS:0] released_meta;
-    (* ASYNC_REG = "TRUE" *) logic [BLOCKS:0] released_sync;
+    (* ASYNC_REG = "TRUE" *) logic [BLOCKS+CPU_BLOCKS-1:0] observed_meta;
+    (* ASYNC_REG = "TRUE" *) logic [BLOCKS+CPU_BLOCKS-1:0] observed_sync;
+    (* ASYNC_REG = "TRUE" *) logic [BLOCKS+CPU_BLOCKS-1:0] released_meta;
+    (* ASYNC_REG = "TRUE" *) logic [BLOCKS+CPU_BLOCKS-1:0] released_sync;
 
     always_ff @(posedge clk or negedge board_n_rst) begin
         if (!board_n_rst) begin
@@ -96,7 +99,7 @@ module soc_reset_controller #(
                 end
 
                 RELEASE_CPU: begin
-                    if (released_sync[BLOCKS]) begin
+                    if (&released_sync[BLOCKS +: CPU_BLOCKS]) begin
                         state <= IDLE;
                     end
                 end

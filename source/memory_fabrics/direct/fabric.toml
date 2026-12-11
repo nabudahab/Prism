@@ -34,4 +34,7 @@ files = ["rtl/cache_fabric.sv"]
 snooped_master_beats = true
 # Bytes in each snooped line transaction; coherent caches on this fabric use this line size.
 coherent_line_bytes = 16
+# A write-back's high beat waits for the requester's data_write after the low
+# beat completes (coherent_bus_if.vh); tile_fabric_cdc.sv relies on it.
+paced_line_beats = true
 evidence = ["rtl/cache_fabric.sv", "tb/cache_fabric_tb.sv"]

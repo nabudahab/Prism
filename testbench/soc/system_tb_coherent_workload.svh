@@ -1,6 +1,8 @@
 // CASE="coherent_program", CHECK_FIXTURE=0: a complete SoC boots the supplied
 // ROM/MSIP application and checks its multihart.h report after halt and drain.
-// CPU runs at 100 MHz; ASYNC_PERIPHERALS=1 selects a 71.4-MHz device clock.
+// Harts in PRISM_RETIREMENT_HARTS must also retire and report their halt.
+// The fabric runs at 100 MHz and each tile on the clock TILE_HALF_PS selects;
+// ASYNC_PERIPHERALS=1 selects a 71.4-MHz device clock.
 // DMA_UART_LOOPBACK checks eight 8N1 frames at 64 device clocks per bit;
 // DMA_RESET_TEST interrupts a stalled cacheable write before serial traffic.
 // Run: make sim verification/configs/base_peripherals.toml BENCH=system_tb CASE=dma_workload_ram1_async0
@@ -28,11 +30,14 @@
             always #7 begin
                 peripheral_clk = !peripheral_clk;
             end
+            `include "system_tb_tile_clocks.svh"
 
             system #(.NUM_HARTS(NUM_HARTS), .RESET_PC(memory_map_pkg::BOOT_ROM_BASE),
                 .BOOT_ROM_INIT_FILE(BOOT_ROM_INIT_FILE), .ENABLE_APP_RESTART(1),
-                .ASYNC_PERIPHERALS(ASYNC_PERIPHERALS), .MEM_INIT_FILE(""), .RAM_LAT(RAM_LAT)) DUT (
+                .ASYNC_PERIPHERALS(ASYNC_PERIPHERALS), .MEM_INIT_FILE(""), .RAM_LAT(RAM_LAT),
+                .ASYNC_TILES(ASYNC_TILES)) DUT (
                 .clk(clk), .n_rst(n_rst), .peripheral_clk(device_clk), .peripheral_n_rst(n_rst),
+                .tile_clk(tile_clk), .tile_n_rst({NUM_HARTS{n_rst}}),
                 .test_port(test_port), .halted(halted), .mmio(mmio), .RESTART_APPLICATION(1'b1),
 `define PRISM_CONNECT_uart_rx uart_rx
 `define PRISM_CONNECT_uart_tx uart_tx
@@ -175,9 +180,16 @@
                     $display("DMA UART checked %0d ordered loopback frames", uart_frames);
                     failed |= uart_frames != 8;
                 end
+                // A hart outside PRISM_RETIREMENT_HARTS reports no retirements;
+                // the SoC's halted output covers its terminal WFI.
                 for (int hart = 0; hart < NUM_HARTS; hart++) begin
-                    $display("HART %0d retired=%0d halt_cycle=%0d", hart, retired[hart], halt_cycle[hart]);
-                    failed |= retired[hart] == 0 || halt_cycle[hart] == 0;
+                    if (((`PRISM_RETIREMENT_HARTS >> hart) & 1) != 0) begin
+                        $display("HART %0d retired=%0d halt_cycle=%0d", hart, retired[hart], halt_cycle[hart]);
+                        failed |= retired[hart] == 0 || halt_cycle[hart] == 0;
+                    end
+                    else begin
+                        $display("HART %0d halted without a retirement stream", hart);
+                    end
                 end
                 if (dump_path != "") begin
                     stream = $fopen(dump_path, "w");
@@ -219,6 +231,7 @@
                     $fatal(1, "Supply a multihart application as PROGRAM or IMAGE");
                 end
                 void'($value$plusargs("MAX_CYCLES=%d", max_cycles));
+                max_cycles *= TILE_CYCLE_SCALE;
                 void'($value$plusargs("DUMP=%s", dump_path));
                 #1;
                 system_tb.coherent_program.workload.DUT.RAM.load_image(image_path);
@@ -264,7 +277,7 @@
             end
 
             for (genvar hart = 0; hart < NUM_HARTS; hart++) begin : monitor
-                always @(negedge clk) begin
+                always @(negedge tile_clk[hart]) begin
                     #2;
                     if (n_rst && system_tb.coherent_program.workload.DUT.CPU.reports[hart].retired[0].valid &&
                         !system_tb.coherent_program.workload.DUT.CPU.reports[hart].retired[0].trap) begin

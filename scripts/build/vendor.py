@@ -1,8 +1,9 @@
 """Prepare build copies from the Git submodule pinned by a core manifest.
 
-SoC layout calls prepare to copy the pinned HDL tree byte for byte. A system
-calls shared to choose the one copy that it compiles. Verification uses the
-checkout check to report missing inputs before trying to elaborate the core.
+SoC layout calls prepare to copy the pinned HDL tree byte for byte. A tile
+array and a system call shared to choose the one copy that they compile.
+Verification uses the checkout check to report missing inputs before trying
+to elaborate the core.
 """
 from io import BytesIO
 import re
@@ -150,7 +151,8 @@ def _sources(spec, pinned, core_path):
 def prepare(layout):
     """Write the selected core's vendor closure and return its compilation units.
 
-    Sets layout.vendor_include_dirs and layout.vendor_tree for shared().
+    Sets layout.vendor_include_dirs, layout.vendor_root and layout.vendor_tree
+    for shared().
     """
     core_path, core = layout.core_path, layout.core
     spec = core['vendor']
@@ -192,6 +194,7 @@ def prepare(layout):
     for source, content in pinned.items():
         write_changed(copies / source, content)
     layout.vendor_include_dirs = [copies / path for path in includes]
+    layout.vendor_root = copies
     layout.vendor_tree = (sources, includes, pinned)
     layout.include_dirs.extend(layout.vendor_include_dirs)
     layout.manifests.extend([Path(__file__).resolve(), core_path,
@@ -200,18 +203,18 @@ def prepare(layout):
 
 
 def shared(layouts):
-    """Choose the upstream copy that a system compiles for all of its SoCs.
+    """Choose the upstream copy that one compilation uses for every layout.
 
-    layouts maps the name of each SoC with an upstream core to its layout.
-    Upstream module, macro and header names apply to the whole compilation, so
-    these SoCs need the same pinned files, source order and include
-    directories. Returns the first SoC's sources, include directories and
-    complete list of copied files.
+    layouts maps a label for each SoC or tile-array slot with an upstream core
+    to its layout. Upstream module, macro and header names apply to the whole
+    compilation, so these layouts need the same pinned files, source order and
+    include directories. Returns the first layout's sources, include
+    directories and complete list of copied files.
     """
     first, layout = next(iter(layouts.items()))
     for name, other in layouts.items():
         if other.vendor_tree != layout.vendor_tree:
-            raise ValueError(f'{first} and {name}: a system compiles one copy of its upstream sources, so their '
+            raise ValueError(f'{first} and {name}: one compilation uses one copy of its upstream sources, so their '
                              '[vendor] HDL trees, source lists and include_dirs must be identical')
-    copies = layout.generated / 'vendor' / layout.core['name']
-    return layout.vendor_files, layout.vendor_include_dirs, [copies / path for path in layout.vendor_tree[2]]
+    return (layout.vendor_files, layout.vendor_include_dirs,
+            [layout.vendor_root / path for path in layout.vendor_tree[2]])

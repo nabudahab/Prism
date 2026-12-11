@@ -7,7 +7,9 @@
 // transactions stay atomic, that a waiting master goes after the next tile beat,
 // that the tile's lock keeps masters off its line and waits for a master on it,
 // that an upgrade waits out a master transaction, including one granted on the
-// cycle the upgrade rises, and that reset cancels one.
+// cycle the upgrade rises, that a write-back paused between its beats keeps a
+// waiting master off the port until its high beat, and that reset cancels a
+// master transaction.
 // Monitors check on every edge that no lookup follows a tile completion on the
 // next edge and that nothing else reaches the port inside an open tile line.
 // Run: make sim source/memory_fabrics/direct/fabric.toml BENCH=cache_fabric_tb
@@ -468,6 +470,36 @@
                 end
             join
             wait_cycles = 1;
+
+            // A paced write-back holds both enables low between its beats;
+            // a waiting master runs only after the delayed high beat.
+            hold(HELD_INVALID, LINE_B, '0, '0);
+            beats_before = beats.size();
+            fork
+                begin
+                    beat_t ignored;
+                    tile_beat(1, LINE_B, COHERENT_WRITEBACK, ignored);
+                    tile_line_open = 1'b1;
+                    repeat (6) begin
+                        @(negedge clk);
+                        #1;
+                        check(beats.size() == beats_before + 1 && m_valid[0],
+                            "a beat ran while the write-back paused between its beats");
+                    end
+                    tile_beat(1, LINE_B | 32'h8, COHERENT_WRITEBACK, ignored);
+                    tile_line_open = 1'b0;
+                    coherent.request = COHERENT_NONE;
+                end
+                begin
+                    beat_t value;
+                    logic error;
+                    wait (beats.size() == beats_before + 1);
+                    master_access(0, 0, DEVICE + 32'h40, 8'hff, '0, value, error);
+                end
+            join
+            check(beats.size() == beats_before + 3 && beats[beats_before + 1].address == (LINE_B | 32'h8) &&
+                beats[beats_before + 1].write && beats[beats_before + 2].address == DEVICE + 32'h40,
+                "paced high beat completes before the waiting master");
 
             // Reset cancels a master transaction in progress.
             wait_cycles = 20;
