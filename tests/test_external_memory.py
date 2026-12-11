@@ -80,7 +80,7 @@ data_pad = {{ direction = "inout", width = 16 }}
         original = self.controller.read_text()
         pad = 'data_pad = { direction = "inout", width = 16 }'
         edits = (
-            (f'part = "{self.platform['part']}"', 'part = "xc7a35ticsg324-1L"', 'part or memory interface mismatch'),
+            (f'part = "{self.platform["part"]}"', 'part = "xc7a35ticsg324-1L"', 'part or memory interface mismatch'),
             ('memory = "prism_external_ram64_v1"', 'memory = "prism_rom64_v2"', 'part or memory interface mismatch'),
             ('user_hz = 80000000', 'user_hz = 0', 'positive clock rates and capacity'),
             (pad, pad.replace('inout', 'sideways'), 'invalid controller pad declarations'),
