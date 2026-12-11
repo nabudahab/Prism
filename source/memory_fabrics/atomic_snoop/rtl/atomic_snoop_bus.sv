@@ -111,6 +111,7 @@ module atomic_snoop_bus #(
     snoop_response_t responses[NUM_TILES];
     beat_t [LINE_BEATS-1:0] lines[NUM_TILES];
     logic [REQUESTERS-1:0] fetch_requests; // Zero for masters.
+    logic [REQUESTERS-1:0] beat_writes; // cache_bus[].data_write; zero for masters.
     logic [31:0] fetch_addresses[REQUESTERS];
     logic [REQUESTERS-1:0] active; // Requester has an eligible data request, a lock request or a fetch.
     logic [REQUESTERS-1:0] data_blocked; // Data request on a line that another tile's lock holds.
@@ -158,6 +159,7 @@ module atomic_snoop_bus #(
     logic request_valid; // Captured beat; clears when its controller phase completes.
     logic phase_active; // A memory or supplier beat is in progress.
     logic beat_available; // Current fields have crossed the optional request stage.
+    logic beat_presented; // The owner presents the beat this phase needs.
     logic arbitration_fetch;
     logic transfer_phase;
     logic supply_phase;
@@ -182,6 +184,11 @@ module atomic_snoop_bus #(
     assign supply_phase = state inside {FLUSH_LOW, FLUSH_HIGH, TRANSFER_LOW, TRANSFER_HIGH};
     assign memory_beat = REGISTERED_REQUEST ? request_r : selected_beat;
     assign beat_available = !REGISTERED_REQUEST || request_valid;
+
+    // The owner paces a write-back's high beat with data_write
+    // (coherent_bus_if.vh), so neither memory nor the request stage takes it
+    // before the requester presents it.
+    assign beat_presented = state != WRITEBACK_HIGH || beat_writes[owner];
     assign ramif.valid = n_rst && (memory_beat.read || memory_beat.write) &&
         beat_available && !response_valid;
     assign ramif.operation = memory_beat.instruction ? MEMORY_FETCH :
@@ -257,7 +264,7 @@ module atomic_snoop_bus #(
             if (REGISTERED_REQUEST && state == IDLE && found) begin
                 request_r <= arbitration_beat;
             end
-            else if (REGISTERED_REQUEST && phase_active && !request_valid) begin
+            else if (REGISTERED_REQUEST && phase_active && !request_valid && beat_presented) begin
                 request_r <= selected_beat;
                 request_valid <= 1'b1;
             end
@@ -339,6 +346,7 @@ module atomic_snoop_bus #(
         assign responses[tile] = coherent[tile].snoop_response;
         assign lines[tile] = coherent[tile].snoop_line;
         assign fetch_requests[tile] = cache_bus[tile].instruction_read;
+        assign beat_writes[tile] = cache_bus[tile].data_write;
         assign fetch_addresses[tile] = cache_bus[tile].instruction_address;
         assign locks[tile] = coherent[tile].lock;
         assign lock_lines[tile] = coherent[tile].lock_address[31:LINE_OFFSET_W];
@@ -437,6 +445,7 @@ module atomic_snoop_bus #(
             assign write_beats[REQUESTER] = masters[master].write_data;
             assign masks[REQUESTER] = masters[master].byte_enable;
             assign fetch_requests[REQUESTER] = 1'b0;
+            assign beat_writes[REQUESTER] = 1'b0;
             assign fetch_addresses[REQUESTER] = '0;
             assign lock_requested[REQUESTER] = 1'b0;
 
@@ -624,8 +633,9 @@ module atomic_snoop_bus #(
                 end
             end
 
+            // The high beat waits while the owner holds data_write low.
             WRITEBACK_HIGH: begin
-                selected_beat.write = 1'b1;
+                selected_beat.write = beat_presented;
                 if (target_done) begin
                     data_complete = 1'b1;
                     data_error = target_error;

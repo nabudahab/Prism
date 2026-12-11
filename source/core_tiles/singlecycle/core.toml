@@ -23,9 +23,11 @@ files = [
 ]
 test_dirs = ["tb"]
 
-# The SoC program bench reads the tile's fetch and data channels for its stall counters.
+# The SoC program bench reads the tile's fetch and data channels for its stall
+# counters; SoC benches find the tile's data cache at data_cache_instance.
 [integration]
 defines = ["PRISM_PROBE_TILE_CHANNELS"]
+data_cache_instance = "data_cache"
 
 [microarchitecture]
 # No Singlecycle RTL reads DIV_BITS; this core has no divider.
@@ -55,6 +57,9 @@ interrupt_inputs = ["software", "timer", "external"]
 instruction_access_faults = true
 data_access_faults = true
 mmio = "implemented"
+# SC and AMOs hold the line through dcache_if.vh's lock and the bus lock;
+# snoops clear the LR reservation.
+shared_memory_atomics = true
 evidence = [
   "../common/compressed_control/rtl/compressed_control.sv",
   "rtl/units/control.sv",

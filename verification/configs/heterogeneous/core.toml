@@ -1,0 +1,4 @@
+# Singlecycle with A and C, so it shares RV32IAC code and atomics with the
+# other slots of configs/heterogeneous.toml.
+extends = "../../../source/core_tiles/singlecycle/core.toml"
+isa = "rv32iac_zicsr_zifencei"

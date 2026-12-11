@@ -1,0 +1,5 @@
+# Singlecycle with caches on both its instruction and data channels.
+name = "cached_singlecycle"
+core = "core.toml"
+instruction_cache = "../../../source/caches/instruction/component.toml"
+data_cache = "../../../source/caches/probed_data/component.toml"

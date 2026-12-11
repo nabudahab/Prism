@@ -66,7 +66,8 @@ def prepare(system, board):
     for name, (target, service, routes) in pending.items():
         soc = system.instances[name]
         # Firmware uses the integer Hz floor of the realized clock; error is below 1 Hz.
-        cpu_hz = clock_hz(clock, clocks[soc.clock])
+        # The boot service runs on hart 0, so its CPU clock is hart 0's tile clock.
+        cpu_hz = clock_hz(clock, clocks[system.tile_domains[name][0]])
         peripheral_hz = clock_hz(clock, clocks[soc.peripheral_clock])
         directory = system.generated / name / 'boot-service'
         metadata = build('loader', directory, clock_hz=cpu_hz, peripheral_hz=peripheral_hz,

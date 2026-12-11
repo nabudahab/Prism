@@ -20,6 +20,11 @@ proc path_presence {paths} {
 
 proc check_cache_request_boundary {output {tile_count 1} {stateless 1} {data_request_bits 0} {response_capture_registers {}}} {
     file mkdir $output
+    # A tile clock crossing puts its own registers between each cache and the
+    # fabric, so the request banks are no longer the outbound boundary.
+    if {[llength [get_cells -quiet -hier -filter {ORIG_REF_NAME =~ *tile_fabric_cdc || REF_NAME =~ *tile_fabric_cdc}]]} {
+        error "Cache request boundary audit applies to tiles on the fabric clock; this netlist has tile clock crossings"
+    }
     # Select by hierarchy, not clock: CPU and RAM share system_clk. The scalar
     # CPU/fabric owns memory arbitration state and belongs to the memory side.
     set fabric_cells [get_cells -quiet -hier -filter {IS_SEQUENTIAL == 1 && NAME =~ */CPU/fabric/*}]

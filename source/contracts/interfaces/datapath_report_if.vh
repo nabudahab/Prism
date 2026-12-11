@@ -8,9 +8,11 @@
 //   Lanes: LANES is a positive publication capacity chosen at instantiation.
 //     Scalar producers use lane zero and clear every unused lane. Consumers
 //     obtain the lane count from the connected retired array.
-//   Timing: program harnesses sample once per cycle after falling-edge
-//     nonblocking updates. Hold each record stable
-//     through that sample. Base publishes on the rising-edge WB commit or
+//   Timing: retired is synchronous to the producing hart's clock, which is
+//     the tile's own clock when its SoC gives tiles separate clock domains.
+//     Program harnesses sample once per cycle of that clock after its
+//     falling-edge nonblocking updates. Hold each record stable through that
+//     sample. Base publishes on the rising-edge WB commit or
 //     trap entry. Singlecycle captures on the rising edge and publishes on
 //     the next falling edge.
 //   Each report cycle is new: set valid only for cycles with new records and

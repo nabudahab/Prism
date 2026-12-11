@@ -566,7 +566,15 @@ class DeclarativeBenchCaseTests(unittest.TestCase):
                           {'data_cache_capabilities': {'probe_feature': False}}):
             with self.subTest(condition=condition):
                 self.assertFalse(applicable({'when': condition}, selected))
+        # tile_clocks holds while the fabric paces write-back beats and the
+        # assembly crosses every fabric interface.
+        self.assertTrue(applicable({'when': {'tile_clocks': True}}, selected))
+        with patch.dict(selected.fabric.setdefault('capabilities', {}), paced_line_beats=False):
+            self.assertFalse(applicable({'when': {'tile_clocks': True}}, selected))
+        with patch.dict(selected.assembly, tile_clock_crossing={'interfaces': []}):
+            self.assertFalse(applicable({'when': {'tile_clocks': True}}, selected))
         for record in ({'name': 'bad', 'when': {'coherent': 'yes'}},
+                       {'name': 'bad', 'when': {'tile_clocks': 'yes'}},
                        {'name': 'bad', 'when': {'min_harts': 0}},
                        {'name': 'bad', 'when': {'min_harts': 3, 'max_harts': 2}},
                        {'name': 'bad', 'parameters': {'NUM_HARTS': 2}},

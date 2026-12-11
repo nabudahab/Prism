@@ -1,10 +1,14 @@
 """Validate standalone ISA/map/runtime exports, the Make example that uses them, and uploader bounds.
 
+A SoC whose harts implement different ISAs exports each hart's profile, and a
+function compiled for one hart's profile uses instructions the common profile lacks.
+
 Run: PYTHONPATH=.:verification python3 -m unittest tests.test_software_target"""
 import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import struct
 from pathlib import Path
@@ -16,6 +20,7 @@ import unittest
 from unittest.mock import patch
 
 from tests.soc_inputs import fixture_input, fixture_path
+from scripts.build import isa
 from scripts.build.manifests import write_changed
 from scripts.software_target import export, read_target
 from scripts.build.registers import copy_map
@@ -72,7 +77,9 @@ class SoftwareTargetTests(unittest.TestCase):
         subprocess.run([sys.executable, '-c',
             'import sys; from scripts.software_target import export; '
             f'export({str(self.map)!r}, "rv32i_zicsr", {str(self.output)!r}); '
-            'assert "scripts.build.layout" not in sys.modules'], cwd=ROOT, check=True)
+            'assert "scripts.build.layout" not in sys.modules; '
+            # The PlatformIO SDK ships software_target.py without the SoC build modules.
+            'assert "scripts.build.software" not in sys.modules'], cwd=ROOT, check=True)
 
     def test_map_only_hart_count_controls_linker_and_header(self):
         script = ROOT / 'scripts/software_target.py'
@@ -85,6 +92,15 @@ class SoftwareTargetTests(unittest.TestCase):
         self.assertIn('#define PRISM_HART_COUNT 0x00000002',
                       (self.output / 'prism_memory_map.h').read_text())
         self.assertIn('NUM_HARTS = 2;', (self.output / 'memory.ld').read_text())
+        # A standalone target runs its march on every hart.
+        self.assertEqual([hart['march'] for hart in target['harts']], ['rv32i', 'rv32i'])
+        harts = (self.output / 'prism_harts.h').read_text()
+        makefile = (self.output / 'compiler.mk').read_text()
+        for hart in range(2):
+            self.assertIn(f'#define PRISM_HART{hart}_MARCH "rv32i"', harts)
+            self.assertIn(f'#define PRISM_HART{hart}_MISA 0x{(1 << 30) | (1 << 8):08x}u', harts)
+            self.assertIn(f'PRISM_HART{hart}_MARCH := rv32i\n', makefile)
+        self.assertNotIn('PRISM_HART_COUNT', harts)
         values = tomllib.loads(self.map.read_text())
         stack = tomllib.loads((ROOT / 'boot/runtime.toml').read_text())['stack_bytes']
         capacity = values['ram_bytes'] - 2 * stack
@@ -217,6 +233,55 @@ class SoftwareTargetTests(unittest.TestCase):
                                  'rv32i', '--output', self.output], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('remove --march', result.stderr)
+
+    @unittest.skipUnless(shutil.which('verilator') and
+                         shutil.which(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'),
+                         'Verilator or the RISC-V compiler unavailable')
+    @unittest.skipUnless(all(any((ROOT / path).glob('*')) for path in
+                             re.findall(r'path = (\S+)', (ROOT / '.gitmodules').read_text())),
+                         'optional submodules not checked out')
+    def test_soc_harts_dispatch_functions_built_for_their_own_isa(self):
+        script = ROOT / 'scripts/software_target.py'
+        subprocess.run([sys.executable, script, '--soc', fixture_path('mixed_cores'), '--output', self.output],
+                       check=True, capture_output=True)
+        target = read_target(self.output / 'software-target.json')
+        shared = set(isa.implied_extensions(isa.parse(target['compiler']['march'])))
+        harts = target['harts']
+        self.assertEqual([hart['hart'] for hart in harts], list(range(target['hart_count'])))
+        self.assertGreater(len({hart['core'] for hart in harts}), 1)
+        for hart in harts:
+            self.assertLessEqual(shared, set(isa.implied_extensions(isa.parse(hart['march']))))
+        multiplying = [hart['hart'] for hart in harts if 'm' in isa.implied_extensions(isa.parse(hart['march']))]
+        self.assertNotIn('m', shared)
+        self.assertTrue(multiplying)
+        makefile = (self.output / 'compiler.mk').read_text()
+        for hart in harts:
+            self.assertIn(f"PRISM_HART{hart['hart']}_MARCH := {hart['march']}\n", makefile)
+        number = multiplying[0]
+        # Hart number's function may multiply in hardware; the others call libgcc.
+        source = self.directory / 'dispatch.c'
+        source.write_text(f'''#include "prism_harts.h"
+#if !PRISM_HART{number}_HAS_M
+#error hart {number} lacks M
+#endif
+__attribute__((target("arch=" PRISM_HART{number}_MARCH)))
+unsigned native_product(unsigned a, unsigned b) {{ return a * b; }}
+unsigned common_product(unsigned a, unsigned b) {{ return a * b; }}
+unsigned product(unsigned hart, unsigned a, unsigned b) {{
+    return hart == {number} ? native_product(a, b) : common_product(a, b);
+}}
+''')
+        prefix = os.environ.get('CROSS_COMPILE', 'riscv-none-elf-')
+        objects = self.directory / 'dispatch.o'
+        subprocess.run([prefix + 'gcc', f"-march={target['compiler']['march']}", f"-mabi={target['compiler']['abi']}",
+                        '-O2', '-c', '-I' + str(self.output), str(source), '-o', str(objects)],
+                       check=True, capture_output=True, text=True)
+        listing = subprocess.run([prefix + 'objdump', '-dr', str(objects)], check=True,
+                                 capture_output=True, text=True).stdout
+        functions = dict(re.findall(r'<(\w+)>:\n((?:.+\n)+)', listing))
+        self.assertRegex(functions['native_product'], r'\smul\s')
+        self.assertNotRegex(functions['common_product'], r'\smul\s')
+        self.assertIn('__mulsi3', functions['common_product'])
 
     def test_export_checks_runtime_requirements_against_implied_extensions(self):
         linker = self.directory / 'runtime.ld'

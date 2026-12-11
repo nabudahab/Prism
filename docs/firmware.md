@@ -344,7 +344,8 @@ Upload and restart use this same initialization. Budget RAM for the initialized 
 load and writable copies, BSS, code, constants and each hart's stack reservation.
 A returning `main` parks in the boot service. Applications use freestanding C/C++ with
 `ilp32` for RV32I or `ilp32e` for RV32E. The SDK derives both ISA and ABI from
-the core manifest. The boot service saves the selected ABI's caller-saved registers in a
+the core manifest; in a SoC whose harts use different cores, it uses the ISA and
+ABI every hart implements ([Code for one hart's ISA](#code-for-one-harts-isa)). The boot service saves the selected ABI's caller-saved registers in a
 64-byte trap frame; the protected stack remains 16-byte aligned for either ABI.
 Builds link GCC's compiler helpers for the selected ISA and ABI. Provide C
 library support and C++ initialization explicitly.
@@ -414,6 +415,57 @@ RAM starts with the application header's magic number. Returning parks a seconda
 wake set during the handler traps again after MRET, and several sets while a bit
 is pending run the handler once, so serialize producers when each job needs its
 own run. Hart 0 can wake itself after enabling `mie.MSIE` and `mstatus.MIE`.
+
+## Code for one hart's ISA
+
+In a SoC whose slots use different cores, `software-target.json` gives the
+profile that every hart implements as `compiler`, and the SDK builds the whole
+application, the boot service and the runtime for it. `prism_harts.h`, beside
+`prism_memory_map.h`, describes each hart:
+
+| Name | Meaning |
+| --- | --- |
+| `PRISM_HART<n>_MARCH` | Hart n's compiler ISA string, such as `"rv32imac_zicsr_zifencei"` |
+| `PRISM_HART<n>_MISA` | Hart n's `misa` value |
+| `PRISM_HART<n>_HAS_<EXT>` | 1 when hart n implements extension `<ext>`, else 0, for each extension any hart implements |
+| `prism_hart_misa[n]` | Hart n's `misa` value, indexed by `mhartid` |
+
+`compiler.mk` and the PlatformIO build environment also set `PRISM_HART<n>_MARCH`.
+To use instructions that only some harts implement, compile that function for
+their ISA with GCC's
+[`target` attribute](https://gcc.gnu.org/onlinedocs/gcc/RISC-V-Function-Attributes.html)
+and call it only on those harts:
+
+```c
+#include <stdint.h>
+#include "prism_harts.h"
+#include "riscv.h"
+
+#if PRISM_HART0_HAS_M
+__attribute__((target("arch=" PRISM_HART0_MARCH)))
+static uint32_t scale_native(uint32_t value, uint32_t factor) {
+    return value * factor; // MUL on hart 0
+}
+#endif
+
+static uint32_t scale_common(uint32_t value, uint32_t factor) {
+    return value * factor; // the common profile's multiply
+}
+
+uint32_t scale(uint32_t value, uint32_t factor) {
+#if PRISM_HART0_HAS_M
+    if (csr_read(mhartid) == 0) {
+        return scale_native(value, factor);
+    }
+#endif
+    return scale_common(value, factor);
+}
+```
+
+The SDK runs no instruction that a hart lacks: a hart that executes one takes an
+illegal-instruction trap, and the boot service stops that hart. Prism does not
+emulate missing instructions, including A. The common profile includes A only
+when every hart implements it, so share memory through atomics only then.
 
 ## Repository examples
 

@@ -3,7 +3,9 @@
 `include "memory_bus_pkg.vh"
 `include "riscv_pkg.vh"
 
-// Blocking 64-bit instruction and data channels in the tile/fabric clk domain.
+// Blocking 64-bit instruction and data channels in the clk domain shared by
+// the requester and the fabric. tile_fabric_cdc.sv carries both channels to
+// a tile in another clock domain and is the requester on this side.
 // The tile drives instruction_read/address and data_read/write/address/mask/
 // write_data. The fabric drives both wait/error signals and response data.
 //   Request: instruction_read, or exactly one of data_read/data_write, is high.

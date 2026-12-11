@@ -1,5 +1,6 @@
-// RAM program case: selected SoC, shared 100-MHz clock, UART/SPI loopbacks and
-// an erroring external MMIO target. +IMAGE starts all harts at RAM_BASE.
+// RAM program case: selected SoC, 100-MHz fabric and peripheral clock, tile
+// clocks from TILE_HALF_PS, UART/SPI loopbacks and an erroring external MMIO
+// target. Cycle counts, traces and probes use hart 0's clock. +IMAGE starts all harts at RAM_BASE.
 // +FINISH_ON_WFI requests terminal cleanup on every hart before EXPECTED
 // comparison or DUMP publication.
 // EXPECTED_MASK skips final-RAM words marked 0. Omit it to compare every word.
@@ -9,10 +10,12 @@
 // Retirement and cycle counts use only the SoC's report and halt signals. Stall,
 // redirect and miss counters read hart 0's private signals, so each needs a probe
 // define from the manifest that owns them: the core's integration.defines or the
-// selected cache entry point's entrypoints.<entry>.integration.defines.
+// selected cache entry point's entrypoints.<entry>.integration.defines. The bench
+// tests hart 0's copies, PRISM_SLOT0_<define> without the PRISM_ prefix.
 //   PRISM_PROBE_TILE_CHANNELS        tile's icache_if instance fetch, dcache_if instance data
 //   PRISM_PROBE_BASE_PIPELINE        tile's Base datapath instance core
-//   PRISM_PROBE_DCACHE_CAPTURE_MISS  tile's data_cache.capture_miss, high on the edge a
+//   PRISM_PROBE_DCACHE_CAPTURE_MISS  capture_miss of the data cache instance that
+//                                    PRISM_SLOT0_DCACHE names, high on the edge a
 //                                    demand miss captures its line
 // METRICS writes null and PROFILE_BASE writes "unavailable" for a counter without its probe.
 // Run: make sim configs/base.toml PROGRAM=benchmarks/binary_search.c
@@ -24,6 +27,11 @@
 `else
     `define PRISM_PRIMARY_TILE system_tb.program_mode.DUT.CPU.harts[0].tile
 `endif
+`ifdef PRISM_SLOT0_PROBE_DCACHE_CAPTURE_MISS
+`ifdef PRISM_SLOT0_DCACHE
+    `define PRISM_PRIMARY_DCACHE_MISS_PROBE
+`endif
+`endif
     import riscv_pkg::*;
     import datapath_report_pkg::*;
     logic clk = 0;
@@ -33,6 +41,7 @@
     always #5 begin
         clk = !clk;
     end
+    `include "system_tb_tile_clocks.svh"
     memory_port_if test_port();
     logic halted;
     mmio_if mmio();
@@ -48,8 +57,10 @@
     `define PRISM_CONNECT_gpio_in gpio_in
     `define PRISM_CONNECT_gpio_b_in gpio_b_in
     `define PRISM_CONNECT_gpio_out gpio_out
-    system #(.NUM_HARTS(NUM_HARTS), .RESET_PC(memory_map_pkg::RAM_BASE), .MEM_INIT_FILE(""), .RAM_LAT(RAM_LAT)) DUT (
+    system #(.NUM_HARTS(NUM_HARTS), .RESET_PC(memory_map_pkg::RAM_BASE), .MEM_INIT_FILE(""), .RAM_LAT(RAM_LAT),
+        .ASYNC_TILES(ASYNC_TILES)) DUT (
         .clk(clk), .n_rst(n_rst), .peripheral_clk(clk), .peripheral_n_rst(n_rst),
+        .tile_clk(tile_clk), .tile_n_rst({NUM_HARTS{n_rst}}),
         .soft_irq(1'b0), .timer_irq(1'b0), .external_irq(1'b0), .test_port(test_port), .halted(halted),
         `include "soc_bench_connections.vh"
         .dbg_addr('0), .dbg_write(1'b0), .dbg_data_in('0), .dbg_data_out(debug_data), .mmio(mmio)
@@ -87,17 +98,17 @@
     int region_d_stall_cycles;
     int region_redirect_cycles;
 
-`ifdef PRISM_PROBE_TILE_CHANNELS
+`ifdef PRISM_SLOT0_PROBE_TILE_CHANNELS
     localparam bit TILE_CHANNEL_PROBE = 1;
 `else
     localparam bit TILE_CHANNEL_PROBE = 0;
 `endif
-`ifdef PRISM_PROBE_BASE_PIPELINE
+`ifdef PRISM_SLOT0_PROBE_BASE_PIPELINE
     localparam bit BASE_PIPELINE_PROBE = 1;
 `else
     localparam bit BASE_PIPELINE_PROBE = 0;
 `endif
-`ifdef PRISM_PROBE_DCACHE_CAPTURE_MISS
+`ifdef PRISM_PRIMARY_DCACHE_MISS_PROBE
     localparam bit DCACHE_MISS_PROBE = 1;
 `else
     localparam bit DCACHE_MISS_PROBE = 0;
@@ -118,8 +129,8 @@
 
     // The Base profile needs a one-tile SoC with both Base probes.
 `ifndef PRISM_TILE_ARRAY
-`ifdef PRISM_PROBE_BASE_PIPELINE
-`ifdef PRISM_PROBE_TILE_CHANNELS
+`ifdef PRISM_SLOT0_PROBE_BASE_PIPELINE
+`ifdef PRISM_SLOT0_PROBE_TILE_CHANNELS
 `define PRISM_BASE_PROFILE
 `endif
 `endif
@@ -148,7 +159,7 @@
             $value$plusargs("REGION_END=%h", region_end);
     end
     if (PROFILE_BASE) begin : base_profile
-        always @(posedge clk) begin
+        always @(posedge tile_clk[0]) begin
             if (n_rst && profile_enabled) begin
                 // STAGE_LOAD is the ID/EX capture action, not a load instruction. A
                 // predicted fallthrough can reach IF/ID before an older branch
@@ -174,8 +185,8 @@
                             data_stores++;
                         end
                     end
-`ifdef PRISM_PROBE_DCACHE_CAPTURE_MISS
-                    if (`PRISM_PRIMARY_TILE.data_cache.capture_miss) begin
+`ifdef PRISM_PRIMARY_DCACHE_MISS_PROBE
+                    if (`PRISM_PRIMARY_TILE.`PRISM_SLOT0_DCACHE.capture_miss) begin
                         if (`PRISM_PRIMARY_TILE.data.read_enable) begin
                             load_misses++;
                         end
@@ -221,6 +232,7 @@
         void'($value$plusargs("TRACE=%s", trace_path));
         void'($value$plusargs("DUMP=%s", dump_path));
         void'($value$plusargs("MAX_CYCLES=%d", max_cycles));
+        max_cycles *= TILE_CYCLE_SCALE;
         void'($value$plusargs("METRICS=%s", metrics_path));
         measure_region = $value$plusargs("MEASURE_START=%h", region_start_pc);
         if (measure_region && !$value$plusargs("MEASURE_END=%h", region_end_pc)) begin
@@ -249,7 +261,7 @@
         n_rst = 1;
     end
 
-    always @(negedge clk) begin
+    always @(negedge tile_clk[0]) begin
         retirement_t entry;
         #3; // Retirement reports publish on the falling edge.
         if (n_rst) begin
@@ -257,19 +269,19 @@
             // Base's MEM stall, when probed, replaces the channel count of data
             // requests that the data cache has not completed.
             if (region_started && !region_finished) begin
-`ifdef PRISM_PROBE_TILE_CHANNELS
+`ifdef PRISM_SLOT0_PROBE_TILE_CHANNELS
                 if (!`PRISM_PRIMARY_TILE.fetch.hit) begin
                     region_i_stall_cycles++;
                 end
 `endif
-`ifdef PRISM_PROBE_BASE_PIPELINE
+`ifdef PRISM_SLOT0_PROBE_BASE_PIPELINE
                 if (`PRISM_PRIMARY_TILE.core.mem_stall) begin
                     region_d_stall_cycles++;
                 end
                 if (`PRISM_PRIMARY_TILE.core.front_end_squash) begin
                     region_redirect_cycles++;
                 end
-`elsif PRISM_PROBE_TILE_CHANNELS
+`elsif PRISM_SLOT0_PROBE_TILE_CHANNELS
                 if ((`PRISM_PRIMARY_TILE.data.read_enable || `PRISM_PRIMARY_TILE.data.write_enable) &&
                     !`PRISM_PRIMARY_TILE.data.hit) begin
                     region_d_stall_cycles++;
@@ -375,6 +387,9 @@
         end
     end
     `undef PRISM_PRIMARY_TILE
+`ifdef PRISM_PRIMARY_DCACHE_MISS_PROBE
+    `undef PRISM_PRIMARY_DCACHE_MISS_PROBE
+`endif
 `ifdef PRISM_BASE_PROFILE
     `undef PRISM_BASE_PROFILE
 `endif

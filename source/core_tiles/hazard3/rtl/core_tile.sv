@@ -36,7 +36,7 @@ module core_tile #(
         .fault(),.halted(halted),.flushed(),
         .fence_i_vld(fence_i_vld), .fence_d_vld(fence_d_vld), .fence_rdy(fence_rdy)
     );
-    cache_adapter caches (
+    cache_adapter #(.HOLD_CYCLES(core_uarch_pkg::EXCLUSIVE_HOLD_CYCLES)) caches (
         .clk(clk), .n_rst(n_rst), .instruction(instruction), .data(data),
         .instruction_response(instruction_response), .data_response(data_response),
         .fence_i_vld(fence_i_vld), .fence_d_vld(fence_d_vld), .fence_rdy(fence_rdy),

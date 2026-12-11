@@ -150,7 +150,7 @@ module core_synthesis_top_tb;
         .flushed(flushed)
     );
 
-    cache_adapter caches (
+    cache_adapter #(.HOLD_CYCLES(core_uarch_pkg::EXCLUSIVE_HOLD_CYCLES)) caches (
         .clk(clk), .n_rst(n_rst), .instruction(instruction_request), .data(data_request),
         .instruction_response(instruction_response_now), .data_response(data_response_now),
         .fence_i_vld(fence_i_vld), .fence_d_vld(fence_d_vld),

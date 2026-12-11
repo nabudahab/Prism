@@ -40,6 +40,7 @@ module synthesis_top #(
 
     system #(.MEM_INIT_FILE(MEM_INIT_FILE), .RESET_PC(RESET_PC), .ASYNC_PERIPHERALS(1)) soc (
         .clk(clk), .n_rst(n_rst),
+        .tile_clk({`PRISM_NUM_HARTS{clk}}), .tile_n_rst({`PRISM_NUM_HARTS{n_rst}}),
         .board_n_rst(n_rst), .peripheral_clk(peripheral_clk), .peripheral_n_rst(peripheral_n_rst), .soft_irq(soft_irq), .timer_irq(timer_irq), .external_irq(external_irq), .RESTART_APPLICATION(1'b0), .test_port(test_port), .halted(halted),
 `include "memory_connections.vh"
 `include "soc_connections.vh"

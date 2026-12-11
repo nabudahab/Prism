@@ -6,6 +6,7 @@ import json
 import os
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from tests.soc_inputs import copy_configs, copy_sources, parked_soc, soc_config
 import shutil
 import tempfile
@@ -138,6 +139,57 @@ class SystemCompositionTests(unittest.TestCase):
             with self.subTest(field=field):
                 soc = replace(self.spec.socs[0], **{field: 'absent'})
                 self.reject(replace(self.spec, socs=(soc,)), 'unknown CPU or peripheral clock')
+
+    def test_tile_clocks_name_declared_domains_one_per_tile(self):
+        left = self.spec.socs[0]
+        self.reject(replace(self.spec, socs=(replace(left, tile_clocks=('absent',)),)), 'unknown tile clock')
+        self.reject(replace(self.spec, socs=(replace(left, tile_clocks=('cpu', 'cpu')),)),
+                    'tile_clocks lists 2 clock domain\\(s\\), but .* resolves to 1 tile\\(s\\)')
+
+    def test_tile_clock_domains_require_crossing_interfaces_and_paced_beats(self):
+        interfaces = {'cache': 'cache_v1', 'coherent': 'coherent_v1'}
+
+        def selected(crossing=('cache_v1', 'coherent_v1'), paced=True):
+            fake = SimpleNamespace(config={'num_tiles': 2}, assembly_path='soc.toml', fabric_path='fabric.toml',
+                                   assembly={'tile_clock_crossing': {'interfaces': list(crossing)}},
+                                   fabric={'interfaces': interfaces, 'capabilities': {'paced_line_beats': paced}})
+            fake.tile_clock_gaps = lambda: layout.Layout.tile_clock_gaps(fake)
+            return fake
+        soc = SoC('left', 'left.toml', 'cpu', 'peripheral')
+        self.assertEqual(system.tile_clock_domains('left', soc, selected()), ('cpu', 'cpu'))
+        # Tiles that all stay on the CPU clock need no crossing capability.
+        same = replace(soc, tile_clocks=('cpu', 'cpu'))
+        self.assertEqual(system.tile_clock_domains('left', same, selected((), False)), ('cpu', 'cpu'))
+        mixed = replace(soc, tile_clocks=('cpu', 'fast'))
+        self.assertEqual(system.tile_clock_domains('left', mixed, selected()), ('cpu', 'fast'))
+        with self.assertRaisesRegex(ValueError, 'list coherent_v1 in tile_clock_crossing.interfaces'):
+            system.tile_clock_domains('left', mixed, selected(('cache_v1',)))
+        with self.assertRaisesRegex(ValueError, 'fabric fabric.toml to declare capabilities.paced_line_beats'):
+            system.tile_clock_domains('left', mixed, selected(paced=False))
+        with self.assertRaisesRegex(ValueError, 'lists 1 clock domain\\(s\\), but left.toml resolves to 2'):
+            system.tile_clock_domains('left', replace(soc, tile_clocks=('fast',)), selected())
+
+    @unittest.skipUnless(HAS_VERILATOR, 'Verilator preprocessor unavailable')
+    def test_tile_on_its_own_clock_gets_a_crossing_and_its_own_reset(self):
+        left, right = self.spec.socs
+        spec = replace(self.spec, clocks=(*self.spec.clocks, Clock('fast')),
+                       socs=(replace(left, tile_clocks=('fast',)), replace(right, tile_clocks=('cpu',))))
+        selected = self.build(spec)
+        self.assertEqual(selected.tile_domains, {'left': ('fast',), 'right': ('cpu',)})
+        wrapper = (selected.generated / 'left' / 'wrapper.sv').read_text()
+        self.assertIn('input wire [0:0] tile_clk, tile_n_rst', wrapper)
+        self.assertIn(".ASYNC_TILES(1'b1)", wrapper)
+        self.assertIn('.tile_clk(tile_clk),.tile_n_rst(tile_n_rst)', wrapper)
+        # A tile list that keeps every tile on the CPU clock adds no crossing.
+        same = (selected.generated / 'right' / 'wrapper.sv').read_text()
+        self.assertNotIn('ASYNC_TILES', same)
+        self.assertNotIn('input wire [0:0] tile_clk', same)
+        self.assertIn(".tile_clk(1'b0),.tile_n_rst(1'b0)", same)
+        top = (selected.generated / 'prism_system.sv').read_text()
+        self.assertIn('.tile_clk({fast_clk})', top)
+        self.assertIn('.tile_n_rst({fast_n_rst})', top)
+        record = json.loads((selected.generated / 'manifest.json').read_text())
+        self.assertEqual([soc.get('tile_clocks') for soc in record['socs']], [['fast'], ['cpu']])
 
     def test_io_names_cannot_shadow_clock_reset_or_debug_ports(self):
         for name in ('cpu_clk', 'peripheral_n_rst', 'left_dbg_addr', 'right_dbg_data', 'left_halted',

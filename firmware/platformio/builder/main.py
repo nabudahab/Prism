@@ -101,6 +101,9 @@ for variable, suffix in (("CC", "gcc"), ("CXX", "g++"), ("AR", "ar"),
                          "or set CROSS_COMPILE")
     tools[variable] = executable
 arch_flags = [f"-march={march}", f"-mabi={abi}", "-mno-relax"]
+# Every hart runs march. PRISM_HART<n>_MARCH names hart n's own ISA for code
+# that an extra script builds for one hart; prism_harts.h has the same names.
+env.Replace(**{f"PRISM_HART{hart['hart']}_MARCH": hart['march'] for hart in target.get('harts', [])})
 env.Replace(**tools, AS=tools["CC"], LINK=tools["CXX"], PROGNAME="firmware", PROGSUFFIX=".elf",
             LDSCRIPT_PATH=str(generated / "linker.ld"), UPLOAD_PROTOCOL="custom")
 env.Append(

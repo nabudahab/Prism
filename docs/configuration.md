@@ -58,12 +58,15 @@ each comparison prints `SKIP`.
 
 Some choices work only together:
 
-- Hazard3 needs one tile on the direct fabric.
 - The `live_data` data cache needs one tile on the direct fabric, because it has
   no [coherent bus](interfaces.md#coherent-bus) port.
-- On `atomic_snoop`, every slot uses the same core and ISA, and each data cache is
-  `probed_data` or the [uncached transport](glossary.md).
-- Singlecycle accepts `a` only with one tile, and rejects `m`.
+- On `atomic_snoop`, each data cache is `probed_data` or the
+  [uncached transport](glossary.md). Slots may use different cores; with A, each
+  slot's core must declare `shared_memory_atomics`, as Base, Singlecycle and
+  Hazard3 do.
+- Singlecycle rejects `m`.
+- Software for a tile array uses the ISA every slot implements, and the A
+  extension only when every slot has it.
 - A bus-master peripheral, such as [DMA](dma.md), needs a fabric with master
   ports; both supplied fabrics have them. On the direct fabric it also needs a
   data cache with a coherent bus port, so a SoC using `live_data` cannot install one.
@@ -495,12 +498,12 @@ the supplied interrupt controller, those stacks use all 64 KiB of the supplied R
 so [increase RAM](#4-change-ram-or-rom-size) to leave room for the application.
 
 To give each slot its own tile manifest, replace the `tile` and `num_tiles` lines
-with a `tiles` list. Every slot uses the same core and ISA, so a second tile
-manifest differs only in its caches. Create `local/uncached_base.toml` with:
+with a `tiles` list. A second tile manifest can change the caches, the core or both.
+Create `local/uncached_base.toml` with:
 
 ```toml
 name = "uncached_base" # Name used in software metadata.
-core = "../source/core_tiles/base/core.toml" # Same core and ISA as the other slots.
+core = "../source/core_tiles/base/core.toml" # Base, as in slot 0.
 instruction_cache = "../source/caches/uncached/component.toml" # No instruction cache.
 data_cache = "../source/caches/uncached/component.toml" # No data cache.
 ```
@@ -520,6 +523,43 @@ number and component path. Uncached slots can read data that a cached slot holds
 dirty, because the [coherent bus](interfaces.md#coherent-bus) supplies it;
 [clean-line policy](memory.md#choose-the-clean-line-source) chooses whether memory
 or a peer cache supplies clean lines.
+
+Slots can also use different cores. Singlecycle needs A to share atomics with
+the other harts, and C to run their compressed code. In
+`source/core_tiles/singlecycle/core.toml`, set:
+
+```toml
+isa = "rv32iac_zicsr_zifencei"
+```
+
+Hazard3 needs its [pinned source](hazard3.md#1-install-the-pinned-source).
+In `configs/duo.toml`, set the `tiles` list to:
+
+```toml
+tiles = [ # Slot n runs hart n.
+  "../source/core_tiles/base/tile.toml",
+  "../source/core_tiles/singlecycle/tile.toml",
+  "../source/core_tiles/hazard3/tile.toml",
+]
+```
+
+Run:
+
+```sh
+make check configs/duo.toml
+make sim configs/duo.toml CASE=coherent_atomics
+```
+
+Expect `PASS check:` and `PASS system_tb CASE=coherent_program CHECK_FIXTURE=0`.
+The `Generated inputs:` directory's `software-target.json` gives the profile every
+hart implements, `rv32iac_zicsr_zifencei` here, and `prism_harts.h` gives each
+hart's own profile for [code that runs on one hart](firmware.md#code-for-one-harts-isa).
+Each slot compiles its own copy of its core's Prism sources; slots with the same
+`[vendor]` sources share one unmodified copy of them. Restore Singlecycle's ISA:
+
+```sh
+git restore source/core_tiles/singlecycle/core.toml
+```
 
 The direct fabric serves one tile of any supplied core and gives data priority
 over fetches. `configs/base.toml` uses it:
@@ -691,6 +731,32 @@ at the same rate, also set `target_clock_mhz = 20` in your SoC manifest; SoC-lev
 [Handle a clock or timing failure](fpga.md#2-handle-a-clock-or-timing-failure)
 explains what to change when timing fails.
 
+### Run a tile on its own clock
+
+Each tile can run on its own clock domain. In your system manifest, add a domain
+to `[clocks]` and list one domain per tile in `[socs.mcu]`:
+
+```toml
+[clocks]
+cpu = 100
+peripheral = 100
+tile = 50 # Clock for tile 1.
+
+[socs.mcu]
+manifest = "duo.toml"
+clock = "cpu"
+peripheral_clock = "peripheral"
+tile_clocks = ["cpu", "tile"] # Tile 0 on cpu, tile 1 on tile.
+```
+
+Run `make check configs/system.toml`. Expect `PASS check:`. Tile 1 now reaches
+the fabric through a [tile clock crossing](interfaces.md#tile-clock-crossing),
+which adds synchronizer edges to each of its memory accesses. Both supplied
+fabrics declare `capabilities.paced_line_beats`, which the crossing requires; a
+list with the wrong length, or a domain missing from `[clocks]`, fails the check.
+The boot service runs on tile 0, so it takes tile 0's clock rate. Every tile
+clock must keep running while the SoC resets.
+
 ## 7. Change board pins
 
 Your system manifest routes GPIO A's outputs to the LEDs and its inputs to the
@@ -769,7 +835,7 @@ Use this table after every recipe. Every system that uses your SoC manifest gets
 | After you change | Redo |
 | --- | --- |
 | Core, microarchitecture, cache, hart count (`num_tiles`), [fabric](glossary.md), memory, devices or DMA request routes | Bitstream, programming, SDK export, firmware build and upload |
-| CPU clock | Bitstream, programming and upload |
+| CPU or tile clocks | Bitstream, programming and upload |
 | Board pins | Bitstream, programming and upload |
 | SoC instances or UART routing | Bitstream, programming and upload |
 | Application code | Firmware build and upload |

@@ -1,0 +1,29 @@
+# Placebo options behind the GOAL and EFFORT Make variables for
+# TOOLCHAIN=placebo and TOOLCHAIN=vivado-placebo (docs/build-system.md).
+#
+# [goal] NAME: options added to placebo synth and placebo bitstream for
+#   GOAL=NAME on RTL sources. A goal missing here is rejected.
+# [strategy] NAME: options of one placebo bitstream attempt.
+# [effort] LEVEL: the strategies EFFORT=LEVEL may try, in order.
+# netlist: the strategies tried at every EFFORT when Vivado synthesizes the
+#   netlist (TOOLCHAIN=vivado-placebo); Placebo rejects synthesis options on
+#   a netlist, so these strategies pass none.
+
+netlist = ["default"]
+
+[goal]
+fmax = []
+
+[strategy]
+default = []
+# Synthesis aims for at most five LUT levels between registers.
+depth5 = ["--lut-depth-target", "5"]
+# Multi-stage multiplier register chains move into DSP48E1 cascades.
+retime = ["--retime-dsp", "on"]
+retime_depth5 = ["--retime-dsp", "on", "--lut-depth-target", "5"]
+
+[effort]
+low = ["default"]
+medium = ["default"]
+high = ["default", "depth5"]
+max = ["default", "depth5", "retime", "retime_depth5"]

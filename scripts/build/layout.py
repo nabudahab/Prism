@@ -19,6 +19,11 @@ from scripts.build.components import Components, IDENTIFIER, path_list
 REQUIRED_SOC_KEYS = {'name', 'tile', 'fabric', 'memory', 'assembly', 'boot_service', 'target_clock_mhz'}
 
 
+def slot_define(hart, define):
+    """Name hart's copy of a tile-selection define, without a repeated PRISM_ prefix."""
+    return f'PRISM_SLOT{hart}_' + define.removeprefix('PRISM_')
+
+
 class Layout:
     """Resolved source closure and generated integration inputs for one SoC selection."""
 
@@ -179,18 +184,37 @@ class Layout:
         self.tile_entry = self.components.entry(core_path, 'tile')
         self.fabric_entry = self.components.entry(self.fabric_path, 'fabric')
         selection = "`ifndef TILE_SELECTION_VH\n`define TILE_SELECTION_VH\n" + f"`define PRISM_NUM_HARTS {count}\n"
-        defines = [*self.core.get('integration', {}).get('defines', []), *tiles.integration_defines(self)]
-        for define in dict.fromkeys(defines):
-            if not IDENTIFIER.fullmatch(define) or define in ('PRISM_NUM_HARTS', 'PRISM_TILE_MODULE', 'PRISM_FABRIC_MODULE',
-                                                                 'PRISM_CORE_EXTENSIONS', 'PRISM_TILE_ISA_ARG',
-                                                                 'PRISM_TILE_ARRAY', 'PRISM_TILE_CLUSTER_MODULE', 'PRISM_FABRIC_COHERENT',
-                                                                 'PRISM_NUM_MASTERS', 'PRISM_FABRIC_MASTERS', 'PRISM_MULTI_HART'):
+        defines = list(dict.fromkeys([*self.core.get('integration', {}).get('defines', []),
+                                      *tiles.integration_defines(self)]))
+        for define in defines:
+            if (not IDENTIFIER.fullmatch(define) or define.startswith('PRISM_SLOT') or
+                    slot_define(0, define) in (slot_define(0, 'DCACHE'), slot_define(0, 'EXTENSIONS')) or
+                    define in ('PRISM_NUM_HARTS', 'PRISM_TILE_MODULE', 'PRISM_FABRIC_MODULE',
+                               'PRISM_CORE_EXTENSIONS', 'PRISM_TILE_ISA_ARG', 'PRISM_RETIREMENT_HARTS',
+                               'PRISM_TILE_ARRAY', 'PRISM_TILE_CLUSTER_MODULE', 'PRISM_FABRIC_COHERENT',
+                               'PRISM_NUM_MASTERS', 'PRISM_FABRIC_MASTERS', 'PRISM_MULTI_HART')):
                 raise ValueError(f'Invalid or reserved integration define: {define}')
             selection += f'`define {define}\n'
         selection += f"`define PRISM_TILE_MODULE {self.tile_entry['top']}\n"
         selection += f"`define PRISM_FABRIC_MODULE {self.fabric_entry['top']}\n"
         selection += f"`define PRISM_CORE_EXTENSIONS 26'h{self.extensions:07x}\n"
         selection += "`define PRISM_TILE_ISA_ARG\n"
+        # Bit h is set when hart h's core writes retirement records.
+        mask = (1 << count) - 1 if self.core['retirement_stream'] else 0
+        selection += f"`define PRISM_RETIREMENT_HARTS 32'h{mask:x}\n"
+        # Per-hart copies of the defines above. A tile array keeps a global
+        # define only when every slot declares it, so benches that probe one
+        # hart test that hart's copy. PRISM_SLOT<h>_DCACHE is the data cache's
+        # instance path below the tile's entry module.
+        instance = self.core.get('integration', {}).get('data_cache_instance')
+        if instance is not None and (not isinstance(instance, str) or
+                                     not all(IDENTIFIER.fullmatch(part) for part in instance.split('.'))):
+            raise ValueError(f'{core_path}: integration.data_cache_instance must be a dotted instance path')
+        for hart in range(count):
+            selection += ''.join(f'`define {slot_define(hart, define)}\n' for define in defines)
+            selection += f"`define {slot_define(hart, 'EXTENSIONS')} 26'h{self.extensions:07x}\n"
+            if instance is not None and 'data' in self.cache_components:
+                selection += f"`define {slot_define(hart, 'DCACHE')} {instance}\n"
         selection += component_defines
         selection += cache_defines
         selection += "`endif\n"
@@ -198,6 +222,7 @@ class Layout:
         self.include_dirs.insert(0, self.generated)
         self.core_inputs = [core_path.parent / f for f in self.core["files"]]
         self.vendor_files = []
+        self.vendor_root = None
         if 'vendor' in self.core:
             from scripts.build.vendor import prepare
             self.vendor_files = prepare(self)
@@ -225,10 +250,23 @@ class Layout:
         self.software_target = target_description(self)
         self._write_generated(self.generated / 'software-target.json',
                               json.dumps(self.software_target, indent=2) + '\n')
-        self._write_generated(self.generated / 'compiler.mk',
-                              '# Generated compiler recommendations; projects own their build flags.\n'
-                              f"PRISM_MARCH := {self.software_target['compiler']['march']}\n"
-                              f"PRISM_ABI := {self.software_target['compiler']['abi']}\n")
+        from scripts.software_target import compiler_makefile
+        self._write_generated(self.generated / 'compiler.mk', compiler_makefile(self.software_target))
+
+    def tile_clock_gaps(self):
+        """Return why a tile cannot run on its own clock here; empty when it can.
+
+        A tile clock crossing carries only the interfaces the assembly lists in
+        tile_clock_crossing.interfaces, and it paces write-back beats, so the
+        fabric must declare capabilities.paced_line_beats.
+        """
+        crossing = self.assembly.get('tile_clock_crossing', {}).get('interfaces', [])
+        interfaces = self.fabric.get('interfaces', {})
+        gaps = [f'assembly {self.assembly_path} to list {interfaces[key]} in tile_clock_crossing.interfaces'
+                for key in ('cache', 'coherent') if interfaces.get(key) and interfaces[key] not in crossing]
+        if self.fabric.get('capabilities', {}).get('paced_line_beats') is not True:
+            gaps.append(f'fabric {self.fabric_path} to declare capabilities.paced_line_beats = true')
+        return gaps
 
     def _write_generated(self, path, text):
         return write_changed(path, text)

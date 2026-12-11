@@ -1,12 +1,13 @@
 """Bind a system to platform clocks, pads and constraint fragments.
 
 Called by workflow.py system operations and system_boot.
-Board/SystemLayout inputs produce a top-level SV adapter, XDC, operation Tcl
-and provenance JSON. Rejects unrealizable clocks, pin conflicts, missing routes and
-colliding board-top port and adapter declaration names."""
-from dataclasses import asdict, dataclass
+board_design turns Board/SystemLayout inputs into a top-level SV adapter and
+literal XDC that every FPGA toolchain reads; render_board adds the Vivado
+operation Tcl and provenance JSON (scripts/build/toolchains/vivado.py).
+Rejects unrealizable clocks, pin conflicts, missing routes and colliding
+board-top port and adapter declaration names."""
+from dataclasses import dataclass
 from fractions import Fraction
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -18,6 +19,8 @@ from scripts.build.manifests import write_changed
 from scripts.build.platforms import load_platform, part_number, platform_path
 
 ROOT = Path(__file__).resolve().parents[2]
+# Pad level that holds the system in reset, from system_clock.reset_active; default low.
+RESET_LEVELS = ('low', 'high')
 
 
 @dataclass(frozen=True)
@@ -169,6 +172,8 @@ def clock_resources(platform):
             type(inverted) is not int or not 0 <= inverted <= clock['output_count'] or
             not isinstance(uncertainty, str) or not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', uncertainty)):
         raise ValueError('Platform requires valid system_clock pads, primitives, limits and uncertainty')
+    if clock.get('reset_active', 'low') not in RESET_LEVELS:
+        raise ValueError('Platform system_clock.reset_active must be "low" or "high"')
     limits = clock.get('feedback_multiplier_range', [])
     step = clock.get('feedback_multiplier_step')
     multiplier = Fraction(clock['vco_hz'] * clock['input_divider'], clock['input_hz'])
@@ -178,6 +183,14 @@ def clock_resources(platform):
             (multiplier / Fraction(str(step))).denominator != 1):
         raise ValueError('Platform VCO requires a realizable feedback multiplier within its declared limits')
     return clock
+
+
+def reset_levels(clock):
+    """(released, asserted): RTL expressions of the reset pad for its declared reset_active level."""
+    port = clock['reset_port']
+    if clock.get('reset_active', 'low') == 'low':
+        return port, f'!{port}'
+    return f'!{port}', port
 
 
 def clock_hz(clock, divider):
@@ -321,7 +334,7 @@ def _sample_names(layout, board, links):
 
 
 def _board_scope_names(clock, layout, board, bindings, generated, selected_resources, links, spi_bindings):
-    """Ports and declarations that share the prism_system_fpga scope, as render_board emits them."""
+    """Ports and declarations that share the prism_system_fpga scope, as board_design emits them."""
     names = [clock['input_port'], clock['reset_port'], 'locked', 'reset_ready', 'system_i']
     names += [resource['port'] for resource in selected_resources.values()]
     if generated:
@@ -393,7 +406,7 @@ def bind_board(layout, board):
     """Validate a board declaration against the platform manifest and system IO.
 
     system_boot.prepare calls this before compiling boot services, and
-    render_board before emitting the adapter. Returns (manifest path, part,
+    board_design before emitting the adapter. Returns (manifest path, part,
     {domain: VCO divider}, domains that need an MMCM output, selected resources,
     [(pin, resource, width)], constraint fragment paths, driven (port, bit) set).
     """
@@ -595,42 +608,156 @@ def controller_ip_inputs(manifest):
     return paths
 
 
-def render_board(layout, board, *, stage='synth', goal='fmax'):
-    """Write the board adapter, flattened XDC, Vivado Tcl and provenance for a synthesis layout.
+@dataclass(frozen=True)
+class BoardDesign:
+    """A validated board binding and the toolchain-independent files that board_design writes.
 
-    Files go to <layout.generated>/board/; returns their paths and the top name.
-    synthesize.tcl writes post_synth.dcp beside itself, with goal's
-    synth_design options from scripts/vivado/strategies.toml. For the implement
-    and bitstream stages, 'tcl' is a script that places and routes that
-    checkpoint with one strategy and asserts timing, writing timing_miss.txt
-    only for a confirmed miss. It takes the arguments threads, attempt
-    directory and strategy file. For the bitstream stage, 'bitstream_tcl'
-    takes the arguments threads, routed checkpoint and bitstream path and
-    writes that bitstream.
-    'synthesis_inputs' lists the files that determine the synthesized
-    checkpoint.
+    directory holds source (the board-top adapter, top) and xdc (literal
+    constraints, also as xdc_lines). sources lists every RTL file of the board
+    top in read order, ending with source. inputs lists the files that
+    determine source and xdc. requirements pairs each clock domain with a
+    component's peripheral_clock requirement, including the ADC adapter's.
+    memory_controller is true when board.memory binds an external RAM
+    controller; ip_inputs lists its IP generation script followed by the files
+    that script reads, and init_files the initialization images its RTL reads
+    by name from the synthesis directory. Toolchain writers in scripts/build/toolchains/ add their scripts and
+    results beside these files or in a subdirectory of directory.
     """
-    if stage not in ('synth', 'implement', 'bitstream'):
-        raise ValueError('Board operation must be synth, implement or bitstream')
-    from scripts.build.implementation import TABLE, synth_options
+    layout: object
+    board: Board
+    manifest: Path
+    platform: dict
+    part: str
+    clock: dict
+    bindings: dict
+    generated: list
+    selected_resources: dict
+    links: list
+    constraints: list
+    spi_bindings: list
+    directory: Path
+    source: Path
+    xdc: Path
+    xdc_lines: list
+    sources: list
+    adapter_manifests: list
+    requirements: list
+    inputs: list
+    top: str = 'prism_system_fpga'
+    memory_controller: bool = False
+    ip_inputs: list = ()
+    init_files: list = ()
+
+
+def top_ports(design):
+    """{port: width} of the board top: the reference clock and reset pads and each selected resource."""
+    ports = {design.clock['input_port']: 1, design.clock['reset_port']: 1}
+    ports.update({resource['port']: resource['width'] for resource in design.selected_resources.values()})
+    return ports
+
+
+def _xdc_words(line):
+    """Split one XDC command into words, keeping [...] and {...} groups whole."""
+    words, depth, current = [], 0, ''
+    for character in line:
+        if character in '[{':
+            depth += 1
+        elif character in ']}' and depth:
+            depth -= 1
+        if character.isspace() and depth == 0:
+            if current:
+                words.append(current)
+            current = ''
+        else:
+            current += character
+    if current:
+        words.append(current)
+    return words
+
+
+def xdc_commands(lines):
+    """Yield (line number, words) for each command in XDC LINES; comments and blank lines are skipped.
+
+    A line ending in a backslash continues on the next line.
+    """
+    pending, first = '', None
+    for number, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if not pending and (not stripped or stripped.startswith('#')):
+            continue
+        first = first or number
+        if stripped.endswith('\\'):
+            pending += stripped[:-1] + ' '
+            continue
+        words = _xdc_words(pending + stripped)
+        pending = ''
+        yield first, words
+        first = None
+
+
+def _port_pads(selector, ports):
+    """Pads that a [get_ports ...] selector names, expanding name[*] and whole vectors."""
+    match = re.fullmatch(r'\[get_ports\s+(.*)\]', selector)
+    if not match:
+        return set()
+    pads = set()
+    for name in match.group(1).strip('{} ').split():
+        bit = re.fullmatch(r'([A-Za-z_][A-Za-z0-9_]*)\[(\d+|\*)\]', name)
+        port, index = (bit.group(1), bit.group(2)) if bit else (name, None)
+        width = ports.get(port)
+        if width is None:
+            continue
+        if width == 1:
+            pads.add(port)
+        elif index is None or index == '*':
+            pads.update(f'{port}[{n}]' for n in range(width))
+        elif int(index) < width:
+            pads.add(f'{port}[{index}]')
+    return pads
+
+
+def constrained_ports(xdc_lines, ports):
+    """Return {pad: {property: value}} that the set_property commands of XDC_LINES assign to PORTS.
+
+    PORTS maps a port name to its width; a pad is the port name for width 1
+    and name[bit] otherwise. Both set_property NAME VALUE [get_ports ...] and
+    set_property -dict {NAME VALUE ...} [get_ports ...] count; a pad no command
+    names is absent from the result.
+    """
+    result = {}
+    for _, words in xdc_commands(xdc_lines):
+        if words[0] != 'set_property' or len(words) < 3:
+            continue
+        if words[1] == '-dict' and len(words) == 4:
+            pairs = words[2].strip('{}').split()
+            properties = dict(zip(pairs[::2], pairs[1::2]))
+        elif len(words) == 4:
+            properties = {words[1]: words[2]}
+        else:
+            continue
+        for pad in _port_pads(words[-1], ports):
+            result.setdefault(pad, {}).update(properties)
+    return result
+
+
+def board_design(layout, board):
+    """Validate the board binding and write the board-top adapter and literal XDC for a synthesis layout.
+
+    Files go to <layout.generated>/board/; see BoardDesign for the result.
+    """
     if layout.generated.name != 'synth':
         raise ValueError('Board generation requires SystemLayout(synthesis=True), without application images')
     provenance = json.loads((layout.generated / 'manifest.json').read_text())
     if any(soc.get('images') for soc in provenance['socs']):
         raise ValueError('Board synthesis does not accept application images')
     manifest, part, bindings, generated, selected_resources, links, constraints, driven = bind_board(layout, board)
-    platform, _ = load_platform(manifest)
+    platform, platform_files = load_platform(manifest)
     clock = clock_resources(platform)
     input_port, reset_port = clock['input_port'], clock['reset_port']
     spi_bindings = _spi_bindings(layout, board, links)
     spi_clocks = {record[1][0].output: index for index, record in enumerate(spi_bindings)}
     output = layout.generated / 'board'
-    # Each operation keeps its Tcl so validation preserves built inputs. route
-    # and bitstream share one implementation script, so they share attempts.
-    script_name = 'synthesize.tcl' if stage == 'synth' else 'implement.tcl'
-    source, xdc, synthesis_tcl, tcl, bitstream_tcl = [
-        output / name for name in ('prism_system_fpga.sv', 'board.xdc', 'synthesize.tcl', script_name,
-                                   'bitstream.tcl')]
+    source, xdc = output / 'prism_system_fpga.sv', output / 'board.xdc'
     # Physical top ports come from selected resources; bidirectional banks become inouts.
     declarations = [f'input wire {input_port}, {reset_port}']
     for resource in selected_resources.values():
@@ -638,13 +765,14 @@ def render_board(layout, board, *, stage='synth', goal='fmax'):
         direction = 'inout' if {'input', 'output'} <= directions else ('input' if 'input' in directions else 'output')
         width = f"[{resource['width'] - 1}:0] " if resource['width'] > 1 else ''
         declarations.append(f"{direction} wire {width}{resource['port']}")
+    released, asserted = reset_levels(clock)
     body = ['// Static clock domains; reset assertion is coordinated across CPU and peripherals.',
-            'wire locked;', f'wire reset_ready = {reset_port} && locked;']
+            'wire locked;', f'wire reset_ready = {released} && locked;']
     controller = memory_controller(layout, board, platform, clock)
     memory_domain = layout.instances[board.memory.soc].clock if controller else None
     if controller:
         body = ['wire locked;', 'wire storage_ready;',
-                f'wire reset_ready = {reset_port} && locked && storage_ready;']
+                f'wire reset_ready = {released} && locked && storage_ready;']
     # The static adapter uses the MMCM port contract. CLKOUT0 takes a real
     # divider literal and the other outputs take integer literals.
     if generated:
@@ -659,7 +787,7 @@ def render_board(layout, board, *, stage='synth', goal='fmax'):
         body += ['wire feedback_raw, feedback;', f'wire [{len(generated) - 1}:0] clock_raw;',
                  f"{clock['buffer']} feedback_buffer(.I(feedback_raw), .O(feedback));"]
         ports = [f'.CLKIN1({input_port})', '.CLKFBIN(feedback)', '.CLKFBOUT(feedback_raw)', '.CLKFBOUTB()',
-                 '.LOCKED(locked)', ".PWRDWN(1'b0)", f'.RST(!{reset_port})']
+                 '.LOCKED(locked)', ".PWRDWN(1'b0)", f'.RST({asserted})']
         for index in range(clock['output_count']):
             ports.append(f'.CLKOUT{index}(' + (f'clock_raw[{index}]' if index < len(generated) else '') + ')')
         ports += [f'.CLKOUT{index}B()' for index in range(clock['inverted_output_count'])]
@@ -851,130 +979,49 @@ def render_board(layout, board, *, stage='synth', goal='fmax'):
             constraint_lines += [f'set_multicycle_path {timing.min_divider} -setup -end -from {selector}',
                                  f'set_multicycle_path {timing.min_divider - 1} -hold -end -from {selector}']
     constraint_lines.extend(clock_uncertainty(clock, bindings, len(spi_bindings)))
-    # Constrain reviewed CDC endpoints individually; retain inter-domain timing
-    # for the MMIO bundles and timing between IRQ synchronizer stages.
-    synth_lines = ['# Hardware operation; no application images are selected.',
-                   'set output [file dirname [file normalize [info script]]]',
-                   'create_project -in_memory -part ' + _tcl(part)]
+    # A controller may generate its IP before synthesis and read
+    # initialization images by name from the synthesis directory.
     ip_inputs = controller_ip_inputs(Path(board.memory.controller)) if board.memory else []
-    if ip_inputs:
-        synth_lines.append('source ' + _tcl(ip_inputs[0]))
-    if layout.include_dirs:
-        synth_lines.append('set_property include_dirs [list ' + ' '.join(map(_tcl, layout.include_dirs)) +
-                           '] [current_fileset]')
+    init_files = []
     if controller:
         for filename in controller[1]['memory_controller'].get('init_files', []):
             image = Path(board.memory.controller).parent / filename
             if not image.is_file():
                 raise ValueError(f'Missing controller initialization file: {image}')
             adapter_manifests.append(image)
-            synth_lines.append(f'file copy -force {_tcl(image)} $output')
-        synth_lines.append('cd $output')
-    synth_lines += [('read_verilog ' if path.suffix == '.v' else 'read_verilog -sv ') + _tcl(path) for path in [*layout.sources, *adapter_sources, source]]
-    synth_lines += ['synth_design -top prism_system_fpga -part ' + _tcl(part) + ' -flatten_hierarchy rebuilt' +
-                    ''.join(' ' + word for word in synth_options(goal)),
-                    'read_xdc ' + _tcl(xdc),
-                    'source ' + _tcl(ROOT / 'scripts/vivado/mmio_cdc.tcl'),
-                    'constrain_mmio_cdc',
-                    'source ' + _tcl(ROOT / 'scripts/vivado/interrupt_cdc.tcl'),
-                    'constrain_interrupt_cdc',
-                    'source ' + _tcl(ROOT / 'scripts/vivado/soc_reset.tcl'),
-                    'constrain_soc_reset',
-                    'source ' + _tcl(ROOT / 'scripts/vivado/physical_io.tcl'),
-                    f'assert_board_constraints {input_port}',
-                    'source ' + _tcl(ROOT / 'scripts/vivado/system_clocks.tcl')]
-    domain_records = []
+            init_files.append(image)
     requirements = list(peripheral_clock_requirements(layout))
     if board.adc:
         requirements.append((layout.instances[board.adc.soc].peripheral_clock,
                              board.adc.resource, adapter.get('peripheral_clock')))
-    for name, divider in bindings.items():
-        endpoint = clock_endpoint(clock, name, divider, quiet=True)
-        owners = ' '.join(soc.name for soc in layout.instances.values() if soc.clock == name)
-        fixed = int(isinstance(divider, ControllerClock) or any(
-            domain == name and requirement and requirement['min_hz'] == requirement['max_hz']
-            for domain, _, requirement in requirements))
-        used = int(any(soc.peripheral_clock == name for soc in layout.instances.values()))
-        requested = next(source.mhz for source in board.clocks if source.domain == name)
-        domain_records.append(f'[list {_tcl(name)} [get_clocks -quiet -of_objects [{endpoint}]] '
-                              f'{requested:.15g} {_tcl(owners)} {fixed} {used}]')
-    # See report_system_clocks for the domain record and divider grid.
-    clock_lines = ['set system_clock_domains [list ' + ' '.join(domain_records) + ']',
-                   f"set system_clock_grid [list {clock['vco_hz'] / 1_000_000:g} "
-                   f"{clock['min_divider']} {clock['max_divider']}]"]
-    synth_lines += [*clock_lines,
-                    'set clock_summary [report_system_clocks $output post_synth $system_clock_domains {*}$system_clock_grid]',
-                    'write_checkpoint -force [file join $output post_synth.dcp]',
-                    'report_timing_summary -file [file join $output timing_summary.rpt]',
-                    'report_utilization -hierarchical -file [file join $output utilization.rpt]']
-    if getattr(layout, 'uart_bridges', {}):
-        # A retained bridge flag crosses into each independent CPU domain.
-        # Exempt only the first level-sampler D and local async-reset pins.
-        position = synth_lines.index('constrain_mmio_cdc') + 1
-        synth_lines[position:position] = ['source ' + _tcl(ROOT / 'scripts/vivado/system_uart.tcl'),
-                                         'constrain_system_uart']
-    # The implementation script reopens the checkpoint, whose saved constraints
-    # include every CDC and board constraint applied above. timing.json is
-    # written before the timing assertion so a failed attempt still reports
-    # its slack.
-    implement_lines = ['# Hardware operation; places and routes post_synth.dcp with one strategy.',
-                       'lassign $argv threads output strategy_file',
-                       'set_param general.maxThreads $threads',
-                       'set output [file normalize $output]',
-                       'file mkdir $output',
-                       'file delete -force [file join $output prism_system.bit]',
-                       'open_checkpoint ' + _tcl(output / 'post_synth.dcp'),
-                       'source ' + _tcl(ROOT / 'scripts/vivado/system_clocks.tcl'),
-                       'source ' + _tcl(ROOT / 'scripts/vivado/strategy_steps.tcl'),
-                       'source [file normalize $strategy_file]',
-                       *clock_lines,
-                       'run_strategy_steps $prism_place_steps',
-                       'run_strategy_steps $prism_route_steps',
-                       'write_checkpoint -force [file join $output post_route.dcp]',
-                       'report_timing_summary -report_unconstrained -check_timing_verbose -file [file join $output timing_summary.rpt]',
-                       'report_timing -delay_type max -max_paths 10 -file [file join $output setup_paths.rpt]',
-                       'report_timing -delay_type min -max_paths 10 -file [file join $output hold_paths.rpt]',
-                       'report_route_status -file [file join $output route_status.rpt]',
-                       'report_utilization -file [file join $output utilization.rpt]',
-                       'report_drc -file [file join $output drc.rpt]',
-                       'write_timing_result $output $prism_strategy',
-                       'set clock_summary [report_system_clocks $output post_route $system_clock_domains {*}$system_clock_grid]',
-                       'assert_system_timing $output $clock_summary']
-    # The caller runs this only on the routed checkpoint of an attempt that
-    # passed the assertion above.
-    bitstream_lines = ['# Hardware operation; writes the bitstream of a routed checkpoint.',
-                       'lassign $argv threads checkpoint bitstream',
-                       'set_param general.maxThreads $threads',
-                       'file delete -force $bitstream',
-                       'open_checkpoint $checkpoint',
-                       'write_bitstream -force $bitstream']
-
-    # Vivado can exit successfully after a top-level Tcl error. Make failure
-    # explicit so orchestration cannot report a missing artifact as a pass.
-    # Status 1 with timing_miss.txt is how implementation.py recognizes a
-    # timing miss.
-    def guarded(lines):
-        script = 'if {[catch {\n' + '\n'.join(lines) + '\n} message options]} {\n'
-        return script + 'puts stderr $message\nputs stderr [dict get $options -errorinfo]\nexit 1\n}\nexit 0\n'
+    xdc_text = '\n'.join(constraint_lines) + '\n'
     write_changed(source, rtl)
-    write_changed(xdc, '\n'.join(constraint_lines) + '\n')
-    write_changed(synthesis_tcl, guarded(synth_lines))
-    synthesis_inputs = [*load_platform(manifest)[1], ROOT / 'scripts/vivado/mmio_cdc.tcl', ROOT / 'scripts/vivado/interrupt_cdc.tcl',
-                        ROOT / 'scripts/vivado/soc_reset.tcl', ROOT / 'scripts/vivado/physical_io.tcl',
-                        ROOT / 'scripts/vivado/system_clocks.tcl', layout.generated / 'manifest.json', *constraints,
-                        *layout.sources, *adapter_sources, *adapter_manifests, *ip_inputs, source, xdc, synthesis_tcl]
-    if getattr(layout, 'uart_bridges', {}):
-        synthesis_inputs.append(ROOT / 'scripts/vivado/system_uart.tcl')
-    inputs = list(synthesis_inputs)
-    if stage != 'synth':
-        write_changed(tcl, guarded(implement_lines))
-        inputs += [tcl, TABLE, ROOT / 'scripts/vivado/strategy_steps.tcl']
-    if stage == 'bitstream':
-        write_changed(bitstream_tcl, guarded(bitstream_lines))
-        inputs.append(bitstream_tcl)
-    record = {'board': asdict(board), 'stage': stage,
-              'inputs': {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs}}
-    record_path = output / 'manifest.json'
-    write_changed(record_path, json.dumps(record, indent=2) + '\n')
-    return {'source': source, 'xdc': xdc, 'tcl': tcl, 'synthesis_tcl': synthesis_tcl, 'bitstream_tcl': bitstream_tcl,
-            'synthesis_inputs': synthesis_inputs, 'manifest': record_path, 'top': 'prism_system_fpga'}
+    write_changed(xdc, xdc_text)
+    inputs = [*platform_files, layout.generated / 'manifest.json', *constraints, *layout.sources,
+              *adapter_sources, *adapter_manifests, *ip_inputs, source, xdc]
+    return BoardDesign(layout=layout, board=board, manifest=manifest, platform=platform, part=part, clock=clock,
+                       bindings=bindings, generated=generated, selected_resources=selected_resources, links=links,
+                       constraints=constraints, spi_bindings=spi_bindings, directory=output, source=source, xdc=xdc,
+                       xdc_lines=xdc_text.splitlines(), sources=[*layout.sources, *adapter_sources, source],
+                       adapter_manifests=adapter_manifests, requirements=requirements, inputs=inputs,
+                       memory_controller=bool(controller), ip_inputs=ip_inputs, init_files=init_files)
+
+
+def render_board(layout, board, *, stage='synth', goal='fmax'):
+    """Write the board design and its Vivado scripts and provenance; return their paths and the top name.
+
+    Files go to <layout.generated>/board/. synthesize.tcl writes post_synth.dcp
+    beside itself, with goal's synth_design options from
+    scripts/vivado/strategies.toml. For the implement and bitstream stages,
+    'tcl' is a script that places and routes that checkpoint with one strategy
+    and asserts timing, writing timing_miss.txt only for a confirmed miss. It
+    takes the arguments threads, attempt directory and strategy file. For the
+    bitstream stage, 'bitstream_tcl' takes the arguments threads, routed
+    checkpoint and bitstream path and writes that bitstream.
+    'synthesis_inputs' lists the files that determine the synthesized
+    checkpoint.
+    """
+    if stage not in ('synth', 'implement', 'bitstream'):
+        raise ValueError('Board operation must be synth, implement or bitstream')
+    from scripts.build.toolchains.vivado import write_board
+    return write_board(board_design(layout, board), stage=stage, goal=goal)

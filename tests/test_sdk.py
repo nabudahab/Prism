@@ -45,6 +45,8 @@ class SDKTests(unittest.TestCase):
                          (ROOT / 'firmware/include/unchecked.h').read_bytes())
         selected = Layout(fixture_path('scalar'), build_root=self.root / 'layout')
         self.assertEqual(target['compiler'], selected.software_target['compiler'])
+        self.assertEqual(target['cores'], [selected.core['name']] * target['hart_count'])
+        self.assertTrue((directory / 'sdk/target/prism_harts.h').is_file())
         header = (directory / 'sdk/target/prism_memory_map.h').read_text()
         memory = tomllib.loads(selected.memory_path.read_text())
         names = selected.config['peripherals'].keys()

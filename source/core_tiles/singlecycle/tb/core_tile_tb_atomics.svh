@@ -1,6 +1,8 @@
 // The tile executes LR/SC and AMOs against two-edge data beats with A enabled. Check
 // results, final RAM, a DMA write pending after an AMO read, and the boundary
-// of an interrupt raised during that read.
+// of an interrupt raised during that read. The DMA write waits for the AMO's
+// line lock and snoops the line as a bus does for a nonallocating write, so a
+// data cache's copy of the line reaches RAM and is dropped before the write.
 // Run: make sim verification/configs/singlecycle.toml BENCH=core_tile_tb CASE=directed
 
             bit done = 0;
@@ -13,9 +15,11 @@
             logic amo_retired = 0;
             logic handler_retired = 0;
             logic lock_held = 0;
-            logic [31:0] lock_address;
             logic dma_pending = 0;
             logic dma_completed = 0;
+            coherence_pkg::snoop_command_t dma_snoop = coherence_pkg::SNOOP_NONE; // held until the tile answers
+            logic dma_line_locked;
+            logic dma_start;
             localparam logic [31:0] DMA_ADDRESS = 32'h80000000;
             localparam logic [31:0] DMA_WORD = 32'h12345678;
             int d_age = 0; // edges the held data beat has waited
@@ -37,8 +41,8 @@
             assign coherent.shared = 1'b0;
             assign coherent.upgrade_wait = 1'b0;
             assign coherent.lock_wait = !lock_held;
-            assign coherent.snoop_command = coherence_pkg::SNOOP_NONE;
-            assign coherent.snoop_address = '0;
+            assign coherent.snoop_command = dma_snoop;
+            assign coherent.snoop_address = DMA_ADDRESS;
             core_tile DUT(.clk(clk),.n_rst(n_rst),.cache_bus(bus), .coherent(coherent),.report(report),
                 .halted(halted),.flushed(flushed),.soft_irq(1'b0),.timer_irq(1'b0),.external_irq(external_irq));
 
@@ -53,22 +57,39 @@
             assign bus.data_error = 0;
             assign bus.data_read_data = bus.data_address[31] ? ram[bus.data_address[8:3]] : code[bus.data_address[8:3]];
 
+            // The DMA snoop starts only between the tile's data transactions
+            // and while no lock covers its line.
+            assign dma_line_locked = coherent.lock &&
+                coherent.lock_address[31:coherence_pkg::LINE_OFFSET_W] == DMA_ADDRESS[31:coherence_pkg::LINE_OFFSET_W];
+            assign dma_start = dma_pending && dma_snoop == coherence_pkg::SNOOP_NONE && !dma_line_locked &&
+                !bus.data_read && !bus.data_write;
+
             always @(posedge clk) begin
                 if (n_rst) begin
-                    // The fabric grants a line lock on an edge and blocks
-                    // another master's beat to that line until release.
-                    lock_held <= coherent.lock;
-                    if (coherent.lock && !lock_held) begin
-                        lock_address <= coherent.lock_address;
-                    end
+                    // The fabric grants a line lock on an edge, but not
+                    // while the DMA snoop is in progress, and blocks the
+                    // DMA's write to that line until release.
+                    lock_held <= coherent.lock && (lock_held || dma_snoop == coherence_pkg::SNOOP_NONE);
 
-                    if (DUT.core.pc == 32'h38 && bus.data_read && d_ready) begin
+                    // The AMO's read completes at the tile's data channel,
+                    // from a data cache's line or from a fabric beat.
+                    if (DUT.core.pc == 32'h38 && DUT.data.read_enable && DUT.data.hit) begin
                         dma_pending <= 1'b1;
                     end
 
-                    if (dma_pending && !(lock_held &&
-                        lock_address[31:coherence_pkg::LINE_OFFSET_W] == DMA_ADDRESS[31:coherence_pkg::LINE_OFFSET_W])) begin
+                    // A dirty copy reaches RAM before the DMA word replaces
+                    // its first word.
+                    if (dma_start) begin
+                        dma_snoop <= coherence_pkg::SNOOP_INVALIDATE;
+                    end
+                    else if (dma_snoop != coherence_pkg::SNOOP_NONE && coherent.snoop_response != coherence_pkg::SNOOP_PENDING) begin
+                        if (coherent.snoop_response == coherence_pkg::SNOOP_DIRTY) begin
+                            for (int i = 0; i < coherence_pkg::LINE_BEATS; i++) begin
+                                ram[DMA_ADDRESS[8:3] + i] <= coherent.snoop_line[i];
+                            end
+                        end
                         ram[DMA_ADDRESS[8:3]][31:0] <= DMA_WORD;
+                        dma_snoop <= coherence_pkg::SNOOP_NONE;
                         dma_pending <= 1'b0;
                         dma_completed <= 1'b1;
                     end

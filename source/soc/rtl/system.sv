@@ -10,12 +10,15 @@
 `include "datapath_report_if.vh"
 
 // SoC around the cpu tile/fabric assembly, private RAM/ROM and a generated
-// peripheral bank. clk clocks cpu and memory; ASYNC_PERIPHERALS selects
-// peripheral_clk for devices. cpu receives separate tile/fabric resets, per-hart
-// software IRQs and the peripheral master ports after their clock crossings.
-// Board/bridge resets assert together across the MMIO crossing. The board-domain
-// sequencer snapshots watchdog EXEMPT, resets selected blocks and releases the tile
-// after every target releases. SEPARATE_BOARD_RESET preserves watchdog control
+// peripheral bank. clk clocks the fabric and memory; ASYNC_PERIPHERALS selects
+// peripheral_clk for devices. Hart h runs on clk, or with ASYNC_TILES[h] on
+// tile_clk[h] with source reset tile_n_rst[h]; supply both for every such hart,
+// including when its clock equals clk. cpu receives separate tile/fabric
+// resets, per-hart IRQ levels and the peripheral master ports after their
+// clock crossings. Board/bridge resets assert together across the MMIO
+// crossing. The board-domain sequencer snapshots watchdog EXEMPT, resets
+// selected blocks and releases the tiles after every target, the fabric
+// included, releases. SEPARATE_BOARD_RESET preserves watchdog control
 // state across bridge resets. RAM contents survive each reset. With on-chip RAM,
 // the physical RAM debug port follows the host timing in ram.sv. With external
 // RAM (PRISM_EXTERNAL_MEMORY), the generated mem_* ports carry RAM beats, the
@@ -33,6 +36,9 @@ module system #(
     // With zero, peripherals use clk/n_rst directly. With one, supply both
     // peripheral clock/reset inputs, including when their clocks equal clk.
     parameter bit ASYNC_PERIPHERALS = 0,
+
+    // Harts whose tiles run on tile_clk[h] through a tile_fabric_cdc crossing.
+    parameter logic [NUM_HARTS-1:0] ASYNC_TILES = '0,
     parameter int RAM_LAT = 1,
 
     // Bridge restart opt-in; installed reset sources always enable the ROM overlay.
@@ -43,6 +49,8 @@ module system #(
     input logic n_rst,
     input tri0 peripheral_clk,
     input tri0 peripheral_n_rst,
+    input tri0 [NUM_HARTS-1:0] tile_clk,
+    input tri0 [NUM_HARTS-1:0] tile_n_rst,
     input tri0 board_n_rst,
     memory_port_if.target test_port,
     output logic halted,
@@ -69,6 +77,17 @@ module system #(
     logic [NUM_HARTS-1:0] core_software_irq;
     logic core_timer_irq;
     logic core_external_irq;
+    logic [NUM_HARTS-1:0] hart_software_irq;
+    logic [NUM_HARTS-1:0] hart_timer_irq;
+    logic [NUM_HARTS-1:0] hart_external_irq;
+
+    // ROM restart overlay (below); cpu reports each hart's restart-entry fetch.
+    localparam logic [31:0] RESTART_PC = memory_map_pkg::BOOT_ROM_BASE + 32'h40;
+    localparam logic [31:0] RESTART_LUI = ((RESTART_PC + 32'h800) & 32'hfffff000) | 32'h000002b7; // lui t0, %hi(RESTART_PC)
+    localparam logic [31:0] RESTART_JALR = {RESTART_PC[11:0], 5'd5, 3'b000, 5'd0, 7'b1100111}; // jalr x0, %lo(RESTART_PC)(t0)
+    logic restart_redirect_active;
+    logic restart_response_selected;
+    logic [NUM_HARTS-1:0] restart_entry_fetched; // hart's instruction beat at RESTART_PC completes
 
     logic soc_reset_request;
     logic reset_acknowledge;
@@ -86,14 +105,21 @@ module system #(
     logic [EXEMPT_WORDS-1:0][31:0] exempt_snapshot;
     logic [PERIPHERAL_PORTS+4:0] reset_observed;
     logic [PERIPHERAL_PORTS+4:0] reset_released;
-    logic cpu_observed;
-    logic cpu_released;
+
+    // Tile reset leaves: one on clk for the same-clock harts, then one per
+    // ASYNC_TILES hart on its own clock, in hart order.
+    localparam int CPU_BLOCKS = 1 + $countones(ASYNC_TILES);
+    logic [CPU_BLOCKS-1:0] cpu_observed;
+    logic [CPU_BLOCKS-1:0] cpu_released;
+    logic [NUM_HARTS-1:0] hart_n_rst;
     wire device_clk = ASYNC_PERIPHERALS ? peripheral_clk : clk;
     wire peripheral_input_n_rst = ASYNC_PERIPHERALS ? peripheral_n_rst : n_rst;
     wire cause_n_rst = SEPARATE_BOARD_RESET ? board_n_rst : peripheral_input_n_rst;
-    wire sequence_n_rst = cause_n_rst && n_rst && peripheral_input_n_rst;
+    wire tile_input_n_rst = &(tile_n_rst | ~ASYNC_TILES);
+    wire sequence_n_rst = cause_n_rst && n_rst && peripheral_input_n_rst && tile_input_n_rst;
 
-    soc_reset_controller #(.BLOCKS(PERIPHERAL_PORTS + 5), .EXEMPT_WORDS(EXEMPT_WORDS)) soc_reset (
+    soc_reset_controller #(.BLOCKS(PERIPHERAL_PORTS + 5), .CPU_BLOCKS(CPU_BLOCKS),
+        .EXEMPT_WORDS(EXEMPT_WORDS)) soc_reset (
         .clk(device_clk), .board_n_rst(sequence_n_rst), .request(soc_reset_request),
         .exempt(watchdog_exempt), .observed(reset_observed), .released(reset_released),
         .cpu_observed(cpu_observed), .cpu_released(cpu_released),
@@ -103,8 +129,22 @@ module system #(
 
     soc_reset_leaf tile_reset (
         .clk(clk), .source_n_rst(n_rst), .board_n_rst(cause_n_rst), .hold_reset(cpu_hold),
-        .n_rst(cpu_n_rst), .observed(cpu_observed), .released(cpu_released)
+        .n_rst(cpu_n_rst), .observed(cpu_observed[0]), .released(cpu_released[0])
     );
+    for (genvar hart = 0; hart < NUM_HARTS; hart++) begin : tile_resets
+        if (ASYNC_TILES[hart]) begin : tile_domain
+            // Witness position of this leaf among the async harts.
+            localparam int BLOCK = 1 + $countones(ASYNC_TILES & ((NUM_HARTS'(1) << hart) - 1'b1));
+            soc_reset_leaf tile_reset (
+                .clk(tile_clk[hart]), .source_n_rst(tile_n_rst[hart]), .board_n_rst(cause_n_rst),
+                .hold_reset(cpu_hold), .n_rst(hart_n_rst[hart]), .observed(cpu_observed[BLOCK]),
+                .released(cpu_released[BLOCK])
+            );
+        end
+        else begin : clk_domain
+            assign hart_n_rst[hart] = 1'b1;
+        end
+    end
     soc_reset_leaf fabric_reset (
         .clk(clk), .source_n_rst(n_rst), .board_n_rst(cause_n_rst), .hold_reset(reset_active),
         .n_rst(fabric_n_rst), .observed(reset_observed[PERIPHERAL_PORTS]),
@@ -134,6 +174,8 @@ module system #(
     // The generated bank supplies retained timer/external levels. Two CPU
     // flops synchronize each level; direct soft_irq/timer_irq/external_irq inputs
     // must already be synchronous to clk. MMIO transport carries no IRQ state.
+    // ASYNC_TILES harts take the source levels instead, and cpu samples them
+    // with two flops on that hart's tile clock.
     if (ASYNC_PERIPHERALS) begin : interrupt_crossing
         (* ASYNC_REG = "TRUE" *) logic [1:0] timer_sync;
         (* ASYNC_REG = "TRUE" *) logic [1:0] external_sync;
@@ -163,6 +205,19 @@ module system #(
         assign core_timer_irq = timer_irq | peripheral_timer_irq;
         assign core_external_irq = external_irq | peripheral_external_irq;
         assign core_software_irq = {NUM_HARTS{soft_irq}} | peripheral_software_irq;
+    end
+
+    for (genvar hart = 0; hart < NUM_HARTS; hart++) begin : hart_interrupts
+        if (ASYNC_TILES[hart]) begin : tile_domain
+            assign hart_software_irq[hart] = soft_irq | peripheral_software_irq[hart];
+            assign hart_timer_irq[hart] = timer_irq | peripheral_timer_irq;
+            assign hart_external_irq[hart] = external_irq | peripheral_external_irq;
+        end
+        else begin : clk_domain
+            assign hart_software_irq[hart] = core_software_irq[hart];
+            assign hart_timer_irq[hart] = core_timer_irq;
+            assign hart_external_irq[hart] = core_external_irq;
+        end
     end
 
     memory_port_if ramif(), physical_ramif(), romif(), rom_storageif();
@@ -237,10 +292,13 @@ module system #(
         .bus(peripherals), .external_bus(mmio), .masters(master_requests)
     );
 
-    cpu #(.NUM_HARTS(NUM_HARTS), .RESET_PC(RESET_PC), .NUM_MASTERS(NUM_MASTERS)) CPU (
+    cpu #(.NUM_HARTS(NUM_HARTS), .RESET_PC(RESET_PC), .NUM_MASTERS(NUM_MASTERS),
+        .ASYNC_TILES(ASYNC_TILES)) CPU (
         .clk(clk), .n_rst(cpu_n_rst), .fabric_n_rst(fabric_n_rst),
-        .halt(halted), .ramif(ramif), .masters(masters), .soft_irq(core_software_irq),
-        .timer_irq(core_timer_irq), .external_irq(core_external_irq)
+        .tile_clk(tile_clk), .tile_n_rst(hart_n_rst),
+        .halt(halted), .ramif(ramif), .masters(masters), .soft_irq(hart_software_irq),
+        .timer_irq(hart_timer_irq), .external_irq(hart_external_irq),
+        .watch_fetch_address(RESTART_PC), .watch_fetched(restart_entry_fetched)
     );
 
 `ifdef PRISM_EXTERNAL_MEMORY
@@ -265,34 +323,35 @@ module system #(
 
     // A bridge restart or watchdog expiry re-enters ROM initialization at +0x40.
     // ROM rechecks the retained header and initializes application state
-    // before calling main; valid restarts preserve UART state. The overlay clears
-    // when the restart entry is requested. Other ROM reads remain unchanged.
-    // The fixed offset is asserted by the ROM linker and checked in simulation.
-    localparam logic [31:0] RESTART_PC = memory_map_pkg::BOOT_ROM_BASE + 32'h40;
-    localparam logic [31:0] RESTART_LUI = ((RESTART_PC + 32'h800) & 32'hfffff000) | 32'h000002b7; // lui t0, %hi(RESTART_PC)
-    localparam logic [31:0] RESTART_JALR = {RESTART_PC[11:0], 5'd5, 3'b000, 5'd0, 7'b1100111}; // jalr x0, %lo(RESTART_PC)(t0)
-    logic restart_redirect_active;
-    logic restart_response_selected;
+    // before calling main; valid restarts preserve UART state. Every hart
+    // starts at offset 0, so the overlay stays until each hart's fetch of the
+    // restart entry completes; a hart that reaches +0x40 first cannot remove
+    // the jump before a slower hart fetches offset 0. Other ROM reads remain
+    // unchanged. The fixed offset is asserted by the ROM linker and checked in
+    // simulation. RESTART_PC and the overlay state are declared above cpu,
+    // which reports each hart's fetch of the restart entry.
     if (`PRISM_HAS_RESET_SOURCE || ENABLE_APP_RESTART) begin : watchdog_application_restart
         (* ASYNC_REG = "TRUE" *) logic [1:0] request_sync;
         (* ASYNC_REG = "TRUE" *) logic [1:0] hold_sync;
+        logic [NUM_HARTS-1:0] restart_pending; // hart has not fetched the restart entry since arming
+        assign restart_redirect_active = |restart_pending;
         always_ff @(posedge clk or negedge cause_n_rst) begin
             if (!cause_n_rst) begin
                 request_sync <= 2'b00;
                 hold_sync <= 2'b00;
-                restart_redirect_active <= 1'b0;
+                restart_pending <= '0;
             end
             else begin
                 request_sync <= {request_sync[0], soc_reset_request};
                 hold_sync <= {hold_sync[0], cpu_hold};
                 if (request_sync[1]) begin
-                    restart_redirect_active <= 1'b1;
+                    restart_pending <= '1;
                 end
-                else if (romif.valid && romif.address == 32'h40) begin
-                    restart_redirect_active <= 1'b0;
+                else if (|restart_entry_fetched) begin
+                    restart_pending <= restart_pending & ~restart_entry_fetched;
                 end
                 else if (hold_sync[1] && !restart_redirect_active) begin
-                    restart_redirect_active <= RESTART_APPLICATION;
+                    restart_pending <= {NUM_HARTS{RESTART_APPLICATION}};
                 end
             end
         end

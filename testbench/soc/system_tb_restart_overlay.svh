@@ -1,9 +1,13 @@
 // A system with ENABLE_APP_RESTART=1 receives test-port ROM reads while the CPU
 // stays in reset. Forcing rom_storageif models a same-edge (0-wait) ROM target,
-// then releasing it exercises the installed registered ROM. Checks that both
-// return the restart jump at offset 0 while restart is active, preserve other
-// offsets, clear the overlay at offset +0x40 and pass normal ROM data when
-// restart is inactive.
+// then releasing it exercises the installed registered ROM. Forcing
+// DUT.restart_entry_fetched stands in for cpu.sv's report that a hart
+// completed its fetch of the restart entry at offset +0x40. Checks that both
+// targets return the restart jump at offset 0 while restart is active and
+// preserve other offsets; that a test-port read of +0x40 leaves the overlay
+// armed; that the overlay stays armed until every hart has reported its entry
+// fetch, one hart at a time; and that normal ROM data returns when restart is
+// inactive or cleared.
 // Run: make sim configs/base.toml BENCH=system_tb CASE=directed
 
             bit case_done = 0;
@@ -20,6 +24,7 @@
             localparam beat_t FAST_ROM_BEAT_0 = 64'hdead_beef_cafe_babe;
             localparam beat_t FAST_ROM_BEAT_8 = 64'h1122_3344_5566_7788;
             localparam beat_t FAST_ROM_BEAT_40 = 64'h99aa_bbcc_ddee_ff00;
+            localparam int HARTS = `PRISM_NUM_HARTS;
 
             logic clk = 0;
             logic n_rst = 0;
@@ -77,6 +82,30 @@
                 repeat (6) begin
                     @(negedge clk);
                 end
+            endtask
+
+            // Report the restart-entry fetch of the harts in mask for one clk cycle.
+            task automatic report_entry_fetch(input logic [HARTS-1:0] mask);
+                @(negedge clk);
+                force system_tb.directed.restart_overlay.DUT.restart_entry_fetched = mask;
+                @(negedge clk);
+                release system_tb.directed.restart_overlay.DUT.restart_entry_fetched;
+            endtask
+
+            // Report each hart's entry fetch in turn; the overlay clears only
+            // with the last report.
+            task automatic report_every_hart(input string label);
+                for (int hart = 0; hart < HARTS; hart++) begin
+                    assert (system_tb.directed.restart_overlay.DUT.restart_redirect_active)
+                        else begin
+                            $fatal(1, "FAIL (%s): overlay cleared before hart %0d fetched +0x40", label, hart);
+                        end
+                    report_entry_fetch(HARTS'(1) << hart);
+                end
+                assert (!system_tb.directed.restart_overlay.DUT.restart_redirect_active)
+                    else begin
+                        $fatal(1, "FAIL (%s): overlay did not clear after every hart fetched +0x40", label);
+                    end
             endtask
 
             task automatic read_rom_beat(
@@ -163,10 +192,7 @@
                     end
                 read_rom_beat(32'h0000_0000, OVERLAY_JUMP_BEAT, 1, "same-edge restart repeat beat 0");
                 read_rom_beat(32'h0000_0040, FAST_ROM_BEAT_40, 1, "same-edge restart entry +0x40");
-                assert (!system_tb.directed.restart_overlay.DUT.restart_redirect_active)
-                    else begin
-                        $fatal(1, "FAIL (same-edge restart): overlay did not clear at +0x40");
-                    end
+                report_every_hart("same-edge restart");
                 read_rom_beat(32'h0000_0000, FAST_ROM_BEAT_0, 1, "same-edge post-clear beat 0");
 
                 // Same-edge ROM target without restart active.
@@ -190,10 +216,7 @@
                     end
                 read_rom_beat(32'h0000_0000, OVERLAY_JUMP_BEAT, 3, "registered restart beat 0");
                 read_rom_beat(32'h0000_0040, 64'h0000_0013_0000_0013, 3, "registered restart entry +0x40");
-                assert (!system_tb.directed.restart_overlay.DUT.restart_redirect_active)
-                    else begin
-                        $fatal(1, "FAIL (registered restart): overlay did not clear at +0x40");
-                    end
+                report_every_hart("registered restart");
                 read_rom_beat(32'h0000_0000, 64'h0000_0013_0000_006f, 3, "registered post-clear beat 0");
 
                 release system_tb.directed.restart_overlay.DUT.cpu_n_rst;
