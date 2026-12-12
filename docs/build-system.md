@@ -540,8 +540,9 @@ Program cases keep their models in the same `verify/models/` directory, each
 with a sibling `<model>.compile.log`. A standalone component bench keeps its model in `models/<bench>/` under its
 output directory, beside `models/<bench>.compile.log`; case-table standalone
 benches share a compiled model under `models/<bench>-<hash>/` whenever their
-entry point, memory map and elaboration parameters match, with separate
-per-case result directories. Identical compacted `simulate` executables in the
+entry point, memory map and elaboration parameters match. Repeat the same
+`OUTPUT` to reuse that model across standalone case runs, each with its own
+result directory. Identical compacted `simulate` executables in the
 verification store are deduplicated by hardlink under `blobs/`. Set
 `PRISM_VERIFY_KEEP_MODELS=1` before building
 when debugging generated C++ or compiler output. The artifact store owns model

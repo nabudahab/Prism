@@ -25,7 +25,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.build.artifacts import skip_line
+from scripts.build.artifacts import output_path, skip_line
 from scripts.build.platforms import platform_part
 from scripts.build.implementation import DEFAULT_EFFORT, DEFAULT_GOAL, EFFORTS, GOALS
 from scripts.build import toolchains
@@ -120,7 +120,8 @@ VARIABLES = {
     'HW_SERVER': ('Vivado hardware server for PROGRAMMER=vivado; default localhost:3121', _text),
     'CABLE': ('openFPGALoader cable for PROGRAMMER=openfpgaloader; default: its own choice', _text),
     'BITSTREAM': ('explicit bitstream; skips descriptor matching', _path),
-    'OUTPUT': ('relocated output directory; repeat it on consuming verbs', lambda value: Path(_text(value)).expanduser().resolve()),
+    'OUTPUT': ('relocated output directory; repeat it on consuming verbs',
+               lambda value: output_path(Path(_text(value)).expanduser())),
     'OUTPUT_DIR': ('application directory that sdk creates or refreshes', lambda value: Path(_text(value)).expanduser()),
     'ARGS': ('leaf-script options for directed sim runs or benchmark', shlex.split),
 }

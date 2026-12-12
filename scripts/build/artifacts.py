@@ -199,6 +199,26 @@ def verification_root():
     return root
 
 
+def output_key(alias):
+    return hashlib.sha256(str(alias).encode()).hexdigest()[:24]
+
+
+def is_output_binding(target, key):
+    return target.is_absolute() and target.parts[-2:] == ('outputs', key)
+
+
+def output_path(path):
+    """Resolve a user output path while preserving a verification store's alias."""
+    alias = path.parent.resolve() / path.name
+    try:
+        target = alias.readlink()
+    except OSError:
+        return alias.resolve()
+    if is_output_binding(target, output_key(alias)):
+        return alias
+    return alias.resolve()
+
+
 class ArtifactStore:
     """Bounded generated-output store with active-entry protection and LRU eviction."""
 
@@ -327,12 +347,12 @@ class ArtifactStore:
         if self.root.is_relative_to(alias):
             raise ValueError('An output directory cannot contain the verification store')
         # Derive the store entry from the alias so repeat runs resolve to one target.
-        key = hashlib.sha256(str(alias).encode()).hexdigest()[:24]
+        key = output_key(alias)
         target = self.root / 'outputs' / key
         if alias.is_symlink() and alias.resolve() != target:
             # Another store's link for this alias moves here once that store releases it.
             previous = alias.readlink()
-            if not previous.is_absolute() or previous.parts[-2:] != ('outputs', key):
+            if not is_output_binding(previous, key):
                 raise ValueError(f'Output alias points outside its managed location: {alias}')
             if str(previous) in self.protected(previous.parent.parent):
                 raise ValueError(f'Output alias {alias} is active in verification store {previous.parent.parent}')

@@ -132,7 +132,7 @@ class BenchParameterTests(unittest.TestCase):
     def test_verilator_simulation_applies_overrides_and_rejects_other_names(self):
         self.check_simulator('verilator', 'compile')
 
-    def test_runtime_cases_reuse_model_across_case_runs(self):
+    def runtime_case_description(self):
         self.source.write_text('''module parameter_probe_tb #(parameter string CASE = "", parameter int FIRST = 1, SECOND = 2);
     initial begin
         string selection;
@@ -154,6 +154,10 @@ endmodule
             '[cases.parameters]\nFIRST = 5\nSECOND = 6\n'
             '[[cases]]\nname = "second"\ncase = ""\nplusargs = ["case=second"]\n'
             '[cases.parameters]\nSECOND = 6\nFIRST = 5\n')
+        return description
+
+    def test_runtime_cases_reuse_model_across_case_runs(self):
+        description = self.runtime_case_description()
         environment = {key: value for key, value in os.environ.items() if key not in workflow.MAKE_STATE}
         for name in ('first', 'second'):
             result = subprocess.run([sys.executable, 'scripts/workflow.py', 'sim', str(BASE),
@@ -166,6 +170,24 @@ endmodule
                 self.assertIn('Building model ', result.stdout)
             else:
                 self.assertNotIn('Building model ', result.stdout)
+
+    def test_standalone_runtime_cases_reuse_a_relocated_output(self):
+        description = self.runtime_case_description()
+        device = self.outside / 'probe.sv'
+        device.write_text('module probe; endmodule\n')
+        component = self.outside / 'component.toml'
+        component.write_text('test_dirs = ["."]\nunit_tests = ["parameter_probe_tb"]\n'
+                             '[entrypoints.probe]\ntop = "probe"\nfiles = ["probe.sv"]\n')
+        output = self.output / 'relocated'
+        environment = {key: value for key, value in os.environ.items() if key not in workflow.MAKE_STATE}
+        for name in ('first', 'second'):
+            result = subprocess.run([sys.executable, 'scripts/workflow.py', 'sim', str(component),
+                                     f'BENCH={description}', f'CASE={name}', f'OUTPUT={output}'],
+                                    cwd=ROOT, env=environment, capture_output=True, text=True, timeout=900)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            log = output / self.source.stem / name / (self.source.stem + '.log')
+            self.assertIn(f'PASS {name} FIRST=5 SECOND=6', log.read_text())
+            self.assertEqual('Building model ' in result.stdout, name == 'first')
 
     def test_unconsumed_memory_latency_is_rejected_before_tools(self):
         description = self.outside / 'latency.toml'
