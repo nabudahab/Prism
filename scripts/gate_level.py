@@ -42,6 +42,7 @@ import re
 import shutil
 import subprocess
 import sys
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -189,6 +190,34 @@ def netlist_artifact(directory, name):
     return compressed if compressed.is_file() else directory / name
 
 
+def netlist_checksum(directory, mode, *, validate_compressed=False):
+    names = ("netlist.v", "netlist.sdf") if mode == "timing" else ("netlist.v",)
+    files = [netlist_artifact(directory, name) for name in names]
+    try:
+        if validate_compressed:
+            # Older records have no checksum. Read each gzip trailer before trusting it.
+            for path in files:
+                if path.suffix == ".gz":
+                    with gzip.open(path, "rb") as archive:
+                        while archive.read(256 * 1024):
+                            pass
+        return digest(files, {})
+    except (OSError, EOFError, zlib.error):
+        return None
+
+
+def write_implementation(stamp, result, netlist_dir, mode):
+    checksum = netlist_checksum(netlist_dir, mode)
+    if checksum is None:
+        raise RuntimeError(f"Missing {mode} netlist artifacts in {netlist_dir}")
+    result.update(netlist=str(netlist_artifact(netlist_dir, "netlist.v")),
+                  netlist_mode=mode, netlist_checksum=checksum)
+    staged = stamp.with_suffix(".json.tmp")
+    staged.write_text(json.dumps(result, indent=2) + "\n")
+    staged.replace(stamp)
+    return result
+
+
 def implement(layout, scope, plan, args, work):
     """Synthesize, constrain, place/route and export the netlist; reuse when unchanged."""
     vivado = tool("VIVADO", "vivado")
@@ -205,28 +234,29 @@ def implement(layout, scope, plan, args, work):
                   'tool': tool_identity, 'threads': args.threads, 'goal': args.goal, 'effort': args.effort})
     stamp = work / "implementation.json"
     netlist_mode = "timing" if args.mode == "timing" else "functional"
-    if stamp.is_file() and json.loads(stamp.read_text()).get("key") == key:
+    try:
         result = json.loads(stamp.read_text())
+    except (OSError, ValueError):
+        result = None
+    if isinstance(result, dict) and result.get("key") == key and isinstance(result.get("checkpoint"), str):
         checkpoint = Path(result["checkpoint"])
         if "route" in result and checkpoint.is_file():
             (Path(result["route"]) / "gate_level_constrained.dcp").unlink(missing_ok=True)
         netlist = netlist_artifact(netlist_dir, "netlist.v")
-        sdf = netlist_artifact(netlist_dir, "netlist.sdf")
-        if (result.get("netlist_mode") == netlist_mode and netlist.is_file()
-                and (netlist_mode != "timing" or sdf.is_file())):
-            print(f"Reusing implementation in {work}", flush=True)
-            if result.get("netlist") != str(netlist):
-                result["netlist"] = str(netlist)
-                stamp.write_text(json.dumps(result, indent=2) + "\n")
-            return result
-        # Timing and routed modes share one routed checkpoint; export the other netlist.
+        if result.get("netlist_mode") == netlist_mode:
+            expected = result.get("netlist_checksum")
+            checksum = netlist_checksum(netlist_dir, netlist_mode, validate_compressed=expected is None)
+            if checksum is not None and expected in (None, checksum):
+                print(f"Reusing implementation in {work}", flush=True)
+                if expected is None or result.get("netlist") != str(netlist):
+                    write_implementation(stamp, result, netlist_dir, netlist_mode)
+                return result
+        # Re-export missing or changed artifacts, or switch between timing and routed mode.
         if checkpoint.is_file():
             print(f"Reusing checkpoint in {work}", flush=True)
             stamp.unlink()
             export_netlist(vivado, checkpoint, netlist_dir, plan["wrapper"], netlist_mode)
-            result.update(netlist=str(netlist_artifact(netlist_dir, "netlist.v")), netlist_mode=netlist_mode)
-            stamp.write_text(json.dumps(result, indent=2) + "\n")
-            return result
+            return write_implementation(stamp, result, netlist_dir, netlist_mode)
     stamp.unlink(missing_ok=True)
     generics = []
     if scope == "soc":
@@ -274,10 +304,8 @@ def implement(layout, scope, plan, args, work):
         # The route step fingerprints the constrained checkpoint before using
         # it. A cache miss recreates it; a cache hit uses the selected route.
         constrained.unlink(missing_ok=True)
-    result.update(netlist=str(netlist_artifact(netlist_dir, "netlist.v")), checkpoint=str(checkpoint),
-                  netlist_mode=netlist_mode)
-    stamp.write_text(json.dumps(result, indent=2) + "\n")
-    return result
+    result["checkpoint"] = str(checkpoint)
+    return write_implementation(stamp, result, netlist_dir, netlist_mode)
 
 
 def export_netlist(vivado, checkpoint, netlist_dir, top, mode):

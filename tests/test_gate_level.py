@@ -7,6 +7,7 @@ Reset trials use Verilator, and pulse trials use Vivado's simulator.
 from contextlib import redirect_stdout
 import gzip
 import io
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -673,21 +674,28 @@ class GateLevelModelTests(unittest.TestCase):
                     patch.object(gate_level, "scope_plan", side_effect=lambda *args: plan.copy()), \
                     patch.object(gate_level, "glbl_source", return_value=root / "glbl.v"), \
                     patch.object(gate_level, "run_logged", side_effect=process):
-                for attempt in ("first", "reuse", "legacy", "missing_sdf", "failed"):
+                expected_builds = ["synthesis", "constrain", "route", "export"]
+                for attempt in ("first", "reuse", "legacy", "missing_sdf", "damaged_netlist", "failed"):
                     with self.subTest(attempt=attempt):
                         violation = attempt == "failed"
                         if attempt == "legacy":
+                            stamp = cached.parent / "implementation.json"
+                            record = json.loads(stamp.read_text())
+                            del record["netlist_checksum"]
+                            stamp.write_text(json.dumps(record))
                             for path in cached.glob("*.gz"):
                                 path.with_suffix("").write_bytes(gzip.decompress(path.read_bytes()))
                                 path.unlink()
                             (work / "implementation/route/gate_level_constrained.dcp").touch()
                         elif attempt == "missing_sdf":
                             (cached / "netlist.sdf").unlink()
+                            expected_builds.append("export")
+                        elif attempt == "damaged_netlist":
+                            archive = cached / "netlist.v.gz"
+                            archive.write_bytes(archive.read_bytes()[:-8])
+                            expected_builds.append("export")
                         reports = gate_level.run(layout, "core", root / "gls", mode="timing",
                                                  cpu_mhz=50, part="test", cycles=2, program=source)
-                        expected_builds = ["synthesis", "constrain", "route", "export"]
-                        if attempt in ("missing_sdf", "failed"):
-                            expected_builds.append("export")
                         self.assertEqual(builds, expected_builds)
                         suffix = "" if attempt == "legacy" else ".gz"
                         self.assertEqual(reports[0]["implementation"]["netlist"], str(cached / f"netlist.v{suffix}"))

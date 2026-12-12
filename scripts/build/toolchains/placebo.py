@@ -22,7 +22,6 @@ resolved post_synth.xdc; placebo bitstream implements that netlist.
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
 
 from scripts.build import implementation
@@ -304,12 +303,7 @@ class Placebo:
         return implementation.table(STRATEGIES)['netlist'] if self.netlist else None
 
     def export(self, attempt, image):
-        try:
-            shutil.copyfile(Path(attempt['directory']) / self.routed_artifact, image)
-            return True
-        except OSError:
-            image.unlink(missing_ok=True)
-            return False
+        return implementation.export_routed(attempt, self.routed_artifact, image)
 
     def timing_advice(self, attempt):
         miss = Path(attempt['directory']) / implementation.MISSED

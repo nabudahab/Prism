@@ -254,7 +254,7 @@ class SystemOperationTests(unittest.TestCase):
         self.assertEqual(descriptor['schema'], 'prism_bitstream_v2')
         image = Path(descriptor['bitstream']['path'])
         self.assertEqual(image, directory / 'implementation/prism_system.bit')
-        self.assertEqual(image.read_bytes(), (directory / 'implementation/attempts/default/routed.bit').read_bytes())
+        self.assertTrue(image.samefile(directory / 'implementation/attempts/default/routed.bit'))
         toolchain = descriptor['toolchain']
         self.assertEqual((toolchain['name'], toolchain['version']), ('placebo', 'placebo 0.0.0-stub'))
         # Device data is recorded by path, size and time rather than hashed.
@@ -367,6 +367,7 @@ class SystemOperationTests(unittest.TestCase):
         self.assertEqual(image, directory / 'implementation/prism_system.bit')
         toolchain = descriptor['toolchain']
         self.assertEqual((toolchain['name'], toolchain['timing_check']), ('openxc7', 'setup-estimate'))
+        self.assertTrue(image.samefile(directory / 'implementation/attempts/default/routed.bit'))
         self.assertEqual(set(toolchain['identity']['chipdb']), {'path', 'bytes', 'mtime_ns'})
         self.assertEqual(sorted(descriptor['reports']), ['report.json', 'summary.txt', 'timing.json'])
         timing = json.loads((directory / 'implementation/timing.json').read_text())

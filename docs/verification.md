@@ -328,6 +328,8 @@ make gls configs/base.toml BENCH=system_tb CASE=unchecked_memory NETLIST=functio
 Expect `PASS system_tb CASE=unchecked_memory` when the traces and every word of final RAM agree, as [What GLS compares](#what-gls-compares) describes, then `Gate-level summary: 1 passed, 0 failed, 0 skipped`.
 The bench loads the program and reads final RAM through the [RAM debug port](interfaces.md#physical-ram-debug-port), so a program change reuses the SoC netlist.
 `system_tb/unchecked_memory/REPORT.md` in the printed output directory gives the compared cycles and any failure.
+GLS keeps the exported netlist and timing data compressed. If those files go missing
+or change, GLS exports them again from the matching checkpoint.
 
 With the supplied caches, as in `configs/base.toml`, synthesis also runs a structural audit. It checks that the CPU reaches RAM and the system bus only through registered cache requests, and that reset release drives no CPU data, enable or synchronous reset pin.
 A failing audit prints `Warning: synthesis audit failed:` with the failing check and the directory of its timing report; `REPORT.md` repeats it.

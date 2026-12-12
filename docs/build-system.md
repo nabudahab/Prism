@@ -198,8 +198,9 @@ including constraints, the implementation scripts, the strategy, Vivado and,
 for a system, `THREADS`. The output says `Reusing strategy <name>`. An attempt
 whose Vivado run failed or stopped for any other reason runs again. A system
 `bitstream` after a `route` that met timing at the same `EFFORT` writes the image
-from that routed design without routing again; if Vivado cannot write that
-image, `bitstream` tries the next strategy of the level.
+from that routed design without routing again. If export fails, `bitstream`
+tries the next strategy of the level. If it still needs an image after those
+attempts, it retries strategies with a saved export failure and a pruned checkpoint.
 
 `bitstream` writes `bitstream.json` in its output directory. `program` and system
 `upload` read that file for the same manifest and rehash every recorded input, so
@@ -488,17 +489,20 @@ separate output.
 | `gls` | `gls/<bench>/<case>/` for case results and `gls/<boundary>/` for each netlist | Not used |
 | `bitstream` | Not used | `generated/synth/board/implementation/prism_system.bit`; `bitstream.json` in the output directory |
 
-With `TOOLCHAIN=placebo` or `vivado-placebo`, a system build writes the same files
+With `TOOLCHAIN=placebo`, `vivado-placebo` or `openxc7`, a system build writes its files
 under `generated/synth/board/<toolchain>/`, so each toolchain keeps its own netlist
-and attempts. A SoC `synth` with `TOOLCHAIN=placebo` writes `synth/<boundary>/placebo/`.
+and attempts. For these toolchains, `prism_system.bit` links to the selected
+`routed.bit` and uses a copy when hardlinks are unavailable.
+A SoC `synth` with `TOOLCHAIN=placebo` writes `synth/<boundary>/placebo/`.
 
 For a SoC, `synth` and `route` with `OUTPUT` write the netlist directly into
 that directory. `route` writes its result under `OUTPUT/implementation/`.
 For a system, the netlist goes under `OUTPUT/generated/synth/board/` and
 the routed result under `OUTPUT/generated/synth/board/implementation/`.
-Each strategy's attempt stays in `implementation/attempts/<strategy>/` for reuse,
-and the kept attempt is copied into `implementation/`, replacing the copies of
-the previous run. Builds, simulations, tests, `lint`, `program` and `upload`
+Strategy reports stay in `implementation/attempts/<strategy>/` for reuse. Prism
+keeps the selected strategy's checkpoints and links its files into
+`implementation/`, with copies when hardlinks are unavailable.
+Builds, simulations, tests, `lint`, `program` and `upload`
 record the command, variables, child commands and status in `run.json`. These
 runs lock their output directory. A system `check`, or a SoC `check` with
 `OUTPUT`, takes the same lock while it writes generated inputs. `program` and system `upload` find the matching

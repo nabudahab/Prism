@@ -327,12 +327,7 @@ class OpenXC7:
         return None
 
     def export(self, attempt, image):
-        try:
-            shutil.copyfile(Path(attempt['directory']) / self.routed_artifact, image)
-            return True
-        except OSError:
-            image.unlink(missing_ok=True)
-            return False
+        return implementation.export_routed(attempt, self.routed_artifact, image)
 
     def timing_advice(self, attempt):
         miss = Path(attempt['directory']) / implementation.MISSED

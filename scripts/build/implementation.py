@@ -200,8 +200,34 @@ def digest(paths, settings):
     value = hashlib.sha256(json.dumps(settings, sort_keys=True, default=str).encode())
     for path in sorted(set(map(Path, paths))):
         value.update(str(path).encode())
-        value.update(path.read_bytes())
+        with path.open('rb') as stream:
+            hashlib.file_digest(stream, lambda: value)
     return value.hexdigest()
+
+
+def file_digest(path):
+    """Hash one artifact without loading an entire checkpoint into memory."""
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def publish(source, destination):
+    """Publish an immutable artifact, copying when a hardlink is unavailable."""
+    destination.unlink(missing_ok=True)
+    try:
+        os.link(source, destination)
+    except OSError:
+        shutil.copy2(source, destination)
+
+
+def export_routed(attempt, routed, image):
+    """Publish a toolchain's routed bitstream as the image to program."""
+    try:
+        publish(Path(attempt['directory']) / routed, image)
+        return True
+    except OSError:
+        image.unlink(missing_ok=True)
+        return False
 
 
 def run_logged(command, cwd, log, *, echo=False, record=None, env=None, check=False):
@@ -363,7 +389,7 @@ def attempt_result(target, strategy, returncode, criterion, *, pruned=False, rou
 
 def outcome_files(target, routed=ROUTED):
     """sha256 of each file in TARGET that decides an attempt's status."""
-    return {name: hashlib.sha256((target / name).read_bytes()).hexdigest()
+    return {name: file_digest(target / name)
             for name in (routed, 'timing.json', MISSED) if (target / name).is_file()}
 
 
@@ -416,8 +442,8 @@ def implement(directory, effort, criterion, command, *, run, inputs, settings, e
     depends on that its argv and strategy do not show: the synthesis key, the
     checkpoint it opens, the scripts it sources and the tool identity.
     export(attempt), when given, returns whether an attempt that meets timing
-    wrote its product. A failed export advances to the next strategy; a pruned
-    export failure is reused until that attempt needs its checkpoint.
+    wrote its product. A failed export advances to the next strategy. If the
+    run still needs an image, retry strategies with pruned export failures.
     Raises RuntimeError when no attempt completes.
     """
     names = table(strategies)['effort'][effort] if names is None else names
@@ -472,6 +498,13 @@ def implement(directory, effort, criterion, command, *, run, inputs, settings, e
         attempts.append(attempt)
         if attempt['status'] == 'passed':
             break
+    else:
+        # An export can fail transiently, independently of routing and timing.
+        for index, attempt in enumerate(attempts):
+            if attempt.get('pruned') and attempt['status'] == 'export failed':
+                attempts[index] = run_attempt(attempt['strategy'], reuse=False)
+                if attempts[index]['status'] == 'passed':
+                    break
     while True:
         completed = [attempt for attempt in attempts if attempt['status'] != 'tool failed']
         if not completed:
@@ -489,12 +522,7 @@ def implement(directory, effort, criterion, command, *, run, inputs, settings, e
             prune_checkpoints(target, statuses.get(target.name), routed)
     for path in Path(kept['directory']).iterdir():
         if path.is_file():
-            destination = directory / path.name
-            destination.unlink(missing_ok=True)
-            try:
-                os.link(path, destination)
-            except OSError:
-                shutil.copy2(path, destination)
+            publish(path, directory / path.name)
     record = {'effort': effort, 'criterion': criterion, 'kept': kept['strategy'], 'attempts': attempts}
     (directory / 'effort.json').write_text(json.dumps(record, indent=2) + '\n')
     return kept

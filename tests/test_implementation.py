@@ -3,6 +3,7 @@
 A Python function stands in for the FPGA tool, writing the files each step writes.
 Run: PYTHONPATH=.:verification python3 -m unittest tests.test_implementation"""
 from contextlib import redirect_stdout
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -116,6 +117,20 @@ class SynthesisTests(unittest.TestCase):
         (self.directory / 'post_synth.dcp').unlink()
         quiet(implementation.synthesize, self.directory, ['vivado'], 'two', run=self.run_tool())
         self.assertEqual(self.runs, 3)
+
+    def test_streamed_hash_matches_an_existing_build_key(self):
+        self.directory.mkdir()
+        source = self.directory / 'constraints.xdc'
+        source.write_bytes(b'constraints')
+        netlist = self.directory / 'post_synth.dcp'
+        netlist.write_bytes(b'checkpoint' * 100_000)
+        paths = [netlist, source, netlist]
+        settings = {'tool': 'mock', 'threads': 2}
+        expected = hashlib.sha256(json.dumps(settings, sort_keys=True).encode())
+        for path in sorted(set(paths)):
+            expected.update(str(path).encode())
+            expected.update(path.read_bytes())
+        self.assertEqual(implementation.digest(paths, settings), expected.hexdigest())
 
     def test_the_checkpoint_name_is_the_backend_netlist(self):
         record = quiet(implementation.synthesize, self.directory, ['tool'], 'one', run=self.run_tool(),
@@ -477,6 +492,22 @@ class ImplementTests(unittest.TestCase):
         self.assertEqual(self.attempted, ['default'])
         self.assertEqual((kept['strategy'], kept['status']), ('default', 'passed'))
         self.assertTrue((self.directory / 'post_route.dcp').is_file())
+
+    def test_pruned_export_failure_can_succeed_when_the_better_route_fails_to_export(self):
+        results = {'default': (0, self.timing(0.1)), 'explore': (0, self.timing(0.2))}
+        kept = self.implement('high', results, export=lambda attempt: attempt['strategy'] == 'explore')
+        self.assertEqual(kept['strategy'], 'explore')
+        self.attempted.clear()
+        exported = []
+
+        def export(attempt):
+            exported.append(attempt['strategy'])
+            return attempt['strategy'] == 'default'
+
+        kept = self.implement('high', results, export=export)
+        self.assertEqual((kept['strategy'], kept['status']), ('default', 'passed'))
+        self.assertEqual(exported, ['explore', 'default'])
+        self.assertEqual(self.attempted, ['default'])
 
     def test_an_incomplete_record_or_changed_outputs_route_again(self):
         results = {'default': (0, self.timing(-0.3))}
