@@ -150,7 +150,7 @@
             assign observations[slot].queue_push = DUT.queue_push;
             assign observations[slot].state = DUT.state;
             assign observations[slot].uncached = DUT.uncached;
-            assign observations[slot].head_victim_modified = DUT.cache[DUT.head_addr.idx].frames[DUT.cache[DUT.head_addr.idx].lru].state == coherence_pkg::MODIFIED;
+            assign observations[slot].head_victim_modified = DUT.drain_dirty;
             assign observations[slot].probe_matches_miss = DUT.probe_addr.idx == DUT.miss_addr.idx;
         end
 

@@ -480,6 +480,9 @@ When both caches set it to `true`, the build uses the data cache's
 | `microarchitecture.DIDX_W` | Supplied allocating data caches | Log2 set count |
 | `microarchitecture.DWAYS` | Supplied allocating data caches | Lines per set, a power of two |
 | `microarchitecture.DLINE_BYTES` | Supplied allocating data caches | Line size, a power of two of at least 8 bytes |
+| `microarchitecture.REPLACEMENT_POLICY` | No | `TREE_PLRU` (default), `LRU`, `FIFO`, `RANDOM` or the [`CUSTOM` hook](memory.md#replacement-order) |
+| `microarchitecture.PLRU_LEVELS` | No | [Tree level sizes](configuration.md#choose-a-replacement-policy) for `TREE_PLRU`. Omit for binary fanout. |
+| `microarchitecture.RANDOM_SEED` | No | Nonzero 16-bit seed, default 1 |
 | `microarchitecture.STORE_QUEUE_SIZE` | `probed_data` | Queue entries. Zero removes the queue. |
 | `microarchitecture.IIDX_W` | Supplied allocating instruction cache | Log2 set count |
 | `microarchitecture.IWAYS` | Supplied allocating instruction cache | Lines per set, a power of two |
@@ -530,7 +533,7 @@ table in its component manifest. Put requested values in `[microarchitecture]`.
 | --- | --- | --- |
 | `range` | One of `range`, `values`, `type` | Two inclusive integer bounds, low to high. Renders as a decimal integer. |
 | `values` | One of `range`, `values`, `type` | Nonempty array of unique SystemVerilog identifiers, or of unique integers. Renders as an unquoted identifier or a decimal integer. |
-| `type` | One of `range`, `values`, `type` | `"boolean"`. Renders as `1'b0` or `1'b1`. |
+| `type` | One of `range`, `values`, `type` | `"boolean"` emits `1'b0` or `1'b1`. `"tree_levels"` emits the sum of strictly increasing powers of two from 2 through 2³⁰ as a bit mask. |
 | `default` | No | Valid value used when `[microarchitecture]` omits the setting |
 
 Option names are unreserved SystemVerilog identifiers. `CONFIG_VH` is reserved for

@@ -23,7 +23,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.build import isa, performance
+from scripts.build import cache_analysis, isa, performance
 from scripts.build.artifacts import compiler_flags, execute, store, verilator_environment, verilator_jobs
 from program_io import build_fingerprint, benchmark_programs
 
@@ -120,12 +120,14 @@ def benchmark_capabilities(layout):
     return getattr(layout, 'tile', {}).get('capabilities', {})
 
 
-def build_model(layout, out, ram_latency=1, *, profile=False):
+def build_model(layout, out, ram_latency=1, *, profile=False, cache_opt=False):
     """Build the RAM program case for one RAM latency in clock cycles."""
     model = out / f'model-lat{ram_latency}'
     model.mkdir(parents=True, exist_ok=True)
     bench = ROOT / 'testbench/soc/system_tb.sv'
+    probe_flags, probe_inputs = cache_analysis.probe(layout, model / 'generated', cache_opt)
     sources = [
+        *probe_inputs,
         *layout.files,
         *layout.manifests,
         bench,
@@ -160,6 +162,7 @@ def build_model(layout, out, ram_latency=1, *, profile=False):
                 str(verilator_jobs()),
                 *compiler_flags(opt_fast='-O1'),
                 *layout.verilator_flags(),
+                *probe_flags,
                 '--top-module',
                 'system_tb',
                 '-GPROGRAM=1',  # elaborate the RAM program case
@@ -199,7 +202,7 @@ def run_suite(layout, args):
         performance.reset(out / 'runs' / program.stem / 'profile')
     digest = layout.digest()
     profile_config = performance.configuration(layout, clock_hz=100_000_000, ram_read_cycles=1) if args.profile else None
-    binary = build_model(layout, out, profile=args.profile)
+    binary = build_model(layout, out, profile=args.profile, cache_opt=args.cache_opt)
     profile_prefix = benchmark_capabilities(layout).get('benchmark_profile_prefix')
     rows = []
     for program in programs:
@@ -219,7 +222,7 @@ def run_suite(layout, args):
                 f'+MAX_CYCLES={args.max_cycles}',
                 f'+REGION_START={labels["benchmark_counter_start"]:x}',
                 f'+REGION_END={labels["benchmark_counter_end"]:x}',
-                *(performance.capture_args(profile_output, args.profile_trace, counters=True) if args.profile else []),
+                *(performance.capture_args(profile_output, args.profile_trace, counters=True, cache_opt=args.cache_opt) if args.profile else []),
             ],
             log,
             timeout=180,  # wall-clock guard in addition to +MAX_CYCLES
@@ -254,7 +257,7 @@ def run_suite(layout, args):
             path = performance.publish(profile_output, config=profile_config, workload=workload,
                                        boundary={'mode': 'benchmark_counter',
                                                  'end_pc': hex(labels['benchmark_counter_end'])},
-                                       trace_limit=args.profile_trace, expected_cycles=sample['cycles'])
+                                       trace_limit=args.profile_trace, cache_opt=args.cache_opt, expected_cycles=sample['cycles'])
             sample['performance_profile'] = str(path.relative_to(out))
         rows.append({'name': program.stem, 'image_sha256': image_hash, **sample, 'ipc': ipc})
         print(

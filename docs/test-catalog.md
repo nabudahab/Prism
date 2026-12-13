@@ -85,8 +85,9 @@ A cache manifest's `test_tile` key supplies the tile its benches run in.
 
 | Bench | Checks | Run with | Guide |
 | --- | --- | --- | --- |
+| `source/caches/replacement/tb/cache_replacement_tb.sv` | True LRU, tree shapes, FIFO, seeded random, invalid ways and parallel lookups | `source/caches/replacement/component.toml` | [Replacement order](memory.md#replacement-order) |
 | `source/caches/instruction/tb/icache_tb.sv` | Hits, faults, invalidation, reset; sets, ways and line sizes | `source/caches/instruction/component.toml` | [Change caches](configuration.md#change-caches) |
-| `source/caches/live_data/tb/dcache_tb.sv` | Sets, ways, line sizes, PLRU replacement, dirty evictions, errors, clean and halt | `source/caches/live_data/component.toml` | [Change caches](configuration.md#change-caches) |
+| `source/caches/live_data/tb/dcache_tb.sv` | Sets, ways, line sizes, replacement, dirty evictions, errors, clean and halt | `source/caches/live_data/component.toml` | [Change caches](configuration.md#change-caches) |
 | `source/caches/probed_data/tb/dcache_tb.sv` | Cache geometry, queued stores, dirty peer refills and evictions, masked reads, clock crossings, errors, MMIO and MSI/MESI locks | `source/caches/probed_data/component.toml` | [Caches and visibility](memory.md#caches-and-visibility) |
 | `source/caches/store_queue/tb/store_queue_tb.sv` | FIFO order, byte overlap and youngest-store forwarding through the final RV32 word | `source/caches/store_queue/component.toml` | [Store queue](memory.md#store-queue) |
 | `source/caches/uncached/tb/uncached_instruction_tb.sv` | Uncached fetch completion, redirects, faults, reset | `source/caches/uncached/component.toml` | [Change caches](configuration.md#change-caches) |

@@ -458,9 +458,8 @@ Cache geometry lives in the `[microarchitecture]` table of the cache's own
 
 The `I` settings belong to `source/caches/instruction/component.toml` and the `D`
 settings to `source/caches/live_data/component.toml` and
-`source/caches/probed_data/component.toml`. With more than one way, a miss
-replaces a tree pseudo-LRU way of its set; the instruction cache fills an invalid
-way first. A line moves as `LINE_BYTES / 8` fabric [beats](glossary.md).
+`source/caches/probed_data/component.toml`. A miss uses the lowest invalid way first.
+[Choose a replacement policy](#choose-a-replacement-policy) for full sets. A line moves as `LINE_BYTES / 8` fabric [beats](glossary.md).
 
 `make check` also rejects these combinations:
 
@@ -495,7 +494,7 @@ The supplied benches derive their addresses from the selected geometry.
   and queued stores, peer refills, a masked master read and a tile clock
   crossing. Its eviction trial requires the same-set addresses to fit within
   installed RAM. The two-way, 16-byte geometry also runs directed timing and
-  error fixtures.
+  error fixtures with `LRU` and `TREE_PLRU`.
 - A data cache clean or halt visits every set, at least one clock cycle per set.
   Base `core_tile_tb` directed cases and the tile and SoC program runners add
   the extra scan cycles above the eight-set baseline to their default cycle
@@ -523,6 +522,52 @@ git restore source/caches/probed_data/component.toml
 ```
 
 Follow [the rebuild table](#after-a-hardware-change) after changing a cache.
+
+### Choose a replacement policy
+
+Set `REPLACEMENT_POLICY` under `[microarchitecture]` in each cache component.
+The instruction and data caches can use different policies. Every tile that
+uses the same component file shares its settings.
+
+| Value | Victim in a full set | What changes the order |
+| --- | --- | --- |
+| `TREE_PLRU` (default) | Follow the least recently used child at each level | Hits and insertions |
+| `LRU` | Least recently used line | Hits and insertions |
+| `FIFO` | Earliest installed resident line | Insertions |
+| `RANDOM` | Way from the cache's pseudorandom sequence | Each successful insertion advances the sequence |
+
+A one-way set always uses way zero. For `RANDOM`, set `RANDOM_SEED` to an
+integer from 1 through 65535 to reproduce a sequence from reset.
+
+For an eight-way instruction cache with two groups of four ways, edit these
+settings in `source/caches/instruction/component.toml` under `[microarchitecture]`.
+Keep the other settings in the table.
+
+```toml
+IWAYS = 8
+REPLACEMENT_POLICY = "TREE_PLRU"
+PLRU_LEVELS = [2, 8]
+```
+
+Each entry counts all children at one level, starting below the root.
+Divide each count by the previous count to get the fanout, starting with one
+root. Use strictly increasing powers of two from 2 through the way count.
+The last entry must equal the way count. Omit `PLRU_LEVELS` for a binary
+tree or when using another policy.
+
+```sh
+make check configs/duo.toml
+make lint configs/duo.toml
+make sim source/caches/instruction/component.toml BENCH=icache_tb
+```
+
+Expect `PASS check:`, lint without warnings and a passing instruction cache bench.
+The [replacement logic](memory.md#replacement-order) also serves both data caches.
+Restore the shared settings after the trial.
+
+```sh
+git restore source/caches/instruction/component.toml
+```
 
 ## 3. Change the tile count or fabric
 

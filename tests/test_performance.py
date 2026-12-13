@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 
 from scripts import profile_report
-from scripts.build import performance
+from scripts.build import cache_analysis, performance
 
 
 SAMPLE = {
@@ -95,6 +95,35 @@ class ProfileTests(unittest.TestCase):
         for enabled, limit in ((False, 5), (True, 0), (True, 2**31), (True, False)):
             with self.subTest(enabled=enabled, limit=limit), self.assertRaisesRegex(ValueError, 'PROFILE_TRACE'):
                 performance.validate_options(enabled, limit)
+
+    def test_cache_results_distinguish_missing_analysis_and_zero_misses(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            path = output / 'cache_opt.json'
+            self.assertFalse(any('CACHE_OPT' in arg for arg in performance.capture_args(output, None)))
+            self.assertIn(f'+CACHE_OPT_JSON={path}', performance.capture_args(output, None, cache_opt=True))
+            row = dict(hart=0, channel='data', status='complete', accesses=20, misses=4, optimal_misses=3,
+                       examples=[dict(access=4, requested_line=128, actual_victim=64, optimal_victim=32,
+                                      actual_next_use=5, optimal_next_use=None)])
+            path.write_text(json.dumps([row, dict(hart=0, channel='instruction', status='unavailable')]))
+            stats = cache_analysis.results(path)
+            data, instruction = stats['caches']
+            self.assertEqual((data['hits'], data['avoidable_misses'], data['miss_reduction']), (16, 1, .25))
+            self.assertNotIn('misses', instruction)
+            tile = {'caches': {'data': {'microarchitecture': {'REPLACEMENT_POLICY': 'FIFO'}}}}
+            html = profile_report.cache_table([{'configuration': {'tiles': [tile]}, 'cache_opt': stats}])
+            self.assertIn('OPT unavailable', html)
+            self.assertIn('FIFO evicted 0x00000040 (next used at 5)', html)
+            self.assertIn('OPT chose 0x00000020 (never reused)', html)
+            path.write_text(json.dumps([dict(row, accesses=0, misses=0, optimal_misses=0, examples=[])]))
+            empty = cache_analysis.results(path)['caches'][0]
+            self.assertIsNone(empty['miss_reduction'])
+            self.assertIsNone(empty['hit_rate'])
+            path.write_text(json.dumps([dict(row, optimal_misses=5)]))
+            with self.assertRaisesRegex(ValueError, 'invalid OPT'):
+                cache_analysis.results(path)
+            performance.reset(output)
+            self.assertFalse(path.exists())
 
     def test_publish_exports_metadata_and_marks_trace_prefix(self):
         with tempfile.TemporaryDirectory() as directory:

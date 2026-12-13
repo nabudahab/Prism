@@ -73,6 +73,42 @@ def comparison_key(profile):
     return workload, boundary
 
 
+def cache_table(profiles):
+    """Keep full-run cache results separate from measured-region cycle counts."""
+    rows = []
+    examples = []
+    for run, profile in enumerate(profiles, 1):
+        for cache in profile.get('cache_opt', {}).get('caches', []):
+            hart = int(cache['hart'])
+            channel = cache['channel']
+            label = f'Run {run} · Hart {hart} · {escape(channel)}'
+            if cache['status'] == 'unavailable':
+                rows.append(f'<tr><th scope="row">{label}</th><td colspan="6">OPT unavailable</td></tr>')
+                continue
+            settings = profile['configuration']['tiles'][hart]['caches'][channel]['microarchitecture']
+            policy = escape(settings.get('REPLACEMENT_POLICY', '—'))
+            rate = '—' if cache['hit_rate'] is None else f'{cache["hit_rate"]:.2%}'
+            rows.append(f'<tr><th scope="row">{label}</th><td>{policy}</td><td>{cache["accesses"]:,}</td>'
+                        f'<td>{rate}</td><td>{cache["misses"]:,}</td><td>{cache["optimal_misses"]:,}</td>'
+                        f'<td>{cache["avoidable_misses"]:,}</td></tr>')
+            if cache['examples']:
+                items = []
+                for item in cache['examples']:
+                    def victim(which):
+                        use = item[which + '_next_use']
+                        when = 'never reused' if use is None else f'next used at {int(use):,}'
+                        return f'0x{item[which + "_victim"]:08x} ({when})'
+                    items.append(f'<li>Access {item["access"]:,} requested 0x{item["requested_line"]:08x}. '
+                                 f'{policy} evicted {victim("actual")}. OPT chose {victim("optimal")}.</li>')
+                examples.append(f'<details><summary>{label} eviction examples</summary><ul>{"".join(items)}</ul></details>')
+    if not rows:
+        return ''
+    return ('<h2>Cache replacement over the full simulation</h2><div class="sheet"><table>'
+            '<thead><tr><th>Cache</th><th>Policy</th><th>Accesses</th><th>Hit rate</th>'
+            '<th>Misses</th><th>OPT misses</th><th>Avoidable misses</th></tr></thead>'
+            f'<tbody>{"".join(rows)}</tbody></table></div>{"".join(examples)}')
+
+
 def render(profiles):
     runs = []
     details = []
@@ -114,6 +150,7 @@ Same cycle uses the first blocker active on the retirement edge. Both count each
 {same_cycle}
 {table('Concurrent causes', profiles, active, delta=comparable)}
 {table('Downstream waits', profiles, [p['downstream'] for p in profiles], delta=comparable)}
+{cache_table(profiles)}
 <h2>Measurement details</h2>{''.join(details)}</main></html>
 '''
 

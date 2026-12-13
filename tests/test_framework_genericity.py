@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # These words also have framework meanings. A qualified path or a literal
 # passed to a manifest selector still identifies an implementation.
 CONTRACT_WORDS = {
+    'replacement': 'substitution in template text and test fixtures',
     'boot_rom': 'generated ROM window key',
     'base': 'address, ISA base, or inheritance parent',
     'instruction': 'cache channel',

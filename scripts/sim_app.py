@@ -15,7 +15,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from scripts.build import performance
+from scripts.build import cache_analysis, performance
 from scripts.build.software import boot_service, runtime_profile
 from scripts.firmware import build, word_image
 from scripts.uart_upload import load_image
@@ -157,9 +157,9 @@ def execute(command, output, log, *, live=False, record=None, timeout=180):
 
 def simulate(layout, app, output, *, expect=None, timeout_ms=100, record=None,
              loopbacks=None, pin_expectations=None, rx_trigger=None, rx_byte=0,
-             profile=False, profile_trace=None):
+             profile=False, profile_trace=None, cache_opt=False):
     """Simulate app on layout's SoC; return the simulation.json record."""
-    performance.validate_options(profile, profile_trace)
+    performance.validate_options(profile, profile_trace, cache_opt)
     if type(timeout_ms) is not int or not 0 < timeout_ms < 2**31:
         raise ValueError('Application simulation timeout-ms must be positive and below 2^31')
     if expect == '':
@@ -189,9 +189,10 @@ def simulate(layout, app, output, *, expect=None, timeout_ms=100, record=None,
                         'binary_sha256': elf_hash, 'baud': loader['baud'],
                         'loopbacks': loopbacks or {}, 'pin_expectations': pin_expectations or {},
                         'rx_trigger': rx_trigger, 'rx_byte': rx_byte}
+        probe_flags, probe_inputs = cache_analysis.probe(layout, output, cache_opt)
         command = [os.environ.get('VERILATOR', 'verilator'), '--binary', '--timing', '--assert',
                    '-Wno-fatal', '-Wno-WIDTH', '--build-jobs', str(verilator_jobs()), *compiler_flags(),
-                   *layout.verilator_flags(),
+                   *layout.verilator_flags(), *probe_flags,
                    '-I' + str(output),
                    '-I' + str(ROOT / 'verification'), '-I' + str(ROOT / 'testbench/soc'),
                    '+define+PRISM_SYSTEM_APP', '--top-module', 'system_tb', '-GCASE="application"',
@@ -206,11 +207,11 @@ def simulate(layout, app, output, *, expect=None, timeout_ms=100, record=None,
             command += [f'-GRX_TRIGGER={json.dumps(rx_trigger)}', f'-GRX_BYTE={rx_byte}']
         if record is not None:
             record['commands'].append({'argv': list(map(str, command)), 'cwd': str(ROOT)})
-        compile_model(command, output / 'compile.log')
+        compile_model(command, output / 'compile.log', inputs=probe_inputs)
         command = [model / 'simulate', f'+TIMEOUT_MS={timeout_ms}']
         command += [f'+EXPECT={expect}'] if expect is not None else ['+FINISH_ON_WFI']
         if profile:
-            command += performance.capture_args(profile_output, profile_trace)
+            command += performance.capture_args(profile_output, profile_trace, cache_opt=cache_opt)
         execute(command, output, output / 'simulate.log', live=True, record=record, timeout=300)
         if 'PASS: application' not in (output / 'simulate.log').read_text(errors='replace'):
             raise RuntimeError(f'Simulator exited without application completion; see {output / "simulate.log"}')
@@ -226,7 +227,7 @@ def simulate(layout, app, output, *, expect=None, timeout_ms=100, record=None,
             path = performance.publish(profile_output, config=config, workload=workload,
                                        boundary={'mode': 'application', 'start': 'first_installed_ram_retirement',
                                                  'end': end, 'expect': expect},
-                                       trace_limit=profile_trace)
+                                       trace_limit=profile_trace, cache_opt=cache_opt)
             result['performance_profile'] = str(path.relative_to(output))
         (output / 'simulation.json').write_text(json.dumps(result, indent=2) + '\n')
         return result

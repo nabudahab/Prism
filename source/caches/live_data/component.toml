@@ -3,7 +3,7 @@ test_tile = "../../core_tiles/base/tile.toml"
 test_tile_benches = ["dcache_tb", "core_tile_tb"]
 test_dirs = ["tb"]
 unit_tests = ["dcache_tb"]
-dependencies = ["../../contracts/coherence.toml", "../common/component.toml", "../common/replacement.toml"]
+dependencies = ["../../contracts/coherence.toml", "../common/component.toml", "../replacement/component.toml"]
 include_dirs = ["rtl"]
 files = ["rtl/dcache.sv", "rtl/dcache_uarch_pkg.vh"]
 verification = "../checks/registered_cache_boundary.toml"
@@ -13,9 +13,21 @@ fabric = "prism_cache_fabric_v1"
 data = "prism_core_data_v1"
 
 [microarchitecture]
+REPLACEMENT_POLICY = "TREE_PLRU"
 DIDX_W = 3
 DWAYS = 2
 DLINE_BYTES = 16
+
+[microarchitecture_options.REPLACEMENT_POLICY]
+values = ["TREE_PLRU", "LRU", "FIFO", "RANDOM", "CUSTOM"]
+default = "TREE_PLRU"
+
+[microarchitecture_options.PLRU_LEVELS]
+type = "tree_levels"
+
+[microarchitecture_options.RANDOM_SEED]
+range = [1, 65535]
+default = 1
 
 [microarchitecture_options.DIDX_W]
 # Log2 of the set count. The build also requires at least one tag bit after
@@ -23,7 +35,7 @@ DLINE_BYTES = 16
 range = [1, 27]
 
 [microarchitecture_options.DWAYS]
-# Lines per set; more than one way replaces by tree pseudo-LRU.
+# Lines per set.
 values = [1, 2, 4, 8]
 
 [microarchitecture_options.DLINE_BYTES]

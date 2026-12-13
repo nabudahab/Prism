@@ -1,0 +1,9 @@
+name = "cache_replacement"
+include_dirs = ["rtl"]
+files = ["rtl/cache_replacement_pkg.vh", "rtl/cache_replacement.sv", "rtl/tree_plru.svh", "rtl/random_replacement.svh", "rtl/custom_replacement.svh"]
+test_dirs = ["tb"]
+unit_tests = ["cache_replacement_tb"]
+
+[entrypoints.component]
+top = "cache_replacement"
+files = ["rtl/cache_replacement.sv"]

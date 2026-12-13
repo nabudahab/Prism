@@ -90,7 +90,6 @@ module dcache #(
     } cache_metadata_frame_t;
     typedef struct packed {
         cache_metadata_frame_t [DWAYS-1:0] frames;
-        logic [LRU_W-1:0] lru;
     } cache_metadata_set_t;
     cache_metadata_set_t [NUM_SETS-1:0] metadata;
 
@@ -1035,8 +1034,8 @@ module dcache #(
     //   a MEM store hit, a drain hit or an upgrade's head merge.
     // - Line state [cache_sets]: write-back and refill results, store
     //   merges, depth-zero upgrade grants and snoops.
-    // - LRU [cache_sets.replacement_bit]: a hart access, a drain hit, an
-    //   upgrade's head merge and a completed drain refill.
+    // - Replacement history follows resident accesses and successful line
+    //   installations. A queued store touches its line when it drains.
     // Controller: IDLE serves probe hits or selects a victim. WB_READ
     // collects unsaved rows and launches write-back when its first beat is
     // saved and all other beats are saved or arriving. WB_LOW and FILL_LOW
@@ -1393,11 +1392,64 @@ module dcache #(
     // The actual read index qualifies service data, including a probe that
     // happens to fetch a needed victim beat. Write events bypass collisions.
     assign probe_data_index = row_index(probe_addr.idx, word_beat(probe_addr.woff));
-    // The miss-start lookups run for both candidates from registered
-    // addresses, so the late demand_candidate selects finished results.
+    // Demand and queue lookups run in parallel from registered addresses.
+    // Capture the winning way and keep it through write-back and refill.
     assign start_demand = !QUEUED || demand_candidate;
-    assign demand_victim_way = way_t'(plru_victim(plru_t'(metadata[addr.idx].lru), DWAYS));
-    assign drain_victim_way = way_t'(plru_victim(plru_t'(metadata[head_addr.idx].lru), DWAYS));
+    logic [DWAYS-1:0] demand_valid;
+    logic [DWAYS-1:0] drain_valid;
+    for (genvar way = 0; way < DWAYS; way++) begin : validity
+        assign demand_valid[way] = metadata[addr.idx].frames[way].state != INVALID;
+        assign drain_valid[way] = metadata[head_addr.idx].frames[way].state != INVALID;
+    end
+
+    update_t update_kind;
+    logic [DIDX_W-1:0] update_set;
+    way_t update_way;
+    always_comb begin : replacement_event
+        update_kind = IDLE;
+        update_set = wb_set;
+        update_way = wb_way;
+        if (snoop_drop) begin
+            update_kind = INVALIDATE;
+            update_set = snoop_addr.idx;
+            update_way = snoop_hit_way;
+        end
+        else if (failed_fill || failed_writeback) begin
+            update_kind = INVALIDATE;
+        end
+        else if (fill_complete && beat_high) begin
+            update_kind = INSERT;
+        end
+        else if (cache_access) begin
+            update_kind = TOUCH;
+            update_set = addr.idx;
+            update_way = hit_way;
+        end
+        else if (drain_hit || upgrade_merge) begin
+            update_kind = TOUCH;
+            update_set = head_addr.idx;
+            update_way = upgrade_merge ? upgrade_way : drain_way;
+        end
+    end
+
+    cache_replacement #(
+        .INDEX_W(DIDX_W),
+        .WAYS(DWAYS),
+        .PORTS(2),
+        .POLICY(POLICY),
+        .LEVELS(PLRU_LEVELS),
+        .SEED(RANDOM_SEED)
+    ) replacement (
+        .clk(clk),
+        .n_rst(n_rst),
+        .lookup_set({head_addr.idx, addr.idx}),
+        .valid_ways({drain_valid, demand_valid}),
+        .victim_way({drain_victim_way, demand_victim_way}),
+        .update_kind(update_kind),
+        .update_set(update_set),
+        .update_way(update_way)
+    );
+
     assign demand_dirty = metadata[addr.idx].frames[demand_victim_way].state == MODIFIED;
     assign drain_dirty = metadata[head_addr.idx].frames[drain_victim_way].state == MODIFIED;
     assign start_dirty = start_demand ? demand_dirty : drain_dirty;
@@ -1713,7 +1765,6 @@ module dcache #(
         assign probe_matches[way] = read_was_probe ? probe_tag_match[way] : saved_probe_match[way];
     end
     for (genvar set_idx = 0; set_idx < NUM_SETS; set_idx++) begin : inspection_sets
-        assign cache[set_idx].lru = metadata[set_idx].lru;
         for (genvar way = 0; way < DWAYS; way++) begin : ways
             assign cache[set_idx].frames[way].state = metadata[set_idx].frames[way].state;
             assign cache[set_idx].frames[way].tag = metadata[set_idx].frames[way].tag;
@@ -1737,34 +1788,6 @@ module dcache #(
 `endif
 
     for (genvar set_idx = 0; set_idx < NUM_SETS; set_idx++) begin : cache_sets
-        // A hart access to a probed way, a drain hit, an upgrade's head merge
-        // and a completed drain refill each make the way they used most recent.
-        logic [LRU_W-1:0] hit_lru;
-        logic [LRU_W-1:0] drain_lru;
-        logic [LRU_W-1:0] upgrade_lru;
-        logic [LRU_W-1:0] victim_lru;
-        assign hit_lru = LRU_W'(plru_touch(plru_t'(metadata[set_idx].lru), plru_way_t'(hit_way), DWAYS));
-        assign drain_lru = LRU_W'(plru_touch(plru_t'(metadata[set_idx].lru), plru_way_t'(drain_way), DWAYS));
-        assign upgrade_lru = LRU_W'(plru_touch(plru_t'(metadata[set_idx].lru), plru_way_t'(upgrade_way), DWAYS));
-        assign victim_lru = LRU_W'(plru_touch(plru_t'(metadata[set_idx].lru), plru_way_t'(victim_way), DWAYS));
-
-        always_ff @(posedge clk or negedge n_rst) begin : replacement_bit
-            if (!n_rst) begin
-                metadata[set_idx].lru <= '0;
-            end
-            else if (cache_access && addr.idx == DIDX_W'(set_idx)) begin
-                metadata[set_idx].lru <= hit_lru;
-            end
-            else if (drain_hit && head_addr.idx == DIDX_W'(set_idx)) begin
-                metadata[set_idx].lru <= drain_lru;
-            end
-            else if (upgrade_merge && head_addr.idx == DIDX_W'(set_idx)) begin
-                metadata[set_idx].lru <= upgrade_lru;
-            end
-            else if (QUEUED && draining && fill_complete && beat_high && miss_addr.idx == DIDX_W'(set_idx)) begin
-                metadata[set_idx].lru <= victim_lru;
-            end
-        end
         for (genvar way = 0; way < DWAYS; way++) begin : ways
             wire selected_fill = fill_complete && miss_addr.idx == DIDX_W'(set_idx) && victim_way == way_t'(way);
             wire selected_store = store_write && store_set == DIDX_W'(set_idx) && store_way == way_t'(way);

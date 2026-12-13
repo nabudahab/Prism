@@ -26,7 +26,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.build import dcache, performance
+from scripts.build import cache_analysis, dcache, performance
 from scripts.build.layout import Layout
 from program_io import (
     execute,
@@ -55,13 +55,15 @@ def symbols(elf):
     }
 
 
-def build_model(output, *, profile=False):
+def build_model(output, *, profile=False, cache_opt=False):
     """Reuse the SoC program simulator while its build inputs match."""
     model = output / "model"
     model.mkdir(parents=True, exist_ok=True)
     binary = model / "simulate"
     harness = ROOT / "testbench/soc/system_tb.sv"
+    probe_flags, probe_inputs = cache_analysis.probe(LAYOUT, model / 'generated', cache_opt)
     sources = [
+        *probe_inputs,
         *LAYOUT.files,
         *LAYOUT.manifests,
         LAYOUT.generated / "tile_selection.vh",
@@ -92,6 +94,7 @@ def build_model(output, *, profile=False):
                 "2000",  # split model functions around 2,000 statements
                 *compiler_flags(opt_fast="-O1"),
                 *LAYOUT.verilator_flags(),
+                *probe_flags,
                 "--top-module",
                 "system_tb",
                 "-GPROGRAM=1",  # elaborate the RAM program case
@@ -138,7 +141,7 @@ def run_benchmark(program, output, binary, args, profile_config):
             f"+MEASURE_START={labels['benchmark_start']:x}",
             f"+MEASURE_END={labels['benchmark_end']:x}",
             f"+MAX_CYCLES={args.max_cycles}",
-            *(performance.capture_args(profile_output, args.profile_trace) if args.profile else []),
+            *(performance.capture_args(profile_output, args.profile_trace, cache_opt=args.cache_opt) if args.profile else []),
         ],
         reference_command(work, args.max_instructions, rtl_input=True),
         work,
@@ -194,7 +197,7 @@ def run_benchmark(program, output, binary, args, profile_config):
         path = performance.publish(profile_output, config=profile_config, workload=workload,
                                    boundary={'mode': 'benchmark_retirement',
                                              'end_pc': hex(labels['benchmark_end'])},
-                                   trace_limit=args.profile_trace, expected_cycles=metrics['region_cycles'],
+                                   trace_limit=args.profile_trace, cache_opt=args.cache_opt, expected_cycles=metrics['region_cycles'],
                                    expected_retiring=expected_instructions + 1)
         result['performance_profile'] = str(path.relative_to(output))
     finish_case(work, passed=True)  # keep metrics and drop successful RAM dumps
@@ -216,8 +219,9 @@ def main():
     )
     parser.add_argument("--profile", action="store_true", help="measure hart 0 stall causes")
     parser.add_argument("--profile-trace", type=int, help="maximum profile cycles to trace")
+    parser.add_argument("--cache-opt", action="store_true", help="include cache OPT statistics")
     args = parser.parse_args()
-    performance.validate_options(args.profile, args.profile_trace)
+    performance.validate_options(args.profile, args.profile_trace, args.cache_opt)
     if (args.max_cycles is not None and args.max_cycles < 1) or args.max_instructions < 1:
         parser.error("limits must be positive")
 
@@ -249,7 +253,7 @@ def main():
         reset_case(work)
         performance.reset(work / 'profile')
     profile_config = performance.configuration(LAYOUT, clock_hz=100_000_000, ram_read_cycles=1) if args.profile else None
-    binary = build_model(output, profile=args.profile)
+    binary = build_model(output, profile=args.profile, cache_opt=args.cache_opt)
     rows = [run_benchmark(p.resolve(), output, binary, args, profile_config) for p in programs]
     result = {"configuration": LAYOUT.name, "rtl_sha256": digest, "benchmarks": rows}
     result["isa"] = LAYOUT.isa

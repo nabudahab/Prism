@@ -116,6 +116,33 @@ class CacheGeometryTests(unittest.TestCase):
                                 str(path) + r': microarchitecture\.' + key + ' must be an integer in'):
                             Components().load(path)
 
+    def test_policy_and_level_mask_follow_each_cache_manifest(self):
+        checked = set()
+        for parent, record, channel, _ in cache_options():
+            options = record['microarchitecture_options']
+            if 'PLRU_LEVELS' not in options:
+                continue
+            checked.add(channel)
+            namespace = 'DCACHE' if channel == 'data' else 'ICACHE'
+            ways = namespace[0] + 'WAYS'
+            for policy in ('TREE_PLRU', 'FIFO', 'RANDOM', 'LRU', 'CUSTOM'):
+                path = self.variant(parent, REPLACEMENT_POLICY=policy, **{ways: 8})
+                header = dcache.configuration(Components().load(path), path, channel)
+                self.assertIn(f'PRISM_{namespace}_REPLACEMENT_POLICY {policy}\n', header)
+                self.assertNotIn('PLRU_LEVELS', header)
+            for levels in ([2, 4, 8], [2, 8], [4, 8], [8]):
+                path = self.variant(parent, PLRU_LEVELS=levels, **{ways: 8})
+                header = dcache.configuration(Components().load(path), path, channel)
+                self.assertIn(f'PRISM_{namespace}_PLRU_LEVELS {sum(levels)}\n', header)
+            for levels in ([], [1, 8], [True, 8], [4, 2, 8], [2, 2, 8], [3, 8], [2, 4], 8):
+                with self.subTest(levels=levels), self.assertRaisesRegex(ValueError, 'PLRU_LEVELS'):
+                    Components().load(self.variant(parent, PLRU_LEVELS=levels, **{ways: 8}))
+            with self.assertRaisesRegex(ValueError, 'requires TREE_PLRU'):
+                Components().load(self.variant(parent, PLRU_LEVELS=[2], REPLACEMENT_POLICY='FIFO'))
+            with self.assertRaisesRegex(ValueError, 'REPLACEMENT_POLICY'):
+                Components().load(self.variant(parent, REPLACEMENT_POLICY='BELADY_OPT'))
+        self.assertEqual(checked, {'instruction', 'data'})
+
     def test_fixture_cache_uses_its_own_range_and_integer_default(self):
         manifest = self.root / 'fixture_cache.toml'
         source = self.root / 'fixture_cache.sv'

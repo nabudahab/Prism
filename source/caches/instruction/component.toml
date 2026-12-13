@@ -1,6 +1,6 @@
 name = "instruction"
 test_tile = "../../core_tiles/base/tile.toml"
-dependencies = ["../../contracts/component.toml", "../common/replacement.toml"]
+dependencies = ["../../contracts/component.toml", "../replacement/component.toml"]
 include_dirs = ["rtl"]
 files = ["rtl/icache_uarch_pkg.vh", "rtl/icache.sv"]
 verification = "../checks/registered_cache_boundary.toml"
@@ -12,9 +12,21 @@ fabric = "prism_cache_fabric_v1"
 instruction = "prism_core_instruction_v1"
 
 [microarchitecture]
+REPLACEMENT_POLICY = "TREE_PLRU"
 IIDX_W = 4
 IWAYS = 1
 ILINE_BYTES = 8
+
+[microarchitecture_options.REPLACEMENT_POLICY]
+values = ["TREE_PLRU", "LRU", "FIFO", "RANDOM", "CUSTOM"]
+default = "TREE_PLRU"
+
+[microarchitecture_options.PLRU_LEVELS]
+type = "tree_levels"
+
+[microarchitecture_options.RANDOM_SEED]
+range = [1, 65535]
+default = 1
 
 [microarchitecture_options.IIDX_W]
 # Log2 of the set count. The build also requires at least one tag bit after
@@ -22,7 +34,7 @@ ILINE_BYTES = 8
 range = [1, 28]
 
 [microarchitecture_options.IWAYS]
-# Lines per set; more than one way replaces by tree pseudo-LRU.
+# Lines per set.
 values = [1, 2, 4, 8]
 
 [microarchitecture_options.ILINE_BYTES]

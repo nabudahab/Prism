@@ -416,6 +416,7 @@ Placebo applies these options during its own synthesis, so
 | `EXPECT` | `sim APP=...` | UART text that completes the test. Omit it to finish on WFI with interrupts masked |
 | `TIMEOUT_MS` | `sim APP=...` | Simulated timeout. Default 100 ms |
 | `PROFILE` | `benchmark`, `sim APP=...` | Set `1` to [profile hart 0](verification.md#profile-stalls-and-compare-runs) |
+| `CACHE_OPT` | `benchmark`, `sim APP=...` | Set `1` with `PROFILE=1` for [cache analysis](verification.md#compare-cache-misses-with-belady-opt) |
 | `PROFILE_TRACE` | `benchmark`, `sim APP=...` | Maximum recorded cycle-trace rows. Requires `PROFILE=1` |
 | `SIMULATOR`, `GUI` | Directed SoC runs | Default is Verilator in batch mode. Use `SIMULATOR=xsim GUI=1` for the Xsim viewer |
 | `TOOLCHAIN` | `check`, `synth`, `route`, `gls`, `bitstream` | [FPGA toolchain](#fpga-toolchains): `vivado` (default), `placebo`, `vivado-placebo` or `openxc7`. `check` applies it to a system manifest |
