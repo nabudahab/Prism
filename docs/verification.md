@@ -533,16 +533,16 @@ start before the measurement window and reach retirement inside it.
 
 | Cause | Observation |
 | --- | --- |
-| `fence` | FENCE.I stops fetch, or an older fence blocks an access, a fence, a SYSTEM instruction or trap entry |
+| `fence` | A fence waits for maintenance, stops fetch or blocks younger work or trap entry |
 | `store_queue_wait` | Queue capacity, partial forwarding overlap or a drain before uncached access, maintenance or acquiring a line lock |
 | `mmio` | Enabled data access in the MMIO window waiting for its response |
 | `data_access` | Other enabled data access waiting for the cache or fabric, or an atomic waiting for its line lock |
 | `atomic_execution` | Atomic sequencing between memory responses, including result preparation |
 | `multiply` | Hazard3 waits for an iterative multiplication |
 | `divide` | Division or remainder holds the instruction in execute |
-| `recovery` | Branch or fence redirect, trap entry, or MRET, through the next packet entering EX |
+| `recovery` | Trap entry, or a pipeline redirect and its refill after a branch, jump, fence or MRET |
 | `dependency` | Register use interlock or CSR ordering holds decode |
-| `fetch` | Base waits for a lookup or split instruction, or Hazard3 lacks a complete instruction in decode |
+| `fetch` | Base or Singlecycle waits for a lookup or split instruction, or Hazard3 lacks a complete instruction in decode |
 | `sleep` | WFI or a blocking sleep instruction waits for wakeup |
 | `microcode` | A nonfinal step of a Hazard3 multi-operation instruction advances |
 
