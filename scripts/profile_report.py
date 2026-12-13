@@ -85,6 +85,38 @@ def hart_columns(profiles):
             yield dict(peer, run=run, configuration=primary['configuration'], workload=primary['workload'])
 
 
+def run_labels(members):
+    """Distinguish runs with the same configuration name within one hart and window."""
+    labels = {}
+    settings = {}
+    for profile in members:
+        run = profile['run']
+        config = profile['configuration']
+        name = config['name']
+        labels[run] = f'{run} · {name}'
+        if not config.get('tiles'):
+            continue
+        # Probe gaps shift report columns, but tile indices still match hart IDs.
+        tile = config['tiles'][profile['hart']]
+        values = {}
+        for part, component in {'core': tile['core'], **tile.get('caches', {})}.items():
+            values[part] = component['name']
+            for key, value in component.get('microarchitecture', {}).items():
+                values[f'{part}.{key}'] = value
+        settings.setdefault(name, {})[run] = values
+
+    for runs in settings.values():
+        if len(runs) == 1:
+            continue
+        first = next(iter(runs.values()))
+        keys = sorted({key for row in runs.values() for key in row})
+        varied = [key for key in keys if any(row.get(key) != first.get(key) for row in runs.values())]
+        for run, row in runs.items():
+            changes = [f'{key.removeprefix("core.")}={row[key]}' for key in varied if key in row]
+            labels[run] = ' · '.join([labels[run], *changes])
+    return labels
+
+
 def dashboard(profiles):
     """Keep each reference selector inside one measured workload and window."""
     groups = {}
@@ -101,6 +133,7 @@ def dashboard(profiles):
             continue
         first = members[0]
         origins = all(p.get('tracks_bubbles') for p in members)
+        labels = run_labels(members)
         runs = []
         for profile in members:
             number = profile['run']
@@ -108,8 +141,7 @@ def dashboard(profiles):
             if (counts.keys() != first['primary'].keys() or sum(counts.values()) != profile['cycles']
                     or any(type(n) is not int or n < 0 for n in counts.values())):
                 raise ValueError(f'Run {number} has incompatible cycle counts')
-            runs.append({'label': f"{number} · {profile['configuration']['name']}",
-                         'cycles': profile['cycles'], 'counts': counts})
+            runs.append({'label': labels[number], 'cycles': profile['cycles'], 'counts': counts})
         label = f"{first['workload']['name']} · {first['boundary']['mode']} · Hart {first['hart']} · group {len(comparisons) + 1}"
         comparisons.append({'label': label, 'runs': runs,
                             'method': 'Bubble origin' if origins else 'Same cycle'})

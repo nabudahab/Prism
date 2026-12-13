@@ -511,6 +511,11 @@ reference and select a row. Positive savings mean the selected run took
 fewer cycles. Each group holds one binary, hart and window definition.
 Groups with only one run appear in the tables alone.
 
+When runs share a configuration name, the chart and reference menu show
+the core and cache settings that differ for the selected hart. For example,
+if only the predictor changes, the labels include `PREDICTOR=bimodal` and
+`PREDICTOR=none`. Cache settings include the channel, such as `data.DWAYS=4`.
+
 The chart uses same-cycle counts if any run in the group lacks bubble tags.
 Front end combines fetch and recovery. Data combines memory, MMIO and store
 queue waits. Select a row to see the individual causes. Use the totals for

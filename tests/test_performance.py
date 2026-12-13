@@ -187,6 +187,30 @@ class ProfileTests(unittest.TestCase):
 
 
 class ComparisonTests(unittest.TestCase):
+    def test_dashboard_labels_only_the_measured_harts_changed_settings(self):
+        def tile(name, width, ways):
+            core = {'name': name, 'microarchitecture': {'WIDTH': width, 'DEPTH': 2}}
+            cache = {'name': 'private', 'microarchitecture': {'WAYS': ways, 'BYTES': 16}}
+            return {'core': core, 'caches': {'data': cache}}
+
+        first = dict(SAMPLE, workload={'name': 'work', 'binary_sha256': 'one'},
+                     configuration={'name': 'trial', 'tiles': [tile('host', 4, 1), {}, tile('worker', 1, 2)]},
+                     boundary={'mode': 'application'}, hart=0)
+        # Hart 1 has no probe. The second column still belongs to tile 2.
+        first['other_harts'] = [dict(SAMPLE, hart=2, boundary=first['boundary'])]
+        second = deepcopy(first)
+        second['configuration']['tiles'][0] = tile('host', 8, 1)
+        second['configuration']['tiles'][2] = tile('peer', 1, 4)
+        other = deepcopy(first)
+        other['configuration']['name'] = 'separate'
+        html = profile_report.dashboard(profile_report.hart_columns([first, other, second]))
+        groups = json.loads(html.split('const groups = ')[1].split(';', 1)[0])
+        self.assertEqual([run['label'] for run in groups[0]['runs']],
+                         ['1 · trial · WIDTH=4', '2 · separate', '3 · trial · WIDTH=8'])
+        self.assertEqual([run['label'] for run in groups[1]['runs']],
+                         ['1 · trial · core=worker · data.WAYS=2', '2 · separate',
+                          '3 · trial · core=peer · data.WAYS=4'])
+
     def test_dashboard_separates_binaries_and_uses_common_attribution(self):
         first = dict(SAMPLE, run=1, workload={'name': 'test', 'binary_sha256': 'one'},
                      configuration={'name': '</script>'}, boundary={'mode': 'benchmark_counter'}, hart=0)
