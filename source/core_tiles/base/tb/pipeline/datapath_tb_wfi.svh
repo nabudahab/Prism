@@ -248,8 +248,9 @@
                     rom[8]=addi(7,0,128);
                     // Trials 3-5: sw x6,0(x5), an older store before the CSR/branch/fault; else addi x0,x0,0.
                     rom[9]=(trial inside {3,4,5})?32'h0062a023:32'h13;
-                    // Trial 3: csrrc x0,mie,x7. Trial 4: beq x0,x0,+8. Trial 5: illegal zero word.
-                    // Otherwise: sw x6,0(x5) immediately before WFI.
+                    // Trial 3: csrrc x0,mie,x7. Trial 4 redirects past WFI. Trial 5: illegal zero word.
+                    // Trial 4 uses beq x0,x0,+8 unless always-taken predicts it.
+                    // Other trials use sw x6,0(x5) immediately before WFI.
                     rom[10]=trial==3?csr('h304,0,7,3):trial==4?branch(0,0,8,0):trial==5?0:32'h0062a023;
                     if (trial == 4 && PREDICTOR == "always_taken") begin
                         rom[10] = 32'h03000067; // jalr x0,48(x0) speculates through the first WFI
