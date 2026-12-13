@@ -122,6 +122,21 @@ class ProfileTests(unittest.TestCase):
 
 
 class ComparisonTests(unittest.TestCase):
+    def test_dashboard_separates_binaries_and_uses_common_attribution(self):
+        first = dict(SAMPLE, workload={'name': 'test', 'binary_sha256': 'one'},
+                     configuration={'name': '</script>'}, boundary={'mode': 'benchmark_counter'}, hart=0)
+        second = dict(first, tracks_bubbles=False, primary=first['same_cycle'])
+        other = dict(first, workload={'name': 'test', 'binary_sha256': 'two'})
+        self.assertEqual(profile_report.dashboard([first, other]), '')
+        html = profile_report.dashboard([first, second, other, other])
+        groups = json.loads(html.split('const groups = ')[1].split(';', 1)[0])
+        self.assertEqual([g['method'] for g in groups], ['Same cycle', 'Bubble origin'])
+        self.assertEqual(groups[0]['runs'][0]['counts'], first['same_cycle'])
+        self.assertEqual(groups[1]['runs'][0]['counts'], first['primary'])
+        self.assertEqual(html.count('</script>'), 1)
+        with self.assertRaisesRegex(ValueError, 'incompatible'):
+            profile_report.dashboard([first, dict(second, same_cycle={})])
+
     def test_comparable_runs_show_deltas_and_escape_metadata(self):
         first = dict(SAMPLE, workload={'name': '<directed>', 'binary_sha256': 'fixture'},
                      configuration={'name': 'fixture'}, boundary={'mode': 'benchmark_retirement'},

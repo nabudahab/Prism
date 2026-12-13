@@ -486,6 +486,19 @@ The summary records the workload identity, core and cache settings, fabric,
 clock, hart and first and last cycles. Cycle 1 is the first rising edge after
 hart reset releases.
 
+### Compare cycle savings
+
+Pass two or more profiles of the same binary and measurement window to
+`scripts/profile_report.py`. Expect a chart above the tables. Choose a
+reference and select a row. Positive savings mean the selected run took
+fewer cycles. Each group holds one binary, hart and window definition.
+Groups with only one run appear in the tables alone.
+
+The chart uses same-cycle counts if any run in the group lacks bubble tags.
+Front end combines fetch and recovery. Data combines memory, MMIO and store
+queue waits. Select a row to see the individual causes. Use the totals for
+cross-core comparisons because cores can classify overlapping waits differently.
+
 ### Cycle attribution
 
 `primary` counts each measured cycle once. A retirement always counts as

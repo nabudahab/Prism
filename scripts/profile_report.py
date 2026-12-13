@@ -73,6 +73,39 @@ def comparison_key(profile):
     return workload, boundary
 
 
+def dashboard(profiles):
+    """Keep each reference selector inside one measured workload and window."""
+    groups = {}
+    for number, profile in enumerate(profiles, 1):
+        workload, boundary = comparison_key(profile)
+        if not workload.get('binary_sha256'):
+            continue
+        key = json.dumps([workload, boundary, profile['hart']], sort_keys=True)
+        groups.setdefault(key, []).append((number, profile))
+
+    comparisons = []
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        first = members[0][1]
+        origins = all(p.get('tracks_bubbles') for _, p in members)
+        runs = []
+        for number, profile in members:
+            counts = profile['primary'] if origins else profile.get('same_cycle', profile['primary'])
+            if (counts.keys() != first['primary'].keys() or sum(counts.values()) != profile['cycles']
+                    or any(type(n) is not int or n < 0 for n in counts.values())):
+                raise ValueError(f'Run {number} has incompatible cycle counts')
+            runs.append({'label': f"{number} · {profile['configuration']['name']}",
+                         'cycles': profile['cycles'], 'counts': counts})
+        label = f"{first['workload']['name']} · {first['boundary']['mode']} · reference group {len(comparisons) + 1}"
+        comparisons.append({'label': label, 'runs': runs,
+                            'method': 'Bubble origin' if origins else 'Same cycle'})
+    if not comparisons:
+        return ''
+    template = Path(__file__).with_name('profile_dashboard.html').read_text(encoding='utf-8')
+    return template.replace('PROFILE_GROUPS', json.dumps(comparisons).replace('<', r'\u003c'))
+
+
 def render(profiles):
     runs = []
     details = []
@@ -105,6 +138,7 @@ def render(profiles):
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Prism performance profiles</title><style>{STYLE}</style>
 <main><h1>Prism performance profiles</h1><p>Cycle counts and share of each measurement window. {note}</p>
+{dashboard(profiles)}
 <div class="sheet"><table><thead><tr><th scope="col">Run</th><th scope="col">Workload</th>
 <th scope="col">Configuration</th><th scope="col">Window</th><th scope="col">Attribution</th><th scope="col">Cycles</th></tr></thead>
 <tbody>{''.join(runs)}</tbody></table></div>

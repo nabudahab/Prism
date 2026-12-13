@@ -1,0 +1,120 @@
+<section id="dashboard">
+<style>
+#dashboard { margin: 22px 0; padding: 18px; border-radius: 10px; background: white; }
+#dashboard h2 { margin-top: 0; }
+#dashboard label { display: inline-block; margin: 0 16px 12px 0; }
+#dashboard select { max-width: 100%; padding: 6px; font: inherit; }
+#dashboard button { display: grid; grid-template-columns: 24% 1fr 16% 16%; gap: 1%;
+    align-items: center; padding: 10px; text-align: left; width: 100%; border: 0;
+    font: inherit; font-variant-numeric: tabular-nums; color: inherit; background: white;
+    overflow-wrap: anywhere; cursor: pointer; }
+#dashboard button[aria-pressed=true] { background: #e3f1f8; }
+#dashboard button:hover { outline: 1px solid #5689a6; }
+#dashboard b { text-align: right; }
+#dashboard i { display: inline-block; height: 16px; }
+#dashboard .legend { display: inline-flex; align-items: center; gap: 6px; margin: 0 16px 10px 0; }
+#dashboard .legend i { width: 12px; height: 12px; }
+#dashboard td { min-width: 0; }
+@media(max-width: 650px) {
+    #dashboard button { grid-template-columns: 1fr 1fr 1fr; }
+    #dashboard .bar { grid-row: 2; grid-column: 1 / -1; }
+}
+</style>
+<h2>Where cycles change</h2>
+<label>Workload and window <select id="window"></select></label>
+<label>Reference <select id="reference"></select></label>
+<p id="method"></p>
+<div id="legend"></div>
+<p>Select a run to inspect its counts. The last two columns show cycles and cycles saved.</p>
+<div id="plots"></div>
+<div id="detail" class="sheet" aria-live="polite"></div>
+<script>
+(() => {
+    const groups = PROFILE_GROUPS;
+    const get = id => document.getElementById(id);
+    const windows = get('window');
+    const reference = get('reference');
+    const format = n => n.toLocaleString('en-US');
+    const signed = n => (n > 0 ? '+' : '') + format(n);
+    const colors = ['#31658d', '#d88729', '#298675', '#8960a7', '#b34a58'];
+    const categories = ['Retiring', 'Front end', 'Data', 'Dependency', 'Other'];
+    const bucket = {retiring: 0, fetch: 1, recovery: 1, data_access: 2, mmio: 2,
+                    store_queue_wait: 2, dependency: 3};
+    function add(parent, tag, text = '') {
+        const element = document.createElement(tag);
+        element.textContent = text;
+        parent.append(element);
+        return element;
+    }
+    categories.forEach((name, index) => {
+        const item = add(get('legend'), 'span');
+        item.className = 'legend';
+        add(item, 'i').style.background = colors[index];
+        item.append(name);
+    });
+    let selected;
+    function draw() {
+        const group = groups[windows.selectedIndex];
+        const runs = group.runs;
+        const first = runs[reference.selectedIndex];
+        const peak = Math.max(...runs.map(run => run.cycles));
+        const plots = get('plots');
+        plots.replaceChildren();
+        get('method').textContent = group.method + '. Compare totals across cores. Overlapping waits can be classified differently.';
+        runs.forEach((run, index) => {
+            const row = add(plots, 'button');
+            row.setAttribute('aria-pressed', index === selected);
+            row.onclick = () => {
+                selected = index;
+                draw();
+                plots.children[index].focus({preventScroll: true});
+            };
+            add(row, 'span', run.label);
+            const bar = add(row, 'span');
+            bar.className = 'bar';
+            const counts = categories.map(() => 0);
+            for (const [cause, count] of Object.entries(run.counts)) {
+                counts[bucket[cause] ?? 4] += count;
+            }
+            counts.forEach((value, i) => {
+                const segment = add(bar, 'i');
+                segment.style.background = colors[i];
+                segment.style.width = (100 * value / peak) + '%';
+                segment.title = categories[i] + ' · ' + format(value);
+            });
+            add(row, 'b', format(run.cycles));
+            add(row, 'b', first === run ? 'Reference' : signed(first.cycles - run.cycles));
+        });
+        const current = runs[selected];
+        const detail = get('detail');
+        detail.replaceChildren();
+        const table = add(detail, 'table');
+        const head = add(add(table, 'thead'), 'tr');
+        for (const label of ['Cause', first.label, current.label, 'Saved']) add(head, 'th', label);
+        const body = add(table, 'tbody');
+        function difference(name, before, after) {
+            const row = add(body, 'tr');
+            add(row, 'th', name.replaceAll('_', ' '));
+            add(row, 'td', format(before));
+            add(row, 'td', format(after));
+            add(row, 'td', signed(before - after));
+        }
+        for (const cause of Object.keys(first.counts)) {
+            if (first.counts[cause] || current.counts[cause]) {
+                difference(cause, first.counts[cause], current.counts[cause]);
+            }
+        }
+        difference('Total', first.cycles, current.cycles);
+    }
+    windows.onchange = () => {
+        reference.replaceChildren();
+        for (const run of groups[windows.selectedIndex].runs) add(reference, 'option', run.label);
+        selected = 1;
+        draw();
+    };
+    reference.onchange = draw;
+    for (const group of groups) add(windows, 'option', group.label);
+    windows.onchange();
+})();
+</script>
+</section>
