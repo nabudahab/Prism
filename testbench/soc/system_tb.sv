@@ -9,6 +9,9 @@
 `include "mmio_if.vh"
 `include "memory_port_if.vh"
 `include "soc_bench_bindings.vh"
+`ifndef PRISM_GATE_LEVEL_SOC
+`include "system_tb_performance.svh"
+`endif
 `ifdef PRISM_FABRIC_COHERENT
 `ifdef PRISM_HAS_DCACHE
 `include "dcache_uarch_pkg.vh"
@@ -47,6 +50,7 @@ module system_tb #(
     parameter int MAX_CPU_CYCLES = 20000,
     parameter int RAM_LAT = 1,
     parameter bit PROFILE_BASE = 0,
+    parameter bit PERFORMANCE_PROFILE = 0,
     parameter string RAM_IMAGE = "",
     parameter string ROM_IMAGE = "",
     parameter int CLOCK_HZ = 100000000,

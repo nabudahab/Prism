@@ -417,6 +417,134 @@ It runs each workload once, checks its status word and nonzero counts, and write
 Base's tile adds a `profile` record to each counter result: data stalls, loads, stores, load and store misses, and fabric beats in the same region.
 Its `load_misses` and `store_misses` need `PRISM_PROBE_DCACHE_CAPTURE_MISS` from the data cache; with the uncached transport, the record omits them.
 
+## Profile stalls and compare runs
+
+Measure where hart 0 spends simulation cycles while it runs a benchmark or an application.
+
+### Before you start
+
+- [Install the tools](getting-started.md)
+- [Measure a benchmark](#measure-a-benchmark)
+- [Simulate an application](firmware.md#2-simulate-an-application)
+
+### 1. Record a profile
+
+Add `PROFILE=1` to a Base benchmark or application run. The SoC testbench
+samples hart 0. The probe runs in simulation and adds no logic to the FPGA design.
+To record individual cycles, set `PROFILE_TRACE` to the maximum number of rows to keep.
+
+```sh
+make benchmark configs/base.toml PROGRAM=benchmarks/matrix_multiply.c PROFILE=1 PROFILE_TRACE=1000
+```
+
+Expect `Performance profile:` with the path to `profile.json`. With a trace
+limit, `cycles.csv` sits beside it and starts at the first measured cycle.
+The summary still counts the whole window. Its `trace.truncated` field says
+whether the trace reaches the last measured cycle.
+
+### 2. Compare profiles
+
+Pass the printed JSON path to the report script to create a standalone HTML file.
+
+```sh
+python3 scripts/profile_report.py /path/to/profile.json --output profile.html
+```
+
+Expect `Profile report:` with the path to `profile.html`. To compare runs, keep
+the first summary before reusing its output directory. Repeat the run after
+a hardware change and pass both paths to the script.
+
+```sh
+python3 scripts/profile_report.py /path/to/first/profile.json /path/to/second/profile.json --output local/profile.html
+```
+
+Expect `Profile report:` with the path to the HTML file. Open it to see each
+cause's cycle count and share of the window. The report shows cycle deltas
+against the first run when the workload and measurement boundaries match.
+The report reads version 1 summaries as same-cycle measurements. It omits primary
+deltas between runs that use different attribution methods.
+
+### Measurement windows
+
+| Run | First measured cycle | Last measured cycle |
+| --- | --- | --- |
+| `benchmark` with Spike | Retirement of `benchmark_start` | Retirement of `benchmark_end` |
+| `benchmark ARGS=--counters` | Cycle after the start `mcycle` read enters EX | Cycle when the end `mcycle` read enters EX |
+| `sim APP=... EXPECT=...` | Hart 0's first retirement in installed RAM | Last rising edge at or before UART and pin completion |
+| `sim APP=...` without `EXPECT` | Hart 0's first retirement in installed RAM | Retirement of hart 0's terminal masked WFI |
+
+The benchmark retirement profile includes the end marker's edge in its
+`retiring` count. The benchmark's instruction total excludes that marker.
+Application profiles include any ROM trap handling after the window opens.
+The application bench still checks its usual completion condition. On a
+multi-hart SoC, other harts can affect hart 0's waits through shared resources.
+The summary records the workload identity, core and cache settings, fabric,
+clock, hart and first and last cycles. Cycle 1 is the first rising edge after
+hart reset releases.
+
+### Cycle attribution
+
+`primary` counts each measured cycle once. A retirement always counts as
+`retiring`. On an empty retirement slot, Base follows the bubble back to the
+stage and cycle that created it. A held stage keeps its tag. A redirect
+replaces the tags of the slots it discards. An occupied stage that cannot
+advance creates a bubble each time the next stage drains.
+
+For example, a load-use dependency can insert an empty slot behind a load.
+If the load misses, the empty slot waits behind it. The memory wait accounts
+for the cycles when MEM cannot send the load to WB. Once the load retires,
+the empty slot behind it counts as `dependency`, even if the interlock has cleared.
+
+`same_cycle` counts retirement first, then the first active cause in the table.
+`active` counts every observed cause, including those on retirement edges.
+`overlap_cycles` counts edges with two or more active causes. `unknown` marks
+a slot with no identified cause in the corresponding view. A cause can
+start before the measurement window and reach retirement inside it.
+
+| Cause | Observation |
+| --- | --- |
+| `fence` | FENCE.I stops fetch, or an older fence blocks an access, a fence, a SYSTEM instruction or trap entry |
+| `store_queue_wait` | Queue capacity, partial forwarding overlap or a drain before uncached access, maintenance or acquiring a line lock |
+| `mmio` | Enabled data access in the MMIO window waiting for its response |
+| `data_access` | Other enabled data access waiting for the cache or fabric, or an atomic waiting for its line lock |
+| `atomic_execution` | Atomic sequencing between memory responses, including result preparation |
+| `divide` | Divider holds its EX instruction |
+| `recovery` | Branch or fence redirect, trap entry, or MRET, through the next packet entering EX |
+| `dependency` | Register use interlock or CSR ordering holds decode |
+| `fetch` | Enabled lookup waiting for a response or gathering a split instruction |
+| `sleep` | WFI stops younger work or waits for wakeup |
+
+`downstream` counts request edges with `wait` asserted for instruction,
+non-MMIO data and MMIO beats on hart 0's fabric interface, plus atomic line-lock
+waits. `data_clean_wait` counts every cycle a clean awaits acknowledgement,
+including cycles that overlap useful work. [Base FENCE](cores.md#non-blocking-fence)
+can retire during that wait. A beat can belong to a refill, a queue drain or
+another outstanding operation at the same time as the primary cause. Use the concurrent counts or
+cycle trace to check which conditions coincide. The `store_queue_probe`
+fields distinguish an unavailable probe from a cache with queue depth zero.
+Cycle trace PCs are hexadecimal. A blank retirement PC marks an edge without
+retirement. The `active` and `downstream` lists use `|` between conditions.
+For a tagged bubble, `origin_stage` identifies fetch, decode, execute or memory
+(`ORIGIN_IF`, `ORIGIN_ID`, `ORIGIN_EX`, `ORIGIN_MEM`). Look up `origin_cycle`
+in the `cycle` column to see what happened then. Several slots can be flushed
+on one edge. The origin fields are blank on retirement and for untagged slots.
+
+### Profile another core
+
+A core can keep its simulation signals in one
+[probe file](../source/core_tiles/base/rtl/observation/core_performance_probe.svh).
+The [core manifest](manifests.md#core-components) advertises
+`performance_profile` and supplies `PRISM_PROBE_PERFORMANCE`.
+The SoC bench includes `core_performance_probe.svh` from the core's include path.
+Use `PRISM_PROFILE_TILE` to read the selected tile and `PRISM_PROFILE_BUS` to read its fabric port.
+
+Connect the [sampler](../testbench/soc/system_tb_performance.svh) to the hart
+clock, reset, retirement and issue events, PCs and observed waits. Tie
+`bubble` to `performance_profile_pkg::NO_GAP` for same-cycle attribution.
+For bubble tracking, set `TRACK_BUBBLES=1` and supply a `bubble_t` for the
+slot at retirement. Use the core's own advance, hold and flush decisions to
+move tags. Keep the probe in the testbench so upstream RTL stays unmodified.
+
 ## Which check for which change
 
 | Change | Check |

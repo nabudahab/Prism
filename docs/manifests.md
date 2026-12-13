@@ -432,6 +432,7 @@ The [core tutorial](adding-a-core.md) shows the minimum integration.
 | `native_march` | Derived | Elaborated hardware ISA |
 | `compiler_abi` | No | E uses `ilp32e`. I defaults to `ilp32`. `ilp32f` requires F. `ilp32d` requires D. |
 | `benchmark_counters` | For counter benchmarks | `true` when writing zero to `mcountinhibit` is legal in M-mode and `mcycle` and `minstret` count afterward. |
+| `performance_profile` | For `PROFILE=1` | `true` with `PRISM_PROBE_PERFORMANCE` in `integration.defines` and a [`core_performance_probe.svh` binding](verification.md#profile-another-core) in the core's include path. |
 | `evidence` | Yes | Nonempty component-relative source list |
 | `limitations` | Yes | Behavior constraints; empty list permitted |
 | `mmio` | For a boot service | `"implemented"` |
@@ -482,6 +483,10 @@ When both caches set it to `true`, the build uses the data cache's
 | `capabilities.allocates_lines` | No | Boolean; `false` identifies a nonallocating transport; defaults to `true` |
 | `capabilities.store_queue` | No | Boolean. `true` identifies a cache with a store queue. |
 | `entrypoints.<entry>.integration.defines` | No | RTL defines for a tile that selects this `instruction_cache` or `data_cache` entry point, such as the [benchmark probes](verification.md#measure-a-benchmark) |
+
+A data cache can declare `PRISM_PROBE_STORE_QUEUE` for its simulation
+entry point and supply `store_queue_performance_probe.svh` in its include
+path for queue waits in the [performance profile](verification.md#profile-stalls-and-compare-runs).
 
 `probed_data` consumes `COHERENCE_PROTOCOL` through the bare identifier macro
 `PRISM_DCACHE_COHERENCE_PROTOCOL` in the generated `dcache_config.vh`. Its

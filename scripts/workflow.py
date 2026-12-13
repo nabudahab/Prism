@@ -101,6 +101,8 @@ VARIABLES = {
     'CYCLES': ('fixed gls comparison window in CPU cycles', _positive),
     'MAX_CYCLES': ('failure timeout in CPU cycles', _positive),
     'MAX_INSTRUCTIONS': ('reference instruction limit', _positive),
+    'PROFILE': ('1 measures hart 0 stall causes', _flag),
+    'PROFILE_TRACE': ('maximum cycles to capture in a performance trace', _positive),
     'TIMEOUT_MS': ('simulated APP timeout in ms; default 100', _positive),
     'SIMULATOR': ('verilator or xsim', _choice('verilator', 'xsim')),
     'GUI': ('1 opens the Xsim waveform viewer', _flag),
@@ -137,10 +139,11 @@ VERBS = {
     'check': Verb(('soc', 'system'), ('TOOLCHAIN', 'OUTPUT'), 'Validate a configuration and prepare generated inputs'),
     'lint': Verb(('soc', 'system'), ('BENCH',), 'Elaborate connected RTL with Verilator'),
     'sim': Verb(('component', 'soc', 'system'),
-                ('BENCH', 'CASE', 'COVERS', 'PROGRAM', 'IMAGE', 'APP', 'EXPECT', 'TIMEOUT_MS',
+                ('BENCH', 'CASE', 'COVERS', 'PROGRAM', 'IMAGE', 'APP', 'EXPECT', 'TIMEOUT_MS', 'PROFILE', 'PROFILE_TRACE',
                  'MAX_CYCLES', 'MAX_INSTRUCTIONS', 'SIMULATOR', 'GUI', 'JOBS', 'OUTPUT', 'ARGS'),
                 'Run the manifest suite, selected benches or programs, or a ROM-loaded application'),
-    'benchmark': Verb(('soc',), ('PROGRAM', 'MAX_CYCLES', 'MAX_INSTRUCTIONS', 'JOBS', 'OUTPUT', 'ARGS'),
+    'benchmark': Verb(('soc',), ('PROGRAM', 'MAX_CYCLES', 'MAX_INSTRUCTIONS', 'JOBS', 'OUTPUT', 'ARGS',
+                                   'PROFILE', 'PROFILE_TRACE'),
                       'Measure C workloads'),
     'synth': Verb(('soc', 'system'), ('BOUNDARY', 'PLATFORM', 'TOOLCHAIN', 'GOAL', 'THREADS', 'OUTPUT'),
                   'Netlist, utilization and timing estimate'),
@@ -171,7 +174,7 @@ BOUNDARIES['route'] = BOUNDARIES['synth']
 OWNED_OPTIONS = {'--config', '--soc', '--system', '--isa', '--clock', '--parameter', '--latency', '--latencies',
                  '--ram-latency', '--cpu-mhz', '--part', '--platform', '--target', '--output', '--program',
                  '--image', '--simulator', '--gui', '--top', '--num-harts', '--max-cycles', '--max-instructions',
-                 '--threads'}
+                 '--threads', '--profile', '--profile-trace'}
 MAKE_STATE = ('MAKEFLAGS', 'MAKELEVEL', 'MFLAGS', 'MAKEOVERRIDES')
 
 
@@ -260,6 +263,9 @@ def parse(argv, environ):
         owned = sorted(OWNED_OPTIONS & {word.split('=', 1)[0] for word in values['ARGS']})
         raise ValueError('ARGS cannot set ' + ', '.join(owned) +
                          '; the manifest, a bench description or a Make variable owns it')
+    if name in ('sim', 'benchmark'):
+        from scripts.build.performance import validate_options
+        validate_options(values.get('PROFILE', False), values.get('PROFILE_TRACE'))
     if name == 'sim':
         validate_sim_options(values)
     return name, manifest, values
@@ -275,7 +281,8 @@ def validate_sim_options(values):
     if 'APP' in modes:
         reject_options(values, SV_OPTIONS, 'APP simulation', 'Use EXPECT and TIMEOUT_MS for APP')
     else:
-        reject_options(values, {'EXPECT', 'TIMEOUT_MS'}, 'this mode', 'Set APP to use EXPECT or TIMEOUT_MS')
+        reject_options(values, {'EXPECT', 'TIMEOUT_MS', 'PROFILE', 'PROFILE_TRACE'},
+                       'this mode', 'Set APP to use application simulation options')
     if 'IMAGE' in modes and 'BENCH' not in values:
         raise ValueError('sim: IMAGE needs BENCH to choose a program bench')
     if not modes and 'BENCH' not in values:
@@ -528,7 +535,8 @@ def sim_app(verb, manifest, values):
     with Action(verb, manifest, values, output) as action:
         action.record['application_simulation'] = simulate(
             layout, values['APP'], output, expect=values.get('EXPECT'),
-            timeout_ms=values.get('TIMEOUT_MS', 100), record=action.record)
+            timeout_ms=values.get('TIMEOUT_MS', 100), record=action.record,
+            profile=values.get('PROFILE', False), profile_trace=values.get('PROFILE_TRACE'))
 
 
 def benchmark(verb, manifest, kind, values):
@@ -541,6 +549,10 @@ def benchmark(verb, manifest, kind, values):
                      '--max-instructions', values.get('MAX_INSTRUCTIONS', 5_000_000)]
         if 'PROGRAM' in values:
             arguments += ['--program', values['PROGRAM']]
+        if values.get('PROFILE'):
+            arguments.append('--profile')
+        if 'PROFILE_TRACE' in values:
+            arguments += ['--profile-trace', values['PROFILE_TRACE']]
         action.python('verification/benchmark.py', *arguments, *values.get('ARGS', []), config=manifest)
 
 

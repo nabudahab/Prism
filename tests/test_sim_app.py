@@ -120,12 +120,14 @@ class ApplicationValidationTests(unittest.TestCase):
         self.app.write_bytes(self.image())
         verb, manifest, values = workflow.parse(
             ['sim', str(fixture_path('scalar')), f'APP={self.app}', 'EXPECT=Hello world',
-             'TIMEOUT_MS=42', f'OUTPUT={self.output / "run"}'], {})
+             'TIMEOUT_MS=42', 'PROFILE=1', 'PROFILE_TRACE=25', f'OUTPUT={self.output / "run"}'], {})
         with patch.object(sim_app, 'simulate', return_value={'result': 'passed'}) as run, \
                 redirect_stdout(io.StringIO()):
             workflow.dispatch(verb, manifest, values)
         self.assertEqual(run.call_args.kwargs['expect'], 'Hello world')
         self.assertEqual(run.call_args.kwargs['timeout_ms'], 42)
+        self.assertTrue(run.call_args.kwargs['profile'])
+        self.assertEqual(run.call_args.kwargs['profile_trace'], 25)
         self.assertEqual(run.call_args.args[0].target_clock_mhz, self.layout.config['target_clock_mhz'])
         record = json.loads((self.output / 'run/run.json').read_text())
         self.assertEqual(record['application_simulation'], {'result': 'passed'})

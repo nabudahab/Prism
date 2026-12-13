@@ -35,6 +35,10 @@
         (application_outputs & APP_OUTPUT_MASK) === APP_OUTPUT_VALUE;
 
     if (CASE == "application") begin : application
+        localparam bit PROFILE_APPLICATION = 1;
+`define PRISM_PROFILE_DUT system_tb.app.dut
+`include "system_tb_performance_probe.svh"
+`undef PRISM_PROFILE_DUT
         `include "system_tb_app_run.svh"
     end
     else if (CASE == "uart_loader") begin : uart_loader

@@ -26,7 +26,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.build import dcache
+from scripts.build import dcache, performance
 from scripts.build.layout import Layout
 from program_io import (
     execute,
@@ -55,7 +55,7 @@ def symbols(elf):
     }
 
 
-def build_model(output):
+def build_model(output, *, profile=False):
     """Reuse the SoC program simulator while its build inputs match."""
     model = output / "model"
     model.mkdir(parents=True, exist_ok=True)
@@ -72,8 +72,9 @@ def build_model(output):
         *sorted(harness.parent.glob("system_tb_*.svh")),
     ]
     fingerprint = build_fingerprint(sources)
+    model_key = f"{fingerprint}:profile={int(profile)}"
     identity = model / "inputs.sha256"
-    if not binary.exists() or not identity.exists() or identity.read_text().strip() != fingerprint:
+    if not binary.exists() or not identity.exists() or identity.read_text().strip() != model_key:
         # Publish the build identity only after the compile and the input recheck.
         identity.unlink(missing_ok=True)
         execute(
@@ -94,6 +95,7 @@ def build_model(output):
                 "--top-module",
                 "system_tb",
                 "-GPROGRAM=1",  # elaborate the RAM program case
+                f"-GPERFORMANCE_PROFILE={int(profile)}",
                 "-I" + str(harness.parent),
                 "--Mdir",
                 model,
@@ -108,11 +110,11 @@ def build_model(output):
         )
         if build_fingerprint(sources) != fingerprint:
             raise RuntimeError("Simulator inputs changed while compiling; rerun the benchmark")
-        identity.write_text(fingerprint + "\n")
+        identity.write_text(model_key + "\n")
     return binary
 
 
-def run_benchmark(program, output, binary, args):
+def run_benchmark(program, output, binary, args, profile_config):
     """Count one region after checking the complete program run against Spike."""
     work = output / "runs" / program.stem
     work.mkdir(parents=True, exist_ok=True)
@@ -124,6 +126,7 @@ def run_benchmark(program, output, binary, args):
     if labels["benchmark_start"] == labels["benchmark_end"]:
         raise RuntimeError("Empty benchmark measurement region")
     # Terminal WFI triggers cleanup so dirty cache lines reach the final RAM dump.
+    profile_output = work / "profile"
     comparison = compare_streams(
         [
             binary,
@@ -135,6 +138,7 @@ def run_benchmark(program, output, binary, args):
             f"+MEASURE_START={labels['benchmark_start']:x}",
             f"+MEASURE_END={labels['benchmark_end']:x}",
             f"+MAX_CYCLES={args.max_cycles}",
+            *(performance.capture_args(profile_output, args.profile_trace) if args.profile else []),
         ],
         reference_command(work, args.max_instructions, rtl_input=True),
         work,
@@ -183,6 +187,16 @@ def run_benchmark(program, output, binary, args):
         "checksum": actual_memory[(labels["benchmark_checksum"] - LAYOUT.memory["ram_base"]) // 4],
         **metrics,
     }
+    if args.profile:
+        workload = {'name': result['name'], 'source': result['program'],
+                    'source_sha256': result['program_sha256'],
+                    'binary_sha256': performance.sha256(work / 'program.bin')}
+        path = performance.publish(profile_output, config=profile_config, workload=workload,
+                                   boundary={'mode': 'benchmark_retirement',
+                                             'end_pc': hex(labels['benchmark_end'])},
+                                   trace_limit=args.profile_trace, expected_cycles=metrics['region_cycles'],
+                                   expected_retiring=expected_instructions + 1)
+        result['performance_profile'] = str(path.relative_to(output))
     finish_case(work, passed=True)  # keep metrics and drop successful RAM dumps
     return result
 
@@ -200,11 +214,16 @@ def main():
     parser.add_argument(
         "--counters", action="store_true", help="use the common minimal-system CSR counter runner"
     )
+    parser.add_argument("--profile", action="store_true", help="measure hart 0 stall causes")
+    parser.add_argument("--profile-trace", type=int, help="maximum profile cycles to trace")
     args = parser.parse_args()
+    performance.validate_options(args.profile, args.profile_trace)
     if (args.max_cycles is not None and args.max_cycles < 1) or args.max_instructions < 1:
         parser.error("limits must be positive")
 
     LAYOUT = Layout()
+    if args.profile:
+        performance.require_probe(LAYOUT)
     args.max_cycles = dcache.cycle_limit(5_000_000, LAYOUT, explicit=args.max_cycles)
     if args.output is None:
         args.output = LAYOUT.verify_dir.parent / "benchmark"
@@ -228,8 +247,10 @@ def main():
         work = output / 'runs' / program.stem
         work.mkdir(parents=True, exist_ok=True)
         reset_case(work)
-    binary = build_model(output)
-    rows = [run_benchmark(p.resolve(), output, binary, args) for p in programs]
+        performance.reset(work / 'profile')
+    profile_config = performance.configuration(LAYOUT, clock_hz=100_000_000, ram_read_cycles=1) if args.profile else None
+    binary = build_model(output, profile=args.profile)
+    rows = [run_benchmark(p.resolve(), output, binary, args, profile_config) for p in programs]
     result = {"configuration": LAYOUT.name, "rtl_sha256": digest, "benchmarks": rows}
     result["isa"] = LAYOUT.isa
     result["extensions"] = LAYOUT.extensions

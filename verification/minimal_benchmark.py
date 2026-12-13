@@ -23,7 +23,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.build import isa
+from scripts.build import isa, performance
 from scripts.build.artifacts import compiler_flags, execute, store, verilator_environment, verilator_jobs
 from program_io import build_fingerprint, benchmark_programs
 
@@ -120,7 +120,7 @@ def benchmark_capabilities(layout):
     return getattr(layout, 'tile', {}).get('capabilities', {})
 
 
-def build_model(layout, out, ram_latency=1):
+def build_model(layout, out, ram_latency=1, *, profile=False):
     """Build the RAM program case for one RAM latency in clock cycles."""
     model = out / f'model-lat{ram_latency}'
     model.mkdir(parents=True, exist_ok=True)
@@ -137,6 +137,7 @@ def build_model(layout, out, ram_latency=1):
     parameters = {
         **benchmark_capabilities(layout).get('benchmark_parameters', {}),
         'RAM_LAT': ram_latency,
+        'PERFORMANCE_PROFILE': int(profile),
     }
     overrides = [f'-G{name}={value}' for name, value in parameters.items()]
     # Overrides also affect elaboration, even when the source files match.
@@ -194,8 +195,11 @@ def run_suite(layout, args):
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     store().bind(out)
-    binary = build_model(layout, out)
+    for program in programs:
+        performance.reset(out / 'runs' / program.stem / 'profile')
     digest = layout.digest()
+    profile_config = performance.configuration(layout, clock_hz=100_000_000, ram_read_cycles=1) if args.profile else None
+    binary = build_model(layout, out, profile=args.profile)
     profile_prefix = benchmark_capabilities(layout).get('benchmark_profile_prefix')
     rows = []
     for program in programs:
@@ -203,6 +207,7 @@ def run_suite(layout, args):
         work = out / 'runs' / program.stem
         labels, image_hash = build_program(layout, program, work)
 
+        profile_output = work / 'profile'
         dump = work / 'sample.hex'
         log = work / 'sample.log'
         execute(
@@ -214,6 +219,7 @@ def run_suite(layout, args):
                 f'+MAX_CYCLES={args.max_cycles}',
                 f'+REGION_START={labels["benchmark_counter_start"]:x}',
                 f'+REGION_END={labels["benchmark_counter_end"]:x}',
+                *(performance.capture_args(profile_output, args.profile_trace, counters=True) if args.profile else []),
             ],
             log,
             timeout=180,  # wall-clock guard in addition to +MAX_CYCLES
@@ -240,6 +246,16 @@ def run_suite(layout, args):
             if sample['profile']['cycles'] != sample['cycles']:
                 raise RuntimeError('Profile window disagrees with native mcycle')
         ipc = sample['instructions'] / sample['cycles']
+        if args.profile:
+            workload = {'name': program.stem,
+                        'source': str(program.relative_to(ROOT) if program.is_relative_to(ROOT) else program),
+                        'source_sha256': performance.sha256(program),
+                        'binary_sha256': performance.sha256(work / 'program.bin')}
+            path = performance.publish(profile_output, config=profile_config, workload=workload,
+                                       boundary={'mode': 'benchmark_counter',
+                                                 'end_pc': hex(labels['benchmark_counter_end'])},
+                                       trace_limit=args.profile_trace, expected_cycles=sample['cycles'])
+            sample['performance_profile'] = str(path.relative_to(out))
         rows.append({'name': program.stem, 'image_sha256': image_hash, **sample, 'ipc': ipc})
         print(
             f"PASS {layout.name} {program.stem}: {sample['instructions']} instructions, {sample['cycles']} cycles, {ipc:.6f} IPC",

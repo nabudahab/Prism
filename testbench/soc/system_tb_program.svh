@@ -72,6 +72,11 @@
     `undef PRISM_CONNECT_gpio_in
     `undef PRISM_CONNECT_gpio_b_in
     `undef PRISM_CONNECT_gpio_out
+    localparam bit PROFILE_APPLICATION = 0;
+`define PRISM_PROFILE_DUT system_tb.program_mode.DUT
+`include "system_tb_performance_probe.svh"
+`undef PRISM_PROFILE_DUT
+
     word_t expected[soc_config_pkg::RAM_BYTES/4];
     bit expected_mask[soc_config_pkg::RAM_BYTES/4];
     string image_path;
@@ -360,6 +365,7 @@
                     $fclose(stream);
                 end
                 $fclose(trace_file);
+                finish_performance(1'b0);
                 if (measure_region && !region_finished) begin
                     $fatal(1, "Measurement region did not finish");
                 end

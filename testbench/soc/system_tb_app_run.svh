@@ -73,6 +73,10 @@
 
         initial begin
             wait (expect_matched && application_outputs_match && !decoding_uart);
+            if (PERFORMANCE_PROFILE) begin
+                #1ps; // Include the hart edge if it coincides with UART completion.
+                finish_performance(1'b1);
+            end
             $display("\nPASS: application UART EXPECT matched");
             $finish;
         end
@@ -80,6 +84,7 @@
         initial begin
             wait (n_rst && !has_expect && halted);
             wait (application_outputs_match);
+            finish_performance(1'b0);
             $display("\nPASS: application masked-WFI completion");
             $finish;
         end

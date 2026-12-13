@@ -26,6 +26,7 @@ files = [
   "rtl/interfaces/multiplier_if.vh",
   "rtl/interfaces/divider_if.vh",
   "rtl/observation/datapath_reporter.sv",
+  "rtl/observation/core_performance_probe.svh",
   "rtl/packages/core_uarch_pkg.vh",
   "rtl/packages/datapath_packets_pkg.vh",
   "rtl/pipeline/datapath.sv",
@@ -47,7 +48,7 @@ test_dirs = [
 # datapath's pipeline signals for its stall, redirect and profile counters.
 # SoC benches find the tile's data cache at data_cache_instance.
 [integration]
-defines = ["PRISM_PROBE_TILE_CHANNELS", "PRISM_PROBE_BASE_PIPELINE"]
+defines = ["PRISM_PROBE_TILE_CHANNELS", "PRISM_PROBE_BASE_PIPELINE", "PRISM_PROBE_PERFORMANCE"]
 data_cache_instance = "data_cache"
 
 [microarchitecture]
@@ -73,6 +74,7 @@ validated_execution_contracts = ["prism_ram_upload_v1"]
 status = "partial"
 xlen = 32
 benchmark_counters = true
+performance_profile = true
 boot_hart_probe = true
 trap_state_probe = true
 validated_trap_programs = true

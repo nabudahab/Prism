@@ -15,6 +15,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from scripts.build import performance
 from scripts.build.software import boot_service, runtime_profile
 from scripts.firmware import build, word_image
 from scripts.uart_upload import load_image
@@ -155,8 +156,10 @@ def execute(command, output, log, *, live=False, record=None, timeout=180):
 
 
 def simulate(layout, app, output, *, expect=None, timeout_ms=100, record=None,
-             loopbacks=None, pin_expectations=None, rx_trigger=None, rx_byte=0):
+             loopbacks=None, pin_expectations=None, rx_trigger=None, rx_byte=0,
+             profile=False, profile_trace=None):
     """Simulate app on layout's SoC; return the simulation.json record."""
+    performance.validate_options(profile, profile_trace)
     if type(timeout_ms) is not int or not 0 < timeout_ms < 2**31:
         raise ValueError('Application simulation timeout-ms must be positive and below 2^31')
     if expect == '':
@@ -169,16 +172,30 @@ def simulate(layout, app, output, *, expect=None, timeout_ms=100, record=None,
         output = Path(output).resolve()
         model = budget.bind(output / 'model', generated=True)
         (output / 'simulation.json').unlink(missing_ok=True)
+        profile_output = output / 'profile'
+        performance.reset(profile_output)
+        if profile:
+            performance.require_probe(layout)
+            profile_elf = Path(app).resolve()
+            elf_hash = performance.sha256(profile_elf)
         ram = prepare(layout, app, output, loopbacks=loopbacks, pin_expectations=pin_expectations)
         loader = build('loader', output / 'loader', clock_hz=round(layout.target_clock_mhz * 1_000_000),
                        peripheral_hz=PERIPHERAL_HZ, selected_layout=layout)
+        if profile:
+            config = performance.configuration(layout, clock_hz=loader['clock_hz'],
+                                               peripheral_hz=loader['peripheral_hz'],
+                                               ram_read_cycles=None if layout.external_memory else 1)
+            workload = {'name': profile_elf.stem, 'elf': str(profile_elf),
+                        'binary_sha256': elf_hash, 'baud': loader['baud'],
+                        'loopbacks': loopbacks or {}, 'pin_expectations': pin_expectations or {},
+                        'rx_trigger': rx_trigger, 'rx_byte': rx_byte}
         command = [os.environ.get('VERILATOR', 'verilator'), '--binary', '--timing', '--assert',
                    '-Wno-fatal', '-Wno-WIDTH', '--build-jobs', str(verilator_jobs()), *compiler_flags(),
                    *layout.verilator_flags(),
                    '-I' + str(output),
                    '-I' + str(ROOT / 'verification'), '-I' + str(ROOT / 'testbench/soc'),
                    '+define+PRISM_SYSTEM_APP', '--top-module', 'system_tb', '-GCASE="application"',
-                   '-GASYNC_PERIPHERALS=1', f'-GRAM_IMAGE="{ram}"',
+                   '-GASYNC_PERIPHERALS=1', f'-GRAM_IMAGE="{ram}"', f'-GPERFORMANCE_PROFILE={int(profile)}',
                    f'-GROM_IMAGE="{output / "loader/boot_rom.mem"}"',
                    f'-GCLOCK_HZ={loader["clock_hz"]}', f'-GPERIPHERAL_HZ={loader["peripheral_hz"]}',
                    f'-GBAUD={loader["baud"]}', '--Mdir', model, '-o', 'simulate',
@@ -192,6 +209,8 @@ def simulate(layout, app, output, *, expect=None, timeout_ms=100, record=None,
         compile_model(command, output / 'compile.log')
         command = [model / 'simulate', f'+TIMEOUT_MS={timeout_ms}']
         command += [f'+EXPECT={expect}'] if expect is not None else ['+FINISH_ON_WFI']
+        if profile:
+            command += performance.capture_args(profile_output, profile_trace)
         execute(command, output, output / 'simulate.log', live=True, record=record, timeout=300)
         if 'PASS: application' not in (output / 'simulate.log').read_text(errors='replace'):
             raise RuntimeError(f'Simulator exited without application completion; see {output / "simulate.log"}')
@@ -200,5 +219,14 @@ def simulate(layout, app, output, *, expect=None, timeout_ms=100, record=None,
                   'clock_hz': loader['clock_hz'], 'peripheral_hz': loader['peripheral_hz'], 'baud': loader['baud']}
         result.update(loopbacks=loopbacks or {}, pin_expectations=pin_expectations or {},
                       rx_trigger=rx_trigger, rx_byte=rx_byte)
+        if profile:
+            if layout.digest() != config['rtl_sha256'] or performance.sha256(profile_elf) != workload['binary_sha256']:
+                raise RuntimeError('Application or hardware inputs changed during profiling; rerun the simulation')
+            end = 'uart_expect_and_pins' if expect is not None else 'masked_wfi_retirement'
+            path = performance.publish(profile_output, config=config, workload=workload,
+                                       boundary={'mode': 'application', 'start': 'first_installed_ram_retirement',
+                                                 'end': end, 'expect': expect},
+                                       trace_limit=profile_trace)
+            result['performance_profile'] = str(path.relative_to(output))
         (output / 'simulation.json').write_text(json.dumps(result, indent=2) + '\n')
         return result
