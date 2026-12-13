@@ -23,7 +23,7 @@ from scripts.build.objects import Bench
 from scripts.build.system import Clock, SoC, System, SystemLayout
 from scripts.build.tiles import load as load_tile
 from tests.soc_inputs import fixture_input, fixture_path, soc_text
-from tests.tile_inputs import tile_soc
+from tests.tile_inputs import tile_soc, transport_for
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHES = ROOT / 'source/caches'
@@ -212,6 +212,14 @@ default = 2
                                                                            'coherent_line_bytes': 16}}, 'fabric')
         dcache.check_coherent_line({**cache, 'microarchitecture': {'DIDX_W': 3, 'DLINE_BYTES': 16}},
                                    'cache', fabric, 'fabric')
+        flexible = {**fabric, 'capabilities': {'coherent_line_bytes': 16, 'coherent_line_sizes': [16, 32]}}
+        self.assertEqual(dcache.check_coherent_line(cache, 'cache', flexible, 'fabric'), 32)
+        self.assertIn('PRISM_COHERENCE_LINE_BYTES 32', dcache.coherence_configuration(32, flexible, 'fabric'))
+        self.assertIn('PRISM_COHERENCE_LINE_BYTES 16', dcache.coherence_configuration(None, flexible, 'fabric'))
+        for supported in (True, [16, 24], [32]):
+            malformed = {**fabric, 'capabilities': {'coherent_line_bytes': 16, 'coherent_line_sizes': supported}}
+            with self.subTest(supported=supported), self.assertRaisesRegex(ValueError, 'coherent line sizes'):
+                dcache.coherence_configuration(None, malformed, 'fabric')
         # A private fabric or a cache without a coherent port has no line contract.
         dcache.check_coherent_line(cache, 'cache', {'interfaces': {}}, 'fabric')
         dcache.check_coherent_line({**cache, 'interfaces': {}}, 'cache', fabric, 'fabric')
@@ -370,6 +378,14 @@ default = 2
         self.assertEqual(count, 2)
         soc = self.root / 'array.toml'
         soc.write_text('tiles = ' + json.dumps([str(fixture_tile), str(supplied_tile)]) + '\n' + text)
+        self.assertNotEqual(expected[0]['data']['DLINE_BYTES'], expected[1]['data']['DLINE_BYTES'])
+        with self.assertRaisesRegex(ValueError, r'Slot 1:.*DLINE_BYTES=.*differs from the .* other coherent caches'):
+            Layout(soc, build_root=self.root / 'array')
+
+        # Set count and ways may vary while both allocating caches use the same line size.
+        expected[0]['data']['DLINE_BYTES'] = expected[1]['data']['DLINE_BYTES']
+        data_path = (supplied_tile.parent / tile_data['data_cache']).resolve()
+        self.variant(data_path, **expected[0]['data'])
         selected = Layout(soc, build_root=self.root / 'array')
         for child, channels in zip(selected.tiles, expected):
             for channel, values in channels.items():
@@ -380,6 +396,20 @@ default = 2
         isolated = (selected.generated / 'tile_1.sv').read_text()
         for package in packages:
             self.assertIn('package prism_slot1_' + package + ';', isolated)
+
+        # A nonallocating first slot shares the later allocating slot's snoop payload width.
+        other_line = changed_geometry(Components().load(data_path), {})['DLINE_BYTES']
+        self.variant(data_path, DLINE_BYTES=other_line)
+        transport = transport_for(core, 'data')
+        cacheless = self.root / 'cacheless_tile.toml'
+        cacheless.write_text(f'name = "cacheless_fixture"\ncore = {json.dumps(str(core))}\n'
+                             f'data_cache = {json.dumps(str(transport))}\n'
+                             f'instruction_cache = {json.dumps(str(transport_for(core, "instruction")))}\n')
+        soc.write_text('tiles = ' + json.dumps([str(cacheless), str(fixture_tile)]) + '\n' + text)
+        selected = Layout(soc, build_root=self.root / 'array')
+        for child in selected.tiles:
+            header = child.generated / 'coherence_config.vh'
+            self.assertIn(f'PRISM_COHERENCE_LINE_BYTES {other_line}', header.read_text())
 
     @unittest.skipUnless(shutil.which('verilator'), 'Verilator unavailable')
     def test_switching_a_system_soc_between_one_tile_and_an_array_matches_fresh_builds(self):

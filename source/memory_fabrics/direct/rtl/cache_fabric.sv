@@ -49,8 +49,7 @@ module cache_fabric #(
     typedef enum logic [2:0] {
         IDLE,        // The tile owns the port; a master may be granted.
         SNOOP,       // The tile looks the master's line up.
-        DRAIN_LOW,   // The tile's MODIFIED line reaches memory ahead of the beat.
-        DRAIN_HIGH,
+        DRAIN,       // The tile's MODIFIED line reaches memory ahead of the beat.
         BEAT         // The master's masked beat.
     } state_t;
 
@@ -71,11 +70,13 @@ module cache_fabric #(
     master_t selected;
     logic grant; // the selected master takes the port on this edge
     logic master_turn; // a master waited through a tile beat and goes next
-    logic line_open; // the tile's line transaction has completed its low beat
-    logic line_request; // the tile's data beat belongs to a two-beat line transaction
+    logic line_open; // The tile has completed a nonfinal beat of its line.
+    logic line_request;
     logic tile_upgrade; // the tile requests sole ownership of a SHARED line
     logic lock_held; // the tile's lock is in effect
     logic [31:LINE_OFFSET_W] owner_line;
+    line_beat_t drain_beat;
+    localparam line_beat_t LAST_BEAT = line_beat_t'(LINE_BEATS - 1);
 
     // Master ports flattened for variable indexing by owner.
     logic [MASTER_PORTS-1:0] master_valid;
@@ -120,11 +121,12 @@ module cache_fabric #(
         ramif.write_data = data_owner ? cache_bus.data_write_data : '0;
         ramif.byte_enable = data_owner ? cache_bus.data_mask : 8'hff;
         case (state)
-            DRAIN_LOW, DRAIN_HIGH: begin
+            DRAIN: begin
                 ramif.valid = 1'b1;
                 ramif.operation = MEMORY_WRITE;
-                ramif.address = {owner_line, (state == DRAIN_HIGH), 3'b000};
-                ramif.write_data = coherent.snoop_line[state == DRAIN_HIGH];
+                ramif.address = {owner_line, {LINE_OFFSET_W{1'b0}}} |
+                    (32'(drain_beat) << $clog2(BEAT_BYTES));
+                ramif.write_data = coherent.snoop_line[drain_beat];
                 ramif.byte_enable = '1;
             end
 
@@ -194,6 +196,7 @@ module cache_fabric #(
         assign search_start = '0;
         assign master_turn = 1'b0;
         assign line_open = 1'b0;
+        assign drain_beat = '0;
         assign lock_held = 1'b0;
     end
     else begin : snooping
@@ -240,22 +243,22 @@ module cache_fabric #(
                 SNOOP: begin
                     coherent.snoop_command = master_write[owner] ? SNOOP_INVALIDATE : SNOOP_READ;
                     if (coherent.snoop_response == SNOOP_DIRTY) begin
-                        next_state = DRAIN_LOW;
+                        next_state = DRAIN;
                     end
                     else if (coherent.snoop_response != SNOOP_PENDING) begin
                         next_state = BEAT;
                     end
                 end
 
-                DRAIN_LOW, DRAIN_HIGH: begin
+                DRAIN: begin
                     if (complete) begin
                         if (ramif.error) begin
                             coherent.snoop_command = SNOOP_WRITE_FAILED;
                             master_ready[owner] = 1'b1;
                             next_state = IDLE;
                         end
-                        else begin
-                            next_state = state == DRAIN_LOW ? DRAIN_HIGH : BEAT;
+                        else if (drain_beat == LAST_BEAT) begin
+                            next_state = BEAT;
                         end
                     end
                 end
@@ -281,9 +284,13 @@ module cache_fabric #(
                 master_turn <= 1'b0;
                 line_open <= 1'b0;
                 lock_held <= 1'b0;
+                drain_beat <= '0;
             end
             else begin
                 state <= next_state;
+                if (state == DRAIN && complete) begin
+                    drain_beat <= ramif.error || drain_beat == LAST_BEAT ? '0 : drain_beat + 1'b1;
+                end
                 if (grant) begin
                     owner <= selected;
                     search_start <= selected == master_t'(NUM_MASTERS - 1) ? '0 : selected + 1'b1;
@@ -299,10 +306,9 @@ module cache_fabric #(
                     master_turn <= 1'b1;
                 end
 
-                // A successful low beat of a line opens it; the next data
-                // completion, its high beat or a failure, closes it.
+                // Keep masters out until the final beat completes or a beat fails.
                 if (tile_port && data_owner && complete) begin
-                    line_open <= line_request && !cache_bus.data_address[3] && !ramif.error;
+                    line_open <= line_request && line_beat(cache_bus.data_address) != LAST_BEAT && !ramif.error;
                 end
 
                 // The lock takes effect once no master transaction runs on its line.

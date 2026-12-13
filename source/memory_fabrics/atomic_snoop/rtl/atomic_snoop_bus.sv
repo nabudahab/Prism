@@ -72,7 +72,8 @@ module atomic_snoop_bus #(
     localparam int REQUESTER_W = REQUESTERS > 1 ? $clog2(REQUESTERS) : 1;
     typedef logic [REQUESTER_W-1:0] requester_t;
 
-    // LOW/HIGH name the two beats of one line.
+    // LOW handles the first and any intermediate beats, HIGH the last
+    // beat of a multi-beat line. A one-beat line completes in LOW.
     typedef enum logic [3:0] {
         IDLE,           // Choose the next transaction.
         FETCH,          // One instruction beat from memory.
@@ -140,7 +141,10 @@ module atomic_snoop_bus #(
     logic fetch_complete; // The owner's instruction beat completes on this edge.
     logic write_failed; // Memory rejected a beat of the supplier's MODIFIED line.
     beat_t read_beat; // Beat returned to the owner: from memory or from the supplier.
-    logic supplied_high; // The supplier's beat in progress is the high half of its line.
+    line_beat_t beat_index; // Beat within the current line, shared by all line phases.
+    logic line_phase; // An owner transfer or an internal dirty-line drain.
+    logic last_beat;
+    logic next_is_last;
 
     typedef struct packed {
         bus_request_t operation; // Owner transaction kind.
@@ -185,10 +189,9 @@ module atomic_snoop_bus #(
     assign memory_beat = REGISTERED_REQUEST ? request_r : selected_beat;
     assign beat_available = !REGISTERED_REQUEST || request_valid;
 
-    // The owner paces a write-back's high beat with data_write
-    // (coherent_bus_if.vh), so neither memory nor the request stage takes it
-    // before the requester presents it.
-    assign beat_presented = state != WRITEBACK_HIGH || beat_writes[owner];
+    // Every write-back beat needs the owner's data_write. A clock crossing
+    // leaves it low while the previous completion travels back to the tile.
+    assign beat_presented = owner_request != BUS_WRITEBACK || beat_writes[owner];
     assign ramif.valid = n_rst && (memory_beat.read || memory_beat.write) &&
         beat_available && !response_valid;
     assign ramif.operation = memory_beat.instruction ? MEMORY_FETCH :
@@ -232,7 +235,7 @@ module atomic_snoop_bus #(
             end
 
             FLUSH_LOW: begin
-                data_done_on_source = !source_error;
+                data_done_on_source = !source_error || beat_index != '0;
             end
 
             DRAIN_LOW, DRAIN_HIGH: begin
@@ -556,36 +559,23 @@ module atomic_snoop_bus #(
         end
     end
 
-    assign supplied_high = state inside {FLUSH_HIGH, TRANSFER_HIGH};
+    assign line_phase = state inside {WRITEBACK_LOW, WRITEBACK_HIGH, READ_LOW, READ_HIGH,
+        FLUSH_LOW, FLUSH_HIGH, TRANSFER_LOW, TRANSFER_HIGH, DRAIN_LOW, DRAIN_HIGH};
+    assign last_beat = beat_index == line_beat_t'(LINE_BEATS - 1);
+    assign next_is_last = beat_index + 1'b1 == line_beat_t'(LINE_BEATS - 1);
 
-    // States of one transaction, by the winner's request (first_state picks
-    // the first; a beat state advances on target_done; every path ends in
-    // IDLE):
-    //   instruction fetch      FETCH
-    //   lock request           LOCK; lock_held sets on that edge
-    //   BUS_UNCACHED_*         UNCACHED
-    //   BUS_WRITEBACK          WRITEBACK_LOW, WRITEBACK_HIGH
-    //   BUS_UPGRADE            SNOOP, completing once every peer has answered
-    //   BUS_READ,              SNOOP, then by the peers' answers: FLUSH_LOW,
-    //   BUS_READ_EXCLUSIVE     FLUSH_HIGH from a MODIFIED peer; TRANSFER_LOW,
-    //                          TRANSFER_HIGH from a clean peer with FROM_PEER;
-    //                          otherwise READ_LOW, READ_HIGH
-    //   BUS_SNOOPED_*          SNOOP, then DRAIN_LOW, DRAIN_HIGH when a peer
-    //                          holds the line MODIFIED, then UNCACHED
-    // A rejected beat completes the owner's beat with error and returns to
-    // IDLE, except FLUSH_LOW, which continues at READ_LOW without an owner
-    // completion. A rejected FLUSH or DRAIN beat also sends
-    // SNOOP_WRITE_FAILED to the supplier. The owner sees each completion
-    // (data_wait, upgrade_wait, instruction_wait or a master's ready) from
-    // data_complete and fetch_complete or, with REGISTERED_RESPONSE, from the
-    // *_done_r bits.
-    // IDLE separates every two transactions, which gives the cache just served
-    // one edge to complete its hart access before it can be snooped again.
+    // IDLE chooses an owner. FETCH and UNCACHED issue one memory beat;
+    // WRITEBACK returns a victim in ascending beat order. SNOOP gathers peer
+    // answers before an upgrade completes or a line moves through READ (from
+    // memory), FLUSH (dirty peer through memory) or TRANSFER (clean peer).
+    // DRAIN restores a dirty peer's line before a masked UNCACHED access.
+    // Each completed line leaves one IDLE cycle for the requester to use it
+    // before another snoop can reach it.
     always_comb begin
         next_state = state;
         selected_beat = '{operation: owner_request, read: 1'b0, write: 1'b0, instruction: 1'b0,
             address: owner_address, write_data: write_beats[owner], mask: '1,
-            supplied_data: lines[supplier][supplied_high]};
+            supplied_data: lines[supplier][beat_index]};
         lookup_command = SNOOP_NONE;
         data_complete = 1'b0;
         data_error = 1'b0;
@@ -623,23 +613,12 @@ module atomic_snoop_bus #(
                 end
             end
 
-            // A failed low beat ends the write-back; the cache drops the line.
-            WRITEBACK_LOW: begin
-                selected_beat.write = 1'b1;
-                if (target_done) begin
-                    data_complete = 1'b1;
-                    data_error = target_error;
-                    next_state = target_error ? IDLE : WRITEBACK_HIGH;
-                end
-            end
-
-            // The high beat waits while the owner holds data_write low.
-            WRITEBACK_HIGH: begin
+            WRITEBACK_LOW, WRITEBACK_HIGH: begin
                 selected_beat.write = beat_presented;
                 if (target_done) begin
                     data_complete = 1'b1;
                     data_error = target_error;
-                    next_state = IDLE;
+                    next_state = target_error || last_beat ? IDLE : (next_is_last ? WRITEBACK_HIGH : WRITEBACK_LOW);
                 end
             end
 
@@ -674,78 +653,46 @@ module atomic_snoop_bus #(
                 end
             end
 
-            READ_LOW: begin
+            READ_LOW, READ_HIGH: begin
                 selected_beat.read = 1'b1;
                 if (target_done) begin
                     data_complete = 1'b1;
                     data_error = target_error;
-                    next_state = target_error ? IDLE : READ_HIGH;
+                    next_state = target_error || last_beat ? IDLE : (next_is_last ? READ_HIGH : READ_LOW);
                 end
             end
 
-            READ_HIGH: begin
-                selected_beat.read = 1'b1;
-                if (target_done) begin
-                    data_complete = 1'b1;
-                    data_error = target_error;
-                    next_state = IDLE;
-                end
-            end
-
-            // The owner consumes the supplier's beat after a successful memory
-            // write. A rejected low beat falls back before any owner completion,
-            // including while a response is staged.
-            FLUSH_LOW: begin
+            // A failed first write falls back to memory before the owner
+            // consumes any beat. A later failure ends the owner's refill.
+            FLUSH_LOW, FLUSH_HIGH: begin
                 selected_beat.write = 1'b1;
-                selected_beat.write_data = lines[supplier][0];
+                selected_beat.write_data = lines[supplier][beat_index];
                 if (target_done) begin
-                    if (target_error) begin
-                        write_failed = 1'b1;
+                    write_failed = target_error;
+                    if (target_error && beat_index == '0) begin
                         next_state = READ_LOW;
                     end
                     else begin
                         data_complete = 1'b1;
-                        next_state = FLUSH_HIGH;
+                        data_error = target_error;
+                        next_state = target_error || last_beat ? IDLE : (next_is_last ? FLUSH_HIGH : FLUSH_LOW);
                     end
                 end
             end
 
-            // The owner already holds the low beat, so a rejected high beat
-            // fails its transaction.
-            FLUSH_HIGH: begin
+            TRANSFER_LOW, TRANSFER_HIGH: begin
+                if (target_done) begin
+                    data_complete = 1'b1;
+                    next_state = last_beat ? IDLE : (next_is_last ? TRANSFER_HIGH : TRANSFER_LOW);
+                end
+            end
+
+            // The masked beat reaches memory only after the entire dirty
+            // line. An error reports the loss to the peer and the requester.
+            DRAIN_LOW, DRAIN_HIGH: begin
                 selected_beat.write = 1'b1;
-                selected_beat.write_data = lines[supplier][1];
-                if (target_done) begin
-                    data_complete = 1'b1;
-                    data_error = target_error;
-                    write_failed = target_error;
-                    next_state = IDLE;
-                end
-            end
-
-            TRANSFER_LOW: begin
-                if (target_done) begin
-                    data_complete = 1'b1;
-                    next_state = TRANSFER_HIGH;
-                end
-            end
-
-            TRANSFER_HIGH: begin
-                if (target_done) begin
-                    data_complete = 1'b1;
-                    next_state = IDLE;
-                end
-            end
-
-            // The supplier has already made its line SHARED or INVALID, so
-            // memory must take both beats before the owner's beat. A rejected
-            // beat loses the line: the supplier drops it, and the owner's beat
-            // completes with error without reaching memory, so the owner never
-            // reports success over data that was lost.
-            DRAIN_LOW: begin
-                selected_beat.write = 1'b1;
-                selected_beat.address = owner_line;
-                selected_beat.write_data = lines[supplier][0];
+                selected_beat.address = owner_line | (32'(beat_index) << $clog2(BEAT_BYTES));
+                selected_beat.write_data = lines[supplier][beat_index];
                 if (target_done) begin
                     if (target_error) begin
                         write_failed = 1'b1;
@@ -754,24 +701,7 @@ module atomic_snoop_bus #(
                         next_state = IDLE;
                     end
                     else begin
-                        next_state = DRAIN_HIGH;
-                    end
-                end
-            end
-
-            DRAIN_HIGH: begin
-                selected_beat.write = 1'b1;
-                selected_beat.address = owner_line | 32'd8; // High beat of the 16-byte line.
-                selected_beat.write_data = lines[supplier][1];
-                if (target_done) begin
-                    if (target_error) begin
-                        write_failed = 1'b1;
-                        data_complete = 1'b1;
-                        data_error = 1'b1;
-                        next_state = IDLE;
-                    end
-                    else begin
-                        next_state = UNCACHED;
+                        next_state = last_beat ? UNCACHED : (next_is_last ? DRAIN_HIGH : DRAIN_LOW);
                     end
                 end
             end
@@ -799,6 +729,7 @@ module atomic_snoop_bus #(
             owner_request <= BUS_IDLE;
             lookup_address <= '0;
             search_start <= '0;
+            beat_index <= '0;
             supplier <= '0;
             strongest <= SNOOP_MISS;
             lock_held <= '0;
@@ -810,6 +741,9 @@ module atomic_snoop_bus #(
         end
         else begin
             state <= next_state;
+            if (line_phase && target_done) begin
+                beat_index <= target_error || last_beat ? '0 : beat_index + 1'b1;
+            end
             if (state == IDLE && found) begin
                 owner <= selected;
                 owner_request <= selected_request;
@@ -849,7 +783,7 @@ module atomic_snoop_bus #(
 
             // The MODIFIED holder was the only holder and has dropped the
             // line, so the owner's copy from memory is the only one.
-            if (state == FLUSH_LOW && write_failed) begin
+            if (state == FLUSH_LOW && write_failed && beat_index == '0) begin
                 strongest <= SNOOP_MISS;
             end
 
@@ -861,12 +795,10 @@ module atomic_snoop_bus #(
 
 `ifndef SYNTHESIS
     logic line_state; // The owner transfers a line beat in this state.
-    logic high_state;
     logic [NUM_TILES-1:0] dirty_holders;
     logic illegal_holders; // simulation diagnostic sampled by the holder assertion
     assign line_state = state inside {WRITEBACK_LOW, WRITEBACK_HIGH, READ_LOW, READ_HIGH,
         FLUSH_LOW, FLUSH_HIGH, TRANSFER_LOW, TRANSFER_HIGH};
-    assign high_state = state inside {WRITEBACK_HIGH, READ_HIGH, FLUSH_HIGH, TRANSFER_HIGH};
 
     // Registered completions equal the state machine's completion decision.
     for (genvar requester = 0; requester < REQUESTERS; requester++) begin : completion_checks
@@ -910,8 +842,9 @@ module atomic_snoop_bus #(
             end
         end
 
-        if (n_rst && line_state) begin
-            assert (owner_address[3] == high_state)
+        if (n_rst && line_state && beat_presented) begin
+            assert (line_beat(owner_address) == beat_index &&
+                owner_address[31:LINE_OFFSET_W] == lookup_address[31:LINE_OFFSET_W])
             else begin
                 $fatal(1, "Tile %0d presents the wrong beat of its line", owner);
             end

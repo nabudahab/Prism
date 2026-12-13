@@ -16,8 +16,8 @@
 //   I channel: one instruction beat at a time. The tile half captures the
 //     address and completes the tile's beat when the fabric's {data, error}
 //     returns. Instruction fetches never wait for data-channel messages.
-//   D channel, tile to fabric: REQUEST (a beat or upgrade), HIGH_BEAT (the
-//     high beat of a write-back), LOCK {lock, lock_address, epoch} and ANSWER
+//   D channel, tile to fabric: REQUEST (a beat or upgrade), NEXT_BEAT (a
+//     subsequent write-back beat), LOCK {lock, lock_address, epoch} and ANSWER
 //     {snoop_response, snoop_line, the tile's current request}. The fabric
 //     half takes every message on arrival, so a snoop answer never waits
 //     behind a request.
@@ -27,11 +27,10 @@
 //     so completions of one line reach the tile before any later snoop.
 //
 // Fabric half (cache_fabric_if.vh, coherent_bus_if.vh as the requester):
-// holds each request stable until its completion and advances address[3]
-// after a line's low beat. It reads both beats of COHERENT_READ and
-// COHERENT_READ_EXCLUSIVE without waiting for the tile. During
-// COHERENT_WRITEBACK it holds data_write low between the low-beat completion
-// and HIGH_BEAT; the fabric must declare paced_line_beats. It holds
+// holds each beat stable until completion. It advances through the refill
+// addresses without waiting for the tile. During COHERENT_WRITEBACK it
+// holds data_write low after each nonfinal completion until NEXT_BEAT.
+// The fabric must declare paced_line_beats. The bridge holds
 // SNOOP_PENDING until ANSWER, then replaces its request with the answer's
 // copy on that edge, the only edge where a request can be withdrawn. A lock
 // that changes epoch while held falls for at least one clk before it rises.
@@ -50,7 +49,7 @@
 // Deassert it no later than the tile half's first message, or keep it low.
 module tile_fabric_cdc #(
     parameter bit COHERENT = 1,
-    parameter int QUEUE_DEPTH = 4
+    parameter int QUEUE_DEPTH = coherence_pkg::LINE_BEATS + 2
 ) (
     input logic clk,
     input logic n_rst,
@@ -72,7 +71,7 @@ module tile_fabric_cdc #(
 
     typedef enum logic [1:0] {
         TX_REQUEST,   // The tile's current request; enables and fields as presented.
-        TX_HIGH_BEAT, // Write-back high beat: write_data and mask.
+        TX_NEXT_BEAT, // Subsequent write-back beat: write_data and mask.
         TX_LOCK,      // lock, lock_address and epoch as the tile now presents them.
         TX_ANSWER     // Snoop answer, line and the tile's request on the answer edge.
     } tx_kind_t;
@@ -113,12 +112,8 @@ module tile_fabric_cdc #(
         word_t address;
     } rx_message_t;
 
-    if (LINE_BEATS != 2) begin : line_beats
-        $error("tile_fabric_cdc advances address[3] between the two beats of a line");
-    end
-
-    if (QUEUE_DEPTH < 4) begin : queue_depth
-        $error("tile_fabric_cdc needs four queue entries: two completions, one write failure and one lookup");
+    if (QUEUE_DEPTH < LINE_BEATS + 2) begin : queue_depth
+        $error("tile_fabric_cdc needs %0d queue entries for line completions and two snoop messages", LINE_BEATS + 2);
     end
 
     // Toggle pairs. Only these cross through two-flop synchronizers; each
@@ -229,13 +224,13 @@ module tile_fabric_cdc #(
     //   IDLE   the fabric half presents no beat of the tile's current request.
     //   WAIT   the fabric half holds the request; the next BEAT or
     //          UPGRADE_GRANT completes the tile's current beat.
-    //   PACED  a write-back's low beat completed; the tile's next beat is the
-    //          high beat, which goes to the fabric half as HIGH_BEAT.
+    //   PACED  a write-back beat completed; send the next one as NEXT_BEAT.
     typedef enum logic [1:0] {DATA_IDLE, DATA_WAIT, DATA_PACED} data_state_t;
     typedef enum logic [1:0] {LINE_SINGLE, LINE_READ, LINE_WRITEBACK, LINE_UPGRADE} line_kind_t;
     data_state_t data_state;
     line_kind_t line_kind; // shape of the request the fabric half holds
-    logic line_high; // the low beat of the current line has completed
+    line_beat_t tile_beat_index; // Position of the next completion in the line.
+    localparam line_beat_t LAST_BEAT = line_beat_t'(LINE_BEATS - 1);
 
     coherent_request_t tile_request;
     logic tile_beat; // the tile presents a data beat
@@ -307,7 +302,7 @@ module tile_fabric_cdc #(
     assign upgrade_ready = rx_valid && rx_head.kind == RX_UPGRADE_GRANT && data_state == DATA_WAIT &&
         snoop_command == SNOOP_NONE;
     assign complete = (beat_ready && tile_beat) || (upgrade_ready && tile_request == COHERENT_UPGRADE);
-    assign line_open = data_state == DATA_PACED || (data_state == DATA_WAIT && line_high);
+    assign line_open = data_state == DATA_PACED || (data_state == DATA_WAIT && tile_beat_index != '0);
 
     assign tile_bus.data_wait = !beat_ready;
     assign tile_bus.data_error = beat_ready && rx_head.error;
@@ -339,7 +334,7 @@ module tile_fabric_cdc #(
     end
 
     // Launch priority: an answer first, so a lookup never waits behind the
-    // tile's own traffic; then a lock change; then the paced high beat or a
+    // tile's own traffic; then a lock change; then the paced write-back beat or a
     // new request. A request waits while a command is presented, because
     // the answer carries the tile's request on its edge.
     assign tx_busy = data_tx_toggle != data_tx_ack_sync;
@@ -358,7 +353,7 @@ module tile_fabric_cdc #(
                 tx_launch = 1'b1;
             end
             else if (data_state == DATA_PACED && tile_bus.data_write) begin
-                tx_next.kind = TX_HIGH_BEAT;
+                tx_next.kind = TX_NEXT_BEAT;
                 tx_launch = 1'b1;
             end
             else if (data_state == DATA_IDLE && tile_active && snoop_command == SNOOP_NONE) begin
@@ -380,7 +375,7 @@ module tile_fabric_cdc #(
             rx_head <= '0;
             data_state <= DATA_IDLE;
             line_kind <= LINE_SINGLE;
-            line_high <= 1'b0;
+            tile_beat_index <= '0;
             snoop_command <= SNOOP_NONE;
             snoop_address <= '0;
             quiet <= 1'b0;
@@ -443,27 +438,26 @@ module tile_fabric_cdc #(
             if (tx_launch && tx_next.kind == TX_ANSWER) begin
                 data_state <= tile_active ? DATA_WAIT : DATA_IDLE;
                 line_kind <= tile_kind;
-                line_high <= 1'b0;
+                tile_beat_index <= '0;
             end
             else if (tx_launch && tx_next.kind == TX_REQUEST) begin
                 data_state <= DATA_WAIT;
                 line_kind <= COHERENT ? tile_kind : LINE_SINGLE;
-                line_high <= 1'b0;
+                tile_beat_index <= '0;
             end
-            else if (tx_launch && tx_next.kind == TX_HIGH_BEAT) begin
+            else if (tx_launch && tx_next.kind == TX_NEXT_BEAT) begin
                 data_state <= DATA_WAIT;
             end
             else if (complete) begin
-                if (rx_head.kind == RX_BEAT && !rx_head.error && !line_high && line_kind == LINE_READ) begin
-                    line_high <= 1'b1;
-                end
-                else if (rx_head.kind == RX_BEAT && !rx_head.error && !line_high &&
-                        line_kind == LINE_WRITEBACK) begin
-                    line_high <= 1'b1;
-                    data_state <= DATA_PACED;
+                if (rx_head.kind == RX_BEAT && !rx_head.error && tile_beat_index != LAST_BEAT &&
+                        line_kind inside {LINE_READ, LINE_WRITEBACK}) begin
+                    tile_beat_index <= tile_beat_index + 1'b1;
+                    if (line_kind == LINE_WRITEBACK) begin
+                        data_state <= DATA_PACED;
+                    end
                 end
                 else begin
-                    line_high <= 1'b0;
+                    tile_beat_index <= '0;
                     data_state <= DATA_IDLE;
                 end
             end
@@ -473,13 +467,14 @@ module tile_fabric_cdc #(
     // Fabric half: data channel.
     //   IDLE    no request is presented.
     //   ACTIVE  request presented until its completion.
-    //   PACED   a write-back holds request with data_write low until HIGH_BEAT.
+    //   PACED   a write-back holds request with data_write low until NEXT_BEAT.
     typedef enum logic [1:0] {FABRIC_IDLE, FABRIC_ACTIVE, FABRIC_PACED} fabric_state_t;
     fabric_state_t fabric_state;
     request_t presented; // fields of the request in ACTIVE and PACED
     logic beat_done; // the presented beat completes on this clk edge
     logic upgrade_done;
-    logic line_continues; // a successful low beat leaves the high beat
+    logic line_continues; // A successful beat leaves at least one more.
+    line_beat_t fabric_beat_index;
     logic fabric_line_open; // between the beats of the presented line
     logic message_active; // the arriving request or answer presents a beat or upgrade
     tx_message_t message;
@@ -524,11 +519,12 @@ module tile_fabric_cdc #(
     assign beat_done = (fabric_bus.data_read || fabric_bus.data_write) && !fabric_bus.data_wait;
     assign upgrade_done = COHERENT && fabric_state == FABRIC_ACTIVE && presented.request == COHERENT_UPGRADE &&
         !fabric_coherent.upgrade_wait;
-    assign line_continues = beat_done && !fabric_bus.data_error && !presented.address[3] &&
+    assign fabric_beat_index = line_beat(presented.address);
+    assign line_continues = beat_done && !fabric_bus.data_error && fabric_beat_index != LAST_BEAT &&
         presented.request inside {COHERENT_READ, COHERENT_READ_EXCLUSIVE, COHERENT_WRITEBACK};
 
     assign fabric_line_open = fabric_state == FABRIC_PACED || (fabric_state == FABRIC_ACTIVE &&
-        presented.address[3] && presented.request inside {COHERENT_READ, COHERENT_READ_EXCLUSIVE, COHERENT_WRITEBACK});
+        fabric_beat_index != '0 && presented.request inside {COHERENT_READ, COHERENT_READ_EXCLUSIVE, COHERENT_WRITEBACK});
     assign message_active = message.beat.read || message.beat.write ||
         (COHERENT && message.beat.request == COHERENT_UPGRADE);
     assign lookup_command = fabric_coherent.snoop_command == SNOOP_READ ||
@@ -628,7 +624,7 @@ module tile_fabric_cdc #(
                 tile_live <= 1'b0;
             end
 
-            // Request state. Completions advance it; REQUEST, HIGH_BEAT and
+            // Request state. Completions advance it; REQUEST, NEXT_BEAT and
             // ANSWER replace it. The bus contracts keep the two apart: the
             // tile sends a request only after its completions, and a snoop
             // reaches this requester only between its transactions.
@@ -636,14 +632,14 @@ module tile_fabric_cdc #(
                 presented <= message.beat;
                 fabric_state <= message_active ? FABRIC_ACTIVE : FABRIC_IDLE;
             end
-            else if (message_valid && message.kind == TX_HIGH_BEAT) begin
+            else if (message_valid && message.kind == TX_NEXT_BEAT) begin
                 presented.write <= 1'b1;
                 presented.write_data <= message.beat.write_data;
                 presented.mask <= message.beat.mask;
                 fabric_state <= FABRIC_ACTIVE;
             end
             else if (line_continues) begin
-                presented.address[3] <= 1'b1;
+                presented.address <= presented.address + word_t'(BEAT_BYTES);
                 if (presented.request == COHERENT_WRITEBACK) begin
                     fabric_state <= FABRIC_PACED;
                 end
@@ -747,9 +743,10 @@ module tile_fabric_cdc #(
                 $fatal(1, "tile_fabric_cdc received a request while one is presented");
             end
 
-            assert (!(message_valid && message.kind == TX_HIGH_BEAT) || fabric_state == FABRIC_PACED)
+            assert (!(message_valid && message.kind == TX_NEXT_BEAT) ||
+                (fabric_state == FABRIC_PACED && message.beat.address == presented.address))
             else begin
-                $fatal(1, "tile_fabric_cdc received a high beat outside a write-back");
+                $fatal(1, "tile_fabric_cdc received a continuation outside a write-back");
             end
 
             assert (!(message_valid && message.kind == TX_ANSWER) || !fabric_line_open)

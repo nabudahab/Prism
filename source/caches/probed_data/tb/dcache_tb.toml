@@ -1,0 +1,8 @@
+source = "dcache_tb.sv"
+
+# One simulation runs both geometry trials and, at the default geometry,
+# all 24 coherence environments. Each trial enforces its own cycle limit.
+[[cases]]
+name = "dcache_regression"
+case = ""
+timeout = 1800

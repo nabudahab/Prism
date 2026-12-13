@@ -494,9 +494,11 @@ Cache packages read each setting as `PRISM_DCACHE_<KEY>` from the generated
 `dcache_config.vh` or `PRISM_ICACHE_<KEY>` from `icache_config.vh`, and derive
 index, offset and tag types from it. The build reads a cache's geometry from the
 `<P>IDX_W`, `<P>WAYS` and `<P>LINE_BYTES` settings, where `<P>` is `D` or `I`.
-It rejects a geometry that leaves no tag bit, a line that is not a whole number
-of eight-byte beats, storage regions that are not whole lines, and a coherent
-cache whose line differs from its fabric's `capabilities.coherent_line_bytes`.
+The address layout must leave a tag bit, and each line must contain a power-of-two
+number of eight-byte beats. Storage regions must start and end on line boundaries.
+Allocating coherent caches on one fabric agree on their line size, which the
+fabric must support. The shared size reaches the coherence contract, clock
+crossing and reservation invalidation through `coherence_config.vh`.
 Each tile-array slot uses its own cache manifest and generated headers. The array
 defines a name from a cache entry point's `integration.defines` only when the
 selected cache entry points of every slot declare it, even when the core declares it too.
@@ -535,8 +537,9 @@ macro. A component with no settings can omit both tables.
 | `interfaces.master` | For bus masters | Peripheral master interface ID, `prism_mmio64_v1` |
 | `integration.master_count_parameter` | For bus masters | `"NUM_MASTERS"`; number of installed master ports |
 | `capabilities.coherence` | Coherent fabric | Protocol identifiers the fabric supports |
-| `capabilities.coherent_line_bytes` | Snooping fabric | Bytes in each coherent line transaction; coherent caches use this line size |
-| `capabilities.paced_line_beats` | For tile clocks | `true` when a write-back's high beat waits for the requester's `data_write` ([coherent bus](interfaces.md#coherent-bus)) |
+| `capabilities.coherent_line_bytes` | Snooping fabric | Fixed coherent line size in bytes, or the default with no allocating cache when the fabric supports several sizes |
+| `capabilities.coherent_line_sizes` | No | Supported coherent line sizes in bytes, including the default. The allocating caches select one. |
+| `capabilities.paced_line_beats` | For tile clocks | `true` when each write-back beat after the first waits for the requester's `data_write` ([coherent bus](interfaces.md#coherent-bus)) |
 | `microarchitecture.CLEAN_LINE_SOURCE` | `atomic_snoop` | `"FROM_MEMORY"` or `"FROM_PEER"` |
 | `microarchitecture.REGISTERED_REQUEST` | `atomic_snoop` | Boolean; capture each selected beat before memory |
 | `microarchitecture.REGISTERED_RESPONSE` | `atomic_snoop` | Boolean; deliver each saved completion one cycle later |

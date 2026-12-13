@@ -1340,7 +1340,7 @@ module datapath #(
             // requester's lookup names a whole bus line (dcache_if.vh). LR
             // reserves when it leaves MEM; SC clears when it leaves, whether
             // or not it wrote.
-            reservation_set #(.RESERVATION_BYTES(RESERVATION_BYTES), .INVALIDATE_BYTES(1 << coherence_pkg::LINE_OFFSET_W)) reservation (
+            reservation_set #(.RESERVATION_BYTES(RESERVATION_BYTES), .INVALIDATE_BYTES(coherence_pkg::LINE_BYTES)) reservation (
                 .clk(clk),
                 .n_rst(n_rst),
                 .reserve(mem_fire && load_reserved),

@@ -472,7 +472,7 @@ module datapath #(
     if (A_EXTENSION) begin : reservation
         reservation_set #(
             .RESERVATION_BYTES(RESERVATION_BYTES),
-            .INVALIDATE_BYTES(1 << coherence_pkg::LINE_OFFSET_W)
+            .INVALIDATE_BYTES(coherence_pkg::LINE_BYTES)
         ) reservation_set(
             .clk(clk),
             .n_rst(n_rst),

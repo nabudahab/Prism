@@ -80,20 +80,39 @@ def check_memory(layout):
 
 
 def check_coherent_line(component, owner, fabric, fabric_path):
-    """Reject a coherent line-allocating cache whose line differs from a snooping fabric's line."""
+    """Return the cache's coherent line size after checking the fabric's support."""
     snooping = bool(fabric.get('interfaces', {}).get('coherent') or
                     fabric.get('capabilities', {}).get('snooped_master_beats'))
-    if not component.get('interfaces', {}).get('coherent') or not snooping:
+    if not component.get('interfaces', {}).get('coherent'):
         return
     size = line_bytes(component, owner, 'data')
-    if size is None:
-        return
-    expected = fabric.get('capabilities', {}).get('coherent_line_bytes')
+    if size is None or not snooping:
+        return size
+    capabilities = fabric.get('capabilities', {})
+    expected = capabilities.get('coherent_line_bytes')
     if type(expected) is not int:
         raise ValueError(f'{fabric_path}: a snooping fabric must declare capabilities.coherent_line_bytes')
-    if size != expected:
+    supported = capabilities.get('coherent_line_sizes')
+    if supported is None and size != expected:
         raise ValueError(f'{owner}: DLINE_BYTES={size} differs from the {expected}-byte coherent line '
                          f'of fabric {fabric_path}')
+    if isinstance(supported, list) and size not in supported:
+        raise ValueError(f'{owner}: DLINE_BYTES={size} is outside the coherent line sizes {supported} '
+                         f'of fabric {fabric_path}')
+    return size
+
+
+def coherence_configuration(size, fabric, owner):
+    """Render the shared line size for coherent interfaces and reservation invalidation."""
+    capabilities = fabric.get('capabilities', {})
+    default = capabilities.get('coherent_line_bytes', 16)
+    supported = capabilities.get('coherent_line_sizes', [default])
+    if (not isinstance(supported, list) or
+            any(type(value) is not int or value < BEAT_BYTES or value & (value - 1) for value in supported) or
+            default not in supported or type(default) is not int):
+        raise ValueError(f'{owner}: coherent line sizes must be powers of two of at least {BEAT_BYTES} bytes '
+                         f'and include the default coherent line size')
+    return microarchitecture.render({'LINE_BYTES': default if size is None else size}, 'COHERENCE')
 
 
 def protocol(component):

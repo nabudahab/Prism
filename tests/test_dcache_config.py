@@ -163,8 +163,10 @@ class CacheSelectionTests(unittest.TestCase):
         bench = self.entry_bench()
         bench_source = selected.bench(bench + '.sv')
         xml = self.root / 'design.xml'
+        sources = [str(path) for path in selected.files if path.suffix in ('.sv', '.v')]
         result = subprocess.run(['verilator', '--xml-only', '--xml-output', str(xml), '--timing',
-            '-Wno-fatal', *selected.verilator_flags(), '--top-module', bench, '-I' + str(bench_source.parent), str(bench_source)],
+            '-Wno-fatal', *selected.verilator_flags(), '--top-module', bench, '-I' + str(bench_source.parent),
+            *sources, str(bench_source)],
             capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         document = ET.parse(xml)

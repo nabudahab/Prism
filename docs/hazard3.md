@@ -215,7 +215,8 @@ The Prism tile adds these rules:
 - With a write-back data cache, a write-back that RAM rejects is lost without an
   interrupt, and MWBERR is an illegal CSR. Base and Singlecycle report the loss
   through [memory errors](memory.md#memory-errors). The supplied RAM accepts every write-back.
-- An LR/SC reservation covers a 16-byte line of installed RAM. Another hart's or
+- An LR/SC reservation covers one [coherence line](configuration.md#change-caches)
+  in installed RAM. Another hart's or
   a bus master's access to that line ends it, through the data cache's snoop
   report.
 - LR.W and an AMO's read lock their line through the data cache, so other harts

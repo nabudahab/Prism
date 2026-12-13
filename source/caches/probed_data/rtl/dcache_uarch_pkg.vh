@@ -5,10 +5,11 @@
 `include "dcache_config.vh"
 package dcache_uarch_pkg;
     parameter int DIDX_W = `PRISM_DCACHE_DIDX_W; // Manifest: log2 of the number of sets.
-    // The manifest accepts only the geometry the RTL implements: two ways of
-    // the coherent fabric's 16-byte line; dcache.sv checks both.
-    parameter int DWAYS = `PRISM_DCACHE_DWAYS;
-    parameter int DLINE_BYTES = `PRISM_DCACHE_DLINE_BYTES;
+    parameter int DWAYS = `PRISM_DCACHE_DWAYS; // Lines per set.
+    parameter int DLINE_BYTES = `PRISM_DCACHE_DLINE_BYTES; // Bytes per coherent line.
+    localparam int WAY_W = DWAYS > 1 ? $clog2(DWAYS) : 1;
+    localparam int LRU_W = DWAYS > 1 ? DWAYS - 1 : 1;
+    typedef logic [WAY_W-1:0] way_t;
     localparam int DBYT_W = 2; // Four bytes per CPU word.
     localparam int DBLK_W = $clog2(DLINE_BYTES) - DBYT_W; // Word offset within a line.
     localparam int DTAG_W = 32 - DIDX_W - DBLK_W - DBYT_W;
@@ -24,7 +25,7 @@ package dcache_uarch_pkg;
     } dline_t;
     typedef struct packed {
         dline_t [DWAYS-1:0] frames;
-        logic lru; // Way opposite the most recent access; a demand refill's held hit updates it.
+        logic [LRU_W-1:0] lru; // Tree pseudo-LRU node bits.
     } dcache_set_t;
     // Frame queries let tile observers inspect either metadata representation.
     function automatic logic frame_valid(input dline_t frame);

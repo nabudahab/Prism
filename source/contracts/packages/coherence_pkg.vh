@@ -1,13 +1,22 @@
 `ifndef COHERENCE_PKG_VH
 `define COHERENCE_PKG_VH
+`include "memory_bus_pkg.vh"
+`include "coherence_config.vh"
 
 // Line-state, transaction and snoop vocabulary shared by coherent caches and
 // the buses that connect them (coherent_bus_if.vh).
 package coherence_pkg;
-    // A coherent line is two 64-bit beats (16 bytes). The bus RTL and every
-    // cache on it fix this size: snoop lookups and line transfers are per line.
-    localparam int LINE_BEATS = 2;
-    localparam int LINE_OFFSET_W = 4; // Address bits below the line number.
+    // Every participant in a coherent domain uses this line size for
+    // transactions, snoops and locks.
+    localparam int LINE_BYTES = `PRISM_COHERENCE_LINE_BYTES;
+    localparam int LINE_BEATS = LINE_BYTES / memory_bus_pkg::BEAT_BYTES;
+    localparam int LINE_OFFSET_W = $clog2(LINE_BYTES);
+    localparam int LINE_BEAT_W = LINE_BEATS > 1 ? $clog2(LINE_BEATS) : 1;
+    typedef logic [LINE_BEAT_W-1:0] line_beat_t;
+
+    function automatic line_beat_t line_beat(input riscv_pkg::word_t address);
+        return line_beat_t'((address & riscv_pkg::word_t'(LINE_BYTES - 1)) >> $clog2(memory_bus_pkg::BEAT_BYTES));
+    endfunction
 
     // Line states a coherent cache uses. Both protocols share the bus
     // transactions; the choice sets only the clean state of a line this cache

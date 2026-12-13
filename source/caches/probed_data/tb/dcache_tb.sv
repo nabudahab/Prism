@@ -22,6 +22,8 @@
 // The stores and coherence drivers select one parameter setting at a time.
 // ZERO_WAIT selects first-edge responses in accesses and stores. CASE=-1 runs
 // all coherence environments. Values 0 through 23 select one alongside the private cases.
+// The geometry trials run with the selected manifest.
+// The other fixtures use two ways and 16-byte lines for directed beat timing.
 // +trace prints coherence traffic and +stress_only selects random coherence trials.
 // Run: make sim source/caches/probed_data/component.toml BENCH=dcache_tb
 module dcache_tb #(
@@ -38,7 +40,7 @@ module dcache_tb #(
         bit found;
         line = daddr_t'(address);
         found = 0;
-        for (int way = 0; way < 2; way++) begin
+        for (int way = 0; way < DWAYS; way++) begin
             found |= frame_valid(lines[line.idx].frames[way]) && lines[line.idx].frames[way].tag == line.tag;
         end
         return found;
@@ -55,24 +57,42 @@ module dcache_tb #(
     localparam int SCAN_EDGES = NUM_SETS;
     localparam longint SCAN_NS = 10 * longint'(NUM_SETS); // 10 ns per edge
 
+    localparam bit DIRECTED = DWAYS == 2 && DLINE_BYTES == 16;
+    wire [1:0] geometry_done;
+    if (1) begin : geometry
+        `include "dcache_tb_geometry.svh"
+    end
+
     localparam int STORE_TRIALS = 5;
     wire [STORE_TRIALS-1:0] stores_done;
     wire [STORE_TRIALS-1:0] stores_skipped;
 
-    if (1) begin : accesses
+    wire [2:0] directed_done;
+    wire [1:0] directed_skipped;
+
+    if (DIRECTED) begin : accesses
         `include "dcache_tb_accesses.svh"
+        assign directed_done[0] = done;
+        assign directed_skipped[0] = skipped;
     end
 
-    if (1) begin : errors
+    if (DIRECTED) begin : errors
         `include "dcache_tb_errors.svh"
+        assign directed_done[1] = done;
+        assign directed_skipped[1] = skipped;
     end
 
-    if (1) begin : mmio
+    if (DIRECTED) begin : mmio
         `include "dcache_tb_mmio.svh"
+        assign directed_done[2] = done;
     end
 
-    if (1) begin : stores
+    if (DIRECTED) begin : stores
         `include "dcache_tb_stores.svh"
+    end
+    else begin : no_stores
+        assign stores_done = '1;
+        assign stores_skipped = '1;
     end
 
     wire [23:0] coherence_done;
@@ -86,8 +106,12 @@ module dcache_tb #(
             int'(protocol == 1 || (protocol == 2 && tile % 2 == 0));
     endfunction
 
-    if (1) begin : coherence
+    if (DIRECTED) begin : coherence
         `include "dcache_tb_coherence.svh"
+    end
+    else begin : no_coherence
+        assign coherence_done = '1;
+        assign coherence_skipped = '1;
     end
 
     // Names the bound a SKIP line compares with.
@@ -111,9 +135,14 @@ module dcache_tb #(
         string cases[2]; // [0] cases that ran, [1] cases that printed SKIP
         string depths[2]; // store-depth trials, split the same way
         string environments[2]; // selected coherence environments, split the same way
-        wait (accesses.done && errors.done && mmio.done && (&stores_done) && (&coherence_done));
-        cases[accesses.skipped] = joined(cases[accesses.skipped], "accesses");
-        cases[errors.skipped] = joined(cases[errors.skipped], "errors");
+        wait (&geometry_done);
+        if (!DIRECTED) begin
+            $display("PASS: dcache_tb geometry");
+            $finish;
+        end
+        wait (directed_done[0] && directed_done[1] && directed_done[2] && (&stores_done) && (&coherence_done));
+        cases[directed_skipped[0]] = joined(cases[directed_skipped[0]], "accesses");
+        cases[directed_skipped[1]] = joined(cases[directed_skipped[1]], "errors");
         cases[0] = joined(cases[0], "mmio");
         // Store trials name their queue DEPTH: 0, then 1 << (trial - 1).
         for (int trial = 0; trial < STORE_TRIALS; trial++) begin

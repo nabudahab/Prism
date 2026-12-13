@@ -135,14 +135,19 @@ def compile_bench(manifest, bench, model, *, parameters=None, entrypoint=None, c
     from scripts.build.fabric import configuration
     (generated / 'fabric_config.vh').write_text(
         configuration(record if 'fabric' in entries else {}, manifest))
-    from scripts.build.dcache import configuration as dcache_configuration
+    from scripts.build.dcache import check_coherent_line, coherence_configuration, configuration as dcache_configuration
+    fabric = record if 'fabric' in entries else {}
+    coherent_line = None
     for channel, header in (('data', 'dcache_config.vh'), ('instruction', 'icache_config.vh')):
         caches = [path for path in paths if channel + '_cache' in components.records[path].get('entrypoints', {})]
         if len(caches) > 1:
             raise ValueError(f'{manifest}: standalone benches require one {channel}-cache configuration')
         cache_path = caches[0] if caches else manifest
-        (generated / header).write_text(
-            dcache_configuration(components.records[cache_path] if caches else {}, cache_path, channel))
+        cache = components.records[cache_path] if caches else {}
+        (generated / header).write_text(dcache_configuration(cache, cache_path, channel))
+        if channel == 'data':
+            coherent_line = check_coherent_line(cache, cache_path, fabric, manifest)
+    (generated / 'coherence_config.vh').write_text(coherence_configuration(coherent_line, fabric, manifest))
     command = [os.environ.get('VERILATOR', 'verilator'), '--binary', '--timing', '--assert',
                '--timescale-override', '1ns/1ps', '--build-jobs', str(artifacts.verilator_jobs()),
                *artifacts.compiler_flags(), *['-Wno-' + warning for warning in record.get('lint_waivers', [])],

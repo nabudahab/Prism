@@ -562,10 +562,10 @@ Your tile manifest chooses instruction and data caches independently of the core
 The supplied instruction cache holds 128 bytes in direct-mapped eight-byte lines.
 The supplied data caches hold 256 bytes in two-way sets of sixteen-byte lines.
 [Change caches](configuration.md#change-caches) sets their sets, ways, line size
-and store-queue depth or removes either cache. The instruction cache and
-`live_data` accept one to eight ways and 8- to 64-byte lines; `probed_data` keeps
-two ways and the 16-byte line of the coherent fabric. Each cache manifest lists
-its accepted settings under
+and store-queue depth or removes either cache. The instruction cache,
+`live_data` and `probed_data` accept 1, 2, 4 or 8 ways and 8, 16, 32 or 64 bytes
+per line. Allocating data caches on one coherent fabric use the same line size.
+Each cache manifest lists its accepted settings under
 [`microarchitecture_options`](manifests.md#cache-and-fabric-settings).
 Storage origins and sizes hold whole cache lines; see
 [change RAM or ROM size](configuration.md#4-change-ram-or-rom-size).

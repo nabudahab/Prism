@@ -11,13 +11,13 @@
 // Every data beat, including uncached accesses, uses cache_fabric_if.vh.
 //
 // An allocating cache drives request to qualify its registered data beat. COHERENT_READ
-// (BusRd) and COHERENT_READ_EXCLUSIVE (BusRdX) read a line, low beat then high;
-// COHERENT_WRITEBACK writes both beats. Keep request stable with each beat.
-// After a write-back's low beat completes, a requester may hold both data
-// enables low, with request still COHERENT_WRITEBACK, until it presents the
-// high beat with data_write. A bus whose manifest declares paced_line_beats
-// waits for that data_write and keeps the line transaction atomic meanwhile;
-// with any other bus, present the high beat on the edge after the low beat.
+// (BusRd) and COHERENT_READ_EXCLUSIVE (BusRdX) read LINE_BEATS beats in
+// ascending address order, starting at the line base. COHERENT_WRITEBACK
+// writes in the same order. Hold request stable for the whole transaction.
+// After a nonfinal write-back beat, a requester may hold both data enables
+// low until it presents the next beat with data_write. A bus whose manifest
+// declares paced_line_beats waits for data_write while it holds the line
+// transaction. On other buses, present the next beat immediately.
 // COHERENT_NONE identifies a nonallocating data beat or an idle data channel.
 // For a nonallocating beat inside cacheable memory, the bus snoops peers and
 // writes any dirty line to memory before completing the masked beat there.
@@ -25,14 +25,14 @@
 // COHERENT_UPGRADE (BusUpgr) holds both data enables low and
 // uses data_address to name a resident line; it completes at the rising edge
 // with upgrade_wait = 0. Hold request and address until that edge.
-// The bus drives shared on both successful refill completion edges: 1 means
+// The bus drives shared on each successful refill completion edge: 1 means
 // another cache holds the line. It drives upgrade_wait for ownership requests.
 // Tie ALL bus-to-cache inputs to zero in a system with no peer: shared = 0,
 // upgrade_wait = 0, lock_wait = 0, snoop_command = SNOOP_NONE and snoop_address = 0. A private
 // MSI cache therefore acquires ownership immediately without a data beat.
 //
 // A bus serves each line transaction atomically through its last beat. No
-// snoop reaches its requester between beats. A low-beat error ends the line
+// snoop reaches its requester between beats. A beat error ends the line
 // transaction. A cache may withdraw a request before its first completion
 // only on an edge where it handles a snoop; the bus grants it nothing then.
 // The bus leaves an idle cycle after each transaction so a held hart access

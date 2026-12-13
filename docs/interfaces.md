@@ -187,20 +187,20 @@ A tile on its own clock reaches the bus through a
 | `lock_wait` | Bus | The lock has not taken effect yet |
 
 `COHERENT_READ` (BusRd), `COHERENT_READ_EXCLUSIVE` (BusRdX) and
-`COHERENT_WRITEBACK` qualify two data beats, low then high. Keep the qualifier
-stable with each beat and present the high beat after the low beat completes.
-On a fabric that declares `capabilities.paced_line_beats`, a write-back may hold
-both data enables low, with `COHERENT_WRITEBACK` still requested, between the
-low-beat completion and the high beat; the line transaction stays atomic until
-the high beat completes. On any other fabric, present the high beat on the edge
-after the low beat completes.
-`data_wait` and `data_error` define completion and failure as above; a low-beat
-error ends the line transaction. `COHERENT_NONE` accompanies a
+`COHERENT_WRITEBACK` qualify a full line of data beats in ascending address
+order, starting at the line base. The allocating data caches and fabric share
+the [coherent line size](configuration.md#change-caches). Hold the qualifier
+through the last beat. On a fabric that declares `capabilities.paced_line_beats`,
+a write-back may hold both data enables low between beats while the fabric
+keeps ownership of the line transaction. On other fabrics, present each beat
+immediately after the preceding completion.
+`data_wait` and `data_error` define completion and failure as above. An error
+on any beat ends the line transaction. `COHERENT_NONE` accompanies a
 [nonallocating beat](#nonallocating-beats) or an idle data channel.
 `COHERENT_UPGRADE` (BusUpgr) holds both data enables low and uses `data_address`
 to name the line. Hold the qualifier and address through a rising edge with
 `upgrade_wait = 0`, which completes ownership acquisition without a data beat.
-`shared` is valid on both successful refill edges and means a peer holds the line.
+`shared` is valid on each successful refill edge and means a peer holds the line.
 A cache raises `lock` with `lock_address` for one atomic. The bus lowers
 `lock_wait` once no other requester's transaction on that line is in progress and
 no other lock holds it. While the lock is held, other requesters' data transactions
@@ -233,11 +233,12 @@ transaction, with a `SNOOP_NONE` cycle between lookups. A store merges into a li
 only after gaining sole ownership; until then it stays private to its hart, as the
 [store queue](memory.md#store-queue) describes.
 
-A dirty peer supplies both beats while the bus writes them to memory. The
+A dirty peer supplies each beat while the bus writes it to memory. The
 [clean-line policy](memory.md#choose-the-clean-line-source) chooses memory or a
 peer when holders are clean. `SNOOP_WRITE_FAILED` tells a dirty supplier to drop
-its line and report the loss to its hart. A failed low-beat supply falls back to
-memory; a failed high beat fails the requester's refill. A queued store whose
+its line and report the loss to its hart. A failed first write falls back to
+memory. Once the requester has consumed a beat, a failed write fails its refill.
+A queued store whose
 refill fails reports a lost store through the cache's writeback-error channel.
 The header defines all completion, reset and forward-progress obligations.
 
@@ -253,12 +254,12 @@ payload, as in the [MMIO clock bridge](#mmio-and-clock-crossing).
 
 | Rule | Reason |
 | --- | --- |
-| The fabric declares `capabilities.paced_line_beats` | A write-back's high beat arrives some fabric cycles after the low beat |
+| The fabric declares `capabilities.paced_line_beats` | The crossing waits for the tile to present each successive write-back beat |
 | The assembly lists the fabric's cache and coherent interfaces in `tile_clock_crossing.interfaces` | Only listed interfaces cross |
 | Reset the tile and fabric together; release the fabric first | Reset discards transport state |
 | Keep the tile clock running while the SoC resets | The reset sequencer waits for an edge in every domain |
 
-The crossing reads both beats of a line refill without waiting for the tile, and
+The crossing reads all beats of a line refill without waiting for the tile, and
 it answers each snoop with the tile's registered answer. While the tile is held in
 reset the crossing answers `SNOOP_MISS` itself. Each crossed transaction costs
 synchronizer edges in both domains, so a tile on its own clock sees longer
@@ -295,7 +296,7 @@ The direct fabric accepts the same `masters` array beside its one tile and
 receives that tile's coherent bus port. It serves masters in round-robin order
 and alternates them with the tile: a master waiting when a tile beat completes
 goes next. A master transaction starts only between the tile's transactions,
-never between the two beats of a line and never on a line the tile locks. Inside
+never between the beats of a line and never on a line the tile locks. Inside
 the cacheable RAM window it snoops the tile's data cache first and follows the
 same nonallocating-beat rules. A tile upgrade requested during a master
 transaction waits for it to finish.

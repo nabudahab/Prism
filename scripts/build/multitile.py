@@ -99,6 +99,7 @@ def configure(layout, selection, *, build_root):
     the shared package/interface boundary or the fabric cannot realize.
     """
     from scripts.build.layout import Layout, ROOT
+    from scripts.build.dcache import check_coherent_line
     from scripts.build.soc import configure as configure_soc
     from scripts.build.software import json_metadata, target_description
     from scripts.build.tiles import has_cache_ports, integration_defines, load as load_tile
@@ -136,6 +137,7 @@ def configure(layout, selection, *, build_root):
     # also writes headers that an array takes from slot 0, so the two kinds of build
     # need separate directories even when they use one build_root.
     root = (Path(build_root).resolve() if build_root is not None else ROOT / 'build' / identity) / 'tile-array'
+    coherent_line = None
     for slot, spec in enumerate(specs):
         tile_path = (layout.config_root / spec['tile']).resolve()
         tile, core_path = load_tile(tile_path)
@@ -152,12 +154,19 @@ def configure(layout, selection, *, build_root):
             if data_cache.get('interfaces', {}).get('coherent') != coherent_interface:
                 raise ValueError(f'Slot {slot}: data cache {data_path} requires interfaces.coherent = '
                                  f'{coherent_interface!r} for fabric {fabric_path}')
+            line = check_coherent_line(data_cache, data_path, fabric, fabric_path)
+            if line is not None:
+                if coherent_line is not None and line != coherent_line:
+                    raise ValueError(f'Slot {slot}: {data_path}: DLINE_BYTES={line} differs from the '
+                                     f'{coherent_line}-byte line of the other coherent caches')
+                coherent_line = line
     layouts = []
     for slot, spec in enumerate(specs):
         child_config = deepcopy(config)
         child_config.update(tile=spec['tile'], num_tiles=1)
         try:
-            child = Layout(selection, build_root=root / 'tiles' / str(slot), _config=child_config)
+            child = Layout(selection, build_root=root / 'tiles' / str(slot), _config=child_config,
+                           _coherent_line=coherent_line)
         except ValueError as error:
             raise ValueError(f'Slot {slot}: {error}') from error
         layouts.append(child)

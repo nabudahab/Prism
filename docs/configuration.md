@@ -409,8 +409,8 @@ Cache geometry lives in the `[microarchitecture]` table of the cache's own
 | `IWAYS` | Instruction cache lines per set | 1, 2, 4, 8; 1 |
 | `ILINE_BYTES` | Instruction cache line size in bytes | 8, 16, 32, 64; 8 |
 | `DIDX_W` | Base-two logarithm of the data cache's set count | 1–27, 3 |
-| `DWAYS` | Data cache lines per set | `live_data`: 1, 2, 4, 8; `probed_data`: 2. Supplied: 2 |
-| `DLINE_BYTES` | Data cache line size in bytes | `live_data`: 8, 16, 32, 64; `probed_data`: 16. Supplied: 16 |
+| `DWAYS` | Data cache lines per set | 1, 2, 4, 8; 2 |
+| `DLINE_BYTES` | Data cache line size in bytes | 8, 16, 32, 64; 16 |
 | `STORE_QUEUE_SIZE` | `probed_data` [store queue](memory.md#store-queue) entries; `0` removes the queue | 0–2147483647, 4 |
 
 The `I` settings belong to `source/caches/instruction/component.toml` and the `D`
@@ -424,8 +424,13 @@ way first. A line moves as `LINE_BYTES / 8` fabric [beats](glossary.md).
 - an index width and line size that leave no tag bit of a 32-bit address;
 - a RAM origin or size that is not a whole number of data-cache lines, or a ROM
   or RAM origin or size that is not a whole number of instruction-cache lines;
-- a `probed_data` line that differs from the 16-byte snooped line of `atomic_snoop`
-  or `direct`. Both supplied fabrics and `probed_data` fix this line size.
+- a coherent line size outside the fabric's supported sizes or a mix of line
+  sizes among allocating data caches on one fabric.
+
+On `atomic_snoop` and `direct`, the allocating data caches supply the shared
+line size. A SoC with only nonallocating participants uses 16 bytes. Tiles
+on one fabric can use different data-cache set counts and ways, and choose
+their instruction-cache geometry independently.
 
 Each range lists every value the cache manifest accepts: what a 32-bit address,
 with at least one tag bit at the supplied line size, or the signed RTL parameter
@@ -443,22 +448,32 @@ The supplied benches derive their addresses from the selected geometry.
   settings.
 - The `live_data` `dcache_tb` runs the same kind of geometry trials. A trial whose
   test lines do not fit in installed RAM prints a `SKIP` line.
-- A `probed_data` `dcache_tb` case whose same-set addresses do not fit in the cacheable RAM
-  window, the memory map's `ram_reserved_bytes`, prints a `SKIP` line with its
-  reason. A case with a store queue also needs them within installed RAM,
-  `ram_bytes`, because the cache faults a queued store outside it. The bench's
-  final `PASS` line names the cases that ran and those that skipped. Both lines
-  are in `benches/dcache_tb/test.log` under the directory that the `Output:` line
-  of `make sim source/caches/probed_data/component.toml` names.
+- The `probed_data` `dcache_tb` exercises the selected geometry with direct
+  and queued stores, peer refills, a masked master read and a tile clock
+  crossing. Its eviction trial requires the same-set addresses to fit within
+  installed RAM. The two-way, 16-byte geometry also runs directed timing and
+  error fixtures.
 - A data cache clean or halt visits every set, at least one clock cycle per set.
   Base `core_tile_tb` directed cases and the tile and SoC program runners add
   the extra scan cycles above the eight-set baseline to their default cycle
   limits. An explicit `MAX_CYCLES` override uses the value you pass.
 
-Change a value, then run the SoC checks. Expect `make check` to pass for every value
-in the range. Compare a `make sim` failure or `SKIP` with the limits above before
-treating it as a cache defect.
-Every SoC using that cache reads the file, so restore it, for example:
+To use eight-way data caches with 64-byte lines in duo, set these values under
+`[microarchitecture]` in `source/caches/probed_data/component.toml`:
+
+```toml
+DWAYS = 8
+DLINE_BYTES = 64
+```
+
+```sh
+make check configs/duo.toml
+make lint configs/duo.toml
+make sim source/caches/probed_data/component.toml BENCH=dcache_tb
+```
+
+Expect `PASS check:`, lint without warnings and `PASS: dcache geometry` for both
+store-queue trials. Every SoC using that cache reads the file, so restore it:
 
 ```sh
 git restore source/caches/probed_data/component.toml

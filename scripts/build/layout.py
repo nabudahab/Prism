@@ -27,11 +27,12 @@ def slot_define(hart, define):
 class Layout:
     """Resolved source closure and generated integration inputs for one SoC selection."""
 
-    def __init__(self, config=None, *, build_root=None, _config=None):
+    def __init__(self, config=None, *, build_root=None, _config=None, _coherent_line=None):
         """Validate the selected contracts before exposing tool inputs and firmware metadata.
 
         _config replaces the inherited SoC record with one tile-array slot's
         resolved configuration; config_files still tracks its manifest chain.
+        _coherent_line carries the array's line size to nonallocating slots.
         """
         selection = config or os.environ.get('CONFIG')
         if not selection:
@@ -156,9 +157,12 @@ class Layout:
             if not isinstance(supported, list) or selected_protocol not in supported:
                 raise ValueError(f'{data_path}: COHERENCE_PROTOCOL {selected_protocol!r} is not supported '
                                  f'by fabric {self.fabric_path}')
-        from scripts.build.dcache import check_coherent_line, check_memory
-        check_coherent_line(data_cache, data_path, self.fabric, self.fabric_path)
+        from scripts.build.dcache import check_coherent_line, check_memory, coherence_configuration
+        line = check_coherent_line(data_cache, data_path, self.fabric, self.fabric_path)
         check_memory(self)
+        self.files.append(self._write_generated(
+            self.generated / 'coherence_config.vh',
+            coherence_configuration(_coherent_line or line, self.fabric, self.fabric_path)))
         from scripts.build.fabric import configuration as fabric_configuration
         self._write_generated(self.generated / 'fabric_config.vh',
                               fabric_configuration(self.fabric, self.fabric_path))
