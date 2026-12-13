@@ -281,13 +281,13 @@ instruction advances. JALR always redirects in EX.
 | `"btfnt"` | Take negative offsets, fall through otherwise | Take |
 | `"bimodal"` | Use the counter once trained, otherwise use `"btfnt"` | Use the counter once trained, otherwise take |
 
-The branch history table (BHT) indexes counters by the low word-address bits.
+The [branch history table (BHT)](glossary.md#prism-terms) indexes counters by the low word-address bits.
 The first resolved branch or JAL sets the counter just above or below the
 midpoint to match the outcome. Taken increments it and untaken decrements it.
 The counter saturates at either end. Its high bit predicts taken. Branches
 at the same index share the counter even when their targets have different tags.
 
-The branch target buffer (BTB) stores the aligned destination of each resolved
+The [branch target buffer (BTB)](glossary.md#prism-terms) stores the aligned destination of each resolved
 branch or JAL, including untaken branches. With `"untagged"`, another PC at the
 same word index can use that destination. With `"pc_tagged"`, the full PC must
 match. A miss or `"off"` uses the current instruction's PC plus its signed
@@ -364,6 +364,24 @@ The instruction after a write to `mstatus`, `mie` or `MWBERR` waits in decode un
 `mstatush`, `mcounteren`, `menvcfg(h)`, `mcountinhibit`, `mvendorid`, `marchid`, `mimpid` and `mconfigptr` read zero; `mhartid` reads the tile's hart ID.
 `MWBERR` at `0x7c0` records lost write-backs; see [memory errors](memory.md#memory-errors).
 Use the [CSR file](../source/core_tiles/base/rtl/pipeline/units/csr_file.sv) for reset values and write masks.
+
+### Hardware event counters
+
+[Enable event counters](configuration.md#enable-base-event-counters) to read
+four custom machine CSRs from firmware. Each hart starts at zero on reset.
+Read twice and subtract as unsigned 32-bit values to handle one wrap.
+Events can overlap. A request can wait while an older instruction retires.
+
+| CSR | Counts |
+| --- | --- |
+| `0xfc0` | Conditional branches, JAL and JALR resolving in EX, including untaken branches |
+| `0xfc1` | EX redirects for wrong direction or target and every JALR |
+| `0xfc2` | Cycles with an instruction request awaiting a hit or fault |
+| `0xfc3` | Cycles with a data request awaiting a hit or fault, including MMIO |
+
+For example, `csrr a0, 0xfc1` reads the redirect count. With counters off,
+all four addresses trap. Writes always trap. Use RTL simulation for firmware
+that reads these custom addresses because the Spike comparison lacks them.
 
 ## How Base executes atomics
 

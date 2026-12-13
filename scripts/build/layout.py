@@ -85,6 +85,7 @@ class Layout:
                 Components().load(self.config['fabric']).get('integration', {}).get('tile_array')):
             from scripts.build.multitile import configure
             configure(self, selection, build_root=build_root)
+            self._profile_bindings(self.tiles)
             return
         if 'tiles' in self.config:
             raise ValueError(f'{self.config_path}: a tiles list requires a tile-array fabric; use tile and num_tiles')
@@ -256,6 +257,13 @@ class Layout:
                               json.dumps(self.software_target, indent=2) + '\n')
         from scripts.software_target import compiler_makefile
         self._write_generated(self.generated / 'compiler.mk', compiler_makefile(self.software_target))
+
+        if _config is None:
+            self._profile_bindings([self] * count)
+
+    def _profile_bindings(self, tiles):
+        from scripts.build.performance import probe_bindings
+        self._write_generated(self.generated / 'profile_slots.svh', probe_bindings(tiles, self.multitile))
 
     def tile_clock_gaps(self):
         """Return why a tile cannot run on its own clock here; empty when it can.

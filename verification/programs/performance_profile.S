@@ -5,6 +5,16 @@
     .globl profile_start
     .globl profile_end
 _start:
+    // Peers execute register operations while hart 0 owns the scratch area.
+    csrr t0, mhartid
+    beqz t0, primary
+    li t1, 256 // Keep peers active during the primary hart's memory accesses.
+peer_loop:
+    addi t1, t1, -1
+    bnez t1, peer_loop
+    csrw mie, zero
+    wfi
+primary:
     la t0, scratch
     li t1, 0x31415926
     li t2, 7
@@ -39,10 +49,20 @@ profile_start:
 #endif
 
     .balign 8
+#ifdef __riscv_mul
+    mul a3, t2, t2
+    li a4, 49
+    bne a3, a4, failed
+#endif
+#ifdef __riscv_div
     divu a3, a2, t2
     addi a3, a3, 1
     li a4, 147
     bne a3, a4, failed
+#else
+    li a4, 1024
+    bne a2, a4, failed
+#endif
     // A cache clean can outlive FENCE. FENCE.I also stops uncached fetch.
     fence rw, rw
     lw a2, 448(t0)

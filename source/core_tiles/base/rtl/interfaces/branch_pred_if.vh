@@ -4,13 +4,12 @@
 `include "datapath_packets_pkg.vh"
 `include "riscv_pkg.vh"
 
-// The datapath drives fetch (current PC/instruction) and feedback (resolved branch);
-// the predictor returns a combinational prediction from registered table state.
-// Lookup has no valid or handshake; the caller decides separately whether the
-// fetched word is consumed. Each rising clk edge with feedback.enable captures
-// one BTYPE/JAL result; lookups observe its training after the following edge.
-// Enable it only on the edge the resolved branch leaves EX, and never for held
-// or discarded work.
+// The datapath supplies the fetch PC and instruction. The predictor responds
+// combinationally on every lookup. The caller decides when to consume the word.
+// Assert feedback.enable only on the rising clk edge when a BTYPE or JAL
+// instruction leaves EX. Each enabled table accepts one result per edge.
+// Lookups see the update after the following edge. A predictor with both
+// tables disabled ignores feedback.
 // CONTINUE selects fall-through. Only BTYPE and JAL can select BRANCH.
 // JALR always redirects in EX. With C, use the instruction's halfword PC
 // and place its first parcel in bits [15:0]. Report a compressed branch or

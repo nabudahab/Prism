@@ -395,7 +395,8 @@ module user; localparam int D = private_pkg::DEPTH; endmodule
         self.assertNotIn('package private_pkg', first)
         anchor = 'DEPTH = 4'
         self.assertEqual(text.count(anchor), 1)
-        second, _ = module_sources(text.replace(anchor, 'DEPTH = 0'), 'second_', shared)
+        second, mapping = module_sources(text.replace(anchor, 'DEPTH = 0'), 'second_', shared)
+        self.assertEqual(mapping['private_pkg'], 'second_private_pkg')
         self.assertIn('package second_private_pkg; localparam int DEPTH = 0; endpackage : second_private_pkg', second)
         self.assertIn('second_private_pkg::DEPTH', second)
         same, _ = module_sources(text, 'third_', shared)

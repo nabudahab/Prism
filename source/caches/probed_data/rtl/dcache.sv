@@ -667,8 +667,11 @@ module dcache #(
     always_comb begin : build_memory_request
         daddr_t refill_address;
         dcache_state_t request_state;
+        dcache_state_t after_writeback;
         line_beat_t request_beat;
         logic refill_store; // The refill serves a store and needs sole ownership.
+
+        after_writeback = flushing ? DCACHE_FLUSH : FIRST_FILL;
 
         // Prepare the next beat while memory is busy. Completion gates the
         // output registers, rather than selecting their wide address/data mux.
@@ -686,11 +689,11 @@ module dcache #(
             end
 
             DCACHE_WB_LOW: begin
-                request_state = failed_writeback ? (flushing ? DCACHE_FLUSH : FIRST_FILL) : next_wb_phase;
+                request_state = failed_writeback ? after_writeback : next_wb_phase;
             end
 
             DCACHE_WB_HIGH: begin
-                request_state = flushing ? DCACHE_FLUSH : FIRST_FILL;
+                request_state = after_writeback;
             end
 
             DCACHE_FILL_LOW: begin
@@ -1473,14 +1476,16 @@ module dcache #(
     if (DWAYS == 2) begin : two_way_probe
         (* keep = "true" *) logic [3:0] probe_taken_cases;
         (* keep = "true" *) data_index_t [3:0] read_index_cases;
+        data_index_t way_one_hit;
+        data_index_t way_one_miss;
         for (genvar match = 0; match < 4; match++) begin : probe_cases
             assign probe_taken_cases[match] = dcache.probe_accept && (!active || hit_cases[match]);
             assign read_index_cases[match] = probe_taken_cases[match] ? probe_data_index : background_read_index;
         end
         assign probe_taken = select_case(probe_taken_cases, probe_tag_match);
-        assign bank_read_index = probe_tag_match[1]
-            ? (probe_tag_match[0] ? read_index_cases[3] : read_index_cases[2])
-            : (probe_tag_match[0] ? read_index_cases[1] : read_index_cases[0]);
+        assign way_one_hit = probe_tag_match[0] ? read_index_cases[3] : read_index_cases[2];
+        assign way_one_miss = probe_tag_match[0] ? read_index_cases[1] : read_index_cases[0];
+        assign bank_read_index = probe_tag_match[1] ? way_one_hit : way_one_miss;
     end
     else begin : probe_selection
         assign probe_taken = dcache.probe_accept && (!active || dcache.hit);

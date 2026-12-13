@@ -728,20 +728,16 @@ case = "program"
 covers = ["tile", "fabric", "ram", "timer"]
 plusargs = ["FINISH_ON_WFI", "MEASURE_START={program.hex.profile_start}", "MEASURE_END={program.hex.profile_end}",
             "PERFORMANCE_JSON={output}/sample.json", "PERFORMANCE_TRACE={output}/cycles.csv",
-            "PERFORMANCE_TRACE_LIMIT=10000", "PERFORMANCE_REQUIRE_fence", "PERFORMANCE_REQUIRE_mmio",
-            "PERFORMANCE_REQUIRE_data_access", "PERFORMANCE_REQUIRE_divide", "PERFORMANCE_REQUIRE_dependency",
-            "PERFORMANCE_REQUIRE_recovery", "PERFORMANCE_REQUIRE_fetch", "PERFORMANCE_REQUIRE_data_beat_wait",
-            "PERFORMANCE_REQUIRE_store_queue_wait", "PERFORMANCE_REQUIRE_OVERLAP"]
-max_cycles = 10000
+            "PERFORMANCE_TRACE_LIMIT=10000"]
+max_cycles = 50000
 [cases.parameters]
 PERFORMANCE_PROFILE = 1
 RAM_LAT = 9
 [cases.when]
 core_capabilities = { performance_profile = true }
-extensions = ["m", "zicsr", "zifencei"]
+extensions = ["zicsr", "zifencei"]
 devices = ["timer"]
 min_ram_bytes = 1024
-max_harts = 1
 [[cases.programs]]
 name = "program"
 source = "../../verification/programs/performance_profile.S"

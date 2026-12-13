@@ -245,6 +245,30 @@ jobs:
               make sim "$manifest" < /dev/null
             done
 
+      - name: Exercise Base prediction policies and target tables
+        if: matrix.group == 'components'
+        run: |
+          mkdir -p local
+          check_predictor() {
+            manifest="local/predictor-$1.toml"
+            cat > "$manifest" <<EOF
+          extends = "../source/core_tiles/base/core.toml"
+          [microarchitecture]
+          PREDICTOR = "$1"
+          BTB = "$2"
+          BHT_COUNTER_BITS = $3
+          EOF
+            make sim "$manifest" BENCH=branch_pred_tb
+          }
+          check_predictor none off 2
+          check_predictor btfnt pc_tagged 2
+          check_predictor bimodal off 1
+          check_predictor always_taken untagged 2
+          echo 'EVENT_COUNTERS = true' >> local/predictor-always_taken.toml
+          make sim local/predictor-always_taken.toml BENCH=control_tb
+          make sim local/predictor-always_taken.toml BENCH=csr_file_tb
+          make sim local/predictor-always_taken.toml BENCH=datapath_tb CASE=directed
+
       - name: Compare retirement and final RAM
         if: matrix.group == 'reference'
         run: |

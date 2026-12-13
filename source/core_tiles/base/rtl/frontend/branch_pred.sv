@@ -7,8 +7,8 @@
 // Combinational BTYPE/JAL prediction under branch_pred_if.vh. PREDICTOR
 // chooses sequential fetch, always taken, backward taken or a bimodal BHT.
 // BTB selects decoded targets, an untagged table or a PC-tagged table.
-// The rising edge after feedback capture trains both tables. Asynchronous
-// active-low n_rst clears training and invalidates all entries.
+// Each enabled table trains one rising edge after feedback capture.
+// Asynchronous active-low n_rst clears pending training and valid bits.
 module branch_pred (
     input clk,
     input n_rst,

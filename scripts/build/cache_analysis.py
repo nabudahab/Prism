@@ -13,7 +13,8 @@ def probe(layout, directory, enabled):
     if not enabled:
         return [], []
     slots = []
-    for hart, tile in enumerate(layout.tiles if layout.multitile else [layout]):
+    tiles = layout.tiles if layout.multitile else [layout] * layout.config.get('num_tiles', 1)
+    for hart, tile in enumerate(tiles):
         instance = f'cluster.tile_{hart}.implementation' if layout.multitile else f'harts[{hart}].tile'
         for channel, (path, _, component) in tile.cache_components.items():
             if not component.get('capabilities', {}).get('allocates_lines', True):
