@@ -29,7 +29,8 @@ BOUNDARY_INTERFACES = ('cache_fabric_if', 'datapath_report_if', 'coherent_bus_if
 def module_sources(text, prefix, shared_types=None, boundary=BOUNDARY_INTERFACES):
     """Strip shared package/interface units and prefix declared modules and their uses.
 
-    Return (text, {old: new}). shared_types records the first call's stripped
+    Return the text and renamed modules, packages and interfaces.
+    shared_types records the first call's stripped
     token signatures. A later call strips the units that match them. A package,
     or an interface outside boundary, that differs or is absent there stays in
     this text under the prefix, with its references; a boundary interface that
@@ -88,7 +89,7 @@ def module_sources(text, prefix, shared_types=None, boundary=BOUNDARY_INTERFACES
             replacements[match.span(1)] = renamed
     for (start, end), renamed in sorted(replacements.items(), reverse=True):
         text = text[:start] + renamed + text[end:]
-    return text, names
+    return text, {**private, **names}
 
 
 def configure(layout, selection, *, build_root):
@@ -235,6 +236,8 @@ def configure(layout, selection, *, build_root):
                     preprocess, f'Slot {slot}', child.vendor_files, child.vendor_include_dirs, child.vendor_root,
                     [contracts, *tile_sources], prism_sources, processed, child.include_dirs, ['-P', *defines])
             text, mapping = module_sources(processed, f'prism_slot{slot}_', shared_views[view])
+            if view == 0:
+                child.profile_package = mapping.get('core_uarch_pkg', 'core_uarch_pkg')
             views.append(text)
             names = mapping
         destination = layout.generated / f'tile_{slot}.sv'

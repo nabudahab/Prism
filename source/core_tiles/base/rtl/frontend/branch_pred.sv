@@ -4,17 +4,11 @@
 `include "core_uarch_pkg.vh"
 `include "branch_pred_if.vh"
 
-// Untagged direction/target predictor with 1 << BTB_INDEX_W entries indexed
-// by PC[BTB_INDEX_W+1:2]. Untrained entries predict backward BTYPE and all JAL
-// instructions taken using fetch PC plus the decoded immediate. Trained entries
-// use a two-bit saturating counter and the saved target; matching indices alias.
-// With C, c.beqz/c.bnez count as BTYPE and c.j/c.jal as JAL, two 16-bit
-// instructions in one word share an entry, and targets keep bit 1.
-// Lookup is combinational under branch_pred_if.vh. A rising clk edge captures
-// enabled EX feedback and the next edge trains the table from that register,
-// so the EX completion strobe drives one flip-flop instead of the table
-// write enables. Asynchronous active-low n_rst clears targets, tracking and
-// the captured feedback.
+// Combinational BTYPE/JAL prediction under branch_pred_if.vh. PREDICTOR
+// chooses sequential fetch, always taken, backward taken or a bimodal BHT.
+// BTB selects decoded targets, an untagged table or a PC-tagged table.
+// Each enabled table trains one rising edge after feedback capture.
+// Asynchronous active-low n_rst clears pending training and valid bits.
 module branch_pred (
     input clk,
     input n_rst,
@@ -23,11 +17,14 @@ module branch_pred (
     import riscv_pkg::*;
     import core_uarch_pkg::*;
 
-    logic [BTB_INDEX_W-1:0] fetch_index; // Low word-PC bits select an entry without a tag check.
-    datapath_packets_pkg::branch_feedback_t training; // Feedback captured at the preceding edge; trains at this edge.
-    logic [BTB_INDEX_W-1:0] resolve_index; // Feedback PC selects the entry trained by a surviving EX branch.
-    logic resolve_branch; // Train only enabled BTYPE/JAL feedback.
+    localparam bit DYNAMIC = PREDICTOR == "bimodal";
+    localparam bit USE_BTB = PREDICTOR != "none" && BTB != "off";
+    datapath_packets_pkg::branch_feedback_t training;
+    logic resolve_branch;
     logic resolve_taken;
+    logic predict_taken;
+    logic target_hit;
+    word_t saved_target;
     logic fetch_branch; // Only BTYPE/JAL opcodes consume learned direction and target.
     logic fetch_jump;
     logic fetch_compressed; // With C, the instruction is a 16-bit parcel in bits [15:0]
@@ -35,13 +32,10 @@ module branch_pred (
     logic compressed_branch; // c.beqz or c.bnez
     logic offset_negative; // Sign of the BTYPE or c.beqz/c.bnez offset
     word_t fetch_target;
-    btb_entry_t [(1 << BTB_INDEX_W)-1:0] btb;
-    btb_entry_t [(1 << BTB_INDEX_W)-1:0] btb_next;
-    bht_entry_t [(1 << BTB_INDEX_W)-1:0] bht;
-    bht_entry_t [(1 << BTB_INDEX_W)-1:0] bht_next;
+    // Both tables use word indices. A tagged target also matches the
+    // parcel bit, so two compressed branches in a word cannot share it.
+    bht_entry_t [(1 << BHT_INDEX_W)-1:0] bht;
 
-    assign fetch_index = bpif.fetch.pc[BTB_INDEX_W+1:2];
-    assign resolve_index = training.pc[BTB_INDEX_W+1:2];
     assign resolve_branch = training.enable &&
         (training.opcode == JAL || training.opcode == BTYPE);
     assign resolve_taken = training.action == BRANCH;
@@ -59,7 +53,10 @@ module branch_pred (
     // meaningful with fetch_branch. Bit 31, or bit 12 of a parcel, supplies
     // the offset's sign.
     generate
-        if (C_EXTENSION) begin : format_targets
+        if (PREDICTOR == "none") begin : sequential
+            assign fetch_target = '0;
+        end
+        else if (C_EXTENSION) begin : format_targets
             // One adder per offset format: the instruction bits that choose
             // the format then select among finished sums instead of gating
             // the adder's operand. keep stops synthesis from sharing the
@@ -129,104 +126,96 @@ module branch_pred (
         end
     endgenerate
 
-    always_ff @(posedge clk, negedge n_rst) begin
-        if (~n_rst) begin
-            btb <= 'b0;
-            bht <= 'b0;
-            training <= '0;
-        end
-        else begin
-            btb <= btb_next;
-            bht <= bht_next;
-            training <= bpif.feedback;
-        end
-    end
-
-    always_comb begin : populate
-        bht_next = bht;
-        btb_next = btb;
-
-        // Every accepted branch writes its aligned target, even if untaken.
-        // bht_path_t is a saturating direction counter:
-        // STAY_S (strong sequential) <-> STAY_W (weak sequential) <->
-        // TAKE_W (weak taken) <-> TAKE_S (strong taken). BRANCH steps right;
-        // other resolved actions step left. A held EX branch trains only when
-        // the datapath enables its advancing feedback.
-        if (resolve_branch) begin
-            btb_next[resolve_index].next_pc = training.target[31:PC_ZERO_BITS];
-            bht_next[resolve_index].tracked = 1'b1;
-            // The first result selects a weak state so one opposite outcome
-            // can reverse direction; later results saturate at the endpoints.
-            if (!bht[resolve_index].tracked) begin
-                bht_next[resolve_index].path = resolve_taken ? TAKE_W : STAY_W;
-            end
-            else if (resolve_taken) begin
-                case (bht[resolve_index].path)
-                    STAY_W: begin
-                        bht_next[resolve_index].path = TAKE_W;
-                    end
-
-                    STAY_S: begin
-                        bht_next[resolve_index].path = STAY_W;
-                    end
-
-                    TAKE_W: begin
-                        bht_next[resolve_index].path = TAKE_S;
-                    end
-
-                    TAKE_S: begin
-                        bht_next[resolve_index].path = TAKE_S;
-                    end
-
-                    default: begin
-                        bht_next[resolve_index].path = TAKE_W;
-                    end
-                endcase
+    if (DYNAMIC || USE_BTB) begin : capture
+        always_ff @(posedge clk or negedge n_rst) begin
+            if (!n_rst) begin
+                training <= '0;
             end
             else begin
-                case (bht[resolve_index].path)
-                    TAKE_W: begin
-                        bht_next[resolve_index].path = STAY_W;
-                    end
-
-                    TAKE_S: begin
-                        bht_next[resolve_index].path = TAKE_W;
-                    end
-
-                    STAY_W: begin
-                        bht_next[resolve_index].path = STAY_S;
-                    end
-
-                    STAY_S: begin
-                        bht_next[resolve_index].path = STAY_S;
-                    end
-
-                    default: begin
-                        bht_next[resolve_index].path = STAY_W;
-                    end
-                endcase
+                training <= bpif.feedback;
             end
         end
     end
+    else begin : no_feedback
+        assign training = '0;
+    end
 
-    // JALR follows CONTINUE and redirects when resolved in EX. A trained
-    // alias uses the saved target even when this fetch has a different offset.
-    always_comb begin : read_table
-        bpif.prediction.action = CONTINUE;
-        bpif.prediction.target = {btb[fetch_index].next_pc, PC_ZERO_BITS'(0)};
-        if (fetch_branch) begin
-            if (bht[fetch_index].tracked) begin
-                if (bht[fetch_index].path == TAKE_S || bht[fetch_index].path == TAKE_W) begin
-                    bpif.prediction.action = BRANCH;
+    logic static_taken;
+    assign static_taken = fetch_jump || offset_negative;
+    if (DYNAMIC) begin : history
+        wire [BHT_INDEX_W-1:0] lookup = bpif.fetch.pc[BHT_INDEX_W+1:2];
+        wire [BHT_INDEX_W-1:0] update = training.pc[BHT_INDEX_W+1:2];
+        bht_path_t path;
+        assign path = bht[update].path;
+        assign predict_taken = bht[lookup].tracked ? bht[lookup].path[BHT_COUNTER_BITS-1] : static_taken;
+
+        always_ff @(posedge clk or negedge n_rst) begin
+            if (!n_rst) begin
+                bht <= '0;
+            end
+            else if (resolve_branch) begin
+                bht[update].tracked <= 1'b1;
+                if (!bht[update].tracked) begin
+                    bht[update].path <= resolve_taken ? TAKE_W : STAY_W;
                 end
-            end
-            else begin
-                bpif.prediction.target = fetch_target;
-                if (fetch_jump || offset_negative) begin
-                    bpif.prediction.action = BRANCH;
+                else if (resolve_taken && path != TAKE_S) begin
+                    bht[update].path <= path + 1'b1;
+                end
+                else if (!resolve_taken && path != STAY_S) begin
+                    bht[update].path <= path - 1'b1;
                 end
             end
         end
     end
+    else begin : fixed_direction
+        assign bht = '0;
+        assign predict_taken = PREDICTOR == "always_taken" || (PREDICTOR == "btfnt" && static_taken);
+    end
+
+    if (USE_BTB) begin : targets
+        localparam int ENTRIES = 1 << BTB_INDEX_W;
+        wire [BTB_INDEX_W-1:0] lookup = bpif.fetch.pc[BTB_INDEX_W+1:2];
+        wire [BTB_INDEX_W-1:0] update = training.pc[BTB_INDEX_W+1:2];
+        logic [ENTRIES-1:0] valid;
+        logic [31:PC_ZERO_BITS] target [ENTRIES];
+        logic tag_match;
+
+        // The target is PC-relative even on an untaken outcome. Invalid
+        // entries select the decoded target, so payloads need no reset.
+        always_ff @(posedge clk or negedge n_rst) begin
+            if (!n_rst) begin
+                valid <= '0;
+            end
+            else if (resolve_branch) begin
+                valid[update] <= 1'b1;
+            end
+        end
+        always_ff @(posedge clk) begin
+            if (resolve_branch) begin
+                target[update] <= training.target[31:PC_ZERO_BITS];
+            end
+        end
+        if (BTB == "pc_tagged") begin : tags
+            word_t source [ENTRIES];
+            always_ff @(posedge clk) begin
+                if (resolve_branch) begin
+                    source[update] <= training.pc;
+                end
+            end
+            assign tag_match = source[lookup] == bpif.fetch.pc;
+        end
+        else begin : untagged_targets
+            assign tag_match = 1'b1;
+        end
+        assign target_hit = valid[lookup] && tag_match;
+        assign saved_target = {target[lookup], PC_ZERO_BITS'(0)};
+    end
+    else begin : decoded_targets
+        assign target_hit = 1'b0;
+        assign saved_target = '0;
+    end
+
+    assign bpif.prediction.action = fetch_branch && predict_taken ? BRANCH : CONTINUE;
+    assign bpif.prediction.target = target_hit ? saved_target : fetch_target;
 endmodule
 `endif // BRANCH_PRED

@@ -9,10 +9,13 @@ Each term links to the section that explains it.
 | Term | Meaning | Explained in |
 | --- | --- | --- |
 | Application | A C program built against a software target, in the directory that `make sdk` creates or in an independent project, whose `prism_ram_app_v4` image the boot service loads into RAM and starts. | [Firmware](firmware.md) |
-| Beat | One transfer of up to eight bytes at an eight-byte-aligned address on a Prism bus; a coherent cache line is two beats. | [Instruction and data channels](interfaces.md#instruction-and-data-channels) |
+| Beat | One transfer of up to eight bytes at an eight-byte-aligned address on a Prism bus. | [Instruction and data channels](interfaces.md#instruction-and-data-channels) |
 | Bench | The SystemVerilog top module that tests one module and is named after it, such as `ram_tb` for `ram`. | [Run one bench or case](verification.md#4-run-one-bench-or-case) |
 | Bench role | A name that a peripheral's component manifest declares in `[[bench_roles]]`, such as `gpio_a`, which gives SoC cases one installed instance's pins, base address, interrupt and EXEMPT bit. | [Shared component keys](manifests.md#shared-component-keys) |
 | Boot service | The program in ROM that your SoC manifest's `boot_service` key selects: every [hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts) starts in it, hart 0 loads applications over UART, and it stays resident to handle their traps and interrupts. | [Runtime requirements](firmware.md#runtime-requirements) |
+| Branch history table (BHT) | Base uses this table of saturating counters to predict the direction of a branch or JAL. | [Branch prediction](cores.md#branch-prediction) |
+| Branch target buffer (BTB) | Base uses this table to remember the destination of a branch or JAL. | [Branch prediction](cores.md#branch-prediction) |
+| Bubble | An empty pipeline slot that can reach retirement after the event that created it. | [Cycle attribution](verification.md#cycle-attribution) |
 | Case | One named entry in a case table that sets one run's parameters, programs and conditions; `CASE=<name>` runs it alone. | [Change a case](verification.md#change-a-case) |
 | Case table | The `<bench>.toml` file beside a bench that lists its cases under `[[cases]]`. | [Change a case](verification.md#change-a-case) |
 | Component | A reusable part, such as a core, cache, fabric, bus or peripheral, whose manifest beside its RTL lists its sources, interfaces and capabilities. | [Manifests](build-system.md#manifests) |
@@ -23,6 +26,7 @@ Each term links to the section that explains it.
 | Manifest | A TOML file that states one layer's decisions; your SoC manifest, your system manifest, tile manifests, component manifests and the memory map are all manifests. | [Manifests](build-system.md#manifests) |
 | Memory map | The TOML file that your SoC manifest's `memory` key names, which sets the addresses and sizes of ROM, RAM and regions, the interrupt sources and the DMA request numbers. | [Memory map rules](memory.md#memory-map-rules) |
 | Parked hart | A hart that waits in the boot service, with machine software interrupts enabled, until another hart raises its software interrupt. | [Runtime requirements](firmware.md#runtime-requirements) |
+| Performance profile | A simulation summary that counts retirements and attributes cycles without retirement to observed causes for each measured hart. | [Profile stalls and compare runs](verification.md#profile-stalls-and-compare-runs) |
 | Program case | A case that runs a test program from RAM and, by default, compares its retirement records and final RAM with Spike. | [Write a test program](verification.md#write-a-test-program) |
 | Region | A named, aligned address range in the memory map's `[mmio.regions]` table where your SoC manifest installs a device's registers. | [Memory map rules](memory.md#memory-map-rules) |
 | Register description | The `[[registers]]` array in a peripheral's component manifest, from which Prism generates the register structures in `prism_memory_map.h`. | [Describe registers and ports](integration.md#2-describe-registers-and-ports) |

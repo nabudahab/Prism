@@ -1,6 +1,6 @@
 // The datapath executes consecutive INSTRET reads. Check that the register values include
-// all older retired instructions. With event counters, one taken forward
-// branch skips a second branch and its redirect reaches the CSR read.
+// all older retired instructions. With event counters, JALR redirects under
+// every predictor policy. The skipped branch must not count as a transfer.
 // Run: make sim source/core_tiles/base/core.toml BENCH=datapath_tb CASE=directed
 
             bit done = 1'b0;
@@ -73,7 +73,7 @@
                     end
 
                     32'd28: begin
-                        fetch.read_data = 32'h00000463; // beq x0,x0,+8
+                        fetch.read_data = 32'h02400067; // jalr x0,36(x0)
                     end
 
                     32'd32: begin

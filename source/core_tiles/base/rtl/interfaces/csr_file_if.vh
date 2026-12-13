@@ -3,7 +3,7 @@
 `include "datapath_packets_pkg.vh"
 
 // Machine CSR storage port (csr_file.sv). The datapath drives read_request,
-// write_request, trap_enter/mret with the trap payload, retired, irq_pending
+// write_request, trap_enter/mret with the trap payload, events, retired, irq_pending
 // and the write-back error inputs; CSR storage drives read_response, the
 // *_value state and interrupt_pending.
 //

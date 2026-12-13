@@ -19,6 +19,7 @@
     assign active[mmio] = memory_hold && io_access;
     assign active[data_access] = memory_hold && !io_access && !atomic_step;
     assign active[atomic_execution] = atomic_step;
+    assign active[multiply] = 1'b0;
     assign active[divide] = 1'b0;
     assign active[recovery] = `PRISM_PROFILE_CORE.csrfif.trap_enter;
     assign active[dependency] = 1'b0;
@@ -28,7 +29,7 @@
     assign active[microcode] = 1'b0;
     assign active[unknown] = 1'b0;
 
-    performance_profile #(.APPLICATION(PROFILE_APPLICATION)) sampler (
+    performance_profile #(.HART(PROFILE_HART), .APPLICATION(PROFILE_APPLICATION)) sampler (
         .clk(`PRISM_PROFILE_TILE.clk), .n_rst(`PRISM_PROFILE_TILE.n_rst),
         .bubble(NO_GAP), .retire(retires), .issue(retires),
         .terminal(retires && `PRISM_PROFILE_CORE.verification_wfi_stop),
@@ -36,7 +37,8 @@
         .fetch_pc(`PRISM_PROFILE_TILE.fetch.address),
         .active(active), .downstream(downstream), .queue_probe(queue_probe), .queue_enabled(queue_enabled),
         .finish_requested(profile_finish_requested), .finish_on_completion(profile_finish_on_completion),
-        .published(profile_published)
+        .reference_window(profile_window[0]), .window(profile_window[PROFILE_HART]),
+        .published(profile_published[PROFILE_HART])
     );
 `undef PRISM_PROFILE_CORE
 `undef PRISM_PROFILE_DATA

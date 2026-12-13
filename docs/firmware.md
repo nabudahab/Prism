@@ -113,8 +113,8 @@ every hart in a final WFI with interrupts masked
 ([program completion](verification.md#write-a-test-program)), and the boot service
 parks the second hart with software interrupts enabled.
 Applications that read board pins need a [bench](glossary.md) that drives those inputs.
-For Base, Singlecycle or Hazard3 applications, add `PROFILE=1` to measure hart 0's cycles and stalls
-starting at its first RAM retirement. See [Profile stalls and compare runs](verification.md#profile-stalls-and-compare-runs).
+Add `PROFILE=1` to measure cycles and stalls on each hart with a probe.
+Hart 0 must have a probe. Its first retirement in RAM starts the measurement for all harts. See [Profile stalls and compare runs](verification.md#profile-stalls-and-compare-runs).
 
 On the board, upload this program with the `MONITOR=1` command from step 1 to
 see the greeting.

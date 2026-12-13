@@ -234,7 +234,7 @@ git restore source/core_tiles/base/core.toml
 
 ### Set divider iterations and AMO latency
 
-Base's `core.toml` has a separate microarchitecture table:
+Base's `core.toml` includes these settings in its microarchitecture table:
 
 ```toml
 [microarchitecture]
@@ -274,6 +274,49 @@ make sim source/core_tiles/base/core.toml BENCH=datapath_tb CASE=directed
 
 Expect the CSR checks to pass and the directed program to read one control
 transfer and one redirect. Restore the setting after the experiment.
+
+```sh
+git restore source/core_tiles/base/core.toml
+```
+
+### Choose Base branch prediction
+
+Edit the following keys under `[microarchitecture]` in
+`source/core_tiles/base/core.toml`. This example selects static backward
+taken, forward not taken prediction with 16 PC-tagged targets.
+
+```toml
+PREDICTOR = "btfnt"
+BHT_INDEX_W = 4
+BHT_COUNTER_BITS = 2
+BTB = "pc_tagged"
+BTB_INDEX_W = 4
+```
+
+Set `PREDICTOR = "none"` to fetch sequentially even for JAL.
+Set `PREDICTOR = "always_taken"` to take every conditional branch and JAL,
+or `PREDICTOR = "bimodal"` to use the counter table. JALR resolves in EX.
+With `BTB = "off"`, the selected direction policy still applies and fetch
+computes the target from the instruction. Set `BTB = "untagged"` to share
+targets at the same index. See [branch prediction](cores.md#branch-prediction)
+for the cold and trained behavior.
+
+| Setting | Values | Meaning |
+| --- | --- | --- |
+| `BHT_INDEX_W` | 1–10 | Index bits for 2–1024 direction counters |
+| `BHT_COUNTER_BITS` | 1–4 | Bits per saturating counter |
+| `BTB_INDEX_W` | 1–8 | Index bits for 2–256 targets |
+
+```sh
+make check configs/base.toml
+make sim source/core_tiles/base/core.toml BENCH=branch_pred_tb
+make benchmark configs/base.toml PROGRAM=benchmarks/binary_search.c PROFILE=1
+```
+
+Expect the predictor checks to pass and the benchmark to print a profile
+path. Save the profile before changing the settings to
+[compare profiles](verification.md#profile-stalls-and-compare-runs).
+Restore the defaults after the experiment.
 
 ```sh
 git restore source/core_tiles/base/core.toml

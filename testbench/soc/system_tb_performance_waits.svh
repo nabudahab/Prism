@@ -1,13 +1,7 @@
 // The core probe supplies the data port, pending access, lock and fence
 // conditions. The selected cache owns the queue's blocking predicate.
-`ifdef PRISM_SLOT0_PROBE_STORE_QUEUE
-`ifdef PRISM_SLOT0_DCACHE
-`define PRISM_PROFILE_CACHE `PRISM_PROFILE_TILE.`PRISM_SLOT0_DCACHE
-`include "store_queue_performance_probe.svh"
-`undef PRISM_PROFILE_CACHE
-`else
-    $error("A store queue probe requires the data cache instance path");
-`endif
+`ifdef PRISM_QUEUE_PROBE
+`include `PRISM_QUEUE_PROBE
 `else
     wire queue_probe = 1'b0;
     wire queue_enabled = 1'b0;

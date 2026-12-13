@@ -30,6 +30,8 @@
 // Peripheral cases drive ADC, DMA, GPIO, I2C, PWM, QSPI and watchdog transactions.
 // Watchdog reset cases check exemption and restart. Base assembly trap cases check trap
 // entry and MRET from runner-built images.
+// PERFORMANCE_PROFILE records the cycle distribution for each probed hart
+// in the program and application cases and checks the totals at completion.
 // TILE_HALF_PS puts hart h on its own clock with half-period TILE_HALF_PS[16h +: 16]
 // ps (0 keeps it on the 100-MHz clock) in the program, coherent_program,
 // watchdog_restart and tile-array fixtures; each samples a hart's retirement

@@ -21,7 +21,44 @@ def require_probe(layout):
         raise ValueError('PROFILE=1 requires a performance probe on hart 0')
 
 
+def probe_bindings(tiles, array):
+    """Bind each slot to its own probe files and simulation package after tile isolation."""
+    from scripts.build.tiles import integration_defines
+
+    def include(tile, name):
+        for directory in tile.include_dirs:
+            path = directory / name
+            if path.is_file():
+                return f'"{path}"'
+        raise ValueError(f'{tile.tile_path}: missing {name} in the tile include path')
+
+    lines = []
+    for hart, tile in enumerate(tiles):
+        if not tile.core.get('capabilities', {}).get('performance_profile'):
+            lines.append(f"assign profile_published[{hart}] = 1'b1;")
+            continue
+        instance = f'cluster.tile_{hart}.implementation' if array else f'harts[{hart}].tile'
+        lines.extend([f'if (PERFORMANCE_PROFILE) begin : profile_{hart}',
+                      f'`define PRISM_PROFILE_TILE `PRISM_PROFILE_DUT.CPU.{instance}',
+                      f'`define PRISM_PROFILE_BUS `PRISM_PROFILE_DUT.CPU.tile_bus[{hart}]',
+                      f'`define PRISM_PROFILE_UARCH {getattr(tile, "profile_package", "core_uarch_pkg")}',
+                      f'    localparam int PROFILE_HART = {hart};'])
+        queue = 'PRISM_PROBE_STORE_QUEUE' in integration_defines(tile)
+        if queue:
+            lines.extend([f'`define PRISM_PROFILE_CACHE `PRISM_PROFILE_TILE.`PRISM_SLOT{hart}_DCACHE',
+                          f'`define PRISM_QUEUE_PROBE {include(tile, "store_queue_performance_probe.svh")}'])
+        lines.append(f'`include {include(tile, "core_performance_probe.svh")}')
+        if queue:
+            lines.extend(['`undef PRISM_QUEUE_PROBE', '`undef PRISM_PROFILE_CACHE'])
+        lines.extend(['`undef PRISM_PROFILE_UARCH', '`undef PRISM_PROFILE_BUS', '`undef PRISM_PROFILE_TILE', 'end'])
+    return '\n'.join(lines) + '\n'
+
+
 def reset(output):
+    for prefix in ('sample.json', 'cycles.csv'):
+        for path in output.glob(prefix + '.hart*'):
+            if path.suffix.removeprefix('.hart').isdigit():
+                path.unlink()
     for name in ('sample.json', 'profile.json', 'profile.json.tmp', 'cycles.csv'):
         (output / name).unlink(missing_ok=True)
 
@@ -48,14 +85,16 @@ def configuration(layout, **clocks):
                 'name': data['name'], 'microarchitecture': (microarchitecture.resolve(data, path)
                                                             if settings is None else settings)}
 
-    tiles = layout.tiles if layout.multitile else [layout]
+    tiles = layout.tiles if layout.multitile else [layout] * layout.config.get('num_tiles', 1)
     return {
         'name': layout.name,
         'manifest': str(layout.config_path.relative_to(layout.root)
                         if layout.config_path.is_relative_to(layout.root) else layout.config_path),
         'rtl_sha256': layout.digest(),
-        'tiles': [{'isa': tile.isa, 'compiler_target': tile.software_target['compiler'],
-                   'core': component(tile.core_path, tile.core, tile.core.get('microarchitecture', {})),
+        'tiles': [{'profile_probe': tile.core.get('capabilities', {}).get('performance_profile', False),
+                   'isa': tile.isa, 'compiler_target': tile.software_target['compiler'],
+                   'core': component(tile.core_path, tile.core, None if 'microarchitecture_options' in tile.core
+                                     else tile.core.get('microarchitecture', {})),
                    'caches': {channel: component(path, data)
                               for channel, (path, _, data) in tile.cache_components.items()}}
                   for tile in tiles],
@@ -115,23 +154,20 @@ def validate_trace(path, sample):
             raise ValueError('Performance trace file has an incomplete cycle window')
 
 
-def publish(output, *, config, workload, boundary, trace_limit, expected_cycles=None, expected_retiring=None):
-    raw = output / 'sample.json'
-    sample = json.loads(raw.read_text())
+def _measurement(output, hart, boundary, trace_limit, expected_cycles, expected_retiring):
+    suffix = f'.hart{hart}' if hart else ''
+    sample = json.loads((output / ('sample.json' + suffix)).read_text())
     validate_counts(sample, expected_cycles, expected_retiring)
     if sample['trace_cycles'] != min(sample['cycles'], trace_limit or 0):
-        raise ValueError('Performance trace length disagrees with the requested cycle limit')
+        raise ValueError(f'Hart {hart} trace length disagrees with the requested cycle limit')
     trace = None
     if trace_limit is not None:
-        path = output / 'cycles.csv'
+        path = output / ('cycles.csv' + suffix)
         validate_trace(path, sample)
         trace = {'path': path.name, 'cycles': sample['trace_cycles'],
                  'truncated': sample['trace_cycles'] < sample['cycles']}
-    profile = {
-        'schema_version': SCHEMA_VERSION,
-        'hart': 0,
-        'workload': workload,
-        'configuration': config,
+    return {
+        'hart': hart,
         'boundary': {**boundary, **{key: sample[key] for key in ('first_cycle', 'last_cycle', 'start_pc')}},
         'cycles': sample['cycles'],
         'tracks_bubbles': bool(sample['tracks_bubbles']),
@@ -143,10 +179,25 @@ def publish(output, *, config, workload, boundary, trace_limit, expected_cycles=
         'store_queue_probe': {'probed': bool(sample['queue_probe']), 'enabled': bool(sample['queue_enabled'])},
         'trace': trace,
     }
+
+
+def publish(output, *, config, workload, boundary, trace_limit, expected_cycles=None, expected_retiring=None):
+    # Hart 0 owns the benchmark markers and the independent retirement check.
+    # Validate every peer before publishing one self-contained summary.
+    profile = _measurement(output, 0, boundary, trace_limit, expected_cycles, expected_retiring)
+    profile.update(schema_version=SCHEMA_VERSION, workload=workload, configuration=config)
+    peers = []
+    for hart, tile in enumerate(config.get('tiles', [])[1:], 1):
+        if tile['profile_probe']:
+            peers.append(_measurement(output, hart, boundary, trace_limit, None, None))
+    if peers:
+        profile['other_harts'] = peers
     path = output / 'profile.json'
     temporary = path.with_suffix('.json.tmp')
     temporary.write_text(json.dumps(profile, indent=2) + '\n')
     temporary.replace(path)
-    raw.unlink()
+    (output / 'sample.json').unlink()
+    for peer in peers:
+        (output / f"sample.json.hart{peer['hart']}").unlink()
     print(f'Performance profile: {path}', flush=True)
     return path

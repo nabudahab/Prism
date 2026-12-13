@@ -6,7 +6,12 @@
             int case_index = 0;
             wire stalled = case_index >= 2;
             wire younger_mret = case_index % 2 == 0;
-            wire word_t younger_pc = stalled ? 32'd8 : 32'd4;
+            // Put the canceled instruction on the predicted path. Always-taken
+            // speculates to +12, while the other cold policies fall through.
+            localparam bit PREDICT_FORWARD = PREDICTOR == "always_taken";
+            wire word_t branch_pc = stalled ? 32'd4 : 32'd0;
+            wire word_t younger_pc = branch_pc + (PREDICT_FORWARD ? 32'd12 : 32'd4);
+            wire word_t resume_pc = branch_pc + (PREDICT_FORWARD ? 32'd4 : 32'd8);
             logic clk = 0;
             logic n_rst = 0;
             logic allow_data = 0;
@@ -22,15 +27,15 @@
             assign fetch.access_fault = 0;
             always_comb begin
                 fetch.read_data = 32'h10500073; // wfi
-                if (fetch.address == younger_pc + 4) begin
+                if (fetch.address == resume_pc) begin
                     fetch.read_data = 32'h30405073; // csrwi mie,0
                 end
-                if (fetch.address == 0) begin
-                    fetch.read_data = stalled ? 32'h00002083 : 32'h00000463; // lw x1,0(x0); beq x0,x0,+8
+                if (stalled && fetch.address == 0) begin
+                    fetch.read_data = 32'h00002083; // lw x1,0(x0)
                 end
 
-                if (stalled && fetch.address == 4) begin
-                    fetch.read_data = 32'h00000463; // beq x0,x0,+8
+                if (fetch.address == branch_pc) begin
+                    fetch.read_data = PREDICT_FORWARD ? 32'h00001663 : 32'h00000463; // bne x0,x0,+12 or beq x0,x0,+8
                 end
 
                 if (fetch.address == younger_pc) begin

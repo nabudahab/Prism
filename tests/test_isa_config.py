@@ -24,6 +24,19 @@ GCC = os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'
 class ISASyntaxTests(unittest.TestCase):
     """Check RV32 ISA parsing, extension implication and compiler ABI validation."""
 
+    def test_core_option_domains_and_defaults(self):
+        core = {'microarchitecture_options': {'MODE': {'values': ['slow', 'fast']},
+                                               'BITS': {'range': [1, 8], 'default': 2}}}
+        with self.assertRaisesRegex(ValueError, 'missing.*MODE'):
+            isa.configuration(core, __file__)
+        core['microarchitecture'] = {'MODE': 'fast'}
+        header = isa.configuration(core, __file__)
+        self.assertIn('`define PRISM_CORE_MODE "fast"', header)
+        self.assertIn("`define PRISM_CORE_BITS 32'sd2", header)
+        for name, value in [('MODE', 'other'), ('BITS', 0), ('BITS', True), ('TYPO', 2)]:
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                isa.configuration(dict(core, microarchitecture={'MODE': 'fast', name: value}), __file__)
+
     def test_rv32_grammar_and_g_shorthand(self):
         profiles = {
             'rv32e_m_ac_zba_svinval_xexample': ('e', 'm', 'a', 'c', 'zba', 'svinval', 'xexample'),
