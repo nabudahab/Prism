@@ -187,6 +187,29 @@ class ProfileTests(unittest.TestCase):
 
 
 class ComparisonTests(unittest.TestCase):
+    def test_each_hart_compares_to_its_own_first_run(self):
+        first = dict(SAMPLE, workload={'name': 'shared'}, configuration={'name': 'fixture'},
+                     boundary={'mode': 'application'}, hart=0,
+                     store_queue_probe={'probed': False, 'enabled': False}, trace=None)
+        peer = dict(deepcopy(first), hart=2, tracks_bubbles=False)
+        peer['primary'] = peer['same_cycle']
+        first['other_harts'] = [peer]
+        second = deepcopy(first)
+        worker = second['other_harts'][0]
+        worker['primary']['dependency'] -= 3
+        worker['primary']['retiring'] += 3
+        # A newly probed hart has no baseline and shifts the worker's column.
+        second['other_harts'].insert(0, dict(peer, hart=1))
+        html = profile_report.render([first, second])
+        primary = html.split('<h2>Same-cycle attribution')[0]
+        self.assertIn('(-3 cycles)', primary)
+        self.assertIn('(+3 cycles)', primary)
+        self.assertEqual(primary.count(' cycles)</small>'), 2 * len(SAMPLE['primary']))
+        worker['boundary']['mode'] = 'benchmark_counter'
+        html = profile_report.render([first, second])
+        self.assertNotIn('(-3 cycles)', html)
+        self.assertIn('(+0 cycles)', html)
+
     def test_comparable_runs_show_deltas_and_escape_metadata(self):
         first = dict(SAMPLE, workload={'name': '<directed>', 'binary_sha256': 'fixture'},
                      configuration={'name': 'fixture'}, boundary={'mode': 'benchmark_retirement'},

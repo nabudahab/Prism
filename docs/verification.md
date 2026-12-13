@@ -473,9 +473,9 @@ python3 scripts/profile_report.py /path/to/first/profile.json /path/to/second/pr
 ```
 
 Expect `Profile report:` with the path to the HTML file. Open it to see each
-hart's cycle counts and share of the window for each cause. The report shows
-cycle deltas against the first column when the hart number, workload and
-measurement boundaries match.
+hart's cycle counts and share of the window for each cause. Each hart uses
+the same hart number in the first run as its baseline. The report shows
+cycle deltas when the workload and measurement boundaries match.
 The report reads version 1 summaries as same-cycle measurements. It omits primary
 deltas between runs that use different attribution methods.
 

@@ -41,13 +41,13 @@ def load_profile(path):
     return profile
 
 
-def table(title, profiles, counts, *, delta=True):
+def table(title, profiles, counts, baselines):
     names = dict.fromkeys(cause for row in counts for cause in row)
     headings = ''.join(f'<th scope="col">Run {p["run"]} · Hart {p["hart"]}</th>' for p in profiles)
     rows = []
     for name in names:
         values = []
-        for i, (profile, row) in enumerate(zip(profiles, counts)):
+        for profile, row, baseline in zip(profiles, counts, baselines):
             if name not in row:
                 values.append('<td>Unavailable</td>')
                 continue
@@ -57,8 +57,9 @@ def table(title, profiles, counts, *, delta=True):
             count = row[name]
             share = 100 * count / profile['cycles']
             change = ''
-            if i and delta and name in counts[0] and (name != 'store_queue_wait' or profiles[0]['store_queue_probe']['probed']):
-                change = f' <small>({count - counts[0][name]:+,} cycles)</small>'
+            if baseline is not None and name in counts[baseline]:
+                if name != 'store_queue_wait' or profiles[baseline]['store_queue_probe']['probed']:
+                    change = f' <small>({count - counts[baseline][name]:+,} cycles)</small>'
             values.append(f'<td>{count:,} <small>({share:.2f}%)</small>{change}'
                           f'<meter aria-label="Share of measured cycles" min="0" max="100" value="{share:.8f}">'
                           f'{share:.2f}%</meter></td>')
@@ -106,34 +107,45 @@ def render(profiles):
         metadata = {k: profile[k] for k in ('configuration', 'workload', 'hart', 'boundary', 'store_queue_probe', 'trace')}
         details.append(f'<details><summary>Run {run} · Hart {hart} metadata</summary>'
                        f'<pre>{escape(json.dumps(metadata, indent=2))}</pre></details>')
-    comparable = all(comparison_key(p) == comparison_key(profiles[0]) for p in profiles)
-    note = ''
-    if len(profiles) > 1:
-        note = ('Cycle deltas are relative to run 1.' if comparable else
-                'Harts, workloads or measurement boundaries differ across columns. '
-                'The bars show each run’s own cycle distribution.')
+    # Probe availability can change between runs. Match by hart ID even when
+    # an unprobed tile leaves a gap in the columns.
+    first_run = {p['hart']: i for i, p in enumerate(profiles) if p['run'] == 1}
     tracked = [p.get('tracks_bubbles', False) for p in profiles]
-    same_method = len(set(tracked)) == 1
-    if not same_method:
-        note += ' Primary deltas are hidden because attribution methods differ.'
+    baselines = []
+    primary_baselines = []
+    for i, profile in enumerate(profiles):
+        baseline = first_run.get(profile['hart'])
+        if profile['run'] == 1 or baseline is None or comparison_key(profile) != comparison_key(profiles[baseline]):
+            baseline = None
+        baselines.append(baseline)
+        if baseline is not None and tracked[i] != tracked[baseline]:
+            baseline = None
+        primary_baselines.append(baseline)
+    notes = []
+    if any(index is not None for index in baselines):
+        notes.append('Cycle deltas are relative to run 1. Each hart uses its own baseline.')
+    if any(p['run'] > 1 and index is None for p, index in zip(profiles, baselines)):
+        notes.append('Deltas are omitted where harts, workloads or measurement boundaries differ.')
+    if primary_baselines != baselines:
+        notes.append('Primary deltas are hidden where attribution methods differ.')
     same_cycle = ''
     if any(tracked):
         same_cycle = table('Same-cycle attribution', profiles,
-                           [p.get('same_cycle', p['primary']) for p in profiles], delta=comparable)
+                           [p.get('same_cycle', p['primary']) for p in profiles], baselines)
     active = [dict(p['active'], overlapping_causes=p['overlap_cycles']) for p in profiles]
     return f'''<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Prism performance profiles</title><style>{STYLE}</style>
-<main><h1>Prism performance profiles</h1><p>Cycle counts and share of each measurement window. {note}</p>
+<main><h1>Prism performance profiles</h1><p>Cycle counts and share of each measurement window. {' '.join(notes)}</p>
 <div class="sheet"><table><thead><tr><th scope="col">Run</th><th scope="col">Workload</th>
 <th scope="col">Configuration</th><th scope="col">Hart and core</th><th scope="col">Window</th><th scope="col">Attribution</th><th scope="col">Cycles</th></tr></thead>
 <tbody>{''.join(runs)}</tbody></table></div>
 <p>Bubble origin attributes a missed retirement to the event that blocked it, which may have occurred earlier.
 Same cycle uses the first blocker active on the retirement edge. Both count each cycle once.</p>
-{table('Primary cycle attribution', profiles, [p['primary'] for p in profiles], delta=comparable and same_method)}
+{table('Primary cycle attribution', profiles, [p['primary'] for p in profiles], primary_baselines)}
 {same_cycle}
-{table('Concurrent causes', profiles, active, delta=comparable)}
-{table('Downstream waits', profiles, [p['downstream'] for p in profiles], delta=comparable)}
+{table('Concurrent causes', profiles, active, baselines)}
+{table('Downstream waits', profiles, [p['downstream'] for p in profiles], baselines)}
 <h2>Measurement details</h2>{''.join(details)}</main></html>
 '''
 
