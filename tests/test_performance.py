@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 from scripts import profile_report
@@ -27,6 +28,14 @@ SAMPLE = {
 
 
 class ProfileTests(unittest.TestCase):
+    def test_only_the_sampled_hart_needs_a_probe(self):
+        monitored = SimpleNamespace(multitile=False, core={'capabilities': {'performance_profile': True}})
+        other = SimpleNamespace(multitile=False, core={})
+        performance.require_probe(monitored)
+        performance.require_probe(SimpleNamespace(multitile=True, tiles=[monitored, other], core={}))
+        with self.assertRaisesRegex(ValueError, 'hart 0'):
+            performance.require_probe(SimpleNamespace(multitile=True, tiles=[other, monitored], core={}))
+
     def test_bad_counts_cannot_be_published(self):
         for key, value, message in (
             ('last_cycle', 31, 'cycle boundaries'),
@@ -61,6 +70,18 @@ class ProfileTests(unittest.TestCase):
                 path.write_text(performance.TRACE_HEADER + '\n' + row + '\n')
                 with self.subTest(row=row), self.assertRaisesRegex(ValueError, error):
                     performance.validate_trace(path, dict(SAMPLE, trace_cycles=1))
+
+    def test_direct_origin_needs_an_active_blocker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'cycles.csv'
+            for active in ('dependency|divide', 'dependency'):
+                row = f'21,80000004,,divide,{active},,dependency,ORIGIN_EX,21'
+                path.write_text(performance.TRACE_HEADER + '\n' + row + '\n')
+                if 'divide' in active:
+                    performance.validate_trace(path, dict(SAMPLE, trace_cycles=1))
+                else:
+                    with self.assertRaisesRegex(ValueError, 'Invalid bubble'):
+                        performance.validate_trace(path, dict(SAMPLE, trace_cycles=1))
 
     def test_untagged_slot_uses_only_the_selected_method(self):
         with tempfile.TemporaryDirectory() as directory:

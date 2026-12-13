@@ -108,7 +108,8 @@ def render(profiles):
 <div class="sheet"><table><thead><tr><th scope="col">Run</th><th scope="col">Workload</th>
 <th scope="col">Configuration</th><th scope="col">Window</th><th scope="col">Attribution</th><th scope="col">Cycles</th></tr></thead>
 <tbody>{''.join(runs)}</tbody></table></div>
-<p>Bubble origin follows empty pipeline slots to retirement. Same cycle uses the first blocker active on the retirement edge. Both count each cycle once.</p>
+<p>Bubble origin attributes a missed retirement to the event that blocked it, which may have occurred earlier.
+Same cycle uses the first blocker active on the retirement edge. Both count each cycle once.</p>
 {table('Primary cycle attribution', profiles, [p['primary'] for p in profiles], delta=comparable and same_method)}
 {same_cycle}
 {table('Concurrent causes', profiles, active, delta=comparable)}

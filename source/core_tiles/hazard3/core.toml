@@ -8,7 +8,7 @@ test_tile = "tile.toml"
 unit_tests = ["ahb_to_blocking_tb", "cache_adapter_tb", "core_tile_tb"]
 test_dirs = ["tb"]
 include_dirs = ["rtl", "rtl/packages"]
-files = ["rtl/hazard3_tile.sv", "rtl/ahb_to_blocking.sv", "rtl/cache_adapter.sv", "rtl/core_tile.sv", "rtl/packages/core_uarch_pkg.vh", "rtl/packages/ahb5_pkg.vh"]
+files = ["rtl/core_performance_probe.svh", "rtl/hazard3_tile.sv", "rtl/ahb_to_blocking.sv", "rtl/cache_adapter.sv", "rtl/core_tile.sv", "rtl/packages/core_uarch_pkg.vh", "rtl/packages/ahb5_pkg.vh"]
 
 [vendor]
 submodule = "upstream"
@@ -18,7 +18,7 @@ include_dirs = [".", "arith"]
 
 # SoC benches find the tile's data cache at data_cache_instance.
 [integration]
-defines = ["PRISM_NATIVE_HAZARD3"]
+defines = ["PRISM_NATIVE_HAZARD3", "PRISM_PROBE_PERFORMANCE"]
 data_cache_instance = "caches.data_cache"
 
 [microarchitecture]
@@ -52,6 +52,7 @@ validated_execution_contracts = ["prism_ram_upload_v1"]
 status = "implemented"
 xlen = 32
 benchmark_counters = true
+performance_profile = true
 privilege_modes = ["m", "u"]
 interrupt_inputs = ["software", "timer", "external"]
 instruction_access_faults = true

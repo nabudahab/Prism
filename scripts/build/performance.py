@@ -16,7 +16,8 @@ def validate_options(enabled, trace_cycles):
 
 
 def require_probe(layout):
-    if layout.core.get('capabilities', {}).get('performance_profile') is not True:
+    first = layout.tiles[0] if layout.multitile else layout
+    if first.core.get('capabilities', {}).get('performance_profile') is not True:
         raise ValueError('PROFILE=1 requires a performance probe on hart 0')
 
 
@@ -91,19 +92,20 @@ def validate_counts(sample, expected_cycles=None, expected_retiring=None):
 
 
 def validate_trace(path, sample):
-    """A bubble may precede the window, but must precede its own retirement slot."""
+    """A bubble may precede the window, but can also block retirement directly."""
     with path.open() as stream:
         if stream.readline().rstrip() != TRACE_HEADER:
             raise ValueError('Invalid performance trace header')
         count = 0
         for count, line in enumerate(stream, start=1):
-            cycle, _, pc, primary, _, _, same_cycle, stage, origin = line.rstrip().split(',')
+            cycle, _, pc, primary, active, _, same_cycle, stage, origin = line.rstrip().split(',')
             if int(cycle) != sample['first_cycle'] + count - 1:
                 raise ValueError(f'Nonconsecutive performance trace at cycle {cycle}')
             if bool(pc) != (primary == 'retiring') or bool(pc) != (same_cycle == 'retiring'):
                 raise ValueError(f'Inconsistent retirement at cycle {cycle}')
+            same_edge = origin == cycle and primary in active.split('|')
             if bool(stage) != bool(origin) or (origin and (
-                    pc or not sample['tracks_bubbles'] or not 0 < int(origin) < int(cycle))):
+                    pc or not sample['tracks_bubbles'] or not (same_edge or 0 < int(origin) < int(cycle)))):
                 raise ValueError(f'Invalid bubble origin at cycle {cycle}')
             if not origin:
                 expected = 'unknown' if sample['tracks_bubbles'] and not pc else same_cycle

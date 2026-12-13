@@ -66,6 +66,18 @@ line for the upstream modules.
 The Prism Hazard3 tile publishes no [retirement records](glossary.md), so its
 program cases check signatures and final RAM without a Spike comparison.
 
+To [profile stalls](verification.md#profile-stalls-and-compare-runs) on hart 0, run
+
+```sh
+make benchmark configs/base.toml PROGRAM=benchmarks/binary_search.c PROFILE=1 PROFILE_TRACE=1000
+```
+
+Expect `Performance profile:` with the path to `profile.json`. The
+[simulation probe](../source/core_tiles/hazard3/rtl/core_performance_probe.svh)
+reads the event that increments `minstret` and the CPU's internal stall
+signals. The probe depends on the signal names at the pinned revision.
+The benchmark still checks its result and measures cycles with `mcycle`.
+
 Hazard3 tiles also share coherent memory with other harts in a
 [tile array](glossary.md), beside Hazard3 or other cores. To run two Hazard3
 harts on `atomic_snoop`, change the `tile` line of `configs/duo.toml` to:

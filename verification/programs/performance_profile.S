@@ -25,10 +25,18 @@ profile_start:
     sw t1, 448(t0)
     lw zero, 0(a1)
 
-    // Keep the dependent pairs in the same 8-byte fetch beats.
+    // With C, both instructions fit in one 32-bit fetch even without an I-cache.
+    addi a5, t0, 512
     .balign 8
-    lw a2, 512(t0)
+#ifdef __riscv_compressed
+    .option push
+    .option rvc
+#endif
+    lw a2, 0(a5)
     addi a2, a2, 1
+#ifdef __riscv_compressed
+    .option pop
+#endif
 
     .balign 8
     divu a3, a2, t2
@@ -40,6 +48,20 @@ profile_start:
     lw a2, 448(t0)
     fence.i
     bne a2, t1, failed
+#ifdef __riscv_atomic
+    amoadd.w a4, zero, (a5)
+    li a3, 1023
+    bne a4, a3, failed
+#endif
+#ifdef __riscv_zcmp
+    // A single compressed instruction writes both saved registers.
+    .option push
+    .option arch, +zcmp
+    cm.mvsa01 s0, s1
+    .option pop
+    bne s0, a0, failed
+    bne s1, a1, failed
+#endif
     jalr zero, 0(a0)
 
     .balign 16

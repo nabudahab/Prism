@@ -5,7 +5,7 @@ package performance_profile_pkg;
     // Earlier blockers take priority in the same-cycle view.
     typedef enum int unsigned {
         retiring, fence, store_queue_wait, mmio, data_access, atomic_execution, divide,
-        recovery, dependency, fetch, sleep, unknown, cause_count
+        recovery, dependency, fetch, sleep, microcode, unknown, cause_count
     } cause_t;
 
     typedef enum logic [2:0] {ORIGIN_NONE, ORIGIN_IF, ORIGIN_ID, ORIGIN_EX, ORIGIN_MEM} origin_t;
@@ -23,11 +23,13 @@ endpackage
 
 // Passive simulation sampler. Inputs describe the work presented before each
 // rising hart clock edge. The enclosing bench requests publication on success.
-// TRACK_BUBBLES selects the core's incoming WB tag for empty retirement
-// slots. Other cores can tie bubble to NO_GAP and use same-edge attribution.
+// TRACK_BUBBLES selects the origin tag on empty retirement slots. A core
+// that samples retirement at the stall point can set DIRECT_ORIGINS to
+// attribute a blocker observed on the sampling edge itself.
 module performance_profile #(
     parameter bit APPLICATION = 0,
-    parameter bit TRACK_BUBBLES = 0
+    parameter bit TRACK_BUBBLES = 0,
+    parameter bit DIRECT_ORIGINS = 0
 ) (
     input logic clk,
     input logic n_rst,
@@ -116,7 +118,9 @@ module performance_profile #(
         end
         primary = TRACK_BUBBLES && !retire ? bubble.cause : same_cycle;
         if (TRACK_BUBBLES && bubble.stage != ORIGIN_NONE) begin
-            assert (!retire && bubble.cycle < cycle_index && bubble.cause != retiring)
+            assert (!retire && bubble.cause != retiring && bubble.cycle > 0 &&
+                (bubble.cycle < cycle_index ||
+                 (DIRECT_ORIGINS && bubble.cycle == cycle_index && active[bubble.cause])))
             else begin
                 $fatal(1, "Invalid bubble at cycle %0d from %s cycle %0d", cycle_index, bubble.stage.name(), bubble.cycle);
             end

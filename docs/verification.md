@@ -429,7 +429,7 @@ Measure where hart 0 spends simulation cycles while it runs a benchmark or an ap
 
 ### 1. Record a profile
 
-Add `PROFILE=1` to a Base benchmark or application run. The SoC testbench
+Add `PROFILE=1` to a Base or Hazard3 benchmark or application run. The SoC testbench
 samples hart 0. The probe runs in simulation and adds no logic to the FPGA design.
 To record individual cycles, set `PROFILE_TRACE` to the maximum number of rows to keep.
 
@@ -469,9 +469,13 @@ deltas between runs that use different attribution methods.
 | Run | First measured cycle | Last measured cycle |
 | --- | --- | --- |
 | `benchmark` with Spike | Retirement of `benchmark_start` | Retirement of `benchmark_end` |
-| `benchmark ARGS=--counters` | Cycle after the start `mcycle` read enters EX | Cycle when the end `mcycle` read enters EX |
+| Counter benchmark | Cycle after the start `mcycle` read executes | Cycle when the end `mcycle` read executes |
 | `sim APP=... EXPECT=...` | Hart 0's first retirement in installed RAM | Last rising edge at or before UART and pin completion |
 | `sim APP=...` without `EXPECT` | Hart 0's first retirement in installed RAM | Retirement of hart 0's terminal masked WFI |
+
+Base uses `ARGS=--counters` for counter benchmarks and samples counter reads
+as they enter EX. Hazard3 uses counters by default and samples the execute
+event that drives `minstret`.
 
 The benchmark retirement profile includes the end marker's edge in its
 `retiring` count. The benchmark's instruction total excludes that marker.
@@ -495,6 +499,13 @@ If the load misses, the empty slot waits behind it. The memory wait accounts
 for the cycles when MEM cannot send the load to WB. Once the load retires,
 the empty slot behind it counts as `dependency`, even if the interlock has cleared.
 
+Hazard3 counts retirement in execute. A dependency, divide or fence can
+block retirement on the same edge. A data response wait points back to the
+cycle when the CPU issued the address. If a redirect leaves decode empty,
+the gap points back to the accepted redirect until target instructions arrive.
+Several stalled cycles can share the same origin. Hazard3 uses the fetch
+bus address for `fetch_pc` and the executing instruction's PC for `retire_pc`.
+
 `same_cycle` counts retirement first, then the first active cause in the table.
 `active` counts every observed cause, including those on retirement edges.
 `overlap_cycles` counts edges with two or more active causes. `unknown` marks
@@ -511,8 +522,9 @@ start before the measurement window and reach retirement inside it.
 | `divide` | Divider holds its EX instruction |
 | `recovery` | Branch or fence redirect, trap entry, or MRET, through the next packet entering EX |
 | `dependency` | Register use interlock or CSR ordering holds decode |
-| `fetch` | Enabled lookup waiting for a response or gathering a split instruction |
-| `sleep` | WFI stops younger work or waits for wakeup |
+| `fetch` | Base waits for a lookup or split instruction, or Hazard3 lacks a complete instruction in decode |
+| `sleep` | WFI or a blocking sleep instruction waits for wakeup |
+| `microcode` | A nonfinal step of a Hazard3 multi-operation instruction advances |
 
 `downstream` counts request edges with `wait` asserted for instruction,
 non-MMIO data and MMIO beats on hart 0's fabric interface, plus atomic line-lock
@@ -543,7 +555,9 @@ clock, reset, retirement and issue events, PCs and observed waits. Tie
 `bubble` to `performance_profile_pkg::NO_GAP` for same-cycle attribution.
 For bubble tracking, set `TRACK_BUBBLES=1` and supply a `bubble_t` for the
 slot at retirement. Use the core's own advance, hold and flush decisions to
-move tags. Keep the probe in the testbench so upstream RTL stays unmodified.
+move tags. Set `DIRECT_ORIGINS=1` if a cause can block retirement on its own
+edge. The corresponding `active` bit must be set on that edge. Keep the
+probe in the testbench so upstream RTL stays unmodified.
 
 ## Which check for which change
 

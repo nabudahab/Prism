@@ -11,7 +11,6 @@
     wire data_pending = `PRISM_PROFILE_CORE.data_request_active &&
         !`PRISM_PROFILE_DATA.hit && !`PRISM_PROFILE_DATA.access_fault;
     wire data_mmio = `PRISM_PROFILE_DATA.address inside {[memory_map_pkg::MMIO_BASE:memory_map_pkg::MMIO_LAST]};
-    wire beat_mmio = `PRISM_PROFILE_BUS.data_address inside {[memory_map_pkg::MMIO_BASE:memory_map_pkg::MMIO_LAST]};
     wire lock_wait = `PRISM_PROFILE_CORE.atomic_hold && `PRISM_PROFILE_DATA.lock_wait;
     wire redirects = `PRISM_PROFILE_CORE.front_end_squash || `PRISM_PROFILE_CORE.trap_request_valid ||
         `PRISM_PROFILE_CORE.mret_request_valid;
@@ -36,19 +35,7 @@
         end
     end
 
-`ifdef PRISM_SLOT0_PROBE_STORE_QUEUE
-`ifdef PRISM_SLOT0_DCACHE
-`define PRISM_PROFILE_CACHE `PRISM_PROFILE_TILE.`PRISM_SLOT0_DCACHE
-`include "store_queue_performance_probe.svh"
-`undef PRISM_PROFILE_CACHE
-`else
-    $error("A store queue probe requires the data cache instance path");
-`endif
-`else
-    wire queue_probe = 1'b0;
-    wire queue_enabled = 1'b0;
-    assign active[store_queue_wait] = 1'b0;
-`endif
+`include "system_tb_performance_waits.svh"
 
     assign active[retiring] = 1'b0; // The collector accounts for retirement separately.
     assign active[fence] = fence_blocked;
@@ -65,14 +52,6 @@
          (`PRISM_PROFILE_FETCH.hit && `PRISM_PROFILE_CORE.straddle_start));
     assign active[sleep] = `PRISM_PROFILE_CORE.wfi_hold;
     assign active[unknown] = 1'b0;
-
-    assign downstream[instruction_beat_wait] = `PRISM_PROFILE_BUS.instruction_read && `PRISM_PROFILE_BUS.instruction_wait;
-    assign downstream[data_beat_wait] = (`PRISM_PROFILE_BUS.data_read || `PRISM_PROFILE_BUS.data_write) &&
-        `PRISM_PROFILE_BUS.data_wait && !beat_mmio;
-    assign downstream[mmio_beat_wait] = (`PRISM_PROFILE_BUS.data_read || `PRISM_PROFILE_BUS.data_write) &&
-        `PRISM_PROFILE_BUS.data_wait && beat_mmio;
-    assign downstream[line_lock_wait] = lock_wait;
-    assign downstream[data_clean_wait] = `PRISM_PROFILE_DATA.clean && !`PRISM_PROFILE_DATA.clean_done;
 
     // Shadow the four packet registers. A tag belongs to an empty slot and
     // moves only when its consumer advances. A blocked occupied stage creates

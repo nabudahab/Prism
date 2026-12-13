@@ -243,6 +243,11 @@
         if (measure_region && !$value$plusargs("MEASURE_END=%h", region_end_pc)) begin
             $fatal(1, "MEASURE_START requires MEASURE_END");
         end
+        // A profile-only run can use a native counter event even when
+        // the SoC report has no records for the METRICS window.
+        if (PERFORMANCE_PROFILE && !CHECK_RETIREMENT && metrics_path == "") begin
+            measure_region = 1'b0;
+        end
         trace_file = $fopen(trace_path, "w");
         if (trace_file == 0) begin
             $fatal(1, "Cannot open trace");
@@ -384,7 +389,12 @@
                         count_text(BASE_PIPELINE_PROBE, region_redirect_cycles, "null"));
                     $fclose(metrics_file);
                 end
-                $display("PASS system_tb program: %0d retired instructions, %0d CPU cycles", retired, cycles);
+                if (CHECK_RETIREMENT) begin
+                    $display("PASS system_tb program: %0d retired instructions, %0d CPU cycles", retired, cycles);
+                end
+                else begin
+                    $display("PASS system_tb program: %0d CPU cycles, retirement stream unavailable", cycles);
+                end
                 $finish;
             end
             if (cycles > max_cycles) begin
