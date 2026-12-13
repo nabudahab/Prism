@@ -71,7 +71,9 @@
     assign active[data_access] = (data_wait && !data_mmio) || lock_wait;
     assign active[atomic_execution] = `PRISM_PROFILE_CORE.x_stall_on_amo ||
         `PRISM_PROFILE_CORE.x_stall_on_exclusive_overlap;
-    assign active[divide] = `PRISM_PROFILE_CORE.x_stall_muldiv;
+    // The pinned core encodes MUL variants with bit 2 clear and DIV/REM with it set.
+    assign active[multiply] = `PRISM_PROFILE_CORE.x_stall_muldiv && !`PRISM_PROFILE_CORE.d_mulop[2];
+    assign active[divide] = `PRISM_PROFILE_CORE.x_stall_muldiv && `PRISM_PROFILE_CORE.d_mulop[2];
     assign active[recovery] = trap_wait || jump_wait || refilling || `PRISM_PROFILE_CORE.f_jump_now;
     assign active[dependency] = `PRISM_PROFILE_CORE.x_stall_on_raw;
     assign active[fetch] = starved;
@@ -117,6 +119,9 @@
         if (active[atomic_execution]) begin
             return '{atomic_execution, ORIGIN_EX, now};
         end
+        if (active[multiply]) begin
+            return '{multiply, ORIGIN_EX, now};
+        end
         if (active[divide]) begin
             return '{divide, ORIGIN_EX, now};
         end
@@ -135,14 +140,15 @@
         return NO_GAP;
     endfunction
 
-    performance_profile #(.APPLICATION(PROFILE_APPLICATION), .TRACK_BUBBLES(1), .DIRECT_ORIGINS(1)) sampler (
+    performance_profile #(.HART(PROFILE_HART), .APPLICATION(PROFILE_APPLICATION), .TRACK_BUBBLES(1), .DIRECT_ORIGINS(1)) sampler (
         .clk(`PRISM_PROFILE_TILE.clk), .n_rst(`PRISM_PROFILE_TILE.n_rst),
         .bubble(origin()), .retire(retires), .issue(retires), .terminal(terminal_wfi),
         .retire_pc(`PRISM_PROFILE_CORE.d_pc), .issue_pc(`PRISM_PROFILE_CORE.d_pc),
         .fetch_pc(`PRISM_PROFILE_CORE.bus_haddr_i),
         .active(active), .downstream(downstream), .queue_probe(queue_probe), .queue_enabled(queue_enabled),
         .finish_requested(profile_finish_requested), .finish_on_completion(profile_finish_on_completion),
-        .published(profile_published)
+        .reference_window(profile_window[0]), .window(profile_window[PROFILE_HART]),
+        .published(profile_published[PROFILE_HART])
     );
 `undef PRISM_PROFILE_CORE
 `undef PRISM_PROFILE_DATA

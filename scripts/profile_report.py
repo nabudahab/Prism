@@ -43,7 +43,7 @@ def load_profile(path):
 
 def table(title, profiles, counts, *, delta=True):
     names = dict.fromkeys(cause for row in counts for cause in row)
-    headings = ''.join(f'<th scope="col">Run {i}</th>' for i in range(1, len(profiles) + 1))
+    headings = ''.join(f'<th scope="col">Run {p["run"]} · Hart {p["hart"]}</th>' for p in profiles)
     rows = []
     for name in names:
         values = []
@@ -70,27 +70,47 @@ def table(title, profiles, counts, *, delta=True):
 def comparison_key(profile):
     workload = {k: v for k, v in profile['workload'].items() if k not in ('name', 'source', 'elf')}
     boundary = {k: v for k, v in profile['boundary'].items() if k not in ('first_cycle', 'last_cycle')}
-    return workload, boundary
+    return workload, boundary, profile['hart']
+
+
+def hart_columns(profiles):
+    for run, profile in enumerate(profiles, 1):
+        primary = {k: v for k, v in profile.items() if k != 'other_harts'}
+        primary['run'] = run
+        yield primary
+        for peer in profile.get('other_harts', []):
+            if peer['cycles'] <= 0 or sum(peer['primary'].values()) != peer['cycles']:
+                raise ValueError(f"Invalid cycle counts for hart {peer['hart']}")
+            yield dict(peer, run=run, configuration=primary['configuration'], workload=primary['workload'])
 
 
 def render(profiles):
+    profiles = list(hart_columns(profiles))
     runs = []
     details = []
-    for i, profile in enumerate(profiles, start=1):
+    for profile in profiles:
+        run = profile['run']
         name = escape(str(profile['workload']['name']))
         config = escape(str(profile['configuration']['name']))
+        hart = profile['hart']
+        if type(hart) is not int or hart < 0:
+            raise ValueError('Invalid hart number')
+        tiles = profile['configuration'].get('tiles', [])
+        if tiles and hart >= len(tiles):
+            raise ValueError(f'Hart {hart} has no tile in the configuration')
+        core = escape(tiles[hart]['core']['name']) if tiles else ''
         mode = escape(profile['boundary']['mode'].replace('_', ' '))
         method = 'Bubble origin' if profile.get('tracks_bubbles') else 'Same cycle'
-        runs.append(f'<tr><th scope="row">{i}</th><td>{name}</td><td>{config}</td><td>{mode}</td>'
+        runs.append(f'<tr><th scope="row">{run}</th><td>{name}</td><td>{config}</td><td>Hart {hart} {core}</td><td>{mode}</td>'
                     f'<td>{method}</td><td>{profile["cycles"]:,}</td></tr>')
         metadata = {k: profile[k] for k in ('configuration', 'workload', 'hart', 'boundary', 'store_queue_probe', 'trace')}
-        details.append(f'<details><summary>Run {i} metadata</summary>'
+        details.append(f'<details><summary>Run {run} · Hart {hart} metadata</summary>'
                        f'<pre>{escape(json.dumps(metadata, indent=2))}</pre></details>')
     comparable = all(comparison_key(p) == comparison_key(profiles[0]) for p in profiles)
     note = ''
     if len(profiles) > 1:
         note = ('Cycle deltas are relative to run 1.' if comparable else
-                'Workload identity or measurement boundaries differ across runs. '
+                'Harts, workloads or measurement boundaries differ across columns. '
                 'The bars show each run’s own cycle distribution.')
     tracked = [p.get('tracks_bubbles', False) for p in profiles]
     same_method = len(set(tracked)) == 1
@@ -106,7 +126,7 @@ def render(profiles):
 <title>Prism performance profiles</title><style>{STYLE}</style>
 <main><h1>Prism performance profiles</h1><p>Cycle counts and share of each measurement window. {note}</p>
 <div class="sheet"><table><thead><tr><th scope="col">Run</th><th scope="col">Workload</th>
-<th scope="col">Configuration</th><th scope="col">Window</th><th scope="col">Attribution</th><th scope="col">Cycles</th></tr></thead>
+<th scope="col">Configuration</th><th scope="col">Hart and core</th><th scope="col">Window</th><th scope="col">Attribution</th><th scope="col">Cycles</th></tr></thead>
 <tbody>{''.join(runs)}</tbody></table></div>
 <p>Bubble origin attributes a missed retirement to the event that blocked it, which may have occurred earlier.
 Same cycle uses the first blocker active on the retirement edge. Both count each cycle once.</p>

@@ -1,6 +1,7 @@
 // RAM program case: selected SoC, 100-MHz fabric and peripheral clock, tile
 // clocks from TILE_HALF_PS, UART/SPI loopbacks and an erroring external MMIO
-// target. Cycle counts, traces and probes use hart 0's clock. +IMAGE starts all harts at RAM_BASE.
+// target. +IMAGE starts all harts at RAM_BASE. Metrics and the retirement
+// trace use hart 0's clock. Performance probes sample each hart's own clock.
 // +FINISH_ON_WFI requests terminal cleanup on every hart before EXPECTED
 // comparison or DUMP publication.
 // EXPECTED_MASK skips final-RAM words marked 0. Omit it to compare every word.

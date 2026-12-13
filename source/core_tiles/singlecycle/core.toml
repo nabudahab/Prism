@@ -8,6 +8,7 @@ test_tile = "tile.toml"
 unit_tests = ["control_tb", "csr_file_tb", "datapath_tb", "core_tile_tb"]
 include_dirs = ["rtl", "rtl/interfaces", "rtl/packages", "rtl/units", "tb"]
 files = [
+  "rtl/core_performance_probe.svh",
   "rtl/datapath.sv",
   "rtl/units/alu.sv",
   "rtl/units/branch_control.sv",
@@ -26,7 +27,7 @@ test_dirs = ["tb"]
 # The SoC program bench reads the tile's fetch and data channels for its stall
 # counters; SoC benches find the tile's data cache at data_cache_instance.
 [integration]
-defines = ["PRISM_PROBE_TILE_CHANNELS"]
+defines = ["PRISM_PROBE_TILE_CHANNELS", "PRISM_PROBE_PERFORMANCE"]
 data_cache_instance = "data_cache"
 
 [microarchitecture]
@@ -52,6 +53,7 @@ validated_execution_contracts = ["prism_ram_upload_v1"]
 status = "implemented"
 xlen = 32
 benchmark_counters = true
+performance_profile = true
 privilege_modes = ["m"]
 interrupt_inputs = ["software", "timer", "external"]
 instruction_access_faults = true

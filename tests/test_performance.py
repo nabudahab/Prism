@@ -36,6 +36,71 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'hart 0'):
             performance.require_probe(SimpleNamespace(multitile=True, tiles=[other, monitored], core={}))
 
+    def test_each_slot_uses_its_own_probe_and_package(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tiles = []
+            for hart in range(2):
+                root = Path(directory) / str(hart)
+                root.mkdir()
+                (root / 'core_performance_probe.svh').touch()
+                tiles.append(SimpleNamespace(include_dirs=[root], cache_components={},
+                                             profile_package=f'package_{hart}',
+                                             core={'capabilities': {'performance_profile': True}}))
+            header = performance.probe_bindings(tiles, True)
+            for hart, tile in enumerate(tiles):
+                block = header.split(f'begin : profile_{hart}\n')[1].split('\nend')[0]
+                self.assertIn(f'cluster.tile_{hart}.implementation', block)
+                self.assertIn(f'tile_bus[{hart}]', block)
+                self.assertIn(f'PRISM_PROFILE_UARCH package_{hart}', block)
+                self.assertIn(str(tile.include_dirs[0] / 'core_performance_probe.svh'), block)
+
+    def test_shared_window_publishes_parked_peer_and_skips_unprobed_slot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            config = {'name': 'fixture', 'tiles': [
+                {'core': {'name': name}, 'profile_probe': enabled}
+                for name, enabled in [('primary', True), ('external', False), ('worker', True)]
+            ]}
+            primary = dict(SAMPLE, trace_cycles=0)
+            parked = dict(primary, primary={'retiring': 0, 'sleep': 10},
+                          same_cycle={'retiring': 0, 'sleep': 10}, active={'sleep': 10},
+                          overlap_cycles=0, tracks_bubbles=0)
+            (output / 'sample.json').write_text(json.dumps(primary))
+            raw_peer = output / 'sample.json.hart2'
+            raw_peer.write_text(json.dumps(dict(parked, cycles=11)))
+            options = dict(config=config, workload={'name': 'shared'}, boundary={'mode': 'application'},
+                           trace_limit=None, expected_retiring=4)
+            with self.assertRaisesRegex(ValueError, 'cycle boundaries'):
+                performance.publish(output, **options)
+            self.assertFalse((output / 'profile.json').exists())
+            raw_peer.write_text(json.dumps(parked))
+            profile = profile_report.load_profile(performance.publish(output, **options))
+            self.assertEqual(profile['hart'], 0)
+            self.assertEqual([p['hart'] for p in profile['other_harts']], [2])
+            self.assertEqual(profile['other_harts'][0]['primary']['sleep'], 10)
+            html = profile_report.render([profile])
+            self.assertIn('Hart 2 worker', html)
+            self.assertNotIn('Cycle deltas are relative', html)
+            self.assertFalse(raw_peer.exists())
+            (output / 'cycles.csv.hart2').touch()
+            (output / 'sample.json.hart2').touch()
+            performance.reset(output)
+            self.assertEqual(list(output.iterdir()), [])
+
+    def test_peer_trace_uses_its_own_clock_and_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            config = {'tiles': [{'profile_probe': True}, {'profile_probe': True}]}
+            for suffix, cycle in [('', 21), ('.hart1', 9)]:
+                raw = dict(SAMPLE, first_cycle=cycle, last_cycle=cycle + 9, trace_cycles=1)
+                (output / ('sample.json' + suffix)).write_text(json.dumps(raw))
+                (output / ('cycles.csv' + suffix)).write_text(
+                    performance.TRACE_HEADER + f'\n{cycle},80000004,80000004,retiring,,,retiring,,\n')
+            path = performance.publish(output, config=config, workload={}, boundary={}, trace_limit=1)
+            peer = json.loads(path.read_text())['other_harts'][0]
+            self.assertEqual(peer['boundary']['first_cycle'], 9)
+            self.assertEqual(peer['trace']['path'], 'cycles.csv.hart1')
+
     def test_bad_counts_cannot_be_published(self):
         for key, value, message in (
             ('last_cycle', 31, 'cycle boundaries'),

@@ -281,13 +281,13 @@ instruction advances. JALR always redirects in EX.
 | `"btfnt"` | Take negative offsets, fall through otherwise | Take |
 | `"bimodal"` | Use the counter once trained, otherwise use `"btfnt"` | Use the counter once trained, otherwise take |
 
-The branch history table (BHT) indexes counters by the low word-address bits.
+The [branch history table (BHT)](glossary.md#prism-terms) indexes counters by the low word-address bits.
 The first resolved branch or JAL sets the counter just above or below the
 midpoint to match the outcome. Taken increments it and untaken decrements it.
 The counter saturates at either end. Its high bit predicts taken. Branches
 at the same index share the counter even when their targets have different tags.
 
-The branch target buffer (BTB) stores the aligned destination of each resolved
+The [branch target buffer (BTB)](glossary.md#prism-terms) stores the aligned destination of each resolved
 branch or JAL, including untaken branches. With `"untagged"`, another PC at the
 same word index can use that destination. With `"pc_tagged"`, the full PC must
 match. A miss or `"off"` uses the current instruction's PC plus its signed
