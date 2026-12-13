@@ -420,7 +420,18 @@ default = 2
         record = Components().load(core)
         original = {name: value for name, value in record.get('microarchitecture', {}).items()
                     if type(value) is int}
-        changed = {name: 2 * value for name, value in original.items()}
+        choices = integer_choices(record)
+        changed = {}
+        for name, value in original.items():
+            if name in choices:
+                changed[name] = next((other for other in choices[name] if other != value), value)
+            else:
+                # Doubling preserves power-of-two sizes. At the upper bound,
+                # halve instead and stay within the declared range.
+                option = record.get('microarchitecture_options', {}).get(name, {})
+                low, high = option.get('range', (0, 2**31 - 1))
+                changed[name] = value * 2 if value * 2 <= high else max(low, value // 2)
+        self.assertNotEqual(original, changed)
         bindings = {'core': self.variant(core, **changed)}
         for key in ('data_cache', 'instruction_cache'):
             path = (supplied.parent / tile[key]).resolve()

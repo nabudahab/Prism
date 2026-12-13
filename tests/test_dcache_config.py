@@ -145,14 +145,22 @@ class CacheSelectionTests(unittest.TestCase):
                 self.assertEqual(header.count('PRISM_TEST_'), 1)
 
     def test_unit_runner_includes_each_cache_library_once(self):
-        from scripts.build import bench_cases
+        from scripts import run_sv_test
+
+        class CommandCaptured(Exception):
+            pass
 
         bench = self.entry_bench()
-        self.selected.core['unit_tests'] = [bench]
-        with patch.object(component_tests.artifacts, 'execute') as execute,                 patch.object(bench_cases, 'run_case'):
+        self.selected.component_unit_tests = [bench]
+        # Both default benches and manifest cases construct the full Verilator
+        # command before compilation. Stop there, before running the simulator.
+        with (patch.object(component_tests.artifacts, 'compile_model', side_effect=CommandCaptured) as compile_model,
+              patch.object(run_sv_test, 'compile_model', compile_model),
+              patch.object(run_sv_test, 'store'),
+              self.assertRaises(CommandCaptured)):
             component_tests.run_tile_benches(self.selected, self.root / 'units')
-        command = next(call.args[0] for call in execute.call_args_list if '--top-module' in call.args[0]
-                       and call.args[0][call.args[0].index('--top-module') + 1] == bench)
+        command = compile_model.call_args.args[0]
+        self.assertEqual(command[command.index('--top-module') + 1], bench)
         libraries = [command[index + 1] for index, argument in enumerate(command) if argument == '-y']
         for include in self.includes:
             self.assertEqual(libraries.count(str(include)), 1)
