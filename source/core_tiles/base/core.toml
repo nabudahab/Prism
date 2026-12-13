@@ -52,6 +52,7 @@ defines = ["PRISM_PROBE_TILE_CHANNELS", "PRISM_PROBE_BASE_PIPELINE", "PRISM_PROB
 data_cache_instance = "data_cache"
 
 [microarchitecture]
+EVENT_COUNTERS = false
 DIV_BITS = 3
 AMO_ALU_CYCLES = 1
 RESERVATION_BYTES = 4

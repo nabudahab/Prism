@@ -983,6 +983,14 @@ module datapath #(
     assign retire_fire = wb_fresh && memwb_r.valid;
     assign csrfif.retired = retire_fire;
 
+    // Count the resolution once even when an older memory access holds EX.
+    // The two request waits can overlap each other and retirement.
+    assign csrfif.events.transfer = ex_fire && idex_r.valid && !idex_r.exception.valid &&
+        (idex_r.control.is_jalr || idex_r.control.branch.unconditional || idex_r.control.branch.kind != CMP_NONE);
+    assign csrfif.events.redirect = redirect_ex;
+    assign csrfif.events.fetch_wait = icache.read_enable && !icache.hit && !icache.access_fault;
+    assign csrfif.events.data_wait = data_request_active && !dcache.hit && !dcache.access_fault;
+
     always_comb begin
         csrfif.irq_pending = '0;
         csrfif.irq_pending[MIP_MSIP_BIT] = soft_irq;

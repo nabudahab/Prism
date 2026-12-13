@@ -69,6 +69,43 @@ module csr_file #(
         end
     end
 
+    // Custom read-only counters wrap modulo 2^32. Each event enables its
+    // own increment so a late event need only select the register enable.
+    word_t transfers;
+    word_t redirects;
+    word_t fetch_waits;
+    word_t data_waits;
+    if (EVENT_COUNTERS) begin : count_events
+        always_ff @(posedge clk or negedge n_rst) begin
+            if (!n_rst) begin
+                transfers <= '0;
+                redirects <= '0;
+                fetch_waits <= '0;
+                data_waits <= '0;
+            end
+            else begin
+                if (csrfif.events.transfer) begin
+                    transfers <= transfers + 32'd1;
+                end
+                if (csrfif.events.redirect) begin
+                    redirects <= redirects + 32'd1;
+                end
+                if (csrfif.events.fetch_wait) begin
+                    fetch_waits <= fetch_waits + 32'd1;
+                end
+                if (csrfif.events.data_wait) begin
+                    data_waits <= data_waits + 32'd1;
+                end
+            end
+        end
+    end
+    else begin : no_events
+        assign transfers = '0;
+        assign redirects = '0;
+        assign fetch_waits = '0;
+        assign data_waits = '0;
+    end
+
     // Combinational read mux. MISA/MHARTID are constants; MSTATUSH is zero.
     // Software writes to these, MIP and unknown addresses leave state intact.
     csridx_t read_address;
@@ -77,6 +114,22 @@ module csr_file #(
     always_comb begin
         csrfif.read_response = '0;
         case (read_address)
+            CSR_CONTROL_TRANSFERS: begin
+                csrfif.read_response = transfers;
+            end
+
+            CSR_REDIRECTS: begin
+                csrfif.read_response = redirects;
+            end
+
+            CSR_FETCH_WAITS: begin
+                csrfif.read_response = fetch_waits;
+            end
+
+            CSR_DATA_WAITS: begin
+                csrfif.read_response = data_waits;
+            end
+
             CSR_MSTATUS: begin
                 csrfif.read_response = state.mstatus;
             end

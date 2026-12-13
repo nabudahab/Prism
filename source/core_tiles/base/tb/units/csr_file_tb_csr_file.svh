@@ -238,6 +238,7 @@
             bus.trap_cause=0;
             bus.trap_value=0;
             bus.retired=0;
+            bus.events = '0;
             bus.irq_pending=0;
             bus.writeback_error=0;
             bus.writeback_error_line=0;
@@ -254,6 +255,27 @@
                 $fatal(1, "MISA C/I/E bits disagree with C_EXTENSION=%0d E_EXTENSION=%0d",
                     C_EXTENSION, E_EXTENSION);
             end
+            assert (csr_implemented(CSR_CONTROL_TRANSFERS) == EVENT_COUNTERS &&
+                csr_implemented(CSR_REDIRECTS) == EVENT_COUNTERS &&
+                csr_implemented(CSR_FETCH_WAITS) == EVENT_COUNTERS &&
+                csr_implemented(CSR_DATA_WAITS) == EVENT_COUNTERS)
+            else begin
+                $fatal(1, "Event CSR availability disagrees with EVENT_COUNTERS");
+            end
+            @(negedge clk);
+            bus.events = '1;
+            @(negedge clk);
+            bus.events.redirect = 1'b0;
+            bus.events.data_wait = 1'b0;
+            @(negedge clk);
+            bus.events.transfer = 1'b0;
+            @(negedge clk);
+            bus.events = '0;
+            write_csr(CSR_REDIRECTS, '1);
+            read_check(CSR_CONTROL_TRANSFERS, EVENT_COUNTERS ? 2 : 0);
+            read_check(CSR_REDIRECTS, EVENT_COUNTERS ? 1 : 0);
+            read_check(CSR_FETCH_WAITS, EVENT_COUNTERS ? 3 : 0);
+            read_check(CSR_DATA_WAITS, EVENT_COUNTERS ? 1 : 0);
             // Scratch writes preserve all 32 bits; MEPC clears bit 0, and bit 1 without C.
             write_csr(CSR_MSCRATCH,32'h12345678);
             read_check(CSR_MSCRATCH,32'h12345678);

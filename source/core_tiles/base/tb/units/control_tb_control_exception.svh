@@ -201,6 +201,13 @@
             check(32'h100091af, 1, 8'd2, 32'h100091af); // lr.w x3,(x1) with funct3 1
             check(32'h0020b1af, 1, 8'd2, 32'h0020b1af); // amoadd.d x3,x2,(x1): funct3 3
             check(32'h2820a1af, 1, 8'd2, 32'h2820a1af); // atomic funct5 0x05 (reserved) x3,x2,(x1)
+            if (core_uarch_pkg::EVENT_COUNTERS) begin
+                check(32'hfc002573, 0, 0, 0); // csrrs x10,0xfc0,x0
+            end
+            else begin
+                check(32'hfc002573, 1, 8'd2, 32'hfc002573); // csrrs x10,0xfc0,x0
+            end
+            check(32'hfc001073, 1, 8'd2, 32'hfc001073); // csrrw x0,0xfc0,x0
             check(32'h00200073, 1, 8'd2, 32'h00200073); // uret
             check(32'h000000f3, 1, 8'd2, 32'h000000f3); // ecall with rd = x1
             check(32'h00108073, 1, 8'd2, 32'h00108073); // ecall with rs1 = x1

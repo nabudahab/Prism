@@ -353,6 +353,24 @@ The instruction after a write to `mstatus`, `mie` or `MWBERR` waits in decode un
 `MWBERR` at `0x7c0` records lost write-backs; see [memory errors](memory.md#memory-errors).
 Use the [CSR file](../source/core_tiles/base/rtl/pipeline/units/csr_file.sv) for reset values and write masks.
 
+### Hardware event counters
+
+[Enable event counters](configuration.md#enable-base-event-counters) to read
+four custom machine CSRs from firmware. Each hart starts at zero on reset.
+Read twice and subtract as unsigned 32-bit values to handle one wrap.
+Events can overlap. A request can wait while an older instruction retires.
+
+| CSR | Counts |
+| --- | --- |
+| `0xfc0` | Conditional branches, JAL and JALR resolving in EX, including untaken branches |
+| `0xfc1` | EX redirects for wrong direction or target and every JALR |
+| `0xfc2` | Cycles with an instruction request awaiting a hit or fault |
+| `0xfc3` | Cycles with a data request awaiting a hit or fault, including MMIO |
+
+For example, `csrr a0, 0xfc1` reads the redirect count. With counters off,
+all four addresses trap. Writes always trap. Use RTL simulation for firmware
+that reads these custom addresses because the Spike comparison lacks them.
+
 ## How Base executes atomics
 
 On both Base and Singlecycle, LR.W, SC.W and the AMOs take their address from rs1

@@ -14,6 +14,19 @@ package core_uarch_pkg;
     parameter bit A_EXTENSION = `PRISM_ISA_A;
     parameter bit C_EXTENSION = `PRISM_ISA_C;
     localparam int REGISTER_COUNT = E_EXTENSION ? 16 : 32;
+    localparam bit EVENT_COUNTERS = `PRISM_CORE_EVENT_COUNTERS;
+    localparam csridx_t CSR_CONTROL_TRANSFERS = 12'hfc0;
+    localparam csridx_t CSR_REDIRECTS = 12'hfc1;
+    localparam csridx_t CSR_FETCH_WAITS = 12'hfc2;
+    localparam csridx_t CSR_DATA_WAITS = 12'hfc3;
+
+    typedef struct packed {
+        logic transfer;
+        logic redirect;
+        logic fetch_wait;
+        logic data_wait;
+    } performance_events_t;
+
     parameter int DIV_BITS = `PRISM_CORE_DIV_BITS; // Quotient bits computed per divider iteration.
     // Register stages between the AMO ALU and the D-cache write data: 0 or 1.
     // With 1, every store's write data comes from a MEM register and an AMO's
@@ -56,6 +69,10 @@ package core_uarch_pkg;
   // for any other address, and for a write to a read-only (0xCxx/0xFxx) one.
   function automatic logic csr_implemented(input csridx_t address);
     case (address)
+      CSR_CONTROL_TRANSFERS, CSR_REDIRECTS, CSR_FETCH_WAITS, CSR_DATA_WAITS: begin
+        return EVENT_COUNTERS;
+      end
+
       CSR_MSTATUS, CSR_MISA, CSR_MIE, CSR_MTVEC, CSR_MSTATUSH, CSR_MSCRATCH,
       CSR_MEPC, CSR_MCAUSE, CSR_MTVAL, CSR_MIP, CSR_MCYCLE, CSR_MINSTRET,
       CSR_MCYCLEH, CSR_MINSTRETH, CSR_MHARTID, CSR_MWBERR,

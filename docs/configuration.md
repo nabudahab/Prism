@@ -259,6 +259,26 @@ checks the results and latency for the new `DIV_BITS`. Restore the core manifest
 git restore source/core_tiles/base/core.toml
 ```
 
+### Enable Base event counters
+
+Set `EVENT_COUNTERS = true` under `[microarchitecture]` in
+`source/core_tiles/base/core.toml`. Rebuild the FPGA image to use the
+[read-only counters](cores.md#hardware-event-counters) on a board.
+The default is `false`. The simulation option `PROFILE=1` works independently.
+
+```sh
+make check configs/duo.toml
+make sim source/core_tiles/base/core.toml BENCH=csr_file_tb
+make sim source/core_tiles/base/core.toml BENCH=datapath_tb CASE=directed
+```
+
+Expect the CSR checks to pass and the directed program to read one control
+transfer and one redirect. Restore the setting after the experiment.
+
+```sh
+git restore source/core_tiles/base/core.toml
+```
+
 ### Configure Hazard3
 
 In [step 2 of the Hazard3 guide](hazard3.md#2-test-the-connection), select the

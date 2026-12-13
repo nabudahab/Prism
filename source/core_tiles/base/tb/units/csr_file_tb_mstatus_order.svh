@@ -22,6 +22,7 @@
             bus.read_request = '0;
             writes = '0;
             bus.retired = '0;
+            bus.events = '0;
             bus.irq_pending = '0;
             bus.writeback_error = 0;
             bus.writeback_error_line = '0;

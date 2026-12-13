@@ -41,6 +41,8 @@ interface csr_file_if;
     word_t trap_pc;
     word_t trap_cause;
     word_t trap_value;
+    // Independent rising-edge events. A held request counts once per waiting edge.
+    performance_events_t events;
     logic retired; // One surviving WB instruction commits at this edge.
     word_t irq_pending; // Pending interrupts in the mip bit layout
     logic writeback_error; // A D-cache line was lost; one cycle per line
@@ -62,14 +64,14 @@ interface csr_file_if;
     logic interrupt_pending;
 
     modport rf (
-        input   read_request, write_request, trap_enter, mret,
+        input   read_request, write_request, trap_enter, mret, events,
                 trap_pc, trap_cause, trap_value, retired, irq_pending,
                 writeback_error, writeback_error_line, writeback_error_hold,
         output  read_response, mepc_value, mtvec_value, mstatus_value, mie_value, mip_value, interrupt_pending
     );
     modport tb (
         input   read_response, mepc_value, mtvec_value, mstatus_value, mie_value, mip_value, interrupt_pending,
-        output  read_request, write_request, trap_enter, mret,
+        output  read_request, write_request, trap_enter, mret, events,
                 trap_pc, trap_cause, trap_value, retired, irq_pending,
                 writeback_error, writeback_error_line, writeback_error_hold
     );
