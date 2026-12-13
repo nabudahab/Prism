@@ -198,7 +198,11 @@ package core_uarch_pkg;
         logic writeback;
     } forward_grants_t;
 
-    parameter BTB_INDEX_W = 4;
+    localparam string PREDICTOR = `PRISM_CORE_PREDICTOR;
+    localparam int BHT_INDEX_W = `PRISM_CORE_BHT_INDEX_W;
+    localparam int BHT_COUNTER_BITS = `PRISM_CORE_BHT_COUNTER_BITS;
+    localparam string BTB = `PRISM_CORE_BTB;
+    localparam int BTB_INDEX_W = `PRISM_CORE_BTB_INDEX_W;
 
     // Payload loads are separate from these occupancy actions: a late redirect
     // invalidates one bit without gating or clearing the wide payload flops.
@@ -206,20 +210,15 @@ package core_uarch_pkg;
     // capture is independently controlled by pipeline_register.load_enable.
     typedef enum logic [1:0] {STAGE_HOLD, STAGE_LOAD, STAGE_INVALIDATE} stage_action_t;
 
-    typedef enum logic [1:0] {
-        STAY_S          = 2'b00, // Strongly predict sequential
-        STAY_W          = 2'b01, // Weakly predict sequential
-        TAKE_W          = 2'b10, // Weakly predict taken
-        TAKE_S          = 2'b11 // Strongly predict taken
-    } bht_path_t;
-
-    typedef struct packed {
-        logic [31 - PC_ZERO_BITS : 0]       next_pc;
-    } btb_entry_t;
+    typedef logic [BHT_COUNTER_BITS-1:0] bht_path_t;
+    localparam bht_path_t STAY_S = '0;
+    localparam bht_path_t TAKE_S = '1;
+    localparam bht_path_t TAKE_W = bht_path_t'(1 << (BHT_COUNTER_BITS - 1));
+    localparam bht_path_t STAY_W = TAKE_W - 1'b1;
 
     typedef struct packed {
         bht_path_t path;
-        logic tracked; // Counter and saved target govern lookup.
+        logic tracked; // First outcome initializes the counter near its midpoint.
     } bht_entry_t;
 endpackage
 `endif // CORE_UARCH_PKG_VH

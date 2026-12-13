@@ -7,7 +7,7 @@
     wire [cause_count-1:0] active;
     wire [wait_count-1:0] downstream;
     wire retires = `PRISM_PROFILE_CORE.retire_fire && !`PRISM_PROFILE_CORE.retirement_reporter.stopped;
-    wire issues = `PRISM_PROFILE_CORE.idex_action == core_uarch_pkg::STAGE_LOAD;
+    wire issues = `PRISM_PROFILE_CORE.idex_action == `PRISM_PROFILE_UARCH::STAGE_LOAD;
     wire data_pending = `PRISM_PROFILE_CORE.data_request_active &&
         !`PRISM_PROFILE_DATA.hit && !`PRISM_PROFILE_DATA.access_fault;
     wire data_mmio = `PRISM_PROFILE_DATA.address inside {[memory_map_pkg::MMIO_BASE:memory_map_pkg::MMIO_LAST]};
@@ -42,6 +42,7 @@
     assign active[mmio] = data_pending && data_mmio;
     assign active[data_access] = (data_pending && !data_mmio) || lock_wait;
     assign active[atomic_execution] = `PRISM_PROFILE_CORE.atomic_hold && !data_pending && !lock_wait;
+    assign active[multiply] = 1'b0;
     assign active[divide] = `PRISM_PROFILE_CORE.divide_hold;
     assign active[recovery] = redirects || recovering || `PRISM_PROFILE_CORE.mret_hold ||
         `PRISM_PROFILE_CORE.irq_hold || `PRISM_PROFILE_CORE.exmem_exception.valid;
@@ -51,6 +52,7 @@
         ((!`PRISM_PROFILE_FETCH.hit && !`PRISM_PROFILE_FETCH.access_fault) ||
          (`PRISM_PROFILE_FETCH.hit && `PRISM_PROFILE_CORE.straddle_start));
     assign active[sleep] = `PRISM_PROFILE_CORE.wfi_hold;
+    assign active[microcode] = 1'b0;
     assign active[unknown] = 1'b0;
 
     // Shadow the four packet registers. A tag belongs to an empty slot and
@@ -140,18 +142,18 @@
         else begin
             // An empty IF/ID can stay empty while EX consumes its bubble.
             // The next failed fetch then owns a different slot.
-            if (`PRISM_PROFILE_CORE.ifid_action == core_uarch_pkg::STAGE_LOAD) begin
+            if (`PRISM_PROFILE_CORE.ifid_action == `PRISM_PROFILE_UARCH::STAGE_LOAD) begin
                 ifid_gap <= NO_GAP;
             end
-            else if (`PRISM_PROFILE_CORE.ifid_action == core_uarch_pkg::STAGE_INVALIDATE ||
+            else if (`PRISM_PROFILE_CORE.ifid_action == `PRISM_PROFILE_UARCH::STAGE_INVALIDATE ||
                 (!`PRISM_PROFILE_CORE.ifid_r.valid && `PRISM_PROFILE_CORE.ex_ready)) begin
                 ifid_gap <= gap(front_cause(), ORIGIN_IF);
             end
 
-            if (`PRISM_PROFILE_CORE.idex_action == core_uarch_pkg::STAGE_LOAD) begin
+            if (`PRISM_PROFILE_CORE.idex_action == `PRISM_PROFILE_UARCH::STAGE_LOAD) begin
                 idex_gap <= NO_GAP;
             end
-            else if (`PRISM_PROFILE_CORE.idex_action == core_uarch_pkg::STAGE_INVALIDATE) begin
+            else if (`PRISM_PROFILE_CORE.idex_action == `PRISM_PROFILE_UARCH::STAGE_INVALIDATE) begin
                 if (flush_front) begin
                     idex_gap <= gap(front_cause(), ORIGIN_ID);
                 end
@@ -163,10 +165,10 @@
                 end
             end
 
-            if (`PRISM_PROFILE_CORE.exmem_action == core_uarch_pkg::STAGE_LOAD) begin
+            if (`PRISM_PROFILE_CORE.exmem_action == `PRISM_PROFILE_UARCH::STAGE_LOAD) begin
                 exmem_gap <= NO_GAP;
             end
-            else if (`PRISM_PROFILE_CORE.exmem_action == core_uarch_pkg::STAGE_INVALIDATE) begin
+            else if (`PRISM_PROFILE_CORE.exmem_action == `PRISM_PROFILE_UARCH::STAGE_INVALIDATE) begin
                 if (flush_all) begin
                     exmem_gap <= gap(recovery, ORIGIN_EX);
                 end
@@ -186,7 +188,7 @@
             end
 
             // WB drains every cycle, including while MEM holds a request.
-            if (`PRISM_PROFILE_CORE.memwb_action == core_uarch_pkg::STAGE_LOAD) begin
+            if (`PRISM_PROFILE_CORE.memwb_action == `PRISM_PROFILE_UARCH::STAGE_LOAD) begin
                 memwb_gap <= NO_GAP;
             end
             else if (`PRISM_PROFILE_CORE.exmem_r.valid) begin
@@ -198,7 +200,7 @@
         end
     end
 
-    performance_profile #(.APPLICATION(PROFILE_APPLICATION), .TRACK_BUBBLES(1)) sampler (
+    performance_profile #(.HART(PROFILE_HART), .APPLICATION(PROFILE_APPLICATION), .TRACK_BUBBLES(1)) sampler (
         .clk(`PRISM_PROFILE_TILE.clk), .n_rst(`PRISM_PROFILE_TILE.n_rst),
         .bubble(memwb_gap), .retire(retires), .issue(issues),
         .terminal(retires && `PRISM_PROFILE_CORE.retirement_reporter.terminal_wfi),
@@ -206,7 +208,8 @@
         .issue_pc(`PRISM_PROFILE_CORE.ifid_r.instruction.pc), .fetch_pc(`PRISM_PROFILE_CORE.pc),
         .active(active), .downstream(downstream), .queue_probe(queue_probe), .queue_enabled(queue_enabled),
         .finish_requested(profile_finish_requested), .finish_on_completion(profile_finish_on_completion),
-        .published(profile_published)
+        .reference_window(profile_window[0]), .window(profile_window[PROFILE_HART]),
+        .published(profile_published[PROFILE_HART])
     );
 `undef PRISM_PROFILE_CORE
 `undef PRISM_PROFILE_DATA

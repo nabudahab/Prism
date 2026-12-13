@@ -226,12 +226,20 @@
                 timing_pair(producer, emitted - 1, 2);
                 multiply(0, 0, 1, 2);
                 immediate(4, 0, 23);
-                // A dependent taken branch skips a multiply that must never write x13.
+                // The branch consumes x3=0. Mispredict into the wrong-path
+                // instruction from either the target or the fall-through.
                 producer = emitted;
                 multiply(0, 3, 0, 2);
                 redirect_pc = emitted * 4;
-                emit({7'b0, 5'd0, 5'd3, 3'b000, 5'b01100, 7'b1100011}, 0, '0);
-                timing_pair(producer, emitted - 1, 2);
+                if (PREDICTOR == "always_taken") begin
+                    emit(32'h00019463, 0, '0); // bne x3,x0,+8
+                    timing_pair(producer, emitted - 1, 2);
+                    emit(32'h00c0006f, 0, '0); // jal x0,+12
+                end
+                else begin
+                    emit(32'h00018663, 0, '0); // beq x3,x0,+12
+                    timing_pair(producer, emitted - 1, 2);
+                end
                 wrong_mul_pc = emitted * 4;
                 wrong_path(mul_encoding(0, 13, 1, 2));
                 wrong_path(addi(13, 0, 99));

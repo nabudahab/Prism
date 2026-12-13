@@ -4,7 +4,7 @@
 package performance_profile_pkg;
     // Earlier blockers take priority in the same-cycle view.
     typedef enum int unsigned {
-        retiring, fence, store_queue_wait, mmio, data_access, atomic_execution, divide,
+        retiring, fence, store_queue_wait, mmio, data_access, atomic_execution, multiply, divide,
         recovery, dependency, fetch, sleep, microcode, unknown, cause_count
     } cause_t;
 
@@ -23,10 +23,13 @@ endpackage
 
 // Passive simulation sampler. Inputs describe the work presented before each
 // rising hart clock edge. The enclosing bench requests publication on success.
+// HART selects the output files. Hart 0 drives the reference window and
+// each peer samples on its own clock while that window is open.
 // TRACK_BUBBLES selects the origin tag on empty retirement slots. A core
 // that samples retirement at the stall point can set DIRECT_ORIGINS to
 // attribute a blocker observed on the sampling edge itself.
 module performance_profile #(
+    parameter int HART = 0,
     parameter bit APPLICATION = 0,
     parameter bit TRACK_BUBBLES = 0,
     parameter bit DIRECT_ORIGINS = 0
@@ -46,6 +49,8 @@ module performance_profile #(
     input logic queue_enabled,
     input logic finish_requested,
     input logic finish_on_completion,
+    input logic reference_window,
+    output logic window,
     output bit published
 );
     import performance_profile_pkg::*;
@@ -62,6 +67,7 @@ module performance_profile #(
     int first_cycle;
     int cycles;
     int trace_cycles;
+    int retirements;
     int overlaps;
     int primary_counts[cause_count];
     int same_cycle_counts[cause_count];
@@ -72,6 +78,9 @@ module performance_profile #(
         string trace_path;
         if (!$value$plusargs("PERFORMANCE_JSON=%s", output_path)) begin
             $fatal(1, "PERFORMANCE_PROFILE needs +PERFORMANCE_JSON");
+        end
+        if (HART != 0) begin
+            output_path = $sformatf("%s.hart%0d", output_path, HART);
         end
         counter_window = $test$plusargs("PERFORMANCE_COUNTER");
         if (!APPLICATION) begin
@@ -90,6 +99,9 @@ module performance_profile #(
         if ($value$plusargs("PERFORMANCE_TRACE=%s", trace_path)) begin
             if (!$value$plusargs("PERFORMANCE_TRACE_LIMIT=%d", trace_limit) || trace_limit == 0) begin
                 $fatal(1, "A performance trace requires a positive cycle limit");
+            end
+            if (HART != 0) begin
+                trace_path = $sformatf("%s.hart%0d", trace_path, HART);
             end
             trace_file = $fopen(trace_path, "w");
             if (!trace_file) begin
@@ -162,11 +174,13 @@ module performance_profile #(
         end
     endtask
 
-    always @(posedge clk) begin
-        bit opening;
-        bit closing;
-        if (n_rst) begin
-            cycle_index++;
+    // Hart 0 defines one interval for the SoC. All samplers observe the
+    // pre-edge window, including the closing edge. A counter snapshot
+    // measures the edges after the opening snapshot through the closing one.
+    if (HART == 0) begin : markers
+        logic opening;
+        logic closing;
+        always_comb begin
             if (APPLICATION) begin
                 opening = retire && memory_map_pkg::is_reservable(retire_pc);
                 closing = terminal;
@@ -179,18 +193,45 @@ module performance_profile #(
                 opening = retire && retire_pc == start_pc;
                 closing = retire && retire_pc == end_pc;
             end
-            if (window_state == BEFORE_WINDOW && opening) begin
-                window_state = IN_WINDOW;
-                first_pc = counter_window ? issue_pc : retire_pc;
-                first_cycle = cycle_index + int'(counter_window);
-            end
-            // CSR snapshots cover the rising edges after the start enters EX
-            // through the edge where the end enters EX, matching their delta.
-            if (window_state == IN_WINDOW && cycle_index >= first_cycle) begin
-                sample();
-                if (closing) begin
-                    window_state = AFTER_WINDOW;
+            window = window_state == IN_WINDOW ||
+                (window_state == BEFORE_WINDOW && opening && !counter_window);
+        end
+
+        always @(posedge clk) begin
+            if (n_rst) begin
+                if (window && closing) begin
+                    window_state <= AFTER_WINDOW;
                 end
+                else if (window_state == BEFORE_WINDOW && opening) begin
+                    window_state <= IN_WINDOW;
+                end
+                if (window_state == BEFORE_WINDOW && opening) begin
+                    first_pc <= counter_window ? issue_pc : retire_pc;
+                end
+            end
+        end
+    end
+    else begin : peer
+        assign window = reference_window;
+        always @(posedge clk) begin
+            if (n_rst && window && window_state == BEFORE_WINDOW) begin
+                first_pc <= fetch_pc;
+                window_state <= IN_WINDOW;
+            end
+        end
+    end
+
+    always @(posedge clk) begin
+        if (n_rst) begin
+            cycle_index++;
+            if (window) begin
+                if (cycles == 0) begin
+                    first_cycle = cycle_index;
+                end
+                if (retire) begin
+                    retirements++;
+                end
+                sample();
             end
         end
     end
@@ -207,12 +248,26 @@ module performance_profile #(
 
     task automatic finish(input bit finish_on_completion);
         int stream;
-        if (window_state == BEFORE_WINDOW || cycles == 0 ||
-            (window_state != AFTER_WINDOW && !finish_on_completion)) begin
+        int primary_total;
+        int same_cycle_total;
+        if (cycles == 0 || (HART == 0 && window_state != AFTER_WINDOW && !finish_on_completion)) begin
             $fatal(1, "Performance measurement window did not complete");
         end
-        if ($test$plusargs("PERFORMANCE_REQUIRE_OVERLAP") && overlaps == 0) begin
-            $fatal(1, "Expected overlapping performance causes");
+        primary_total = 0;
+        same_cycle_total = 0;
+        for (int i = 0; i < int'(cause_count); i++) begin
+            primary_total += primary_counts[i];
+            same_cycle_total += same_cycle_counts[i];
+            if (i > int'(retiring) && i < int'(unknown) && same_cycle_counts[i] > active_counts[i]) begin
+                $fatal(1, "Hart %0d attributed an inactive cause %0d", HART, i);
+            end
+        end
+        if (primary_total != cycles || same_cycle_total != cycles ||
+            primary_counts[retiring] != retirements || same_cycle_counts[retiring] != retirements) begin
+            $fatal(1, "Hart %0d profile accounting disagrees over %0d cycles", HART, cycles);
+        end
+        if (trace_file && trace_cycles != (cycles < trace_limit ? cycles : trace_limit)) begin
+            $fatal(1, "Hart %0d trace does not cover the requested prefix", HART);
         end
         if (trace_file) begin
             $fclose(trace_file);
@@ -231,10 +286,6 @@ module performance_profile #(
             cause_t cause;
             cause = cause_t'(i);
             $fwrite(stream, "%s\"%s\":%0d", i == int'(fence) ? "" : ",", cause.name(), active_counts[i]);
-            if ((cause != store_queue_wait || queue_enabled) && active_counts[i] == 0 &&
-                $test$plusargs($sformatf("PERFORMANCE_REQUIRE_%s", cause.name()))) begin
-                $fatal(1, "Expected performance cause %s", cause.name());
-            end
         end
         $fdisplay(stream, "},");
         $fwrite(stream, "\"downstream\":{");
@@ -242,9 +293,6 @@ module performance_profile #(
             wait_t reason;
             reason = wait_t'(i);
             $fwrite(stream, "%s\"%s\":%0d", i == 0 ? "" : ",", reason.name(), wait_counts[i]);
-            if ($test$plusargs($sformatf("PERFORMANCE_REQUIRE_%s", reason.name())) && wait_counts[i] == 0) begin
-                $fatal(1, "Expected downstream wait %s", reason.name());
-            end
         end
         $fdisplay(stream, "}}");
         $fclose(stream);

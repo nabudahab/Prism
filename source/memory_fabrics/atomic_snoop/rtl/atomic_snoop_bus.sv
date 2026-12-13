@@ -145,6 +145,12 @@ module atomic_snoop_bus #(
     logic line_phase; // An owner transfer or an internal dirty-line drain.
     logic last_beat;
     logic next_is_last;
+    logic end_memory_transfer;
+    state_t next_writeback;
+    state_t next_read;
+    state_t next_flush;
+    state_t next_transfer;
+    state_t next_drain;
 
     typedef struct packed {
         bus_request_t operation; // Owner transaction kind.
@@ -564,6 +570,13 @@ module atomic_snoop_bus #(
     assign last_beat = beat_index == line_beat_t'(LINE_BEATS - 1);
     assign next_is_last = beat_index + 1'b1 == line_beat_t'(LINE_BEATS - 1);
 
+    assign end_memory_transfer = target_error || last_beat;
+    assign next_writeback = next_is_last ? WRITEBACK_HIGH : WRITEBACK_LOW;
+    assign next_read = next_is_last ? READ_HIGH : READ_LOW;
+    assign next_flush = next_is_last ? FLUSH_HIGH : FLUSH_LOW;
+    assign next_transfer = next_is_last ? TRANSFER_HIGH : TRANSFER_LOW;
+    assign next_drain = next_is_last ? DRAIN_HIGH : DRAIN_LOW;
+
     // IDLE chooses an owner. FETCH and UNCACHED issue one memory beat;
     // WRITEBACK returns a victim in ascending beat order. SNOOP gathers peer
     // answers before an upgrade completes or a line moves through READ (from
@@ -618,7 +631,7 @@ module atomic_snoop_bus #(
                 if (target_done) begin
                     data_complete = 1'b1;
                     data_error = target_error;
-                    next_state = target_error || last_beat ? IDLE : (next_is_last ? WRITEBACK_HIGH : WRITEBACK_LOW);
+                    next_state = end_memory_transfer ? IDLE : next_writeback;
                 end
             end
 
@@ -658,7 +671,7 @@ module atomic_snoop_bus #(
                 if (target_done) begin
                     data_complete = 1'b1;
                     data_error = target_error;
-                    next_state = target_error || last_beat ? IDLE : (next_is_last ? READ_HIGH : READ_LOW);
+                    next_state = end_memory_transfer ? IDLE : next_read;
                 end
             end
 
@@ -675,7 +688,7 @@ module atomic_snoop_bus #(
                     else begin
                         data_complete = 1'b1;
                         data_error = target_error;
-                        next_state = target_error || last_beat ? IDLE : (next_is_last ? FLUSH_HIGH : FLUSH_LOW);
+                        next_state = end_memory_transfer ? IDLE : next_flush;
                     end
                 end
             end
@@ -683,7 +696,7 @@ module atomic_snoop_bus #(
             TRANSFER_LOW, TRANSFER_HIGH: begin
                 if (target_done) begin
                     data_complete = 1'b1;
-                    next_state = last_beat ? IDLE : (next_is_last ? TRANSFER_HIGH : TRANSFER_LOW);
+                    next_state = last_beat ? IDLE : next_transfer;
                 end
             end
 
@@ -701,7 +714,7 @@ module atomic_snoop_bus #(
                         next_state = IDLE;
                     end
                     else begin
-                        next_state = last_beat ? UNCACHED : (next_is_last ? DRAIN_HIGH : DRAIN_LOW);
+                        next_state = last_beat ? UNCACHED : next_drain;
                     end
                 end
             end

@@ -10,7 +10,7 @@
             logic [31:0] fault_insn;
             logic [7:0] expect_cause;
             logic [31:0] expect_mtval;
-            bit cancel_with_branch;
+            bit cancel_with_redirect;
             bit older_load;
             bit automatic_mode;
             word_t fault_pc;
@@ -23,7 +23,7 @@
                 expect_cause = fault_kind == 0 ? 8'd11 : fault_kind == 1 ? 8'd3 :
                     fault_kind == 2 ? 8'd2 : fault_kind == 3 ? 8'd4 : 8'd6;
                 expect_mtval = fault_kind == 2 ? fault_insn : fault_kind >= 3 ? 32'd1 : 32'd0;
-                cancel_with_branch = case_index == 20;
+                cancel_with_redirect = case_index == 20;
                 older_load = case_index < 20 && case_index % 4 >= 2;
                 automatic_mode = case_index % 2 != 0;
                 fault_pc = older_load ? 32'd12 : 32'd8;
@@ -47,7 +47,15 @@
                     end
 
                     4: begin
-                        fetch.read_data = cancel_with_branch ? 32'h00108663 : 32'h30509073; // beq x1,x1,+12; csrrw x0,mtvec,x1
+                        if (!cancel_with_redirect) begin
+                            fetch.read_data = 32'h30509073; // csrrw x0,mtvec,x1
+                        end
+                        else if (PREDICTOR == "always_taken") begin
+                            fetch.read_data = 32'h01000067; // jalr x0,16(x0) leaves ECALL on the speculative path
+                        end
+                        else begin
+                            fetch.read_data = 32'h00108663; // beq x1,x1,+12
+                        end
                     end
 
                     8: begin
@@ -184,7 +192,7 @@
                     allow_data = 0;
                     #1;
                     // Deliberately hold acceptance to test metadata retention first.
-                    if (!automatic_mode && !cancel_with_branch) begin
+                    if (!automatic_mode && !cancel_with_redirect) begin
                         force DUT.trap_accept = 1'b0;
                     end
 
@@ -192,16 +200,16 @@
                         @(negedge clk);
                     end
                     n_rst = 1;
-                    if (cancel_with_branch) begin
+                    if (cancel_with_redirect) begin
                         wait (data.halt);
                         @(negedge clk);
                         #1;
                         assert (saw_cancel && captures == 0 && DUT.csrfif.mepc_value == 0)
                         else begin
-                            $fatal(1, "Older branch did not cancel wrong-path trap");
+                            $fatal(1, "Older redirect did not cancel wrong-path trap");
                         end
 
-                        $display("CASE: older branch cancels wrong-path exception before CSR capture");
+                        $display("CASE: older redirect cancels wrong-path exception before CSR capture");
                         continue;
                     end
                     if (older_load) begin
