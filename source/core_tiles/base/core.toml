@@ -62,7 +62,7 @@ AMO_ALU_CYCLES = 1
 RESERVATION_BYTES = 4
 
 [microarchitecture_options]
-PREDICTOR = { values = ["none", "btfnt", "bimodal"] }
+PREDICTOR = { values = ["none", "always_taken", "btfnt", "bimodal"] }
 BHT_INDEX_W = { range = [1, 10] }
 BHT_COUNTER_BITS = { range = [1, 4] }
 BTB = { values = ["off", "untagged", "pc_tagged"] }

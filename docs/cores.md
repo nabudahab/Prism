@@ -277,8 +277,9 @@ instruction advances. JALR always redirects in EX.
 | `PREDICTOR` | Conditional branch | JAL |
 | --- | --- | --- |
 | `"none"` | Fall through | Fall through |
+| `"always_taken"` | Take every offset | Take |
 | `"btfnt"` | Take negative offsets, fall through otherwise | Take |
-| `"bimodal"` | Use the counter once trained, otherwise use the static rule | Use the counter once trained, otherwise take |
+| `"bimodal"` | Use the counter once trained, otherwise use `"btfnt"` | Use the counter once trained, otherwise take |
 
 The branch history table (BHT) indexes counters by the low word-address bits.
 The first resolved branch or JAL sets the counter just above or below the

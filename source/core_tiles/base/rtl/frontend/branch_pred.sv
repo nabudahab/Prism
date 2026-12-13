@@ -5,7 +5,7 @@
 `include "branch_pred_if.vh"
 
 // Combinational BTYPE/JAL prediction under branch_pred_if.vh. PREDICTOR
-// chooses fall-through, backward taken/forward not taken, or a bimodal BHT.
+// chooses sequential fetch, always taken, backward taken or a bimodal BHT.
 // BTB selects decoded targets, an untagged table or a PC-tagged table.
 // The rising edge after feedback capture trains both tables. Asynchronous
 // active-low n_rst clears training and invalidates all entries.
@@ -169,7 +169,7 @@ module branch_pred (
     end
     else begin : fixed_direction
         assign bht = '0;
-        assign predict_taken = PREDICTOR != "none" && static_taken;
+        assign predict_taken = PREDICTOR == "always_taken" || (PREDICTOR == "btfnt" && static_taken);
     end
 
     if (USE_BTB) begin : targets

@@ -118,19 +118,24 @@ module branch_pred_tb;
 
     task automatic check_configuration();
         pcSRC_t taken;
+        pcSRC_t forward;
         word_t alias_pc;
         word_t alias_target;
         word_t trained_target;
         taken = PREDICTOR == "none" ? CONTINUE : BRANCH;
+        forward = PREDICTOR == "always_taken" ? BRANCH : CONTINUE;
         alias_pc = ALIAS_STRIDE;
         alias_target = BTB == "untagged" ? 32'h1000 : alias_pc - 16;
         trained_target = BTB == "off" ? 32'hfffffff0 : 32'h1000;
         expect_prediction(0, conditional_branch(-16), taken, 32'hfffffff0);
-        expect_prediction(0, conditional_branch(12), CONTINUE, 0);
+        expect_prediction(0, conditional_branch(12), forward, 12);
+        expect_prediction(0, conditional_branch(0), forward, 0);
         expect_prediction(0, jump(8), taken, 8);
+        expect_prediction(0, 32'h00000013, CONTINUE, 0); // addi x0,x0,0
         expect_prediction(0, 32'h00000067, CONTINUE, 0); // jalr x0,0(x0)
         if (C_EXTENSION) begin
             expect_prediction(2, compressed_branch(-8, 1'b0), taken, 32'hfffffffa);
+            expect_prediction(2, compressed_branch(8, 1'b1), forward, 10);
             expect_prediction(2, compressed_jump(8, 1'b1), taken, 10);
         end
 
@@ -160,8 +165,9 @@ module branch_pred_tb;
             expect_state(4 * ((1 << BHT_INDEX_W) - 1), 1'b1, STAY_W);
         end
         else begin
-            expect_prediction(0, conditional_branch(12), CONTINUE, 0);
+            expect_prediction(0, conditional_branch(12), forward, BTB == "off" ? 12 : 32'h1000);
             train(0, 32'h1000, CONTINUE);
+            expect_prediction(0, conditional_branch(12), forward, BTB == "off" ? 12 : 32'h1000);
             expect_prediction(0, conditional_branch(-16), taken, trained_target);
         end
         reset_tables();

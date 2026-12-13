@@ -273,9 +273,12 @@ BTB = "pc_tagged"
 BTB_INDEX_W = 4
 ```
 
-Choose `"none"` for sequential fetch or `"bimodal"` for the counter table.
-Choose `"off"` to compute every target from the instruction or `"untagged"`
-to share targets at the same index. See [branch prediction](cores.md#branch-prediction)
+Set `PREDICTOR = "none"` to fetch sequentially even for JAL.
+Set `PREDICTOR = "always_taken"` to take every conditional branch and JAL,
+or `PREDICTOR = "bimodal"` to use the counter table. JALR resolves in EX.
+With `BTB = "off"`, the selected direction policy still applies and fetch
+computes the target from the instruction. Set `BTB = "untagged"` to share
+targets at the same index. See [branch prediction](cores.md#branch-prediction)
 for the cold and trained behavior.
 
 | Setting | Values | Meaning |

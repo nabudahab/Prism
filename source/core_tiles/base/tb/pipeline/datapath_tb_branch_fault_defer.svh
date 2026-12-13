@@ -329,7 +329,17 @@
                     end
                 end
                 if (selected == REPEAT) begin
-                    assert (returns == 2 && (PREDICTOR == "bimodal" ? predicted_taken > 0 : predicted_taken == 0))
+                    bit prediction_matches;
+                    if (PREDICTOR == "always_taken") begin
+                        prediction_matches = predicted_taken == ex_transfers;
+                    end
+                    else if (PREDICTOR == "bimodal") begin
+                        prediction_matches = predicted_taken > 0;
+                    end
+                    else begin
+                        prediction_matches = predicted_taken == 0;
+                    end
+                    assert (returns == 2 && prediction_matches)
                     else begin
                         $fatal(1, "Unexpected forward prediction or MRET count for %s", PREDICTOR);
                     end
