@@ -23,7 +23,7 @@
 // ZERO_WAIT selects first-edge responses in accesses and stores. CASE=-1 runs
 // all coherence environments. Values 0 through 23 select one alongside the private cases.
 // The geometry trials run with the selected manifest.
-// The other fixtures use two ways and 16-byte lines for directed beat timing.
+// The other fixtures use two-way recency and 16-byte lines for directed beat timing.
 // +trace prints coherence traffic and +stress_only selects random coherence trials.
 // Run: make sim source/caches/probed_data/component.toml BENCH=dcache_tb
 module dcache_tb #(
@@ -57,7 +57,8 @@ module dcache_tb #(
     localparam int SCAN_EDGES = NUM_SETS;
     localparam longint SCAN_NS = 10 * longint'(NUM_SETS); // 10 ns per edge
 
-    localparam bit DIRECTED = DWAYS == 2 && DLINE_BYTES == 16;
+    localparam bit DIRECTED = DWAYS == 2 && DLINE_BYTES == 16 &&
+        (POLICY == cache_replacement_pkg::TREE_PLRU || POLICY == cache_replacement_pkg::LRU);
     wire [1:0] geometry_done;
     if (1) begin : geometry
         `include "dcache_tb_geometry.svh"

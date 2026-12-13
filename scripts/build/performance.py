@@ -3,13 +3,15 @@ import hashlib
 import json
 from pathlib import Path
 
-from scripts.build import microarchitecture
+from scripts.build import cache_analysis, microarchitecture
 
 SCHEMA_VERSION = 2
 TRACE_HEADER = 'cycle,fetch_pc,retire_pc,primary,active,downstream,same_cycle,origin_stage,origin_cycle'
 
 
-def validate_options(enabled, trace_cycles):
+def validate_options(enabled, trace_cycles, cache_opt=False):
+    if cache_opt and not enabled:
+        raise ValueError('CACHE_OPT needs PROFILE=1')
     if trace_cycles is not None and (not enabled or type(trace_cycles) is not int or
                                      not 0 < trace_cycles < 2**31):
         raise ValueError('PROFILE_TRACE needs PROFILE=1 and a cycle limit between 1 and 2147483647')
@@ -59,16 +61,18 @@ def reset(output):
         for path in output.glob(prefix + '.hart*'):
             if path.suffix.removeprefix('.hart').isdigit():
                 path.unlink()
-    for name in ('sample.json', 'profile.json', 'profile.json.tmp', 'cycles.csv'):
+    for name in ('cache_opt.json', 'sample.json', 'profile.json', 'profile.json.tmp', 'cycles.csv'):
         (output / name).unlink(missing_ok=True)
 
 
-def capture_args(output, trace_cycles, *, counters=False):
+def capture_args(output, trace_cycles, *, counters=False, cache_opt=False):
     output.mkdir(parents=True, exist_ok=True)
     args = [f'+PERFORMANCE_JSON={output / "sample.json"}']
     if trace_cycles is not None:
         args += [f'+PERFORMANCE_TRACE={output / "cycles.csv"}',
                  f'+PERFORMANCE_TRACE_LIMIT={trace_cycles}']
+    if cache_opt:
+        args.append(f'+CACHE_OPT_JSON={output / "cache_opt.json"}')
     if counters:
         args.append('+PERFORMANCE_COUNTER')
     return args
@@ -181,7 +185,8 @@ def _measurement(output, hart, boundary, trace_limit, expected_cycles, expected_
     }
 
 
-def publish(output, *, config, workload, boundary, trace_limit, expected_cycles=None, expected_retiring=None):
+def publish(output, *, config, workload, boundary, trace_limit, expected_cycles=None,
+            expected_retiring=None, cache_opt=False):
     # Hart 0 owns the benchmark markers and the independent retirement check.
     # Validate every peer before publishing one self-contained summary.
     profile = _measurement(output, 0, boundary, trace_limit, expected_cycles, expected_retiring)
@@ -192,6 +197,8 @@ def publish(output, *, config, workload, boundary, trace_limit, expected_cycles=
             peers.append(_measurement(output, hart, boundary, trace_limit, None, None))
     if peers:
         profile['other_harts'] = peers
+    if cache_opt:
+        profile['cache_opt'] = cache_analysis.results(output / 'cache_opt.json')
     path = output / 'profile.json'
     temporary = path.with_suffix('.json.tmp')
     temporary.write_text(json.dumps(profile, indent=2) + '\n')

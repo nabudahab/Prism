@@ -4,7 +4,7 @@
 // checks that each refill presents its line's beats in address order from the
 // line's first byte and holds each address while it waits. The program checks
 // that every hit returns memory's word, that WAYS lines of one set stay resident,
-// that the most recently used line survives a conflicting refill, that a refill
+// that the conflicting line stays resident, that a refill
 // failing on its last beat leaves no stale hit in the replaced way, that
 // invalidation during a refill stops after the current beat and clears every
 // line, and random fetch, poison and invalidation traffic over conflicting sets.
@@ -224,13 +224,15 @@
                     fetch_line(tag, 0, 0, "resident way");
                 end
 
-                // Touch the oldest line, then refill a conflicting one. With
-                // several ways the touched line and the refilled line are both
-                // resident; a direct-mapped set alternates between them.
+                // Every policy installs the conflicting line. Only recency policies
+                // protect the last hit when the set has multiple ways.
                 fetch_line(0, 0, 0, "touched line");
                 fetch_line(WAYS, 0, BEATS, "conflicting fill");
-                fetch_line(0, 0, WAYS > 1 ? 0 : BEATS, "most recently used line after a conflicting fill");
-                fetch_line(WAYS, 0, WAYS > 1 ? 0 : BEATS, "conflicting line");
+                fetch_line(WAYS, 0, 0, "conflicting line");
+                if (WAYS > 1 && (icache_uarch_pkg::POLICY == cache_replacement_pkg::LRU ||
+                        icache_uarch_pkg::POLICY == cache_replacement_pkg::TREE_PLRU)) begin
+                    fetch_line(0, 0, 0, "recent line after a conflicting fill");
+                end
 
                 // A refill failing on its last beat has already overwritten the
                 // replaced way's earlier rows; that way must not hit afterwards.

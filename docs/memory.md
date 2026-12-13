@@ -598,6 +598,33 @@ its cache. Cacheless tiles share data the same way through
 writer's dirty data before the executing hart runs FENCE.I. Instruction caches are
 not snooped; each hart that executes modified code must run FENCE.I before fetching it.
 
+### Replacement order
+
+[Choose a replacement policy](configuration.md#choose-a-replacement-policy) for
+each cache. The cache captures a victim when a miss starts and keeps it through
+write-back and refill. Only a successful final beat installs a line. A queued
+store updates the order when it reaches the cache. A snoop can free a way
+without changing the relative order of the surviving lines.
+
+At a tree node with `n` children, one bit per pair records which child was used
+more recently. The node needs `n × (n − 1) / 2` bits per set. A hit or insertion
+updates the nodes on the path to its way. For eight ways, the choices are
+
+| `PLRU_LEVELS` | Fanout from root to leaves | Bits per set |
+| --- | --- | --- |
+| `[2, 4, 8]` | 2, 2, 2 | 7 |
+| `[2, 8]` | 2, 4 | 13 |
+| `[4, 8]` | 4, 2 | 10 |
+| `[8]` | 8 | 28 |
+
+One level gives exact LRU. FIFO uses the same single level and records only
+insertions. Random uses one 16-bit shift register per cache. These counts
+exclude tags, data and validity.
+
+The [shared module](../source/caches/replacement/rtl/cache_replacement.sv)
+gives invalid ways priority. The coherent data cache looks up the hart and
+queue sets in parallel. Only the selected operation updates the policy state.
+
 ### Bus masters and cache coherence
 
 A bus-master peripheral such as [DMA](dma.md) supplies memory accesses independently

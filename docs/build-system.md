@@ -417,6 +417,7 @@ Placebo applies these options during its own synthesis, so
 | `TIMEOUT_MS` | `sim APP=...` | Simulated timeout. Default 100 ms |
 | `PROFILE` | `benchmark`, `sim APP=...` | Set `1` to [profile each hart with a probe](verification.md#profile-stalls-and-compare-runs) |
 | `PROFILE_TRACE` | `benchmark`, `sim APP=...` | Maximum cycle-trace rows per hart. Requires `PROFILE=1` |
+| `CACHE_OPT` | `benchmark`, `sim APP=...` | Set `1` with `PROFILE=1` for [cache analysis](verification.md#compare-cache-misses-with-belady-opt) |
 | `SIMULATOR`, `GUI` | Directed SoC runs | Default is Verilator in batch mode. Use `SIMULATOR=xsim GUI=1` for the Xsim viewer |
 | `TOOLCHAIN` | `check`, `synth`, `route`, `gls`, `bitstream` | [FPGA toolchain](#fpga-toolchains): `vivado` (default), `placebo`, `vivado-placebo` or `openxc7`. `check` applies it to a system manifest |
 | `THREADS` | `synth`, `route`, `gls`, `bitstream` | Vivado threads, Placebo workers or nextpnr-xilinx threads, 1–8, default 4. SoC place and route uses a fixed limit of four |

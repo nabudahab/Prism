@@ -19,7 +19,12 @@ def configuration(component, owner, channel='data'):
             raise ValueError(f'{owner}: microarchitecture.COHERENCE_PROTOCOL requires interfaces.coherent')
     if coherent and allocates_lines and not isinstance(values.get('COHERENCE_PROTOCOL'), str):
         raise ValueError(f'{owner}: line-allocating coherent cache requires a COHERENCE_PROTOCOL identifier')
-    geometry(values, owner, channel)
+    selected = geometry(values, owner, channel)
+    if 'PLRU_LEVELS' in values:
+        if values.get('REPLACEMENT_POLICY') != 'TREE_PLRU':
+            raise ValueError(f'{owner}: PLRU_LEVELS requires TREE_PLRU')
+        if not selected or values['PLRU_LEVELS'][-1] != selected[1]:
+            raise ValueError(f'{owner}: PLRU_LEVELS must end with the number of ways')
     namespace = 'DCACHE' if channel == 'data' else 'ICACHE'
     return microarchitecture.render(values, namespace)
 

@@ -32,6 +32,15 @@ def quiet(function, *args, **kwargs):
 class ParseTests(unittest.TestCase):
     """Accept each verb's own variables, from Make or the command line, and nothing else."""
 
+    def test_cache_opt_requires_a_profiled_application_or_benchmark(self):
+        for command in (['benchmark', str(BASE)], ['sim', str(BASE), f'APP={BASE}']):
+            with self.assertRaisesRegex(ValueError, 'CACHE_OPT needs PROFILE'):
+                workflow.parse([*command, 'CACHE_OPT=1'], {})
+            _, _, values = workflow.parse([*command, 'CACHE_OPT=1', 'PROFILE=1'], {})
+            self.assertTrue(values['CACHE_OPT'])
+        with self.assertRaisesRegex(ValueError, 'APP'):
+            workflow.parse(['sim', str(BASE), 'PROFILE=1', 'CACHE_OPT=1'], {})
+
     def test_make_assignments_and_direct_words_reach_the_same_values(self):
         environ = {'MAKELEVEL': '1', 'MAKEFLAGS': ' -j2 --jobserver-auth=3,4 -- BENCH=probe_tb.sv EXPECT=Hello\\ world'}
         verb, manifest, values = workflow.parse(['sim', str(BASE), f'APP={fixture_path("scalar")}', 'EXPECT=x'],

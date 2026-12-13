@@ -456,6 +456,36 @@ belong to hart 0. Each entry in `other_harts` gives the hart number, counts
 and optional trace path, such as `cycles.csv.hart1`. Check `profile_probe` in
 each tile's configuration to see which harts contribute.
 
+#### Compare cache misses with Belady OPT
+
+Add `CACHE_OPT=1` to a profiled benchmark or application simulation.
+
+```sh
+make benchmark configs/base.toml PROGRAM=benchmarks/matrix_multiply.c PROFILE=1 CACHE_OPT=1
+```
+
+Expect a `cache_opt` section in `profile.json` and a cache table in the HTML
+report. Each allocating cache has its own entry. Unfinished hooks report
+`unavailable`. Ordinary profiles omit the probe.
+
+The probe covers the full simulation, including warm-up, independently of the
+cycle window and `PROFILE_TRACE`. To supply the statistics, fill in these hooks.
+
+1. Observe each cache in [system_tb_cache_probe.svh](../testbench/soc/system_tb_cache_probe.svh).
+   Count a held request once. Distinguish a queued store from its drain, and
+   preserve the order of invalidations.
+2. Store those events in [CacheTrace](../verification/cache/cache_trace.hpp)
+   and [its record method](../verification/cache/cache_trace.cpp).
+3. Return counts and example decisions from
+   [belady_opt.cpp](../verification/cache/belady_opt.cpp) using the
+   [result fields](../verification/cache/belady_opt.hpp).
+
+Compare the same reference stream, initial contents, geometry, allocation rules
+and invalidations. The difference between observed and optimal misses counts
+avoidable misses under those conditions. An eviction example shows the two
+victims and when each is needed again. One decision may affect several later
+misses. A different execution can change the reference stream or snoop order.
+
 ### 2. Compare profiles
 
 Pass the printed JSON path to the report script to create a standalone HTML file.

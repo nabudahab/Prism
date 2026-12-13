@@ -93,6 +93,43 @@ jobs:
             make lint "$manifest"
           done
 
+      - name: Exercise mixed replacement policies and the optional cache probe
+        if: matrix.group == 'rtl'
+        run: |
+          mkdir -p local
+          cat >local/policy_tile.toml <<'TILE'
+          name = "policy_tile"
+          core = "../source/core_tiles/base/core.toml"
+          instruction_cache = "policy_i.toml"
+          data_cache = "policy_d.toml"
+          TILE
+          cat >local/policy_soc.toml <<'SOC'
+          extends = "../configs/base.toml"
+          name = "policy_soc"
+          tile = "policy_tile.toml"
+          SOC
+          for pair in "FIFO RANDOM" "TREE_PLRU LRU"; do
+            read -r instruction data <<< "$pair"
+            echo "Instruction $instruction, data $data"
+            cat >local/policy_i.toml <<CACHE
+          extends = "../source/caches/instruction/component.toml"
+          [microarchitecture]
+          IWAYS = 8
+          REPLACEMENT_POLICY = "$instruction"
+          CACHE
+            if [[ $instruction == TREE_PLRU ]]; then
+              echo 'PLRU_LEVELS = [2, 8]' >>local/policy_i.toml
+            fi
+            cat >local/policy_d.toml <<CACHE
+          extends = "../source/caches/probed_data/component.toml"
+          [microarchitecture]
+          DWAYS = 4
+          REPLACEMENT_POLICY = "$data"
+          CACHE
+            make check local/policy_soc.toml
+            make benchmark local/policy_soc.toml PROGRAM=benchmarks/matrix_multiply.c PROFILE=1 CACHE_OPT=1 ARGS=--counters
+          done
+
       # The digest covers the runner image, install prefix, compilers, packages
       # and this file, which holds the configure and build commands. Keep the
       # digest last so that no cache key is a prefix of another.

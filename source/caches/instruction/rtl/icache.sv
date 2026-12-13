@@ -13,8 +13,8 @@
 // icache_uarch_pkg; WAYS is a power of two up to 8 and LINE_BYTES a power of
 // two of at least one 64-bit beat. Each hit supplies one 32-bit word; the core
 // assembles instructions that cross a word boundary. A refill reads the line's
-// beats in address order and installs the line on its last beat; more than one
-// way replaces an invalid way first, then the tree pseudo-LRU way.
+// beats in address order and installs the line on its last beat. A miss prefers
+// an invalid way before consulting the configured policy.
 // Requests complete on rising clk edges. Asynchronous active-low n_rst
 // invalidates lines and cancels the refill. Invalidation drains the refill's
 // current beat before acknowledging a clean view.
@@ -41,7 +41,6 @@ module icache #(
     localparam int BEATS = LINE_BYTES / BEAT_BYTES;
     localparam int DATA_INDEX_W = INDEX_W + OFFSET_W - 3; // Set and beat within the line.
     localparam int WAY_W = WAYS > 1 ? $clog2(WAYS) : 1;
-    localparam int LRU_W = WAYS > 1 ? WAYS - 1 : 1;
 
     if (INDEX_W < 1 || TAG_W < 1) begin : invalid_index
         $error("I-cache INDEX_W=%0d with %0d-byte lines leaves no tag bit", INDEX_W, LINE_BYTES);
@@ -58,7 +57,6 @@ module icache #(
     (* ram_style = "distributed" *) logic [TAG_W-1:0] tags[WAYS][SETS];
     (* ram_style = "distributed" *) beat_t lines[WAYS][1 << DATA_INDEX_W]; // Indexed by {set, beat}.
     logic [SETS-1:0] line_valid[WAYS];
-    logic [LRU_W-1:0] lru[SETS]; // Tree pseudo-LRU node bits; meaningful with WAYS > 1.
     (* DONT_TOUCH = "true" *) icache_request_t memory_request_r;
     icache_state_t state;
     word_t fill_address; // Saved refill beat; fetch.address may redirect while it waits.
@@ -103,21 +101,49 @@ module icache #(
     assign hit_beat = lines[hit_way][fetch.address[3 +: DATA_INDEX_W]];
     assign fetch.read_data = fetch.address[2] ? hit_beat[63:32] : hit_beat[31:0];
 
-    // Replacement functions run in continuous assignments (cache_replacement_pkg.vh).
-    logic [WAY_W-1:0] lru_way; // pseudo-LRU way of the indexed set
-    logic [LRU_W-1:0] touched_lru; // the indexed set's node bits after a hit on hit_way
-    assign lru_way = WAY_W'(plru_victim(plru_t'(lru[index]), WAYS));
-    assign touched_lru = LRU_W'(plru_touch(plru_t'(lru[index]), plru_way_t'(hit_way), WAYS));
+    logic [WAYS-1:0] valid_ways;
+    for (genvar way = 0; way < WAYS; way++) begin : validity
+        assign valid_ways[way] = line_valid[way][index];
+    end
 
-    // A miss replaces the lowest invalid way, or the pseudo-LRU way of a full set.
-    always_comb begin : select_victim
-        victim_way = lru_way;
-        for (int way = WAYS - 1; way >= 0; way--) begin
-            if (!line_valid[way][index]) begin
-                victim_way = WAY_W'(way);
-            end
+    // A redirect can leave the saved refill without a subsequent hit.
+    // Record the installation on its own last beat at the saved index.
+    wire fill_success = state == ICACHE_FILL && !cache_bus.instruction_wait && !cache_bus.instruction_error;
+    wire first_beat = (word_t'(memory_request_r.address) & word_t'(BEATS - 1)) == 0;
+    update_t update_kind;
+    always_comb begin
+        update_kind = IDLE;
+        if (state == ICACHE_READY && fetch.invalidate && !fetch.invalidate_done) begin
+            update_kind = INVALIDATE_ALL;
+        end
+        else if (fill_success && last_beat && !fetch.invalidate) begin
+            update_kind = INSERT;
+        end
+        else if (fill_success && first_beat && !last_beat && line_valid[fill_way][fill_index]) begin
+            // The first overwritten row invalidates the victim even if a later beat fails.
+            update_kind = INVALIDATE;
+        end
+        else if (fetch.hit) begin
+            update_kind = TOUCH;
         end
     end
+
+    cache_replacement #(
+        .INDEX_W(INDEX_W),
+        .WAYS(WAYS),
+        .POLICY(icache_uarch_pkg::POLICY),
+        .LEVELS(WAYS == icache_uarch_pkg::IWAYS ? icache_uarch_pkg::PLRU_LEVELS : 0),
+        .SEED(icache_uarch_pkg::RANDOM_SEED)
+    ) replacement (
+        .clk(clk),
+        .n_rst(n_rst),
+        .lookup_set(index),
+        .valid_ways(valid_ways),
+        .victim_way(victim_way),
+        .update_kind(update_kind),
+        .update_set(state == ICACHE_FILL ? fill_index : index),
+        .update_way(state == ICACHE_FILL ? fill_way : hit_way)
+    );
 
     assign fill_address = {memory_request_r.address, 3'b0};
     assign fill_index = fill_address[OFFSET_W +: INDEX_W];
@@ -127,7 +153,7 @@ module icache #(
 
     // Each successful beat writes its row; the last also writes the tag.
     always_ff @(posedge clk) begin : refill_storage
-        if (state == ICACHE_FILL && !cache_bus.instruction_wait && !cache_bus.instruction_error) begin
+        if (fill_success) begin
             for (int way = 0; way < WAYS; way++) begin
                 if (fill_way == WAY_W'(way)) begin
                     lines[way][fill_address[3 +: DATA_INDEX_W]] <= cache_bus.instruction_data;
@@ -136,16 +162,6 @@ module icache #(
                     end
                 end
             end
-        end
-    end
-
-    // Each hit marks its way most recently used.
-    always_ff @(posedge clk or negedge n_rst) begin : replacement
-        if (!n_rst) begin
-            lru <= '{default: '0};
-        end
-        else if (WAYS > 1 && fetch.hit) begin
-            lru[index] <= touched_lru;
         end
     end
 

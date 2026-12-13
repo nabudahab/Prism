@@ -14,7 +14,7 @@
 // LINE_BYTES bytes. The parameters default to the manifest geometry in
 // dcache_uarch_pkg; WAYS is a power of two up to 8 and LINE_BYTES a power of
 // two of at least one 64-bit beat. A line moves as LINE_BYTES / 8 beats in
-// address order; a miss replaces the tree pseudo-LRU way of its set.
+// address order; a miss prefers an invalid way before using the configured policy.
 // Live tag lookup completes warm accesses in one cycle. clk/n_rst clock and
 // asynchronously clear state; clean/halt request dirty-line maintenance.
 // Hart and fabric handshakes are defined in dcache_if.vh/cache_fabric_if.vh.
@@ -55,7 +55,6 @@ module dcache #(
     localparam int BEATS = LINE_BYTES / BEAT_BYTES;
     localparam int BEAT_INDEX_W = BEATS > 1 ? $clog2(BEATS) : 1;
     localparam int WAY_W = WAYS > 1 ? $clog2(WAYS) : 1;
-    localparam int LRU_W = WAYS > 1 ? WAYS - 1 : 1;
     // A line's first beat: LOW when more beats follow, otherwise HIGH, the last.
     localparam dcache_state_t FIRST_WB = BEATS > 1 ? DCACHE_WB_LOW : DCACHE_WB_HIGH;
     localparam dcache_state_t FIRST_FILL = BEATS > 1 ? DCACHE_FILL_LOW : DCACHE_FILL_HIGH;
@@ -74,7 +73,6 @@ module dcache #(
     } dline_t;
     typedef struct packed {
         dline_t [WAYS-1:0] frames;
-        logic [LRU_W-1:0] lru; // Tree pseudo-LRU node bits; meaningful with WAYS > 1.
     } dcache_set_t;
 
     // Line lock and snoop report (dcache_if.vh, coherent_bus_if.vh). This
@@ -148,9 +146,9 @@ module dcache #(
     daddr_t addr;
     daddr_t probe_addr; // alias of live address; interface probe_* inputs are unused
     daddr_t miss_addr;
-    logic [WAY_W-1:0] victim_way; // pseudo-LRU way captured when the miss begins
+    logic [WAY_W-1:0] victim_way; // victim captured when the miss begins
     logic [WAY_W-1:0] next_victim_way;
-    logic [WAY_W-1:0] miss_victim; // pseudo-LRU way of the live address's set
+    logic [WAY_W-1:0] miss_victim; // victim of the live address's set
     logic flushing; // redirects writeback completion back to the flush scan
     logic next_flushing;
     logic [INDEX_W-1:0] flush_idx; // scan set, reset when CLEAN resumes
@@ -450,10 +448,6 @@ module dcache #(
             end
         end
     end
-    // Replacement functions run in continuous assignments (cache_replacement_pkg.vh).
-    logic [LRU_W-1:0] touched_lru; // the live set's node bits after an access to hit_way
-    assign miss_victim = WAY_W'(plru_victim(plru_t'(cache[addr.idx].lru), WAYS));
-    assign touched_lru = LRU_W'(plru_touch(plru_t'(cache[addr.idx].lru), plru_way_t'(hit_way), WAYS));
     assign selected_word = cache[addr.idx].frames[hit_way].data[addr.woff];
     assign shifted_word = selected_word >> (8 * addr.boff);
     assign is_fill = state == DCACHE_FILL_LOW || state == DCACHE_FILL_HIGH;
@@ -622,16 +616,44 @@ module dcache #(
         : cache_bus.data_read_data[32*half +: 32];
     end
 
-    for (genvar set_idx = 0; set_idx < NUM_SETS; set_idx++) begin : cache_sets
-        always_ff @(posedge clk or negedge n_rst) begin : replacement_bit
-            if (!n_rst) begin
-                cache[set_idx].lru <= '0;
-            end
-            else if (WAYS > 1 && dcache.hit && !uncached && addr.idx == INDEX_W'(set_idx)) begin
-                cache[set_idx].lru <= touched_lru;
-            end
-        end
+    logic [WAYS-1:0] valid_ways;
+    for (genvar way = 0; way < WAYS; way++) begin : validity
+        assign valid_ways[way] = cache[addr.idx].frames[way].valid;
+    end
 
+    update_t update_kind;
+    always_comb begin
+        update_kind = IDLE;
+        if (failed_fill || failed_writeback) begin
+            update_kind = INVALIDATE;
+        end
+        else if (fill_complete && last_beat) begin
+            update_kind = INSERT;
+        end
+        else if (dcache.hit && !uncached) begin
+            update_kind = TOUCH;
+        end
+    end
+
+    // wb_set and wb_way also select the saved miss during a refill.
+    cache_replacement #(
+        .INDEX_W(INDEX_W),
+        .WAYS(WAYS),
+        .POLICY(dcache_uarch_pkg::POLICY),
+        .LEVELS(WAYS == dcache_uarch_pkg::DWAYS ? dcache_uarch_pkg::PLRU_LEVELS : 0),
+        .SEED(dcache_uarch_pkg::RANDOM_SEED)
+    ) replacement (
+        .clk(clk),
+        .n_rst(n_rst),
+        .lookup_set(addr.idx),
+        .valid_ways(valid_ways),
+        .victim_way(miss_victim),
+        .update_kind(update_kind),
+        .update_set(update_kind == TOUCH ? addr.idx : wb_set),
+        .update_way(update_kind == TOUCH ? hit_way : wb_way)
+    );
+
+    for (genvar set_idx = 0; set_idx < NUM_SETS; set_idx++) begin : cache_sets
         for (genvar way = 0; way < WAYS; way++) begin : ways
             wire selected_fill = fill_complete && miss_addr.idx == INDEX_W'(set_idx) && victim_way == WAY_W'(way);
             wire selected_store = store_hit && addr.idx == INDEX_W'(set_idx) && hit_way == WAY_W'(way);

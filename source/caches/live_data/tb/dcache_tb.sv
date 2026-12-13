@@ -14,8 +14,8 @@
 // inputs are tied idle and the hart raises neither probe_accept nor lock.
 // A monitor checks that each line transfer presents its beats in address order
 // from the line's first byte with every byte lane selected. The program checks
-// that WAYS lines of one set stay resident, that the most recently used line
-// survives a conflicting refill, that evicting a dirty line writes LINE_BYTES / 8
+// that WAYS lines of one set stay resident, that a conflicting line stays
+// resident, that evicting a dirty line writes LINE_BYTES / 8
 // beats before the refill, then random byte, halfword and word loads and stores
 // over conflicting sets with poisoned beats and cleans. Every load returns the
 // hart's last stored value, an access faults only when its refill reads a
@@ -379,12 +379,15 @@ module dcache_tb;
                 load(tag, 0, 0, "resident way");
             end
 
-            // Touch the oldest line, then refill a conflicting one. With several
-            // ways the touched line and the refilled line are both resident; a
-            // direct-mapped set alternates between them.
+            // Every policy installs the conflicting line. Only recency policies
+            // protect the last hit when the set has multiple ways.
             load(0, 0, 0, "touched line");
             load(WAYS, 0, BEATS, "conflicting fill");
-            load(0, 0, WAYS > 1 ? 0 : BEATS, "most recently used line after a conflicting fill");
+            load(WAYS, 0, 0, "conflicting line");
+            if (WAYS > 1 && (dcache_uarch_pkg::POLICY == cache_replacement_pkg::LRU ||
+                    dcache_uarch_pkg::POLICY == cache_replacement_pkg::TREE_PLRU)) begin
+                load(0, 0, 0, "recent line after a conflicting fill");
+            end
 
             // Evicting a dirty line writes its BEATS beats before the refill.
             for (int tag = 0; tag < WAYS; tag++) begin
