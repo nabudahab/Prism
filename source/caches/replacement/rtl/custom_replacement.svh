@@ -1,4 +1,11 @@
-        $error("Implement CUSTOM in source/caches/replacement/rtl/custom_replacement.svh");
+        // A simulator can treat the elaboration diagnostic as a warning.
+        localparam string MESSAGE = "Implement CUSTOM in source/caches/replacement/rtl/custom_replacement.svh";
+        $error("%s", MESSAGE);
+`ifndef SYNTHESIS
+        initial begin
+            $fatal(1, "%s", MESSAGE);
+        end
+`endif
 
         // TODO: Choose the width, reset state and transitions of one set.
         localparam int STATE_W = 1;
