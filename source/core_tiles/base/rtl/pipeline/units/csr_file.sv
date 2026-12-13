@@ -174,10 +174,8 @@ module csr_file #(
     end
 
     // The D-cache registers each write-back failure at a rising edge;
-    // the next rising edge records it. While a CSR instruction that writes
-    // MWBERR occupies decode through its writeback
-    // (writeback_error_hold), the record is deferred here, so a read-and-clear
-    // cannot erase a record it never read.
+    // the next rising edge records it. Defer records while a writer holds
+    // its MWBERR snapshot so a read-and-clear cannot erase an unseen loss.
     logic deferred_valid; // a lost line waits for the hold to end
     logic deferred_overflow; // more than one line was lost during the hold
     word_t deferred_line; // first line lost during the hold

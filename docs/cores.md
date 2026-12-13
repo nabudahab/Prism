@@ -248,7 +248,7 @@ Base holds instructions between IF, ID, EX, MEM and WB. The
 | IF | PC, instruction-cache lookup, 16-bit parcel alignment with C, branch prediction, source-register predecode |
 | ID | Decode of both instruction widths, register and CSR reads, hazard detection, forwarding selection, PC-relative target |
 | EX | ALU with forwarded operands, CSR write value, branch resolution, alignment and LR/SC address faults, data-cache probe, divide, multiply product |
-| MEM | Data-cache access or fence maintenance, multiply half selection, divide sign correction, trap entry, atomic line lock and AMO ALU |
+| MEM | Data-cache access, FENCE issue, FENCE.I maintenance, multiply half selection, divide sign correction, trap entry, atomic line lock and AMO ALU |
 | WB | Register and CSR writes, and one retirement record per instruction, including MRET |
 
 WB forwards its departing GPR value to both decode read ports. EX takes results
@@ -321,14 +321,31 @@ The source device or handler clears the pending cause.
 WFI resumes when a locally enabled source becomes pending, independently of global MIE.
 Use [firmware interrupt handlers](firmware.md#3-handle-interrupts) for applications.
 
-FENCE cleans the selected D-cache. FENCE.I also invalidates the I-cache and refetches instructions.
+### Non-blocking FENCE
+
+An ordinary FENCE leaves MEM after all older data accesses complete at the core port.
+Base keeps one pending clean request until the data cache acknowledges it and the core
+releases the request for a cycle. FENCE can retire while that clean is in progress.
+Fetch, arithmetic and branches can proceed, including a branch redirect.
+The first younger load, store, atomic operation or fence waits in EX.
+Base issues instructions in order, so instructions behind that waiting instruction also wait.
+SYSTEM instructions and trap and interrupt entry wait for the clean to finish.
+
+For example, in `fence rw,rw`, `addi x5,x5,1`, `lw x6,0(x7)`, the ADDI can retire
+during the clean. The load waits until the cache can accept its probe.
+[Memory ordering](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#fence)
+lets a core impose stronger ordering than the predecessor and successor masks request.
+Base orders all data accesses across an ordinary FENCE.
+
+FENCE.I holds MEM through the data clean and instruction-cache invalidation.
+It discards younger instructions and fetches its successor again.
 See [memory visibility](memory.md#caches-and-visibility) before executing code written into RAM.
 
 ### CSRs
 
 Unknown CSR addresses and writes to read-only CSRs trap.
 `cycle` and `instret` alias machine counters.
-A CSR instruction, MRET, WFI, ECALL or EBREAK waits in decode until every older instruction has retired, taking up to three cycles when the older stages can advance every cycle. A divide or a waiting memory access can extend that wait.
+A CSR instruction, MRET, WFI, ECALL or EBREAK waits in decode until every older instruction has retired, taking up to three cycles when the older stages can advance every cycle. A divide, a waiting memory access or a pending fence clean can extend that wait.
 A CSR read therefore returns committed state, and an `instret` read includes every older retirement.
 A counter write suppresses its own implicit increment.
 The instruction after a write to `mstatus`, `mie` or `MWBERR` waits in decode until that write commits, so an interrupt the write enables is taken first.

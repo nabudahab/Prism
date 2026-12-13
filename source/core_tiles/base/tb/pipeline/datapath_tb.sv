@@ -10,7 +10,7 @@
 // datapath_tb_<case>.svh. They cover address_alignment, base_interrupt, branch_exception,
 // branch_fault_defer, compressed_execution, control_flow_cancel, divide_pipeline, exception_pipeline,
 // fetch_fault, interrupt_order, mret_pipeline, mtvec_pipeline, multiply_pipeline,
-// mwberr_decode_race, retirement_counter_order, trap_ack, trap_csr_order, wfi.
+// mwberr_decode_race, nonblocking_fence, retirement_counter_order, trap_ack, trap_csr_order, wfi.
 // Run: make sim source/core_tiles/base/core.toml BENCH=datapath_tb CASE=directed
 module datapath_tb #(
     parameter bit PROGRAM = 0,
@@ -80,6 +80,10 @@ module datapath_tb #(
             `include "datapath_tb_mwberr_decode_race.svh"
         end
 
+        if (1) begin : nonblocking_fence
+            `include "datapath_tb_nonblocking_fence.svh"
+        end
+
         if (1) begin : retirement_counter_order
             `include "datapath_tb_retirement_counter_order.svh"
         end
@@ -113,6 +117,7 @@ module datapath_tb #(
             wait (multiply_pipeline[0].done);
             wait (multiply_pipeline[1].done);
             wait (mwberr_decode_race.done);
+            wait (nonblocking_fence.done);
             wait (retirement_counter_order.done);
             wait (trap_ack.done);
             wait (trap_csr_order.done);

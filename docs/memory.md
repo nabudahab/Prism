@@ -573,8 +573,10 @@ In the data caches, only the cacheable RAM window allocates lines; ROM and MMIO
 accesses bypass them and keep their byte enables. Reset and invalidation clear line validity.
 
 A retired store can remain in a [store queue](#store-queue) or dirty in a cache. Cleaning, or eviction of its line, makes it visible to backing RAM.
-FENCE cleans dirty data on every supplied core; FENCE.I also invalidates instructions before refetch.
-A RAM debug read observes physical storage, so clean dirty cache data before relying on it.
+FENCE requests a data clean on every supplied core. On Base, [FENCE can retire during the clean](cores.md#non-blocking-fence).
+To signal a handoff, put the store that publishes the flag or starts the device after FENCE.
+That store waits for the clean. A RAM debug read sees physical storage and can still see
+old data at FENCE retirement. FENCE.I also invalidates instructions before refetch.
 
 The `probed_data` cache combines a private store queue with MSI or MESI coherence;
 [choose the coherence protocol](#choose-the-coherence-protocol) sets it per cache.
@@ -619,8 +621,8 @@ Apply these rules when handing buffers to DMA:
    its dirty cache lines through snoops. Wait for DMA completion before reading
    or reusing its destination.
 2. Another hart's queued stores stay private until they drain into its cache.
-   Synchronize buffer handoff with that hart. A completing FENCE drains its queue
-   and cleans its dirty lines, as described under [store queue](#store-queue).
+   Have that hart publish a flag after FENCE. The flag store waits for its
+   [store queue](#store-queue) to drain and its dirty lines to reach RAM.
 3. DMA completion covers data visibility. Before executing code written by DMA,
    run FENCE.I on the executing hart, following the [instruction-cache rule](#caches-and-visibility).
 
@@ -651,8 +653,9 @@ visible store to the same word. Accesses that meet queued stores behave as follo
 | Load | None overlap it | Reads the cache or refills |
 | Uncached access | Any | Waits until the queue is empty |
 
-FENCE, FENCE.I and the terminal flush move every queued store into the cache before
-writing back dirty lines, so their completion covers every completed store.
+The clean requested by FENCE, FENCE.I or a terminal flush moves every queued store
+into the cache before writing back dirty lines. The cache acknowledges the clean
+after the write-backs finish.
 A store whose line lies outside installed RAM never joins the queue; it raises a
 precise store access fault.
 

@@ -453,10 +453,9 @@ module control #(
                 end
             end
 
-            // MISC-MEM opcode. FENCE (funct3 000) runs as a full fence through
-            // the D-cache clean; FENCE.I (001) adds I-cache invalidation. Their
-            // pred/succ, rs1 and rd fields are ignored. Other funct3 values
-            // keep the default illegal flag.
+            // FENCE (funct3 000) issues a background clean. FENCE.I (001)
+            // also invalidates the I-cache before refetch. Neither encoding
+            // consumes rs1 or writes rd.
             7'b0001111: begin
                 if (cif.instruction.i.funct3 inside {3'b000, 3'b001}) begin
                     illegal_instruction = 1'b0;

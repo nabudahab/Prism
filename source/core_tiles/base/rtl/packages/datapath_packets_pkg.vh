@@ -75,7 +75,7 @@ package datapath_packets_pkg;
         logic is_jalr;
         logic mret;
         logic wfi;
-        logic fence; // Serialize through the MEM-owned maintenance sequence.
+        logic fence; // Issue a data clean for either fence encoding.
         logic fence_i; // Extend the data clean with instruction invalidation.
     } decode_control_t;
 
@@ -206,6 +206,19 @@ package datapath_packets_pkg;
         execute_result_t result;
         word_t writeback_value; // Architectural result: EX selects it, MEM replaces load/multiply/divide results.
     } pipeline_packet_t;
+
+    // TODO: Decide whether the successor may precede the clean under RVWMO.
+    // mode, predecessor and successor are fm, pred and succ from FENCE.
+    // The caller excludes faults, devices, atomics and FENCE.I. A grant
+    // defers maintenance until this one access completes or faults.
+    function automatic logic fence_allows_access(
+        input logic [3:0] mode,
+        input logic [3:0] predecessor,
+        input logic [3:0] successor,
+        input memory_control_t access
+    );
+        return 1'b0;
+    endfunction
 
     function automatic word_t forwarded_operand(
         input forward_grants_t grants,

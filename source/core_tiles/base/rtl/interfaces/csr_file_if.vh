@@ -21,9 +21,9 @@
 // (csr_implemented) belongs to the caller.
 //
 // writeback_error is high for one cycle per lost D-cache line. Hold
-// writeback_error_hold from an MWBERR writer's decode residency through its
-// commit edge; this includes the read-capture edge. Records arriving meanwhile
-// are deferred until the hold drops.
+// writeback_error_hold from an MWBERR writer's read-capture edge through its
+// commit edge. An older fence must be able to record its losses before that
+// snapshot. Records arriving during the hold wait until it drops.
 // Asynchronous active-low n_rst clears stored state except the fixed
 // MSTATUS.MPP.
 interface csr_file_if;
@@ -45,7 +45,7 @@ interface csr_file_if;
     word_t irq_pending; // Pending interrupts in the mip bit layout
     logic writeback_error; // A D-cache line was lost; one cycle per line
     word_t writeback_error_line; // That line's byte address
-    logic writeback_error_hold; // An MWBERR writer owns ID through WB; defer records
+    logic writeback_error_hold; // Defer records through the writer's commit
 
     // State exposed directly to pipeline trap/return and interrupt logic.
     word_t mepc_value;

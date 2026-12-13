@@ -185,7 +185,8 @@
 
                     previous_clean <= DUT.data.clean;
                     previous_invalidate <= DUT.fetch.invalidate;
-                    if (DUT.data.clean) begin
+                    // Only the three instruction fences suppress concurrent fetch.
+                    if (DUT.data.clean && clean_requests <= 3) begin
                         assert (!DUT.fetch.read_enable)
                         else begin
                             $fatal(1, "New fetch enabled while cleaning D-cache");
@@ -258,9 +259,9 @@
                                     fence_retirements, clean_requests, invalidate_requests, ordinary_fences, retirements, fetch_during_clean, wrong_fence_decode, wrong_illegal_decode);
                             end
 
-                            // A cache writes back whole lines; the uncached transport writes
-                            // each of the three surviving stores once.
-                            assert ((ALLOCATING_DATA ? writes >= 6 : writes == 3) &&
+                            // Only the uncached transport maps the three stores one-to-one
+                            // to beats. Check both published words before terminal cleanup.
+                            assert ((ALLOCATING_DATA || writes == 3) &&
                                 ram[0] == addi(10, 10, 4) && ram[4] == addi(10, 10, 4))
                             else begin
                                 $fatal(1, "Stored code not in RAM: writes=%0d", writes);

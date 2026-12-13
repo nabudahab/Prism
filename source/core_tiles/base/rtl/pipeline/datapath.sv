@@ -96,12 +96,12 @@ module datapath #(
     //     magnitude/sign -> EX/MEM packet, product -> multiplier register.
     //     [detect_execute_exception, zmmul, divide, calculate_write,
     //     predictor_feedback, build_exmem]
-    // MEM: held D-cache access or fence maintenance, product half or EX/MEM
+    // MEM: held D-cache access, FENCE issue or FENCE.I maintenance, product half or EX/MEM
     //     packet divide sign correction, final WB mux -> MEM/WB; trap entry
     //     for the fault its packet carries or its access raises. With A, an
     //     AMO or SC holds its line lock across its accesses, amo_alu forms
     //     an AMO's write value and reservation_set holds LR's reservation set.
-    //     [instruction_fence, memory_fault_register, atomics, format_load,
+    //     [fence_maintenance, memory_fault_register, atomics, format_load,
     //     register_trap_request, build_memwb]
     // WB: GPR/CSR commit and one retirement event, including MRET.
     //     [select_wb_result, retire_fire, mret_accept]
@@ -127,78 +127,92 @@ module datapath #(
     bypass_source_t wb_bypass; // MEM/WB architectural result available before that producer drains.
     csr_write_t wb_csr_source; // MEM/WB CSR write qualified for this commit edge.
     logic data_request_active;
-    logic front_end_squash; // Advancing EX redirect or completed fence discards younger fetch/decode.
-    logic front_end_stop; // Fence maintenance or simulation completion blocks younger fetch/decode.
+    logic front_end_squash; // An EX redirect or FENCE.I restart discards younger fetch/decode.
+    logic front_end_stop; // FENCE.I, MRET or simulation completion blocks younger fetch/decode.
     logic wfi_in_ex;
     logic wfi_in_mem;
     logic wfi_start; // WFI is consumed from MEM; save its sequential successor as the resume PC.
     logic wfi_sleeping; // Set after surviving WFI consumption; cleared by wake or trap/return.
     logic wfi_hold; // WFI in EX/MEM or sleeping holds fetch and discards younger decode work.
     logic wfi_wake;
-    logic fence_in_ex;
+    logic fence_i_in_ex;
     logic fence_in_mem;
-    logic fence_resume; // Fence is consumed after maintenance release; refetch at its PC+4.
+    logic fence_i_in_mem;
+    logic fence_resume; // FENCE.I consumes its MEM slot and refetches its successor.
+    logic fence_pending; // Maintenance outlives an ordinary FENCE's MEM packet.
+    logic fence_hold_ex; // A younger access or fence waits in EX.
+    logic early_access; // One RAM access may take the port before the clean starts.
     (* max_fanout = 64 *) logic mem_fire; // Current MEM occupant is consumed; gates WB capture and terminal/fence/WFI effects.
     logic mem_fire_without_data; // mem_fire for an occupant without a data access, such as a fence or WFI.
-    logic mem_stall; // MEM owns an unfinished data request or fence maintenance; observed by benches.
+    logic mem_stall; // MEM waits for a data access, atomic lock or FENCE.I.
     exception_t fetch_fault; // The lookup at pc faults; its packet carries the fault to MEM.
     exception_t execute_fault; // EX's fault for MEM: its packet's, an alignment fault or an atomic address fault.
     exception_t memory_fault; // The MEM occupant's data access completed with access_fault.
     exception_t exmem_exception; // EX/MEM packet exception, including memory_fault.
     logic memory_trap; // MEM's occupant carries a fault and waits for trap entry.
     typedef enum logic [2:0] {
-        FENCE_IDLE, FENCE_CLEAN, FENCE_INVALIDATE, FENCE_RELEASE, FENCE_DONE
+        FENCE_IDLE, FENCE_ACCESS, FENCE_CLEAN, FENCE_INVALIDATE, FENCE_RELEASE, FENCE_DONE
     } fence_state_t;
     fence_state_t fence_state;
 
-    // MEM owns maintenance only after all older data accesses complete. Hold
-    // each cache request through acknowledgement, then release before resume.
-    // Younger decoded/fetched instructions are discarded and fetched again.
-    // A faulting packet carries cleared controls, so these never name one.
-    assign fence_in_ex = idex_r.valid && idex_r.control.fence;
+    // A data fence leaves MEM in order and transfers the obligation to clean
+    // to this FSM. Only FENCE.I keeps its MEM slot and discards younger fetches.
+    assign fence_i_in_ex = idex_r.valid && idex_r.control.fence_i;
     assign fence_in_mem = exmem_r.valid && exmem_r.control.fence;
-    assign dcache.clean = fence_in_mem && fence_state == FENCE_CLEAN;
-    assign icache.invalidate = fence_in_mem && fence_state == FENCE_INVALIDATE;
-    assign fence_resume = fence_in_mem && fence_state == FENCE_DONE && mem_fire_without_data;
+    assign fence_i_in_mem = exmem_r.valid && exmem_r.control.fence_i;
+    assign fence_pending = fence_state != FENCE_IDLE;
+    assign dcache.clean = fence_state == FENCE_CLEAN;
+    assign icache.invalidate = fence_state == FENCE_INVALIDATE;
+    assign fence_resume = fence_i_in_mem && fence_state == FENCE_DONE && mem_fire_without_data;
 
-    // Fence FSM: IDLE starts a clean; CLEAN drains dirty D lines; an I fence
-    // then INVALIDATEs all I lines after any old refill. RELEASE drops both
-    // maintenance requests for a full cycle; DONE permits the MEM transfer
-    // and sequential refetch. Losing the owning MEM packet resets this FSM.
-    always_ff @(posedge clk or negedge n_rst) begin : instruction_fence
+    // IDLE accepts one marker. ACCESS finishes an admitted successor before
+    // CLEAN takes the exclusive data port. FENCE.I adds INVALIDATE and waits
+    // in MEM through RELEASE and DONE. No redirect cancels an issued clean.
+    always_ff @(posedge clk or negedge n_rst) begin : fence_maintenance
         if (!n_rst) begin
-            fence_state <= FENCE_IDLE;
-        end
-        else if (!fence_in_mem) begin
             fence_state <= FENCE_IDLE;
         end
         else begin
             case (fence_state)
-                // Start maintenance only after the fence owns MEM.
                 FENCE_IDLE: begin
-                    fence_state <= FENCE_CLEAN;
-                end
-
-                // Hold clean until acknowledged; fence.i then invalidates I-cache.
-                FENCE_CLEAN: begin
-                    if (dcache.clean_done) begin
-                        fence_state <= exmem_r.control.fence_i ? FENCE_INVALIDATE : FENCE_RELEASE;
+                    if (fence_i_in_mem) begin
+                        fence_state <= FENCE_CLEAN;
+                    end
+                    else if (fence_in_mem && mem_fire) begin
+                        if (ex_fire && early_access) begin
+                            fence_state <= FENCE_ACCESS;
+                        end
+                        else begin
+                            fence_state <= FENCE_CLEAN;
+                        end
                     end
                 end
 
-                // Wait for old I refill drain and all-line invalidation.
+                // A fault ends the access too. Its trap waits for the clean.
+                FENCE_ACCESS: begin
+                    if (dcache.hit || dcache.access_fault) begin
+                        fence_state <= FENCE_CLEAN;
+                    end
+                end
+
+                // A second fence cannot enter MEM while this request owns the port.
+                FENCE_CLEAN: begin
+                    if (dcache.clean_done) begin
+                        fence_state <= fence_i_in_mem ? FENCE_INVALIDATE : FENCE_RELEASE;
+                    end
+                end
+
                 FENCE_INVALIDATE: begin
                     if (icache.invalidate_done) begin
                         fence_state <= FENCE_RELEASE;
                     end
                 end
 
-                // Release request levels before the fence can leave MEM.
+                // Give the cache a full cycle to drop its acknowledgement.
                 FENCE_RELEASE: begin
-                    fence_state <= FENCE_DONE;
+                    fence_state <= fence_i_in_mem ? FENCE_DONE : FENCE_IDLE;
                 end
 
-                // Consume once and redirect to the fence successor.
                 FENCE_DONE: begin
                     if (mem_fire_without_data) begin
                         fence_state <= FENCE_IDLE;
@@ -886,7 +900,8 @@ module datapath #(
     assign irq_wait = csrfif.interrupt_pending &&
         !front_end_stop && !wfi_in_ex && !wfi_in_mem && !trap_request_valid;
     assign irq_hold = irq_wait || irq_entry_pending;
-    assign irq_accept = irq_wait && !irq_entry_pending && !exmem_r.valid && !memwb_r.valid;
+    assign irq_accept = irq_wait && !irq_entry_pending && !exmem_r.valid && !memwb_r.valid &&
+        !fence_pending;
     assign irq_pc = idex_r.valid ? idex_r.instruction.pc :
         (ifid_r.valid ? ifid_r.instruction.pc : fetch_pc);
 
@@ -923,7 +938,7 @@ module datapath #(
     end
 
     // MEM is the one stage that takes a synchronous trap. Every older
-    // instruction has left MEM, so its memory effects are complete and its
+    // instruction has left MEM and its pending clean has finished. An older
     // CSR write commits no later than the edge that registers the request;
     // everything younger sits behind the faulted occupant without effects.
     // Interrupts require an empty MEM and WB; irq_hold prevents an EX branch
@@ -932,7 +947,7 @@ module datapath #(
     // redirect to the committed mtvec together at the next rising edge. The
     // request gate prevents repeated entry before the redirect empties MEM.
     // CSR writes use registered requests and WB packets under csr_file_if.vh.
-    assign trap_accept = memory_trap && !trap_request_valid;
+    assign trap_accept = memory_trap && !trap_request_valid && !fence_pending;
     assign csrfif.trap_enter = trap_request_valid;
 
     // Metadata samples MEM's fault independently of acceptance. Only
@@ -983,8 +998,8 @@ module datapath #(
     // A CSR instruction that writes MWBERR reads it as it leaves ID; until its
     // WB write, new records wait in the CSR file so a read-and-clear stays
     // atomic. Include ID because its snapshot precedes same-edge CSR updates.
-    // Match the registered encoding rather than
-    // decoded controls, so error deferral depends on registered packet fields.
+    // A pending fence keeps the younger writer from taking its snapshot.
+    // Let the clean's errors reach MWBERR through the release edge.
     // CSRRW/CSRRWI always write; the set/clear forms write when their rs1/zimm
     // field is nonzero.
     function automatic logic accesses_mwberr(input pipeline_packet_t packet);
@@ -994,8 +1009,8 @@ module datapath #(
             packet.instruction.encoding.system.rs1 != '0) &&
             packet.instruction.encoding.system.csr == CSR_MWBERR;
     endfunction
-    assign csrfif.writeback_error_hold = accesses_mwberr(ifid_r) || accesses_mwberr(idex_r) ||
-        accesses_mwberr(exmem_r) ||
+    assign csrfif.writeback_error_hold = (accesses_mwberr(ifid_r) && !fence_pending) ||
+        accesses_mwberr(idex_r) || accesses_mwberr(exmem_r) ||
         (accesses_mwberr(memwb_r) && wb_fresh);
 
     // EX
@@ -1214,6 +1229,20 @@ module datapath #(
     assign dcache.probe_address = probe_base + probe_offset;
     assign dcache.probe_size = idex_r.control.memory.size;
 
+    // Only the EX successor on the marker's issue edge can precede the clean.
+    // The policy applies to aligned, ordinary accesses to installed RAM.
+    // Once clean is asserted even a probe would violate dcache_if.vh.
+    logic ex_access;
+    assign ex_access = idex_r.control.memory.read || idex_r.control.memory.write;
+    assign early_access = fence_in_mem && !fence_i_in_mem && idex_r.valid && ex_access &&
+        !idex_r.control.memory.atomic && !execute_fault.valid &&
+        memory_map_pkg::is_reservable(dcache.probe_address) &&
+        fence_allows_access(exmem_r.instruction.encoding.raw[31:28],
+            exmem_r.instruction.encoding.raw[27:24], exmem_r.instruction.encoding.raw[23:20],
+            idex_r.control.memory);
+    assign fence_hold_ex = idex_r.valid && (fence_in_mem || fence_pending) &&
+        (idex_r.control.fence || (ex_access && !early_access));
+
     // MEM owns all data accesses/cache mutations. build_exmem clears the
     // controls of an instruction that faults before MEM, so it requests no
     // access. memory_fault stops an access that faulted in MEM from
@@ -1422,7 +1451,8 @@ module datapath #(
     endfunction
     logic decode_system;
     assign decode_system = ifid_r.valid && ifid_r.instruction.encoding.system.opcode == SYSTEM;
-    assign decode_csr_wait = (decode_system && (idex_r.valid || exmem_r.valid || memwb_r.valid)) ||
+    // SYSTEM also waits for background write-back errors and the release edge.
+    assign decode_csr_wait = (decode_system && (idex_r.valid || exmem_r.valid || memwb_r.valid || fence_pending)) ||
         writes_interrupt_control(idex_r) || writes_interrupt_control(exmem_r) ||
         writes_interrupt_control(memwb_r);
 
@@ -1507,7 +1537,7 @@ module datapath #(
     // Stage-owned results: everything else is carried by the packet copy.
     always_comb begin : build_exmem
         exmem_n = idex_r;
-        exmem_n.valid = idex_r.valid && !irq_hold && !divide_hold;
+        exmem_n.valid = idex_r.valid && !irq_hold && !divide_hold && !fence_hold_ex;
         // A faulting instruction keeps occupancy so MEM takes its trap, with
         // controls cleared so it makes no access, writes nothing and supplies
         // no forwarded result.
@@ -1592,17 +1622,17 @@ module datapath #(
     // older stages drain on a fetch miss. The hazard unit holds IF/ID and bubbles
     // ID/EX for load/multiply/divide-use dependencies. An iterating divide holds
     // EX and occupied decode; reuse and zero divisors permit capture transfer.
-    // MEM data/fence waits and a faulted MEM occupant also hold EX and decode;
+    // MEM data waits, FENCE.I and a faulted MEM occupant also hold EX and decode;
     // WB drains independently. Interrupt entry holds EX while MEM/WB drain.
     // Ready describes destination capacity; fire consumes an occupied packet
     // exactly once. Early payload enables are separate from late valid actions.
     assign data_request_active = dcache.read_enable || dcache.write_enable;
     assign mem_stall = (data_request_active && !dcache.hit) || atomic_hold ||
-        (fence_in_mem && fence_state != FENCE_DONE);
-    assign mem_fire_without_data = exmem_r.valid && !(fence_in_mem && fence_state != FENCE_DONE) &&
+        (fence_i_in_mem && fence_state != FENCE_DONE);
+    assign mem_fire_without_data = exmem_r.valid && !(fence_i_in_mem && fence_state != FENCE_DONE) &&
         !exmem_exception.valid;
     assign front_end_stop = dcache.halt ||
-        fence_in_ex || fence_in_mem || mret_hold;
+        fence_i_in_ex || fence_i_in_mem || mret_hold;
     assign fetch_ready = icache.hit || icache.access_fault;
 
     // dcache.hit is the last input to backpressure, and only mem_ready and
@@ -1653,7 +1683,8 @@ module datapath #(
     function automatic flow_t flow_for(input logic mem_ready_value);
         flow_t flow;
         logic front_end_squash_value;
-        flow.ex_ready = mem_ready_value && !fence_in_mem && !irq_hold && !divide_hold;
+        flow.ex_ready = mem_ready_value && !fence_i_in_mem && !fence_hold_ex &&
+            !irq_hold && !divide_hold;
         flow.ex_fire = idex_r.valid && flow.ex_ready;
         flow.decode_advance = flow.ex_ready && ifid_r.valid && !front_end_stop && !wfi_hold &&
             !decode_csr_wait;
@@ -1671,7 +1702,7 @@ module datapath #(
         // Empty decode may capture independently so payload and occupancy
         // stay aligned.
         flow.ifid_payload_en = !irq_hold && !wfi_hold && (!ifid_r.valid ||
-            (mem_ready_value && !decode_csr_wait && !divide_hold && !hif.interlock));
+            (flow.ex_ready && !decode_csr_wait && !hif.interlock));
 
         // Only an advancing EX branch redirects. Any advancing instruction
         // that could redirect loads the PC, so the misprediction compare
@@ -1697,7 +1728,7 @@ module datapath #(
             flow.idex_action = idex_n.valid ? STAGE_LOAD : STAGE_INVALIDATE;
         end
 
-        // An EX fence or WFI survives backpressure until its packet advances.
+        // An EX FENCE.I or WFI survives backpressure until its packet advances.
         // Invalidate only its replacement on that transfer.
         if (front_end_squash_value || ((front_end_stop || wfi_hold) && flow.ex_ready)) begin
             flow.idex_action = STAGE_INVALIDATE;
@@ -1797,7 +1828,7 @@ module datapath #(
     assign ifid_payload_en = dcache.hit ? capture_on_hit.ifid_payload_en : capture_on_miss.ifid_payload_en;
     assign pc_timing_en = dcache.hit ? capture_on_hit.pc_timing_en : capture_on_miss.pc_timing_en;
 
-    // A completed fence also squashes the front end before fetching its
+    // A completed FENCE.I squashes the front end before fetching its
     // sequential successor again.
     assign front_end_squash = redirect_ex || fence_resume;
     assign memwb_en = mem_fire;
@@ -1945,6 +1976,16 @@ module datapath #(
         end
     end
 `ifndef SYNTHESIS
+
+    // A speculative probe would overwrite the data snapshot during a clean.
+    always @(posedge clk) begin
+        if (n_rst && dcache.clean) begin
+            assert (!(dcache.probe_accept || data_request_active || dcache.lock || dcache.halt))
+            else begin
+                $fatal(1, "Data port used during fence maintenance");
+            end
+        end
+    end
 
     // The capture enables equal the flow selection they replicate.
     always @(posedge clk) if (n_rst) begin
