@@ -21,7 +21,7 @@
             // The instruction at 0x40 targets misaligned 0x82 in every scenario except UNTAKEN.
             // BEQ/BNE: taken beq/bne. JUMP: jal. JALR_IMM: jalr with immediate 0x83.
             // JALR_FORWARD: jalr from a MEM-forwarded base 0x81. UNTAKEN: bne x0,x0 falls through.
-            // REPEAT: the handler returns twice to refault with a trained BTB entry.
+            // REPEAT: the handler returns twice to refault at the same forward branch.
             // OLDER_LOAD/OLDER_STORE: a delayed lw/sw at 0x3c precedes the branch.
             // INTERRUPT: the timer IRQ becomes pending while the fault is in MEM.
             // YOUNGER_*: MRET, WFI, FENCE.I or an MIE clear at 0x44 must be cancelled.
@@ -250,7 +250,7 @@
                     rom['h4c >> 2] = 32'h30405073; // csrwi mie,0
                     rom['h50 >> 2] = 32'h10500073; // wfi
                 end
-                // A trained prediction uses the word-aligned BTB target 0x80.
+                // A BTB hit uses the word-aligned BTB target 0x80.
                 // These instructions must be discarded when EX recovers to 0x82.
                 rom['h80 >> 2] = 32'h00012023; // sw x0,0(x2)
                 rom['h84 >> 2] = csr('h340, 0, 3, 1); // csrrw x0,mscratch,x3
@@ -329,9 +329,9 @@
                     end
                 end
                 if (selected == REPEAT) begin
-                    assert (predicted_taken > 0 && returns == 2)
+                    assert (returns == 2 && (PREDICTOR == "bimodal" ? predicted_taken > 0 : predicted_taken == 0))
                     else begin
-                        $fatal(1, "Repeated fault did not exercise trained BTB prediction and MRET");
+                        $fatal(1, "Unexpected forward prediction or MRET count for %s", PREDICTOR);
                     end
                 end
                 if (selected inside {OLDER_LOAD, OLDER_STORE}) begin

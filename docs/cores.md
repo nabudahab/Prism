@@ -269,23 +269,34 @@ Without C, a taken branch to a misaligned target produces a precise exception an
 
 ### Branch prediction
 
-Base has 16 untagged direction and target entries, indexed by fetch PC bits `[5:2]`.
-Reset clears each entry's training flag. At an untrained index, a conditional branch
-predicts taken when its encoded offset is negative; a forward branch predicts the
-next instruction. An untrained JAL also predicts taken. These taken predictions add
-the signed B-type or J-type immediate from the fetched instruction to its PC. JALR continues sequentially
-until EX resolves its register-based target.
+[Choose the direction policy and target table](configuration.md#choose-base-branch-prediction)
+independently. The default is a bimodal predictor with 16 two-bit counters
+and 16 untagged targets. EX corrects wrong directions and targets when the
+instruction advances. JALR always redirects in EX.
 
-The first resolved branch or JAL at an index marks it trained and sets its two-bit
-counter to weakly taken or weakly sequential, matching the outcome. Later outcomes
-move the counter toward strongly taken or strongly sequential. An outcome updates the
-entry one cycle after its instruction leaves EX, so a fetch in that cycle still sees the
-previous entry. Trained predictions
-use that counter and the saved target. PCs with the same index share both values,
-so an alias can predict another branch's target. EX corrects a wrong direction or target
-when the instruction advances.
-With C, c.beqz and c.bnez predict as conditional branches and c.j and c.jal as JAL,
-and two 16-bit instructions in one fetch word share an entry.
+| `PREDICTOR` | Conditional branch | JAL |
+| --- | --- | --- |
+| `"none"` | Fall through | Fall through |
+| `"btfnt"` | Take negative offsets, fall through otherwise | Take |
+| `"bimodal"` | Use the counter once trained, otherwise use the static rule | Use the counter once trained, otherwise take |
+
+The branch history table (BHT) indexes counters by the low word-address bits.
+The first resolved branch or JAL sets the counter just above or below the
+midpoint to match the outcome. Taken increments it and untaken decrements it.
+The counter saturates at either end. Its high bit predicts taken. Branches
+at the same index share the counter even when their targets have different tags.
+
+The branch target buffer (BTB) stores the aligned destination of each resolved
+branch or JAL, including untaken branches. With `"untagged"`, another PC at the
+same word index can use that destination. With `"pc_tagged"`, the full PC must
+match. A miss or `"off"` uses the current instruction's PC plus its signed
+offset. The adder therefore remains in the fetch path with either BTB mode.
+With `"none"`, fetch always advances sequentially and builds neither table.
+
+Reset makes both tables cold. A result becomes visible one rising edge
+after it leaves EX. With C, c.beqz and c.bnez follow the conditional rules,
+and c.j and c.jal follow JAL. Two parcels in a word share an index.
+The PC tag distinguishes them and a stored target keeps bit 1.
 
 ### Compressed instructions
 

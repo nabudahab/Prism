@@ -52,9 +52,24 @@ defines = ["PRISM_PROBE_TILE_CHANNELS", "PRISM_PROBE_BASE_PIPELINE", "PRISM_PROB
 data_cache_instance = "data_cache"
 
 [microarchitecture]
+PREDICTOR = "bimodal"
+BHT_INDEX_W = 4
+BHT_COUNTER_BITS = 2
+BTB = "untagged"
+BTB_INDEX_W = 4
 DIV_BITS = 3
 AMO_ALU_CYCLES = 1
 RESERVATION_BYTES = 4
+
+[microarchitecture_options]
+PREDICTOR = { values = ["none", "btfnt", "bimodal"] }
+BHT_INDEX_W = { range = [1, 10] }
+BHT_COUNTER_BITS = { range = [1, 4] }
+BTB = { values = ["off", "untagged", "pc_tagged"] }
+BTB_INDEX_W = { range = [1, 8] }
+DIV_BITS = { range = [1, 32] }
+AMO_ALU_CYCLES = { values = [0, 1] }
+RESERVATION_BYTES = { range = [4, 1073741824] }
 
 [interfaces]
 instruction = "prism_core_instruction_v1"

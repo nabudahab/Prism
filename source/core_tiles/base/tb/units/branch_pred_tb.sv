@@ -1,7 +1,9 @@
 `timescale 1ns/1ps
 `include "branch_pred_if.vh"
 
-// Predictor with direct fetch words and rising-edge EX feedback at every index.
+// Direct fetch words and rising-edge EX feedback exercise the selected
+// direction policy, target aliasing, index widths and counter endpoints.
+// The default configuration also runs the full burst and parcel sweep.
 // Checks static B/J targets, with C also those of c.j, c.jal, c.beqz and
 // c.bnez, and without C that those bit patterns predict CONTINUE at untrained
 // and trained indices; the one-edge delay from feedback capture to
@@ -83,8 +85,8 @@ module branch_pred_tb;
     task automatic expect_state(input word_t pc,
         input logic tracked,
         input bht_path_t path);
-        assert (DUT.bht[pc[BTB_INDEX_W+1:2]].tracked === tracked &&
-            DUT.bht[pc[BTB_INDEX_W+1:2]].path === path)
+        assert (DUT.bht[pc[BHT_INDEX_W+1:2]].tracked === tracked &&
+            DUT.bht[pc[BHT_INDEX_W+1:2]].path === path)
         else begin
             $fatal(1, "Training state PC=%08x expected tracked=%b path=%x", pc, tracked, path);
         end
@@ -114,19 +116,59 @@ module branch_pred_tb;
         n_rst = 1;
     endtask
 
-    initial begin
-        requests = '0;
-        feedback = '0;
-        repeat (2) begin
-            @(negedge clk);
+    task automatic check_configuration();
+        pcSRC_t taken;
+        word_t alias_pc;
+        word_t alias_target;
+        word_t trained_target;
+        taken = PREDICTOR == "none" ? CONTINUE : BRANCH;
+        alias_pc = ALIAS_STRIDE;
+        alias_target = BTB == "untagged" ? 32'h1000 : alias_pc - 16;
+        trained_target = BTB == "off" ? 32'hfffffff0 : 32'h1000;
+        expect_prediction(0, conditional_branch(-16), taken, 32'hfffffff0);
+        expect_prediction(0, conditional_branch(12), CONTINUE, 0);
+        expect_prediction(0, jump(8), taken, 8);
+        expect_prediction(0, 32'h00000067, CONTINUE, 0); // jalr x0,0(x0)
+        if (C_EXTENSION) begin
+            expect_prediction(2, compressed_branch(-8, 1'b0), taken, 32'hfffffffa);
+            expect_prediction(2, compressed_jump(8, 1'b1), taken, 10);
         end
 
-        n_rst = 1;
-        assert ($size(DUT.btb) == ENTRIES && $size(DUT.bht) == ENTRIES)
+        // Deliberately vary the decoded offset to distinguish a saved target
+        // from the immediate on a miss. A tagged hit must match the parcel.
+        train(0, 32'h1000, BRANCH, BTYPE, 1'b0);
+        expect_prediction(0, conditional_branch(-16), taken, 32'hfffffff0);
+        train(0, 32'h1000, BRANCH);
+        expect_prediction(0, conditional_branch(-16), taken, trained_target);
+        expect_prediction(alias_pc, conditional_branch(-16), taken, alias_target);
+        if (C_EXTENSION) begin
+            expect_prediction(2, compressed_jump(8, 1'b0), taken, BTB == "untagged" ? 32'h1000 : 10);
+        end
+        if (PREDICTOR == "bimodal") begin
+            expect_prediction(0, conditional_branch(12), BRANCH, BTB == "off" ? 12 : 32'h1000);
+            expect_state(0, 1'b1, TAKE_W);
+            for (int step = 1; step <= (1 << (BHT_COUNTER_BITS - 1)); step++) begin
+                train(0, 32'h1000, BRANCH);
+                expect_state(0, 1'b1, step == int'(TAKE_W) ? TAKE_S : TAKE_W + bht_path_t'(step));
+            end
+            for (int step = 1; step <= (1 << BHT_COUNTER_BITS); step++) begin
+                train(0, 32'h1000, CONTINUE);
+                expect_state(0, 1'b1, step > int'(TAKE_S) ? STAY_S : TAKE_S - bht_path_t'(step));
+            end
+            expect_prediction(0, conditional_branch(-16), CONTINUE, 0);
+            train(4 * ((1 << BHT_INDEX_W) - 1), 32'h2000, CONTINUE);
+            expect_state(4 * ((1 << BHT_INDEX_W) - 1), 1'b1, STAY_W);
+        end
         else begin
-            $fatal(1, "Predictor tables must contain exactly %0d entries", ENTRIES);
+            expect_prediction(0, conditional_branch(12), CONTINUE, 0);
+            train(0, 32'h1000, CONTINUE);
+            expect_prediction(0, conditional_branch(-16), taken, trained_target);
         end
+        reset_tables();
+        expect_prediction(0, conditional_branch(-16), taken, 32'hfffffff0);
+    endtask
 
+    task automatic check_default_tables();
         // Each index begins untracked; static direction and targets use this fetch.
         for (int index = 0; index < ENTRIES; index++) begin
             word_t address;
@@ -304,7 +346,21 @@ module branch_pred_tb;
             expect_prediction(32'h80001000, compressed_jump(8, 1'b1), BRANCH, 32'h80000aaa);
         end
 
-        $display("PASS: %0d predictor checks; static targets, training delay, weak training, saturation, reset and aliases", checks);
+    endtask
+
+    initial begin
+        requests = '0;
+        feedback = '0;
+        repeat (2) begin
+            @(negedge clk);
+        end
+        n_rst = 1;
+        check_configuration();
+        if (PREDICTOR == "bimodal" && BTB == "untagged" &&
+            BHT_COUNTER_BITS == 2 && BHT_INDEX_W == 4 && BTB_INDEX_W == 4) begin
+            check_default_tables();
+        end
+        $display("PASS: %0d predictor checks for %s with %s BTB", checks, PREDICTOR, BTB);
         $finish;
     end
 

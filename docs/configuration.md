@@ -234,7 +234,7 @@ git restore source/core_tiles/base/core.toml
 
 ### Set divider iterations and AMO latency
 
-Base's `core.toml` has a separate microarchitecture table:
+Base's `core.toml` includes these settings in its microarchitecture table:
 
 ```toml
 [microarchitecture]
@@ -254,6 +254,46 @@ Cache settings belong to their cache; see [Change caches](#change-caches).
 
 Change a value and run the SoC checks. Expect them to pass; the divider bench
 checks the results and latency for the new `DIV_BITS`. Restore the core manifest:
+
+```sh
+git restore source/core_tiles/base/core.toml
+```
+
+### Choose Base branch prediction
+
+Edit the following keys under `[microarchitecture]` in
+`source/core_tiles/base/core.toml`. This example selects static backward
+taken, forward not taken prediction with 16 PC-tagged targets.
+
+```toml
+PREDICTOR = "btfnt"
+BHT_INDEX_W = 4
+BHT_COUNTER_BITS = 2
+BTB = "pc_tagged"
+BTB_INDEX_W = 4
+```
+
+Choose `"none"` for sequential fetch or `"bimodal"` for the counter table.
+Choose `"off"` to compute every target from the instruction or `"untagged"`
+to share targets at the same index. See [branch prediction](cores.md#branch-prediction)
+for the cold and trained behavior.
+
+| Setting | Values | Meaning |
+| --- | --- | --- |
+| `BHT_INDEX_W` | 1–10 | Index bits for 2–1024 direction counters |
+| `BHT_COUNTER_BITS` | 1–4 | Bits per saturating counter |
+| `BTB_INDEX_W` | 1–8 | Index bits for 2–256 targets |
+
+```sh
+make check configs/base.toml
+make sim source/core_tiles/base/core.toml BENCH=branch_pred_tb
+make benchmark configs/base.toml PROGRAM=benchmarks/binary_search.c PROFILE=1
+```
+
+Expect the predictor checks to pass and the benchmark to print a profile
+path. Save the profile before changing the settings to
+[compare profiles](verification.md#profile-stalls-and-compare-runs).
+Restore the defaults after the experiment.
 
 ```sh
 git restore source/core_tiles/base/core.toml

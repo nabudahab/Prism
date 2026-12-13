@@ -154,7 +154,13 @@ def validate_abi(extensions, abi=None):
 
 def configuration(core, package):
     """Render manifest settings; each package consumes the macros it implements."""
-    values = dict(core.get('microarchitecture', {}))
+    values = core.get('microarchitecture', {})
+    if 'microarchitecture_options' in core:
+        from scripts.build.microarchitecture import resolve
+        values = resolve(core, package)
+        missing = core['microarchitecture_options'].keys() - values.keys()
+        if missing:
+            raise ValueError(f'{package}: missing microarchitecture settings: {", ".join(sorted(missing))}')
     march = core.get('isa')
     source = Path(package).read_text()
     lines = ['`ifndef PRISM_CORE_CONFIG_VH', '`define PRISM_CORE_CONFIG_VH']

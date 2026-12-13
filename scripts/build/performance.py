@@ -55,7 +55,8 @@ def configuration(layout, **clocks):
                         if layout.config_path.is_relative_to(layout.root) else layout.config_path),
         'rtl_sha256': layout.digest(),
         'tiles': [{'isa': tile.isa, 'compiler_target': tile.software_target['compiler'],
-                   'core': component(tile.core_path, tile.core, tile.core.get('microarchitecture', {})),
+                   'core': component(tile.core_path, tile.core, None if 'microarchitecture_options' in tile.core
+                                     else tile.core.get('microarchitecture', {})),
                    'caches': {channel: component(path, data)
                               for channel, (path, _, data) in tile.cache_components.items()}}
                   for tile in tiles],

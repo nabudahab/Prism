@@ -11,15 +11,11 @@
 // one BTYPE/JAL result; lookups observe its training after the following edge.
 // Enable it only on the edge the resolved branch leaves EX, and never for held
 // or discarded work.
-// Before an index is trained, BTYPE predicts taken iff instruction bit 31 is
-// set and JAL predicts taken. Their targets are fetch.pc plus the signed B/J
-// immediate. Trained indices use the saved direction and target, including
-// aliases at other PCs. JALR predicts CONTINUE and is redirected by EX.
-// With C, fetch.pc is the instruction's own 2-byte-aligned PC and a 16-bit
-// instruction occupies bits [15:0]; c.beqz/c.bnez follow the BTYPE rules,
-// using the offset's sign bit, and c.j/c.jal follow the JAL rules. Feedback
-// reports a 16-bit jump or branch with its expansion's opcode.
-// Asynchronous active-low n_rst clears tracking, counters and targets.
+// CONTINUE selects fall-through. Only BTYPE and JAL can select BRANCH.
+// JALR always redirects in EX. With C, use the instruction's halfword PC
+// and place its first parcel in bits [15:0]. Report a compressed branch or
+// jump using the opcode of its expansion. Asynchronous active-low n_rst
+// discards buffered feedback and makes every table entry cold.
 interface branch_pred_if;
     import riscv_pkg::*;
     import core_uarch_pkg::*;

@@ -402,6 +402,12 @@ reservation size `RESERVATION_BYTES = 4`. A package consumes a setting through i
 parameter int DIV_BITS = `PRISM_CORE_DIV_BITS;
 ```
 
+A core can declare `[microarchitecture_options]` to constrain its keys.
+When present, each setting needs a declared domain and a value or default.
+Use `range` for inclusive integer bounds, `values` for a list of integer or
+identifier choices, or `type = "boolean"` for a switch. Core string choices
+produce quoted SystemVerilog literals. See [Base prediction](configuration.md#choose-base-branch-prediction).
+
 The package defines `ISA_MARCH`, `ISA_EXTENSIONS` and `ISA_CUSTOM_EXTENSIONS` as
 constant expressions of the parameters used by the RTL. Verilator evaluates them for
 native capability checks. Each MISA bit must match the package's ISA, the
