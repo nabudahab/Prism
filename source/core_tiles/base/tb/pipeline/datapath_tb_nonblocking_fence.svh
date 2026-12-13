@@ -258,7 +258,8 @@
                 rom[3] = 32'h0ff0000f; // fence iorw,iorw
                 rom[4] = 32'h02800113; // addi x2,x0,40
                 rom[5] = 32'h00210193; // addi x3,x2,2
-                rom[6] = 32'h00000463; // beq x0,x0,+8
+                // JALR keeps the younger fence speculative even with always-taken prediction.
+                rom[6] = PREDICTOR == "always_taken" ? 32'h02000067 : 32'h00000463; // jalr x0,32(x0) or beq x0,x0,+8
                 rom[7] = 32'h0ff0000f; // fence iorw,iorw (wrong path)
                 rom[8] = 32'h0000a203; // lw x4,0(x1)
                 rom[9] = 32'h0330000f; // fence rw,rw

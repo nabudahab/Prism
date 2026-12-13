@@ -47,7 +47,15 @@
                     end
 
                     4: begin
-                        fetch.read_data = cancel_with_branch ? 32'h00108663 : 32'h30509073; // beq x1,x1,+12; csrrw x0,mtvec,x1
+                        if (!cancel_with_branch) begin
+                            fetch.read_data = 32'h30509073; // csrrw x0,mtvec,x1
+                        end
+                        else if (PREDICTOR == "always_taken") begin
+                            fetch.read_data = 32'h01000067; // jalr x0,16(x0) leaves ECALL on the speculative path
+                        end
+                        else begin
+                            fetch.read_data = 32'h00108663; // beq x1,x1,+12
+                        end
                     end
 
                     8: begin

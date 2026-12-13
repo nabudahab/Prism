@@ -223,7 +223,7 @@
                 // 1: timer is locally masked; software wakes without a trap while global MIE=0.
                 // 2: timer already pending at WFI with global MIE=0; completion skips sleeping.
                 // 3: an older CSR clears timer enable; software subsequently wakes and traps.
-                // 4: an older taken branch cancels the first WFI.
+                // 4: an older redirect cancels the first WFI.
                 // 5: an older illegal instruction traps before the first WFI; the handler skips it.
                 // 6: a younger illegal instruction is discarded during WFI and traps after wake.
                 // 7: reset releases a sleeping WFI; rerun the program with a reset scoreboard.
@@ -251,6 +251,9 @@
                     // Trial 3: csrrc x0,mie,x7. Trial 4: beq x0,x0,+8. Trial 5: illegal zero word.
                     // Otherwise: sw x6,0(x5) immediately before WFI.
                     rom[10]=trial==3?csr('h304,0,7,3):trial==4?branch(0,0,8,0):trial==5?0:32'h0062a023;
+                    if (trial == 4 && PREDICTOR == "always_taken") begin
+                        rom[10] = 32'h03000067; // jalr x0,48(x0) speculates through the first WFI
+                    end
                     rom[11]=32'h10500073; // wfi
                     rom[12]=trial==6?0:addi(10,10,1); // trial 6: illegal zero instruction
                     rom[13]=32'h10500073; // wfi
