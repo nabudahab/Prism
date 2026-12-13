@@ -187,6 +187,7 @@ support for those crossings, and at most four harts.
 | `directed` | Address decode and ROM execution | Fabric without coherence |
 | `directed_array`, `_tile_clocks` | Fetch progress on every hart; retirement progress on each hart with retirement records | Coherent fabric |
 | `performance_profile` | [Stall attribution](verification.md#profile-stalls-and-compare-runs) for dependent operations, stores, MMIO, a fence and a redirect | One hart, `performance_profile`, M, Zicsr, Zifencei, timer, at least 1 KiB of RAM |
+| `performance_profile_integer` | Fetch, data, MMIO and fence waits without division | Same requirements as `performance_profile`, with M absent |
 | `boot`, `fpga` | ROM-to-RAM boot images and signatures; `fpga` repeats boot after a board reset | One hart, at least 4120 bytes of RAM |
 | `peripheral_<device>` | ADC, DMA, I2C, PWM, SPI (including quad-SPI) or watchdog through the SoC | That device and the controller, with the device's interrupt |
 | `peripheral_gpio` | Two GPIO banks through the SoC | GPIO A and GPIO B |

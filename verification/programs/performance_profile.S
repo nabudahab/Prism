@@ -39,10 +39,15 @@ profile_start:
 #endif
 
     .balign 8
+#ifdef __riscv_div
     divu a3, a2, t2
     addi a3, a3, 1
     li a4, 147
     bne a3, a4, failed
+#else
+    li a4, 1024
+    bne a2, a4, failed
+#endif
     // A cache clean can outlive FENCE. FENCE.I also stops uncached fetch.
     fence rw, rw
     lw a2, 448(t0)

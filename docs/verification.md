@@ -429,7 +429,7 @@ Measure where hart 0 spends simulation cycles while it runs a benchmark or an ap
 
 ### 1. Record a profile
 
-Add `PROFILE=1` to a Base or Hazard3 benchmark or application run. The SoC testbench
+Add `PROFILE=1` to a Base, Singlecycle or Hazard3 benchmark or application run. The SoC testbench
 samples hart 0. The probe runs in simulation and adds no logic to the FPGA design.
 To record individual cycles, set `PROFILE_TRACE` to the maximum number of rows to keep.
 
@@ -474,7 +474,7 @@ deltas between runs that use different attribution methods.
 | `sim APP=...` without `EXPECT` | Hart 0's first retirement in installed RAM | Retirement of hart 0's terminal masked WFI |
 
 Base uses `ARGS=--counters` for counter benchmarks and samples counter reads
-as they enter EX. Hazard3 uses counters by default and samples the execute
+as they enter EX. Singlecycle samples them at retirement with the same option. Hazard3 uses counters by default and samples the execute
 event that drives `minstret`.
 
 The benchmark retirement profile includes the end marker's edge in its
@@ -498,6 +498,10 @@ For example, a load-use dependency can insert an empty slot behind a load.
 If the load misses, the empty slot waits behind it. The memory wait accounts
 for the cycles when MEM cannot send the load to WB. Once the load retires,
 the empty slot behind it counts as `dependency`, even if the interlock has cleared.
+
+Singlecycle holds the current instruction until it completes. It charges the
+data probe and response wait to that instruction on each edge. The trace
+leaves the origin fields blank because there are no intervening pipeline stages.
 
 Hazard3 counts retirement in execute. A dependency, divide or fence can
 block retirement on the same edge. A data response wait points back to the
