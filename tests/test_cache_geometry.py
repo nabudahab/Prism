@@ -460,6 +460,9 @@ default = 2
                 changed[name] = value * 2 if value * 2 <= high else max(low, value // 2)
         self.assertNotEqual(original, changed)
         bindings = {'core': self.variant(core, **changed)}
+        # Both cache packages may declare the same setting with different values.
+        original = {None: original}
+        changed = {None: changed}
         for key in ('data_cache', 'instruction_cache'):
             path = (supplied.parent / tile[key]).resolve()
             record = Components().load(path)
@@ -467,8 +470,9 @@ default = 2
                       if 'range' in option}
             values = changed_geometry(record, ranges)
             bindings[key] = self.variant(path, **values)
-            original.update({name: geometry(record, ranges)[name] for name in values})
-            changed.update(values)
+            package, = (Path(file).stem for file in record['files'] if file.endswith('_uarch_pkg.vh'))
+            original[package] = {name: geometry(record, ranges)[name] for name in values}
+            changed[package] = values
         variant = self.root / 'tile.toml'
         variant.write_text('name = "changed"\n' + ''.join(f'{key} = {json.dumps(str(path))}\n'
                                                            for key, path in bindings.items()))
@@ -501,9 +505,14 @@ default = 2
                     with self.subTest(synthesis=synthesis, marked=marked, step=step):
                         switched = hardware(manifest, output, synthesis)
                         self.assertEqual(switched.count('STALE_HEADER'), 0)
-                        self.assertEqual({name: re.findall(rf"\b{name} = (?:32'sd)?(\d+)\s*;", switched)
-                                          for name in settings},
-                                         {name: [str(value)] for name, value in settings.items()})
+                        for package, values in settings.items():
+                            body = switched
+                            if package:
+                                body, = re.findall(rf'\bpackage\s+\w*{package}\s*;(.*?)\bendpackage\b',
+                                                   switched, re.S)
+                            self.assertEqual({name: re.findall(rf"\b{name} = (?:32'sd)?(\d+)\s*;", body)
+                                              for name in values},
+                                             {name: [str(value)] for name, value in values.items()}, package)
                         self.assertTrue(switched == fresh[manifest], 'hardware differs from a fresh build')
                     if marked:
                         for header in output.rglob('*.*vh'):
