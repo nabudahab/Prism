@@ -104,12 +104,17 @@ that use the tool.
   `PROGRAMMER=openfpgaloader` and needs no Vivado installation.
   `OPENFPGALOADER` names the command; the default is `openFPGALoader`.
   [Install openFPGALoader](https://trabucayre.github.io/openFPGALoader/guide/install.html).
-- **Spike**, for program comparisons, built at the revision that CI pins as
-  `SPIKE_REVISION` in [its workflow](../.github/workflows/verification.yml).
-  `SPIKE_ROOT` and `SPIKE_LIB` locate its headers and libraries. `sim` with
-  `PROGRAM`, program cases and `benchmark` compare with it. Cases that compare
-  with Spike print `SKIP` when it is missing.
-  [Set up Spike](verification.md#set-up-spike).
+- **Spike**, optional, for differential program comparisons, built at the
+  revision that CI pins as `SPIKE_REVISION` in
+  [its workflow](../.github/workflows/verification.yml). `SPIKE_ROOT` and
+  `SPIKE_LIB` locate its headers and libraries. `sim` with `PROGRAM`, program
+  cases and `benchmark` compare with it. Cases that compare with Spike print
+  `SKIP` when it is missing. [Set up Spike](verification.md#set-up-spike).
+- **LLVM Snippy**, optional, for generating random RV32 instruction programs
+  for differential verification alongside Spike. Install `llvm-snippy` on your
+  `PATH` from [LLVM Snippy](https://github.com/syntacore/snippy) or its
+  [releases](https://github.com/syntacore/snippy/releases). Runner integration
+  for Snippy programs is work in progress ([roadmap](roadmap.md#planned-development)).
 
 On Ubuntu 24.04, this command installs the packages that CI installs for Make,
 the C++ compiler, Verilator and Python:

@@ -60,6 +60,7 @@ Each term links to the section that explains it.
 | I2C | [NXP UM10204: I2C-bus specification](https://www.nxp.com/docs/en/user-guide/UM10204.pdf) |
 | ISA string, such as `rv32imac_zicsr_zifencei` | [RISC-V ISA: naming conventions](https://docs.riscv.org/reference/isa/v20260120/unpriv/naming.html#naming), [GCC RISC-V options: `-march`](https://gcc.gnu.org/onlinedocs/gcc/RISC-V-Options.html#index-march-11) |
 | Litmus test | [RISC-V ISA: litmus tests](https://docs.riscv.org/reference/isa/v20260120/unpriv/mm-eplan.html#litmustests) |
+| LLVM Snippy | [LLVM Snippy instruction sequence generator](https://github.com/syntacore/snippy) |
 | LR/SC | [RISC-V ISA: load-reserved and store-conditional](https://docs.riscv.org/reference/isa/v20260120/unpriv/a-st-ext.html#sec:lrsc) |
 | MESI | [MESI protocol](https://en.wikipedia.org/wiki/MESI_protocol) |
 | `mhartid` | [RISC-V ISA: `mhartid`](https://docs.riscv.org/reference/isa/v20260120/priv/machine.html#2-1-1-5-hart-id-mhartid-register) |
