@@ -123,6 +123,11 @@ that use the tool.
   [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) release that
   the same workflow pins as `OSS_CAD_SUITE` contains them.
   [Prove a core's instructions](verification.md#prove-a-cores-instructions).
+- **LLVM Snippy**, optional, for generating random RV32 instruction programs
+  for differential verification alongside Spike. Install `llvm-snippy` on your
+  `PATH` from [LLVM Snippy](https://github.com/syntacore/snippy) or its
+  [releases](https://github.com/syntacore/snippy/releases). Runner integration
+  for Snippy programs is work in progress ([roadmap](roadmap.md#planned-development)).
 
 On Ubuntu 24.04, this command installs the packages that CI installs for Make,
 the C++ compiler, ccache, Verilator and Python:
