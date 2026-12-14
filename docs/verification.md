@@ -127,9 +127,9 @@ The inventory counts the benches of each SoC's suite as well as the system's own
 
 ### Set up Spike
 
-Prism builds its reference adapter, `verification/spike_reference.cpp`, against Spike's C++ headers and libraries, so it needs a built Spike source tree and its installed libraries.
+Prism builds its reference adapter, `verification/spike_reference.cpp`, against Spike's C++ headers and libraries, so it needs a built Spike source tree (or an installed Spike `include/` directory holding `config.h` and the headers below) and its installed libraries.
 Build the revision that CI pins as `SPIKE_REVISION` in [its workflow](../.github/workflows/verification.yml), with its submodules, following the [upstream build steps](https://github.com/riscv-software-src/riscv-isa-sim#build-steps).
-Then set two variables in each shell that runs `make sim` or `make benchmark`; without both, Spike cases print `SKIP`:
+Then set two variables in each shell that runs `make sim` or `make benchmark` (add them to `~/.bashrc` or `~/.profile` to persist across shells); without both, Spike cases print `SKIP`:
 
 | Variable | Prism looks for |
 | --- | --- |
