@@ -35,7 +35,7 @@ XH3PMPM = true
 XH3POWER = true
 
 [interfaces]
-instruction = "prism_core_instruction_v1"
+instruction = "prism_core_instruction_v2"
 data = "prism_core_data_v1"
 cache = "prism_cache_fabric_v1"
 coherent = "prism_coherent_bus_v1"

@@ -154,7 +154,7 @@ make sim configs/base.toml PROGRAM=benchmarks/binary_search.c
 
 Expect `PASS system_tb case=binary_search`. Prism links the program into RAM, compares every [retirement record](interfaces.md#retirement-report) with Spike in order, then compares final RAM.
 Hardware, compiler and Spike use the ISA in the core's manifest ([change it](configuration.md#1-choose-isa-extensions)).
-Base and Singlecycle publish retirement records; the Prism Hazard3 tile does not, so it cannot run this comparison.
+Base, Singlecycle and Minor publish retirement records; the Prism Hazard3 tile does not, so it cannot run this comparison.
 
 Run RAM-linked assembly on the tile bench:
 
@@ -406,7 +406,7 @@ The bench counts these from signals inside the tile, so each count needs a probe
 
 | Define | Supplied in | Signals the bench reads | Counts |
 | --- | --- | --- | --- |
-| `PRISM_PROBE_TILE_CHANNELS` | Base, Singlecycle | The tile's `icache_if` instance `fetch` and `dcache_if` instance `data` | Instruction stalls; data stalls without the next define |
+| `PRISM_PROBE_TILE_CHANNELS` | Base, Singlecycle, Minor | The tile's `icache_if` instance `fetch` and `dcache_if` instance `data` | Instruction stalls; data stalls without the next define |
 | `PRISM_PROBE_BASE_PIPELINE` | Base | The tile's datapath instance `core` | Data stalls and redirects |
 | `PRISM_PROBE_DCACHE_CAPTURE_MISS` | `probed_data` and `live_data` data caches | `capture_miss` in the data cache instance that the core manifest's `integration.data_cache_instance` names, high on the edge a demand miss captures its line | Load and store misses in Base's counter profile |
 

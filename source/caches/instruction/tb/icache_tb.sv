@@ -12,6 +12,8 @@ module icache_tb;
     import riscv_pkg::*;
     import icache_uarch_pkg::*;
 
+    `include "icache_tb_hit.svh"
+
     // Geometry trial key, (INDEX_W, WAYS, LINE_BYTES): 0 (2,1,16), 1 (2,2,8),
     // 2 (1,2,32), 3 (2,4,16), 4 (1,8,64), 5 (3,4,64), 6 the manifest geometry.
     localparam int TRIALS = 7;

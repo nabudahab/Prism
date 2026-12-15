@@ -14,7 +14,7 @@ which has two Base cores, for a Nexys Video, runs a blink program on it and adds
 Without a board, [simulate an application](docs/firmware.md#2-simulate-an-application) on the same SoC,
 then [change your hardware](docs/configuration.md) and [check the change](docs/verification.md).
 
-Prism supplies three cores, Base, Singlecycle and Hazard3; [Choose a core](docs/cores.md#choose-a-core) compares them.
+Prism supplies four cores, Base, Singlecycle, Minor and Hazard3; [Choose a core](docs/cores.md#choose-a-core) compares them.
 
 ## Documentation
 
@@ -26,7 +26,7 @@ Prism supplies three cores, Base, Singlecycle and Hazard3; [Choose a core](docs/
 | Change hardware, share memory among tiles or compose SoCs | [Configuration](docs/configuration.md) |
 | Understand the build, look up commands or keys | [Build system](docs/build-system.md), [manifest keys](docs/manifests.md) |
 | Understand connections | [Architecture](docs/architecture.md), [interfaces](docs/interfaces.md) |
-| Choose, modify or add a core | [Cores](docs/cores.md), [Hazard3](docs/hazard3.md), [add a core](docs/adding-a-core.md) |
+| Choose, modify or add a core | [Cores](docs/cores.md), [Minor](docs/minor.md), [Hazard3](docs/hazard3.md), [add a core](docs/adding-a-core.md) |
 | Change memory or a fabric | [Memory](docs/memory.md) |
 | Use built-in peripherals | [Timer, interrupts, GPIO, UART, SPI and PWM](docs/peripherals.md), [onboard buttons](docs/nexys_video_quickstart.md#4-edit-your-hardware) |
 | Use other peripherals | [I2C](docs/i2c.md), [QSPI](docs/qspi.md), [watchdog](docs/watchdog.md), [ADC](docs/adc.md) |

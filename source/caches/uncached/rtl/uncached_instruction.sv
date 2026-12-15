@@ -36,6 +36,7 @@ module uncached_instruction (
         (fault_matches || (completed && response_matches && cache_bus.instruction_error));
     assign fetch.read_data = fetch.address[2] ? cache_bus.instruction_data[63:32] :
         cache_bus.instruction_data[31:0];
+    assign fetch.read_beat = cache_bus.instruction_data;
 
     always_ff @(posedge clk or negedge n_rst) begin
         if (!n_rst) begin

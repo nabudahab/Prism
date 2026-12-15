@@ -64,7 +64,7 @@ Some choices work only together:
   [uncached transport](glossary.md). Slots may use different cores; with A, each
   slot's core must declare `shared_memory_atomics`, as Base, Singlecycle and
   Hazard3 do.
-- Singlecycle rejects `m`.
+- Singlecycle rejects `m`. Minor rejects `a` and needs `c`.
 - Software for a tile array uses the ISA every slot implements, and the A
   extension only when every slot has it.
 - A bus-master peripheral, such as [DMA](dma.md), needs a fabric with master
@@ -93,10 +93,10 @@ isa = "rv32imac_zicsr_zifencei"
 
 | Letter | Adds | Cores |
 | --- | --- | --- |
-| `m` | Multiply and divide | Base |
+| `m` | Multiply and divide | Base, Minor |
 | `a` | LR.W, SC.W and the AMOs | Base, Singlecycle |
-| `c` | 16-bit compressed encodings | Base, Singlecycle |
-| `e` in place of `i` | Sixteen integer registers instead of 32 | Base, Singlecycle |
+| `c` | 16-bit compressed encodings | Base, Singlecycle, Minor |
+| `e` in place of `i` | Sixteen integer registers instead of 32 | Base, Singlecycle, Minor |
 
 Keep the letters in this order and keep `_zicsr_zifencei`, which adds
 [CSR instructions](https://docs.riscv.org/reference/isa/v20260120/unpriv/zicsr.html#csrinsts)
@@ -326,6 +326,7 @@ the core and its caches. Point it at another supplied tile:
 | --- | --- | --- |
 | `../source/core_tiles/base/tile.toml` | Base | Instruction cache and `probed_data` |
 | `../source/core_tiles/singlecycle/tile.toml` | Singlecycle | Uncached transport on both channels |
+| `../source/core_tiles/minor/tile.toml` | Minor | Instruction cache and `probed_data` |
 | `../source/core_tiles/hazard3/tile.toml` | Hazard3 | Uncached transport on both channels |
 
 To use Singlecycle, set in `configs/duo.toml`:
@@ -337,6 +338,8 @@ tile = "../source/core_tiles/singlecycle/tile.toml"
 Run the SoC checks. Expect them to pass with two Singlecycle harts and the same
 memories and peripherals. Singlecycle's supplied ISA is `rv32i_zicsr_zifencei`;
 [Choose ISA extensions](#1-choose-isa-extensions) lists the letters it accepts.
+
+Minor has its own one-tile SoC manifest, `configs/minor.toml`; [Use Minor](minor.md) runs it.
 
 To use Hazard3, [install its source](hazard3.md#1-install-the-pinned-source),
 then set these three lines, because Hazard3 needs one tile on the direct fabric:

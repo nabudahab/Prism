@@ -175,6 +175,7 @@ Create `source/core_tiles/tutorial/tb/core_tile_tb.sv` with:
 `include "cache_fabric_if.vh"
 `include "coherent_bus_if.vh"
 `include "datapath_report_if.vh"
+`include "tile_selection.vh"
 
 // Fetch-only core_tile with delayed instruction-response stubs. Checks the
 // upper fetch word, unsupported words, reset and fetch errors, with idle data
@@ -192,7 +193,7 @@ module core_tile_tb;
     assign coherent.lock_wait = 1'b0;
     assign coherent.snoop_command = coherence_pkg::SNOOP_NONE;
     assign coherent.snoop_address = '0;
-    datapath_report_if #(.LANES(1)) report();
+    datapath_report_if #(.LANES(`PRISM_RETIREMENT_LANES)) report();
     always #5 clk = !clk;
     core_tile #(.RESET_PC(32'h80000004)) dut (
         .clk(clk), .n_rst(n_rst), .soft_irq(1'b0),
@@ -304,6 +305,16 @@ Publish a record for every instruction retirement and trap entry under the
 `retirement_stream = true` in `core.toml`.
 Carry each instruction's metadata through stalls, and publish surviving
 instructions once, in order, with unused lanes clear.
+A core that can publish multiple records in one cycle declares its capacity
+in `core_uarch_pkg` as an `int` constant of at least 1, for example:
+
+```systemverilog
+    localparam int RETIREMENT_LANES = 2;
+```
+
+Prism sizes each tile's `report.retired` from this constant. The default capacity
+is one record per cycle. The producer decides which lanes are valid and places
+valid records in architectural order, from lower to higher lane indices.
 The step 3 bench checks that `report.retired` is zero while a fetch waits. When you
 add records, change it to check for one record as each NOP retires, and that the
 lanes are clear on later waiting cycles.
@@ -382,6 +393,7 @@ Create `source/core_tiles/tutorial/checks/core_synthesis_top.sv` with:
 `include "cache_fabric_if.vh"
 `include "coherent_bus_if.vh"
 `include "datapath_report_if.vh"
+`include "tile_selection.vh"
 
 // Flat teaching-core boundary for make synth BOUNDARY=core. The instruction
 // channel passes through without added latency. The core drives its data
@@ -399,7 +411,7 @@ module core_synthesis_top (
 );
     cache_fabric_if cache_bus();
     coherent_bus_if coherent();
-    datapath_report_if #(.LANES(1)) report();
+    datapath_report_if #(.LANES(`PRISM_RETIREMENT_LANES)) report();
 
     assign instruction_read = cache_bus.instruction_read;
     assign instruction_address = cache_bus.instruction_address;

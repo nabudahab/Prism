@@ -9,7 +9,7 @@ unit_tests = ["icache_tb"]
 
 [interfaces]
 fabric = "prism_cache_fabric_v1"
-instruction = "prism_core_instruction_v1"
+instruction = "prism_core_instruction_v2"
 
 [microarchitecture]
 IIDX_W = 4

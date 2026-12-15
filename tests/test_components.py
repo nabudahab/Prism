@@ -26,6 +26,61 @@ from tests.component_inputs import ComponentFixture
 
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = ('scalar', 'cacheless', 'upstream')
+# The ComponentFixture tile with retirement_lanes behind tile_synthesis_top and
+# cpu_synthesis_top. Checks that each wrapper's retired port carries every lane,
+# lane 0 in the low bits, with orders consecutive across lanes and cycles.
+LANES_PROBE = r'''`include "tile_selection.vh"
+`include "datapath_report_pkg.vh"
+module lanes_probe;
+    localparam int LANES = `PRISM_RETIREMENT_LANES;
+    localparam int W = $bits(datapath_report_pkg::retirement_t);
+    logic clk = 0;
+    logic n_rst = 0;
+    logic [LANES*W-1:0] tile_retired;
+    logic [`PRISM_NUM_HARTS*LANES*W-1:0] cpu_retired;
+
+    always #5 clk = !clk;
+
+    tile_synthesis_top tile (
+        .clk(clk), .n_rst(n_rst), .soft_irq(1'b0), .timer_irq(1'b0), .external_irq(1'b0),
+        .instruction_read(), .instruction_address(), .instruction_wait(1'b1), .instruction_error(1'b0),
+        .instruction_data('0), .data_read(), .data_write(), .data_address(), .data_write_data(), .data_mask(),
+        .data_wait(1'b1), .data_error(1'b0), .data_read_data('0), .halted(), .flushed(), .retired(tile_retired)
+    );
+    cpu_synthesis_top cpu (
+        .clk(clk), .n_rst(n_rst), .soft_irq(1'b0), .timer_irq(1'b0), .external_irq(1'b0),
+        .memory_valid(), .memory_operation(), .memory_address(), .memory_write_data(), .memory_mask(),
+        .memory_complete(1'b0), .memory_error(1'b0), .memory_read_data('0), .halted(), .retired(cpu_retired)
+    );
+
+    // cycle counts publication cycles since reset release.
+    task automatic check(input logic [LANES*W-1:0] report, input string scope, input int cycle);
+        datapath_report_pkg::retirement_t entry;
+        for (int lane = 0; lane < LANES; lane++) begin
+            entry = report[lane*W +: W];
+            if (!entry.valid || entry.order != 64'(cycle * LANES + lane) ||
+                    entry.pc != 32'((cycle * LANES + lane) * 4)) begin
+                $fatal(1, "%s lane %0d cycle %0d: valid=%0d order=%0d pc=%h", scope, lane, cycle,
+                    entry.valid, entry.order, entry.pc);
+            end
+        end
+    endtask
+
+    initial begin
+        repeat (2) begin
+            @(negedge clk);
+        end
+        n_rst = 1;
+        for (int cycle = 0; cycle < 3; cycle++) begin
+            @(negedge clk);
+            check(tile_retired, "tile_synthesis_top", cycle);
+            check(cpu_retired[0 +: LANES*W], "cpu_synthesis_top", cycle);
+        end
+        $display("PASS lanes_probe lanes=%0d", LANES);
+        $finish;
+    end
+endmodule
+'''
 
 
 class ComponentTests(unittest.TestCase):
@@ -221,6 +276,29 @@ endmodule
             )
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    @unittest.skipUnless(shutil.which('verilator'), 'Verilator unavailable')
+    def test_wrappers_carry_every_retirement_lane_of_the_core(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scalar = ComponentFixture(root / 'scalar').layout(build_root=root / 'scalar-build')
+            self.assertEqual(scalar.core['capabilities']['retirement_lanes'], 1)
+            self.assertIn('`define PRISM_RETIREMENT_LANES 1\n', (scalar.generated / 'tile_selection.vh').read_text())
+            selected = ComponentFixture(root / 'wide', retirement_lanes=2).layout(build_root=root / 'wide-build')
+            self.assertEqual(selected.core['capabilities']['retirement_lanes'], 2)
+            self.assertIn('`define PRISM_RETIREMENT_LANES 2\n', (selected.generated / 'tile_selection.vh').read_text())
+            bench = root / 'lanes_probe.sv'
+            bench.write_text(LANES_PROBE)
+            sources = list(dict.fromkeys([*selected.synthesis_sources('tile'), *selected.synthesis_sources('cpu')]))
+            result = subprocess.run(['verilator', '--binary', '--timing', '--assert', '-Wno-fatal', '-j', '2',
+                                     *selected.verilator_flags(), '--top-module', 'lanes_probe',
+                                     '--Mdir', str(root / 'model'), '-o', 'simulate',
+                                     *map(str, sources), str(bench)],
+                                    capture_output=True, text=True, timeout=600)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            result = subprocess.run([str(root / 'model/simulate')], capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('PASS lanes_probe lanes=2', result.stdout)
+
     def test_interface_mismatch_fails_before_elaboration(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -228,6 +306,21 @@ endmodule
             manifest.write_text(manifest.read_text().replace('prism_cache_fabric_v1', 'incompatible_v1'))
             with patch.object(layout, 'ROOT', root), self.assertRaisesRegex(ValueError, 'incompatible fabric interface'):
                 layout.Layout('experiment')
+
+    def test_word_only_instruction_contract_is_incompatible(self):
+        from tests.tile_inputs import tile_soc
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            core = fixture_tile('scalar', 'core')
+            self.assertEqual(Components().load(core)['interfaces']['instruction'],
+                             'prism_core_instruction_v2')
+            cache = root / 'word_only.toml'
+            cache.write_text('name = "word_only"\n'
+                             '[interfaces]\ninstruction = "prism_core_instruction_v1"\n')
+            config = tile_soc(root, core, instruction_cache=cache)
+            with self.assertRaisesRegex(ValueError, 'incompatible instruction interface'):
+                layout.Layout(config, build_root=root / 'build')
 
     @unittest.skipUnless(shutil.which('verilator'), 'Verilator unavailable')
     def test_two_component_widths_elaborate_in_one_isolated_design(self):

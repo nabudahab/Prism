@@ -9,6 +9,7 @@ This page lists work in progress, planned work and known issues. The
 | Area | Status | Evidence |
 | --- | --- | --- |
 | Base | Partial | [Base's core manifest](../source/core_tiles/base/core.toml) lists one limitation: a failed queued-store refill reports through MWBERR and interrupt 16 instead of a precise store access fault |
+| Minor | Partial | [Minor's core manifest](../source/core_tiles/minor/core.toml) lists one limitation: a store to installed RAM retires before its write, so a failed write or refill is recorded in MWBERR and pends interrupt 16 instead of raising a precise store access fault ([Memory errors](minor.md#memory-errors)) |
 
 ## Command and manifest status
 
@@ -36,7 +37,6 @@ This table lists commands and manifest keys that work only in part.
 | C standard I/O and allocation | UART-backed stdio and a bounded application heap | Add `_read`/`_write`, buffering, line editing and `malloc` support. Define interrupt-safe UART queues, blocking behavior and SDK linking for applications that build with `-nostdlib`. |
 | Hardware debugging and GDB support | Halt, resume, single-step, breakpoints and register/memory access on a running board | Integrate a RISC-V Debug Module, JTAG transport (Pmod or BSCANE2) and [OpenOCD](https://openocd.org/pages/documentation.html) configuration. Hazard3's debug inputs are tied inactive; Base and Singlecycle need debug mode, `dcsr`, `dpc` and trigger CSRs. Define debugger access visibility, per-hart control and peripheral behavior while halted. |
 | Memory-mapped hardware accelerators | MMIO commands and coherent bulk-data access | Design pending: the memory map reserves command/control regions and interrupt identities. Define the accelerator hardware and register contract using the [accelerator concept](#memory-mapped-hardware-accelerators-wip). |
-| New in-order core | Parallel datapaths and distinct execution units with ordered retirement | Specify issue, completion and retirement behavior, using gem5 MinorCPU as a reference design. |
 | FPGA platforms | Additional development boards and FPGA families, including toolchains beyond Vivado | Extend the [platform flow](fpga.md) beyond Nexys Video. The next board is the RealDigital Urbana (Spartan-7 XC7S50). Add board pin and timing constraints, clock and reset adapters and toolchain integration; verify each board with the boot service and an uploaded application. System builds can use [Placebo](build-system.md#fpga-toolchains) and program with openFPGALoader; extend Placebo to platform adapters such as the XADC, clock-crossing exceptions in its own synthesis, SoC `route` and gate-level netlists. |
 | DDR/MiG integration | External DDR memory through the Memory Interface Generator (MiG) | Bind MiG to the [external RAM controller port](interfaces.md#external-ram-controller) and verify calibration, address mapping and firmware execution on the board. |
 | Additional ISA/compiler integrations | Architectures beyond the supplied RV32 profiles | Extend the hardware contracts, compiler targets, runtime and verification to match each additional architecture. |

@@ -658,10 +658,12 @@ precise store access fault.
 
 ## Memory errors
 
-A failed fetch, load or store raises its precise access fault. The fault address reaches `mtval`.
-A failed write-back concerns a store that can have retired already: Base and Singlecycle with a D-cache drop the line,
+A failed fetch or load raises its precise access fault, and so does a store that fails before it retires. The fault address reaches `mtval`.
+A failed write-back concerns a store that can have retired already: Base, Minor and Singlecycle with a D-cache drop the line,
 continue the miss or cleanup, record the lost line in MWBERR and raise machine interrupt 16.
 A store in a store queue has also completed, so a failed refill for it drops the store and is reported the same way.
+Minor retires every store to installed RAM before the cache sees its write. With an uncached transport or a cache
+without a store queue, it reports a failed write or store refill in installed RAM the same way, where Base raises a precise store access fault.
 Some beats can have reached memory before failure; restore or report the affected line.
 A failed dirty-line write ahead of a master beat reports the loss to the supplying
 hart in the same way. The master's beat then completes with error without reaching

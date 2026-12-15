@@ -121,6 +121,8 @@ module verification_env #(parameter bit USE_TILE = 0);
         assign data.clean_done = data.clean;
         assign fetch.access_fault = 0;
         assign fetch.read_data = memory[word_index(fetch.address)];
+        assign fetch.read_beat = {memory[word_index(fetch.address & ~32'h7) + 1],
+            memory[word_index(fetch.address & ~32'h7)]};
         assign data.hit = ready;
         assign data.access_fault = 0;
         assign data.flushed = 1;

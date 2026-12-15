@@ -1,8 +1,9 @@
 // A direct-mapped I-cache with eight-byte lines and the manifest's set count
 // receives address-derived refill words, three-cycle waits and injected errors.
 // Error beats carry inverted words, so installing one returns a wrong instruction.
-// Checks resident/conflict hits, held and redirected faults, a fault kept across a
-// disabled lookup of another line, invalidation that hides and clears a held fault,
+// Checks resident/conflict hits with their word and whole beat, held and
+// redirected faults, a fault kept across a disabled lookup of another line,
+// invalidation that hides and clears a held fault,
 // and invalidation that drains refills and acknowledges once; reset cancels
 // requests and invalidates resident lines. Lines 2 GiB apart stay distinct, a
 // redirected successful refill installs only its saved line, a failed refill
@@ -100,10 +101,9 @@
                     $fatal(1,"I-cache timeout");
                 end
             end
-            assert(directed.fetch.read_data==instruction(address))
-            else begin
-                $fatal(1,"I-cache word %x",address);
-            end
+            check_instruction_hit(address, directed.fetch.hit, directed.fetch.access_fault,
+                directed.fetch.read_data, directed.fetch.read_beat, instruction(address & ~32'h7),
+                instruction((address & ~32'h7) + 4));
         endtask
         initial begin
             int before_reset_beats;

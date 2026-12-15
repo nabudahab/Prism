@@ -114,8 +114,10 @@ class ISAConfigTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
-    def fixture_core(self, *, f_enabled, reservation, requested=None, abi=None):
+    def fixture_core(self, *, f_enabled, reservation, requested=None, abi=None, lanes=None):
+        """Write a fixture core; lanes, when given, becomes the package's RETIREMENT_LANES expression."""
         package = self.root / 'core_uarch_pkg.vh'
+        retirement_lanes = f'    localparam int RETIREMENT_LANES = {lanes};\n' if lanes is not None else ''
         package.write_text('''`include "core_config.vh"
 package core_uarch_pkg;
     localparam bit F_AVAILABLE = (`PRISM_CORE_SCALE * 3 + 1) == 7;
@@ -128,7 +130,7 @@ package core_uarch_pkg;
     localparam logic [25:0] ISA_EXTENSIONS = (26'd1 << 8) | (26'(F) << 5);
     localparam string ISA_CUSTOM_EXTENSIONS = "";
     localparam int RESERVATION_BYTES = `PRISM_CORE_RESERVATION_BYTES;
-endpackage
+''' + retirement_lanes + '''endpackage
 ''')
         manifest = self.root / 'core.toml'
         manifest.write_text('name = "isa_fixture"\n'
@@ -182,6 +184,44 @@ endpackage
                 self.assertEqual(caps['reservation_bytes'], reservation)
         core = self.fixture_core(f_enabled=False, requested='rv32if', reservation=4)
         with self.assertRaisesRegex(ValueError, 'unavailable native extensions: f'):
+            isa.resolve(core, self.root, [self.root])
+
+    def test_retirement_lanes_come_from_the_package_or_default_to_one(self):
+        # The expression form checks that the constant is elaborated, not read as text.
+        for lanes, expected in ((None, 1), ('2', 2), ('`PRISM_CORE_SCALE + 1', 3)):
+            with self.subTest(lanes=lanes):
+                core = self.fixture_core(f_enabled=True, reservation=4, lanes=lanes)
+                _, _, resolved = isa.resolve(core, self.root, [self.root])
+                self.assertEqual(resolved['capabilities']['retirement_lanes'], expected)
+        for lanes in ('0', '-1'):
+            with self.subTest(lanes=lanes):
+                core = self.fixture_core(f_enabled=False, reservation=4, lanes=lanes)
+                with self.assertRaisesRegex(ValueError, 'RETIREMENT_LANES must elaborate to a positive'):
+                    isa.resolve(core, self.root, [self.root])
+
+    def test_retirement_lanes_follow_preprocessed_package_declarations(self):
+        (self.root / 'lanes.vh').write_text('localparam int RETIREMENT_LANES = 2;\n')
+        for text, expected in (
+                ('// RETIREMENT_LANES defaults to one', 1),
+                ('`ifdef PRISM_FIXTURE_INACTIVE\nlocalparam int RETIREMENT_LANES = 2;\n`endif', 1),
+                ('`include "lanes.vh"', 2)):
+            with self.subTest(text=text):
+                core = self.fixture_core(f_enabled=False, reservation=4)
+                package = self.root / 'core_uarch_pkg.vh'
+                source = package.read_text()
+                self.assertEqual(source.count('endpackage'), 1)
+                package.write_text(source.replace('endpackage', text + '\nendpackage'))
+                _, _, resolved = isa.resolve(core, self.root, [self.root])
+                self.assertEqual(resolved['capabilities']['retirement_lanes'], expected)
+
+    def test_retirement_lanes_reject_wide_values_before_truncation(self):
+        core = self.fixture_core(f_enabled=False, reservation=4)
+        package = self.root / 'core_uarch_pkg.vh'
+        source = package.read_text()
+        self.assertEqual(source.count('endpackage'), 1)
+        package.write_text(source.replace('endpackage',
+            "localparam logic [63:0] RETIREMENT_LANES = 64'h1_0000_0001;\nendpackage"))
+        with self.assertRaisesRegex(ValueError, 'RETIREMENT_LANES must elaborate to a positive'):
             isa.resolve(core, self.root, [self.root])
 
     def test_core_manifest_requires_a_boolean_retirement_stream(self):

@@ -209,6 +209,8 @@ def configure(layout, selection, *, build_root):
         return subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
                               errors='surrogateescape', check=True).stdout
 
+    # The cluster's report array has the widest slot's lane count.
+    lanes = max(child.core['capabilities']['retirement_lanes'] for child in layouts)
     for slot, (child, spec) in enumerate(zip(layouts, specs)):
         data_path, _, data_cache = child.cache_components['data']
         tile_sources = child.synthesis_sources('tile', wrapper=False)
@@ -234,8 +236,18 @@ def configure(layout, selection, *, build_root):
         top = names[child.tile_entry['top']]
         coherent_connection = ', .coherent(coherent)' if coherent_interface else ''
         coherent_port = '    coherent_bus_if.cache coherent,\n' if coherent_interface else ''
+        slot_lanes = child.core['capabilities']['retirement_lanes']
+        tile_report = 'report'
+        narrow_report = ''
+        if slot_lanes < lanes:
+            # The tile publishes on its own lane count; the lanes above it stay invalid.
+            tile_report = 'tile_report'
+            narrow_report = f'''    datapath_report_if #(.LANES({slot_lanes})) tile_report();
+    assign report.retired = {{{{({lanes - slot_lanes} * $bits(datapath_report_pkg::retirement_t)){{1'b0}}}},
+        tile_report.retired}};
+'''
         wrappers.append(f'''// Slot {slot} adapter: the slot's clk, asynchronous active-low n_rst and IRQ
-// levels synchronous to that clk.
+// levels synchronous to that clk. report has the cluster's {lanes} lanes.
 module prism_tile_port_{slot} #(parameter logic [31:0] RESET_PC = 0) (
     input logic clk,
     input logic n_rst,
@@ -247,8 +259,8 @@ module prism_tile_port_{slot} #(parameter logic [31:0] RESET_PC = 0) (
 {coherent_port}    output logic halted,
     output logic flushed
 );
-    {top} #(.CORE_ID({slot}), .HART_ID(32'd{spec['hart_id']}), .RESET_PC(RESET_PC)) implementation (
-        .clk(clk), .n_rst(n_rst), .cache_bus(cache_bus), .report(report){coherent_connection},
+{narrow_report}    {top} #(.CORE_ID({slot}), .HART_ID(32'd{spec['hart_id']}), .RESET_PC(RESET_PC)) implementation (
+        .clk(clk), .n_rst(n_rst), .cache_bus(cache_bus), .report({tile_report}){coherent_connection},
         .halted(halted), .flushed(flushed),
         .soft_irq(soft_irq), .timer_irq(timer_irq), .external_irq(external_irq)
     );
@@ -313,7 +325,7 @@ endmodule
     for slot, child in enumerate(layouts):
         common_extensions &= child.extensions
         retirement |= int(child.core['retirement_stream']) << slot
-    header = merged_header(layouts, count, common_extensions, retirement, integration_defines)
+    header = merged_header(layouts, count, common_extensions, retirement, lanes, integration_defines)
     if coherent_interface:
         ending = header.rfind('`endif\n')
         header = header[:ending] + '`define PRISM_FABRIC_COHERENT\n' + header[ending:]
@@ -345,7 +357,7 @@ endmodule
     layout._write_generated(layout.generated / 'compiler.mk', compiler_makefile(layout.software_target))
 
 
-def merged_header(layouts, count, extensions, retirement, integration_defines):
+def merged_header(layouts, count, extensions, retirement, lanes, integration_defines):
     """Build the array's tile_selection.vh from slot 0's header and every slot's defines.
 
     A bench reaches cache state or probe signals in every tile under a global
@@ -353,8 +365,9 @@ def merged_header(layouts, count, extensions, retirement, integration_defines):
     that a selected cache entry point declares stays only when every slot's
     cache entry points declare it, whatever the cores declare. Each slot
     keeps its own copies as PRISM_SLOT<n>_* defines. PRISM_CORE_EXTENSIONS is
-    the MISA mask common to all slots, and bit n of PRISM_RETIREMENT_HARTS is
-    set when slot n writes retirement records.
+    the MISA mask common to all slots, bit n of PRISM_RETIREMENT_HARTS is
+    set when slot n writes retirement records, and PRISM_RETIREMENT_LANES is
+    lanes, the widest slot's report.
     """
     from scripts.build.layout import slot_define
     headers = [(child.generated / 'tile_selection.vh').read_text() for child in layouts]
@@ -373,13 +386,15 @@ def merged_header(layouts, count, extensions, retirement, integration_defines):
             f"`define PRISM_CORE_EXTENSIONS 26'h{extensions:07x}\n",
         f"`define PRISM_RETIREMENT_HARTS 32'h{int(layouts[0].core['retirement_stream']):x}\n":
             f"`define PRISM_RETIREMENT_HARTS 32'h{retirement:x}\n",
+        f"`define PRISM_RETIREMENT_LANES {layouts[0].core['capabilities']['retirement_lanes']}\n":
+            f"`define PRISM_RETIREMENT_LANES {lanes}\n",
     }
     opens = len(re.findall(r'(?m)^`if(?:n)?def\b', header))
     closes = len(re.findall(r'(?m)^`endif\b', header))
     if (any(header.count(anchor) != 1 for anchor in replacements) or
             not header.endswith('`endif\n') or opens != closes):
-        raise ValueError('Scalar tile-selection header requires one count, extension and retirement '
-                         'definition and a closing guard')
+        raise ValueError('Scalar tile-selection header requires one count, extension, retirement-hart and '
+                         'retirement-lane definition and a closing guard')
     for anchor, replacement in replacements.items():
         header = header.replace(anchor, replacement)
     prefix = slot_define(0, '')
@@ -401,7 +416,8 @@ def shared_core(layouts, profile):
     Capabilities keep the values that every slot declares identically, and
     the ISA fields describe the common compiler profile. Lint waivers and
     evidence cover every slot; retirement_stream holds only when every slot
-    writes retirement records. tile_records keep each slot's own description.
+    writes retirement records, and retirement_lanes is the widest slot's.
+    tile_records keep each slot's own description.
     """
     first = layouts[0]
     capabilities = [child.core['capabilities'] for child in layouts]
@@ -414,6 +430,7 @@ def shared_core(layouts, profile):
         status='partial' if any(item['status'] == 'partial' for item in capabilities) else 'implemented',
         native_extensions=profile['native_extensions'], custom_extensions=profile['custom_extensions'],
         compiler_march=profile['march'], native_march=profile['march'], compiler_abi=profile['abi'],
+        retirement_lanes=max(item['retirement_lanes'] for item in capabilities),
         evidence=list(dict.fromkeys(str((child.core_root / path).resolve()) for child in layouts
                                     for path in child.core['capabilities']['evidence'])),
         limitations=list(dict.fromkeys(item for other in capabilities for item in other['limitations'])))
