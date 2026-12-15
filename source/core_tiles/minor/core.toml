@@ -1,0 +1,181 @@
+uarch = "rtl/packages/core_uarch_pkg.vh"
+isa = "rv32imc_zicsr_zifencei"
+name = "minor"
+retirement_stream = true
+dependencies = ["../../contracts/coherence.toml", "../../soc/contracts.toml", "../common/register_file/component.toml", "../common/compressed_control/component.toml", "../common/alu.toml", "../../memory_primitives/lut_ram/component.toml"]
+test_tile = "tile.toml"
+unit_tests = [
+  # frontend benches (tb/frontend)
+  "frontend_tb",
+  "uop_decoder_tb",
+  "branch_predictor_tb",
+  "fetch1_tb",
+  "fetch2_tb",
+  "decode_tb",
+  # execute benches (tb/execute, tb/units)
+  "execute_tb",
+  "fu_pipeline_tb",
+  "operand_queue_tb",
+  "scoreboard_tb",
+  "int_unit_tb",
+  "mul_unit_tb",
+  "div_unit_tb",
+  # memory benches (tb/memory)
+  "lsq_tb",
+  # system and observation benches (tb/system, tb/observation)
+  "csr_file_tb",
+  "system_unit_tb",
+  "retirement_reporter_tb",
+  # datapath and tile benches (tb)
+  "datapath_tb",
+  "core_tile_tb",
+]
+
+# Each directory is also a Verilator -y search path, so a module in
+# <directory>/<module>.sv compiles only when a selected top instantiates it.
+# Every listed directory must exist.
+include_dirs = [
+  "rtl",
+  "rtl/packages",
+  # frontend: "rtl/frontend"
+  "rtl/frontend",
+  # execute: "rtl/execute", "rtl/units"
+  "rtl/execute",
+  "rtl/units",
+  # memory: "rtl/memory"
+  "rtl/memory",
+  # system and observation: "rtl/system", "rtl/observation"
+  "rtl/system",
+  "rtl/observation",
+]
+
+files = [
+  "rtl/packages/core_uarch_pkg.vh",
+  "rtl/packages/pipeline_pkg.vh",
+  "rtl/datapath.sv",
+  "rtl/core_tile.sv",
+]
+
+test_dirs = [
+  "tb",
+  "tb/frontend",
+  "tb/execute",
+  "tb/units",
+  "tb/memory",
+  "tb/system",
+  "tb/observation",
+]
+
+# The SoC program bench reads the tile's fetch and data channels for its stall
+# counters; SoC benches find the tile's data cache at data_cache_instance.
+[integration]
+defines = ["PRISM_PROBE_TILE_CHANNELS"]
+data_cache_instance = "data_cache"
+
+# Each value has the meaning of the gem5 MinorCPU parameter named beside it
+# (rtl/packages/core_uarch_pkg.vh describes the legal combinations).
+[microarchitecture]
+FETCH1_LINE_BYTES = 8 # fetch1LineSnapWidth and fetch1LineWidth
+FETCH1_FETCH_LIMIT = 2 # fetch1FetchLimit
+FETCH2_INPUT_BUFFER = 2 # fetch2InputBufferSize
+DECODE_WIDTH = 2 # decodeInputWidth
+DECODE_INPUT_BUFFER = 3 # decodeInputBufferSize
+EXECUTE_INPUT_WIDTH = 2 # executeInputWidth
+EXECUTE_INPUT_BUFFER = 7 # executeInputBufferSize
+ISSUE_LIMIT = 2 # executeIssueLimit
+MEM_ISSUE_LIMIT = 1 # executeMemoryIssueLimit
+COMMIT_LIMIT = 2 # executeCommitLimit
+COMMIT_LANES = 6 # in-flight micro-ops commit examines per cycle (RTL only; gem5 discards wrong-path ones without a bound)
+MEM_COMMIT_LIMIT = 1 # executeMemoryCommitLimit
+BRANCH_DELAY = 1 # executeBranchDelay
+INT_UNITS = 2 # MinorDefaultIntFU instances in executeFuncUnits
+INT_OP_LAT = 3 # MinorDefaultIntFU.opLat
+INT_SRC_LAT = 2 # MinorDefaultIntFU timing srcRegsRelativeLats
+MUL_UNITS = 1 # MinorDefaultIntMulFU instances
+MUL_OP_LAT = 3 # MinorDefaultIntMulFU.opLat
+MUL_SRC_LAT = 0 # MinorDefaultIntMulFU timing srcRegsRelativeLats
+DIV_OP_LAT = 9 # MinorDefaultIntDivFU.opLat
+DIV_ISSUE_LAT = 9 # MinorDefaultIntDivFU.issueLat
+DIV_SRC_LAT = 0 # MinorDefaultIntDivFU timing srcRegsRelativeLats
+DIV_BITS = 5 # quotient bits per divider iteration (RTL only); the divider must fit DIV_OP_LAT
+MEM_OP_LAT = 1 # MinorDefaultMemFU.opLat
+MEM_SRC_LAT = 1 # MinorDefaultMemFU timing srcRegsRelativeLats
+MEM_EXTRA_ASSUMED_LAT = 2 # MinorDefaultMemFU timing extraAssumedLat
+MISC_OP_LAT = 1 # MinorDefaultMiscFU.opLat
+LSQ_REQUESTS = 1 # executeLSQRequestsQueueSize
+LSQ_TRANSFERS = 2 # executeLSQTransfersQueueSize
+STORE_BUFFER = 5 # executeLSQStoreBufferSize
+LSQ_FORWARD_LAT = 0 # cycles for a store-buffer-forwarded load; 0 as in gem5's LSQ
+LOAD_USE_BYPASS = 1 # 1: load data starts a waiting unit in its result cycle, gem5's timing (RTL only); 0: a cycle later
+BP_COUNTERS = 1024 # LocalBP localPredictorSize / 2 (two-bit counters)
+BTB_ENTRIES = 512 # SimpleBTB numEntries
+RAS_ENTRIES = 16 # ReturnAddrStack numEntries
+
+[interfaces]
+instruction = "prism_core_instruction_v2"
+data = "prism_core_data_v1"
+cache = "prism_cache_fabric_v1"
+coherent = "prism_coherent_bus_v1"
+report = "prism_retirement_v1"
+
+[entrypoints.tile]
+top = "core_tile"
+files = ["rtl/datapath.sv", "rtl/core_tile.sv"]
+
+# Reviewed integrated-tile capabilities; not an ISA compliance certification.
+[capabilities]
+status = "partial"
+xlen = 32
+benchmark_counters = true
+privilege_modes = ["m"]
+interrupt_inputs = ["software", "timer", "external"]
+instruction_access_faults = true
+data_access_faults = true
+mmio = "implemented"
+validated_execution_contracts = ["prism_ram_upload_v1"]
+validated_timer_wfi_resume = true
+validated_trap_programs = true
+validated_instruction_fault_isolation = true
+# A unit bench of this core compiles these files and the bench; every other
+# module it instantiates comes from the include_dirs search path.
+private_unit_sources = ["rtl/packages/pipeline_pkg.vh", "../../memory_primitives/lut_ram/rtl/lut_ram.sv"]
+evidence = [
+  "rtl/packages/core_uarch_pkg.vh",
+  "rtl/packages/pipeline_pkg.vh",
+  "rtl/datapath.sv",
+  "rtl/core_tile.sv",
+  "rtl/frontend/fetch2.sv",
+  "rtl/frontend/uop_decoder.sv",
+  "rtl/execute/execute.sv",
+  "rtl/memory/lsq.sv",
+  "rtl/system/system_unit.sv",
+  "rtl/system/csr_file.sv",
+  "tb/core_tile_tb.sv",
+  "tb/directed_env.sv",
+  "tb/datapath_tb.sv",
+  "tb/execute/execute_tb.sv",
+  "tb/memory/lsq_tb.sv",
+  "tb/system/system_unit_tb.sv",
+  "tb/system/csr_file_tb.sv",
+]
+limitations = [
+  "A store to installed RAM retires when it enters the store buffer, so a failed write or refill for it is recorded in MWBERR and pends interrupt 16 instead of raising a precise store access fault.",
+]
+
+# Native core boundary; ports remain private to the owning tile/adapter.
+[entrypoints.core]
+top = "datapath"
+interface = "component_private"
+files = ["rtl/datapath.sv"]
+
+# Flat synthesis adapter for this component's native private boundary.
+[entrypoints.core_synthesis]
+top = "core_synthesis_top"
+files = ["rtl/datapath.sv", "checks/core_synthesis_top.sv"]
+
+# Core-scope gate-level bench (scripts/gate_level.py): core_synthesis_top
+# between this tile's RTL caches and the shared registered memory model.
+[entrypoints.core_gate_level]
+top = "core_synthesis_top_tb"
+boundary = "same_cycle"
+files = ["checks/core_synthesis_top_tb.sv"]

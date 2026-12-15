@@ -32,7 +32,7 @@
             assign coherent.lock_wait = 1'b0;
             assign coherent.snoop_command = coherence_pkg::SNOOP_NONE;
             assign coherent.snoop_address = '0;
-            datapath_report_if report();
+            datapath_report_if #(.LANES(`PRISM_RETIREMENT_LANES)) report();
             logic halted;
             logic flushed;
             core_tile DUT(.clk(clk), .n_rst(n_rst), .cache_bus(bus), .coherent(coherent),
@@ -56,21 +56,24 @@
 
             always @(negedge clk) begin
                 #1;
-                if (n_rst && report.retired[0].valid && !report.retired[0].trap) begin
-                    automatic logic [31:0] pc = expected_pc.pop_front();
-                    count++;
-                    if (report.retired[0].pc != pc) begin
-                        $fatal(1, "Retirement %0d at %h, expected %h", count, report.retired[0].pc, pc);
-                    end
+                for (int lane = 0; lane < $size(report.retired); lane++) begin
+                    automatic datapath_report_pkg::retirement_t entry = report.retired[lane];
+                    if (n_rst && entry.valid && !entry.trap) begin
+                        automatic logic [31:0] pc = expected_pc.pop_front();
+                        count++;
+                        if (entry.pc != pc) begin
+                            $fatal(1, "Retirement %0d at %h, expected %h", count, entry.pc, pc);
+                        end
 
-                    if (pc == 32'h06) begin
-                        iteration++;
-                    end
+                        if (pc == 32'h06) begin
+                            iteration++;
+                        end
 
-                    if (pc == 32'h0e && (report.retired[0].instruction != 32'h01040293 ||
-                            report.retired[0].rd_value != 32'h10 + iteration)) begin
-                        $fatal(1, "Straddled addi at 0x0e: instruction=%h t0=%h", report.retired[0].instruction,
-                            report.retired[0].rd_value);
+                        if (pc == 32'h0e && (entry.instruction != 32'h01040293 ||
+                                entry.rd_value != 32'h10 + iteration)) begin
+                            $fatal(1, "Straddled addi at 0x0e: instruction=%h t0=%h", entry.instruction,
+                                entry.rd_value);
+                        end
                     end
                 end
             end

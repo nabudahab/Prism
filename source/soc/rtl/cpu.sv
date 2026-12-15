@@ -22,7 +22,8 @@
 // idle, including the sole placeholder when NUM_MASTERS=0. ramif follows
 // memory_port_if.vh. halt, synchronous to clk, requires every hart to halt and
 // finish cleanup. watch_fetched[h] is high in each clk cycle that completes
-// hart h's instruction beat containing watch_fetch_address.
+// hart h's instruction beat containing watch_fetch_address. reports[h] is hart
+// h's retirement report, with PRISM_RETIREMENT_LANES lanes on every hart.
 module cpu #(
     parameter int NUM_HARTS = 1,
     parameter logic [31:0] RESET_PC = 0,
@@ -74,7 +75,7 @@ module cpu #(
     cache_fabric_if cache_bus[NUM_HARTS]();
     coherent_bus_if tile_coherent[NUM_HARTS]();
     coherent_bus_if coherent[NUM_HARTS]();
-    datapath_report_if #(.LANES(1)) reports[NUM_HARTS]();
+    datapath_report_if #(.LANES(`PRISM_RETIREMENT_LANES)) reports[NUM_HARTS]();
     logic [NUM_HARTS-1:0] hart_clk;
     logic [NUM_HARTS-1:0] hart_n_rst;
     logic [NUM_HARTS-1:0] hart_soft_irq;

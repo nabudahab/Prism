@@ -41,6 +41,9 @@
             // A faulting word keeps faulting until a lookup of another word,
             // as icache_if.vh retains a failed line.
             assign fetch.read_data = {memory[{fetch.address[10:2], 1'b1}], memory[{fetch.address[10:2], 1'b0}]};
+            assign fetch.read_beat = {memory[{fetch.address[10:3], 2'b11}],
+                memory[{fetch.address[10:3], 2'b10}], memory[{fetch.address[10:3], 2'b01}],
+                memory[{fetch.address[10:3], 2'b00}]};
             assign fetch.access_fault = fetch.read_enable &&
                 ((fault_armed[0] && fetch.address == fault_word[0]) ||
                 (fault_armed[1] && fetch.address == fault_word[1]));

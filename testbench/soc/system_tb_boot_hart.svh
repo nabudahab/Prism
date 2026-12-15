@@ -12,7 +12,7 @@
         };
         cache_fabric_if memory();
         coherent_bus_if coherent();
-        datapath_report_if report();
+        datapath_report_if #(.LANES(`PRISM_RETIREMENT_LANES)) report();
         memory_port_if romif();
         assign coherent.shared = 1'b0;
         assign coherent.upgrade_wait = 1'b0;

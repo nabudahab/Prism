@@ -74,7 +74,7 @@ AMO_ALU_CYCLES = { values = [0, 1] }
 RESERVATION_BYTES = { range = [4, 1073741824] }
 
 [interfaces]
-instruction = "prism_core_instruction_v1"
+instruction = "prism_core_instruction_v2"
 data = "prism_core_data_v1"
 cache = "prism_cache_fabric_v1"
 report = "prism_retirement_v1"

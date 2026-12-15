@@ -418,9 +418,9 @@ canonical order and separate named `z`, `s` and `x` extensions with underscores.
 Use each extension once and omit version suffixes. The `g` shorthand supplies
 `i`, `m`, `a`, `f`, `d`, `zicsr` and `zifencei`.
 The generated `core_config.vh` supplies `PRISM_ISA_M` and other extension flags.
-Base binds `M_EXTENSION` to that flag. Base and Singlecycle bind `E_EXTENSION`
+Base and Minor bind `M_EXTENSION` to that flag. Base, Minor and Singlecycle bind `E_EXTENSION`
 to `PRISM_ISA_E`; use `rv32e` instead of `rv32i` for sixteen integer registers.
-Base and Singlecycle bind `A_EXTENSION` to `PRISM_ISA_A` and `C_EXTENSION` to
+Base and Singlecycle bind `A_EXTENSION` to `PRISM_ISA_A`. All three bind `C_EXTENSION` to
 `PRISM_ISA_C`; add `a` or `c` after the other extension letters, in the order
 `m`, `a`, `c`, for atomic or 16-bit instructions.
 Hazard3 binds its standard extension parameters to the ISA flags. B enables
@@ -446,11 +446,15 @@ constant expressions of the parameters used by the RTL. Verilator evaluates them
 native capability checks. Each MISA bit must match the package's ISA, the
 declared S and U privilege modes or the presence of custom extensions, as
 appropriate. Verilator also evaluates a package's `RESERVATION_BYTES`, when it
-declares one, so Prism's Spike comparison reserves the same block. A requested
+declares one, so Prism's Spike comparison reserves the same block, and its
+`RETIREMENT_LANES`, the maximum number of records the core can publish in one
+cycle (1 when the package omits it), which sizes each hart's
+[retirement report](interfaces.md#retirement-report). Declare both as `int`
+constants: Prism accepts only a 32-bit value, and a lane count of at least 1. A requested
 `isa` must be a subset of the elaborated native ISA, including implied extensions
 such as `zmmul` on a core with M. SDK compiler flags use the requested profile.
-Base and Hazard3 use the generated M flag to include or remove multiply and
-divide instruction support, and Base, Singlecycle and Hazard3 use the C flag to
+Base, Minor and Hazard3 use the generated M flag to include or remove multiply and
+divide instruction support, and Base, Singlecycle, Minor and Hazard3 use the C flag to
 select 16-bit fetch and decode logic. Settings that a package does not consume
 have no hardware effect; Singlecycle and Hazard3 accept `DIV_BITS` without
 changing their implementations. List exactly one
@@ -481,12 +485,13 @@ The [core tutorial](adding-a-core.md) shows the minimum integration.
 | `shared_memory_atomics` | For A with several tiles | `true` when LR/SC and AMOs stay atomic against other harts |
 | `private_unit_sources` | No | Component-relative sources for private unit runs and lint. Defaults to the SoC source closure. |
 | `boot_hart_probe` | No | The boot-hart fixture can observe the core's sleeping WFI signal. |
-| `trap_state_probe` | No | The assembly trap fixture can read the core's entry CSRs and PC through its probe paths. |
+| `trap_state_probe` | No | The assembly trap fixture can read the core's entry CSRs and PC through its probe paths, and prints them when a case times out. |
 | `validated_trap_programs` | No | The raw RAM trap programs have verified the core's trap results and retirement records. |
 | `validated_instruction_fault_isolation` | No | Fetching from an unmapped address records the fault address in `mtval` without issuing an MMIO request. |
 | `validated_timer_wfi_resume` | No | The `application_wfi` case of `system_tb` verifies timer wake from WFI, the exact resume PC and wake with global MIE clear. |
 | `custom_extensions` | Derived | Vendor extension names evaluated from the package |
 | `reservation_bytes` | Derived | `RESERVATION_BYTES` evaluated from the package, when it declares one |
+| `retirement_lanes` | Derived | `RETIREMENT_LANES` evaluated from the package, or 1 |
 
 The manifest supplies reviewed behavior, limitation text and the requested
 compiler ISA. The core package supplies native extension lists used to validate
@@ -552,8 +557,9 @@ selected cache entry points of every slot declare it, even when the core declare
 It defines a core's `integration.defines` name only when every slot's core declares it.
 Every slot's own names stay available as `PRISM_SLOT<n>_<NAME>` without the
 `PRISM_` prefix, beside `PRISM_SLOT<n>_EXTENSIONS`, that slot's MISA extension
-bits. `PRISM_CORE_EXTENSIONS` holds the bits every slot sets, and bit n of
-`PRISM_RETIREMENT_HARTS` is set when hart n writes retirement records.
+bits. `PRISM_CORE_EXTENSIONS` holds the bits every slot sets, bit n of
+`PRISM_RETIREMENT_HARTS` is set when hart n writes retirement records, and
+`PRISM_RETIREMENT_LANES` is the largest slot's `retirement_lanes`.
 The same settings reach lint, simulation, component tests
 and synthesis. See [Choose the coherence protocol](memory.md#choose-the-coherence-protocol).
 

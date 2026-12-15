@@ -229,6 +229,101 @@ class MultitileTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'cluster'):
                 selected.synthesis_sources(scope)
 
+    def test_report_lanes_follow_the_widest_slot(self):
+        from tests.component_inputs import ComponentFixture
+
+        # Attach explicit channel contracts so the array composer accepts the
+        # synthetic tiles. They publish distinct records without issuing memory requests.
+        caches = {channel: fixture_tile('cacheless', channel + '_cache')
+                  for channel in ('instruction', 'data')}
+        tiles = []
+        for slot, lanes in enumerate((1, 2)):
+            fixture = ComponentFixture(self.root / f'fixture{slot}', retirement_lanes=lanes)
+            core = fixture.component / 'core.toml'
+            source = core.read_text()
+            marker = '[interfaces]\n'
+            self.assertEqual(source.count(marker), 1)
+            ports = {channel: Components().load(path)['interfaces'][channel]
+                     for channel, path in caches.items()}
+            ports['coherent'] = Components().load(caches['data'])['interfaces']['coherent']
+            core.write_text(source.replace(marker, marker + ''.join(
+                f'{channel} = {json.dumps(contract)}\n' for channel, contract in ports.items())))
+            tile = fixture.component / 'tile.toml'
+            source = tile.read_text()
+            for channel, path in caches.items():
+                marker = f'{channel}_cache = false'
+                self.assertEqual(source.count(marker), 1)
+                source = source.replace(marker, f'{channel}_cache = {json.dumps(str(path))}')
+            tile.write_text(source)
+            tiles.append(tile)
+
+        # These fixtures implement only the fabric and report paths.
+        source, count = re.subn(r'^boot_service = .*$', 'boot_service = false', self.text, flags=re.M)
+        self.assertEqual(count, 1)
+        mixed = self.selected(self.manifest(tiles, text=source, name='lanes'), name='lanes-build')
+        uniform = self.selected(self.manifest([tiles[0]] * 2, text=source, name='uniform'), name='uniform-build')
+        self.assertEqual([slot.core['capabilities']['retirement_lanes'] for slot in mixed.tiles], [1, 2])
+        self.assertEqual(mixed.core['capabilities']['retirement_lanes'], 2)
+        self.assertIn('`define PRISM_RETIREMENT_LANES 2\n', (mixed.generated / 'tile_selection.vh').read_text())
+        self.assertIn('`define PRISM_RETIREMENT_LANES 1\n', (uniform.generated / 'tile_selection.vh').read_text())
+
+        bench = self.root / 'mixed_report_probe.sv'
+        bench.write_text("""`include "tile_selection.vh"
+`include "datapath_report_pkg.vh"
+module mixed_report_probe;
+    import datapath_report_pkg::*;
+    localparam int LANES = `PRISM_RETIREMENT_LANES;
+    localparam int W = $bits(retirement_t);
+    logic clk = 0;
+    logic n_rst = 0;
+    logic [`PRISM_NUM_HARTS*LANES*W-1:0] retired;
+
+    always #5 clk = !clk;
+
+    cpu_synthesis_top cpu (
+        .clk(clk), .n_rst(n_rst), .soft_irq(1'b0), .timer_irq(1'b0), .external_irq(1'b0),
+        .memory_valid(), .memory_operation(), .memory_address(), .memory_write_data(), .memory_mask(),
+        .memory_complete(1'b0), .memory_error(1'b0), .memory_read_data('0), .halted(), .retired(retired)
+    );
+
+    initial begin
+        repeat (2) begin
+            @(negedge clk);
+        end
+        n_rst = 1;
+        for (int cycle = 0; cycle < 3; cycle++) begin
+            @(negedge clk);
+            for (int hart = 0; hart < 2; hart++) begin
+                for (int lane = 0; lane < LANES; lane++) begin
+                    retirement_t expected;
+                    expected = '0;
+                    if (lane < hart + 1) begin
+                        expected.valid = 1'b1;
+                        expected.order = 64'(cycle * (hart + 1) + lane);
+                        expected.pc = (32'(hart) << 24) + (32'(expected.order) << 2);
+                    end
+                    if (retired[(hart*LANES + lane)*W +: W] !== expected) begin
+                        $fatal(1, "Hart %0d lane %0d cycle %0d: got %h expected %h", hart, lane, cycle,
+                            retired[(hart*LANES + lane)*W +: W], expected);
+                    end
+                end
+            end
+        end
+        $display("PASS mixed_report_probe");
+        $finish;
+    end
+endmodule
+""")
+        result = subprocess.run(['verilator', '--binary', '--timing', '--assert', '-Wno-fatal', '-j', '2',
+                                 *mixed.verilator_flags(), '--top-module', 'mixed_report_probe',
+                                 '--Mdir', str(self.root / 'model'), '-o', 'simulate',
+                                 *map(str, mixed.synthesis_sources('cpu')), str(bench)],
+                                capture_output=True, text=True, timeout=600)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result = subprocess.run([str(self.root / 'model/simulate')], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS mixed_report_probe', result.stdout)
+
     def test_parameterized_clusters_assign_slot_hart_ids(self):
         for count in (1, 7):
             tiles = [COHERENT_TILE for slot in range(count)]

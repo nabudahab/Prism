@@ -5,8 +5,8 @@
 // uncached_instruction between a bench-driven icache_if requester and the
 // instruction channel of cache_fabric_if, on a 10 ns clock with bench-controlled
 // fabric waits and errors. Checks same-edge completion of ready fetches,
-// including both words of one beat; a redirect while a beat waits, including a
-// redirect to the same page offset on another page, whose old beat's data
+// including both words of one beat and the whole beat with each; a redirect
+// while a beat waits, including a redirect to the same page offset on another page, whose old beat's data
 // must not complete the new lookup, and a saved beat that fails after the
 // redirect without faulting the redirected lookup; sticky fetch faults that a
 // disabled lookup keeps and another line clears, including the next 8-byte
@@ -19,7 +19,7 @@
 // first edge after release; and that a failed line held by repeated enabled
 // lookups, fabric waits and a disabled gap keeps its fault without a retry
 // beat until invalidation or reset clears it.
-// Run: make sim verification/configs/singlecycle.toml BENCH=uncached_instruction_tb.sv
+// Run: make sim source/caches/uncached/component.toml BENCH=uncached_instruction_tb
 module uncached_instruction_tb;
     logic clk = 0;
     logic n_rst = 0;
@@ -31,6 +31,24 @@ module uncached_instruction_tb;
     int polls; // edges waited for the current lookup
 
     always #5 clk = ~clk;
+
+    `include "icache_tb_hit.svh"
+
+    function automatic logic [31:0] memory_word(input logic [31:0] address);
+        return 32'h80000000 ^ address;
+    endfunction
+
+    assign bus.instruction_data = {memory_word(bus.instruction_address + 4),
+        memory_word(bus.instruction_address)};
+
+    // Check the requested address independently of the outstanding fabric address.
+    always @(posedge clk) begin
+        if (n_rst && fetch.hit) begin
+            check_instruction_hit(fetch.address, fetch.hit, fetch.access_fault,
+                fetch.read_data, fetch.read_beat, memory_word(fetch.address & ~32'h7),
+                memory_word((fetch.address & ~32'h7) + 4));
+        end
+    end
 
     always @(posedge clk) begin
         if (n_rst && bus.instruction_read && !bus.instruction_wait) begin
@@ -55,7 +73,6 @@ module uncached_instruction_tb;
         fetch.invalidate = 0;
         bus.instruction_wait = 0;
         bus.instruction_error = 0;
-        bus.instruction_data = 64'h12345678_abcdef01;
         tick();
         n_rst = 1;
         tick();
@@ -64,13 +81,30 @@ module uncached_instruction_tb;
         // words in one beat and consecutive requests for the same beat.
         fetch.read_enable = 1;
         #1;
-        check(fetch.hit && fetch.read_data == 32'habcdef01, "first fetch adds a cycle");
+        check(fetch.hit && fetch.read_data == memory_word(fetch.address), "first fetch adds a cycle");
         tick();
         fetch.address = 4;
         #1;
-        check(fetch.hit && fetch.read_data == 32'h12345678, "second word adds a cycle");
+        check(fetch.hit && fetch.read_data == memory_word(fetch.address), "second word adds a cycle");
         tick();
         check(completions == 2, "ready fetch completion count");
+
+        // A waiting beat completes for its original word or a redirect
+        // to the other word of the same beat.
+        for (int redirect = 0; redirect < 2; redirect++) begin
+            fetch.address = 32'h10;
+            bus.instruction_wait = 1;
+            tick();
+            if (redirect != 0) begin
+                fetch.address = 32'h14;
+            end
+            #1;
+            check(!fetch.hit && !fetch.access_fault, "waiting fetch completed early");
+            bus.instruction_wait = 0;
+            #1;
+            check(fetch.hit && bus.instruction_address == 32'h10, "waiting beat did not complete");
+            tick();
+        end
 
         // A redirected lookup waits for the saved beat, whose response cannot
         // complete the new line. The new request follows on the next cycle.
@@ -100,7 +134,6 @@ module uncached_instruction_tb;
         check(bus.instruction_read && bus.instruction_address == 32'h1020 && !fetch.hit && !fetch.access_fault,
             "cross-page redirect changed a waiting beat");
         tick();
-        bus.instruction_data = 64'hdead0bad_dead0bad;
         bus.instruction_wait = 0;
         polls = 0;
         #1;
@@ -109,15 +142,12 @@ module uncached_instruction_tb;
                 "old page's beat completed a lookup redirected to the same offset");
             tick();
             polls++;
-            bus.instruction_data = 64'h2024aaaa_2020bbbb;
             #1;
         end
-        bus.instruction_data = 64'h2024aaaa_2020bbbb;
         #1;
-        check(fetch.hit && !fetch.access_fault && fetch.read_data == 32'h2024aaaa,
+        check(fetch.hit && !fetch.access_fault && fetch.read_data == memory_word(fetch.address),
             "redirected fetch did not complete with its own beat");
         tick();
-        bus.instruction_data = 64'h12345678_abcdef01;
 
         // The saved beat fails after the redirect. Its error belongs to the old
         // line: the redirected lookup neither faults now nor inherits the fault.
@@ -197,7 +227,6 @@ module uncached_instruction_tb;
         check(!fetch.access_fault && !fetch.hit && bus.instruction_address == 32'h3c0,
             "redirect to A presented A's cleared fault or abandoned B's waiting beat");
         tick();
-        bus.instruction_data = 64'h3c4bbbbb_3c0bbbbb;
         bus.instruction_wait = 0;
         polls = 0;
         #1;
@@ -208,13 +237,11 @@ module uncached_instruction_tb;
             polls++;
             #1;
         end
-        bus.instruction_data = 64'h3a4aaaaa_3a0aaaaa;
         #1;
-        check(fetch.hit && !fetch.access_fault && fetch.read_data == 32'h3a0aaaaa,
+        check(fetch.hit && !fetch.access_fault && fetch.read_data == memory_word(fetch.address),
             "fresh beat for A did not complete with A's data");
         tick();
         check(completions == earlier_completions + 2, "B's drain and A's fresh beat must each complete once");
-        bus.instruction_data = 64'h12345678_abcdef01;
         fetch.address = 32'h80;
 
         bus.instruction_wait = 1;
@@ -261,7 +288,7 @@ module uncached_instruction_tb;
             polls++;
             #1;
         end
-        check(bus.instruction_address[31:3] == fetch.address[31:3] && fetch.read_data == 32'habcdef01,
+        check(bus.instruction_address[31:3] == fetch.address[31:3] && fetch.read_data == memory_word(fetch.address),
             "fetch after a disabled wait returned another beat");
         tick();
         check(completions == earlier_completions + 1, "fetch after a disabled wait completed an extra beat");

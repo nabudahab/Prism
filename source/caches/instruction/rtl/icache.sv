@@ -11,10 +11,11 @@
 // Instruction cache with 2**INDEX_W sets of WAYS lines of LINE_BYTES bytes and
 // one outstanding refill. The parameters default to the manifest geometry in
 // icache_uarch_pkg; WAYS is a power of two up to 8 and LINE_BYTES a power of
-// two of at least one 64-bit beat. Each hit supplies one 32-bit word; the core
-// assembles instructions that cross a word boundary. A refill reads the line's
-// beats in address order and installs the line on its last beat. A miss prefers
-// an invalid way before consulting the configured policy.
+// two of at least one 64-bit beat. Each hit supplies the addressed 32-bit word
+// and its whole 64-bit beat; the core assembles instructions that cross a word
+// boundary. A refill reads the line's beats in address order and installs the
+// line on its last beat. A miss prefers an invalid way before consulting the
+// configured policy.
 // Requests complete on rising clk edges. Asynchronous active-low n_rst
 // invalidates lines and cancels the refill. Invalidation drains the refill's
 // current beat before acknowledging a clean view.
@@ -100,6 +101,7 @@ module icache #(
     // only with hit; prediction may inspect the unqualified bank output in parallel.
     assign hit_beat = way_beat[hit_way];
     assign fetch.read_data = fetch.address[2] ? hit_beat[63:32] : hit_beat[31:0];
+    assign fetch.read_beat = hit_beat;
 
     logic [WAYS-1:0] valid_ways;
     for (genvar way = 0; way < WAYS; way++) begin : validity

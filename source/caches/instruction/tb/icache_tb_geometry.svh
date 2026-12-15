@@ -3,7 +3,7 @@
 // beat address while poisoned; a failing beat carries inverted words. A monitor
 // checks that each refill presents its line's beats in address order from the
 // line's first byte and holds each address while it waits. The program checks
-// that every hit returns memory's word, that WAYS lines of one set stay resident,
+// that every hit returns memory's word and beat, that WAYS lines of one set stay resident,
 // that the conflicting line stays resident, that a refill
 // failing on its last beat leaves no stale hit in the replaced way, that
 // invalidation during a refill stops after the current beat and clears every
@@ -43,6 +43,7 @@
             wire fetch_hit = fetch.hit;
             wire fetch_fault = fetch.access_fault;
             wire [31:0] fetch_data = fetch.read_data;
+            wire [63:0] fetch_beat = fetch.read_beat;
             wire invalidate_done = fetch.invalidate_done;
             wire refill_pending = bus.instruction_read;
             assign fetch.address = fetch_address;
@@ -118,7 +119,7 @@
             end
 
             // Fetches one word until hit or access_fault and returns 1 on a
-            // fault. A hit must return memory's word.
+            // fault. A hit must return memory's word and beat.
             task automatic fetch_word(input word_t address, output bit faulted);
                 int cycles;
                 @(negedge clk);
@@ -141,11 +142,8 @@
                     $fatal(1, "Trial %0d: hit and access_fault together at %08x", trial, address);
                 end
                 if (fetch_hit) begin
-                    assert (fetch_data == memory_word(address))
-                    else begin
-                        $fatal(1, "Trial %0d: word %08x read %08x, expected %08x", trial, address,
-                            fetch_data, memory_word(address));
-                    end
+                    check_instruction_hit(address, fetch_hit, fetch_fault, fetch_data, fetch_beat,
+                        memory_word(address & ~32'h7), memory_word((address & ~32'h7) + 4));
                 end
                 @(negedge clk);
                 fetch_enable = 1'b0;

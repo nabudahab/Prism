@@ -322,6 +322,8 @@ module verification_env #(
         direct_fetch.invalidate_done = direct_fetch.invalidate;
         direct_data.clean_done = direct_data.clean;
         direct_fetch.read_data = direct_fetch.hit ? read_word(direct_fetch.address) : '0;
+        direct_fetch.read_beat = direct_fetch.hit ?
+            {read_word((direct_fetch.address & ~32'h7) + 4), read_word(direct_fetch.address & ~32'h7)} : '0;
         direct_data.hit = n_rst && direct_ready;
         direct_data.access_fault = 0;
         direct_data.writeback_failed = 0;
