@@ -32,11 +32,8 @@ compile_commands.json
 vivado_pid*.str
 
 # Editor state and generated language-server configuration.
-/.vscode/*
-!/.vscode/c_cpp_properties.json
-!/.vscode/extensions.json
-!/.vscode/settings.json
-!/.vscode/tasks.json
+/.vscode/
+/.zed/
 /.idea/
 /.slang/server.json
 /.slang/local/
