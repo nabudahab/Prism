@@ -17,7 +17,7 @@ enum {
     CORR, COWR, CORW, COWW,
     MP, MP_FENCE, MP_LINE, MP_LINE_FENCE,
     SB, SB_FENCE, SB_LINE, SB_LINE_FENCE,
-    LB, TWO_PLUS_TWO_W, WRC, WRC_FENCE, IRIW, IRIW_FENCE,
+    LB, TWO_PLUS_TWO_W, R, R_FENCE, WRC, WRC_FENCE, IRIW, IRIW_FENCE,
     TESTS
 };
 
@@ -25,7 +25,7 @@ static const char *const names[TESTS] = {
     "CoRR", "CoWR", "CoRW", "CoWW",
     "MP", "MP_fence", "MP_line", "MP_line_fence",
     "SB", "SB_fence", "SB_line", "SB_line_fence",
-    "LB", "2+2W_fence", "WRC", "WRC_fence", "IRIW", "IRIW_fence"
+    "LB", "2+2W_fence", "R", "R_fence", "WRC", "WRC_fence", "IRIW", "IRIW_fence"
 };
 
 enum {
@@ -239,6 +239,16 @@ static void body(uint32_t test, uint32_t hart)
             break;
         }
 
+        case R:
+        case R_FENCE: {
+            // TODO (user exercise): implement the 2-hart RVWMO "R" litmus test.
+            //   Hart 0: *x = 1; [fence w, w for R_FENCE]; *y = 1;
+            //   Hart 1: *y = 2; [fence rw, rw (or w, r) for R_FENCE]; first = *x;
+            // Use inline assembly with `.balign 8` and adjacent memory ops (like
+            // MP/SB above) so the compiler does not insert branches between them.
+            break;
+        }
+
         case WRC:
         case WRC_FENCE: {
             if (hart == 0) {
@@ -355,6 +365,22 @@ static void collect(uint32_t test, uint32_t iteration, uint32_t placement)
         case TWO_PLUS_TWO_W: {
             outcome = 2u * (x == 2) + (y == 2);
             forbidden = outcome == 0 || (x != 1 && x != 2) || (y != 1 && y != 2);
+            break;
+        }
+
+        case R:
+        case R_FENCE: {
+            // TODO (user exercise): classify the "R" outcome from Hart 1's load
+            // `b` (value read from x, expected 0 or 1) and final memory `y`
+            // (expected 1 or 2).
+            // - Interesting weak outcome: y == 2 && b == 0
+            //   (W0(x)=1 -ppo-> W0(y)=1 -co-> W1(y)=2 -ppo-> R1(x)=0 -fr-> W0(x)=1)
+            // - Set `outcome` to a 2-bit bin index from (y == 2) and b.
+            // - Set `forbidden` on impossible values OR (test == R_FENCE && y == 2 && b == 0).
+            // - Set `allowed` when !forbidden && (y == 2 && b == 0).
+            outcome = 0;
+            forbidden = 0;
+            allowed = 0;
             break;
         }
 
