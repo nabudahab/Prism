@@ -154,6 +154,54 @@ module datapath #(
         FENCE_IDLE, FENCE_ACCESS, FENCE_CLEAN, FENCE_INVALIDATE, FENCE_RELEASE, FENCE_DONE
     } fence_state_t;
     fence_state_t fence_state;
+    word_t imm_id;
+
+    // One instruction packet per pipeline boundary.
+    // All branches resolve in EX and the single memory instruction owns the port.
+    pipeline_packet_t ifid_r;
+    pipeline_packet_t ifid_n;
+    pipeline_packet_t idex_r;
+    pipeline_packet_t idex_payload;
+    logic idex_occupied;
+    pipeline_packet_t idex_n;
+    pipeline_packet_t exmem_n;
+    pipeline_packet_t memwb_r;
+    pipeline_packet_t memwb_n;
+
+    instruction_t idinstruction; // NOP-substituted decode view used to form register indices.
+
+    logic branch_mispredict; // Resolved EX instruction needs recovery when it advances.
+    logic branch_alignment_fault; // EX's taken target is misaligned; never set with C.
+
+    // Payload readiness/loads and architectural consumption are distinct.
+    // max_fanout replicates the final gate of each wide capture enable per
+    // register group; the enables select on dcache.hit below the flow cases.
+    (* max_fanout = 64 *) logic ifid_payload_en; // Early payload capture; ifid_action separately decides occupancy.
+    (* max_fanout = 64 *) logic pc_timing_en;
+    logic ifid_en; // Fetch is accepted into occupied IF/ID and may advance the fetch PC.
+    (* max_fanout = 64 *) logic idex_en; // EX can accept a decode replacement; independent of decode validity.
+    (* max_fanout = 64 *) logic exmem_en; // MEM can accept the next EX payload, including an invalid bubble.
+    logic memwb_en; // A surviving MEM packet transfers to WB exactly once.
+    logic data_complete;
+    logic wb_fresh; // MEM/WB loaded at the preceding rising edge; qualifies commit once.
+    logic retire_fire; // One surviving WB occupant commits at the closing rising edge.
+    logic decode_csr_wait; // A SYSTEM instruction waits for older work, or ID waits for an interrupt-control write.
+    logic fetch_ready; // I-cache produces a hit or a retained fault response.
+    logic ex_ready; // MEM capacity plus interrupt, fence and divide permission.
+    logic mem_ready; // MEM slot is empty or its current packet is consumed on this edge.
+    logic decode_advance; // Decode packet leaves IF/ID; hazard logic may insert a bubble in ID/EX.
+    logic ex_fire; // Current EX occupant is consumed; gates predictor update and branch redirect.
+    logic redirect_ex;
+    logic trap_request_valid; // Stable until the shared CSR-entry and redirect edge.
+    logic mret_in_ex;
+    logic mret_in_mem;
+    logic mret_in_wb;
+    logic mret_hold; // A return drains through WB while younger work is discarded.
+    logic mret_accept; // The WB return commits status and redirects on this edge.
+    stage_action_t ifid_action;
+    stage_action_t idex_action;
+    stage_action_t exmem_action;
+    stage_action_t memwb_action;
 
     // A data fence leaves MEM in order and transfers the obligation to clean
     // to this FSM. Only FENCE.I keeps its MEM slot and discards younger fetches.
@@ -226,54 +274,6 @@ module datapath #(
         end
     end
 
-    word_t imm_id;
-
-    // One instruction packet per pipeline boundary.
-    // All branches resolve in EX and the single memory instruction owns the port.
-    pipeline_packet_t ifid_r;
-    pipeline_packet_t ifid_n;
-    pipeline_packet_t idex_r;
-    pipeline_packet_t idex_payload;
-    logic idex_occupied;
-    pipeline_packet_t idex_n;
-    pipeline_packet_t exmem_n;
-    pipeline_packet_t memwb_r;
-    pipeline_packet_t memwb_n;
-
-    instruction_t idinstruction; // NOP-substituted decode view used to form register indices.
-
-    logic branch_mispredict; // Resolved EX instruction needs recovery when it advances.
-    logic branch_alignment_fault; // EX's taken target is misaligned; never set with C.
-
-    // Payload readiness/loads and architectural consumption are distinct.
-    // max_fanout replicates the final gate of each wide capture enable per
-    // register group; the enables select on dcache.hit below the flow cases.
-    (* max_fanout = 64 *) logic ifid_payload_en; // Early payload capture; ifid_action separately decides occupancy.
-    (* max_fanout = 64 *) logic pc_timing_en;
-    logic ifid_en; // Fetch is accepted into occupied IF/ID and may advance the fetch PC.
-    (* max_fanout = 64 *) logic idex_en; // EX can accept a decode replacement; independent of decode validity.
-    (* max_fanout = 64 *) logic exmem_en; // MEM can accept the next EX payload, including an invalid bubble.
-    logic memwb_en; // A surviving MEM packet transfers to WB exactly once.
-    logic data_complete;
-    logic wb_fresh; // MEM/WB loaded at the preceding rising edge; qualifies commit once.
-    logic retire_fire; // One surviving WB occupant commits at the closing rising edge.
-    logic decode_csr_wait; // A SYSTEM instruction waits for older work, or ID waits for an interrupt-control write.
-    logic fetch_ready; // I-cache produces a hit or a retained fault response.
-    logic ex_ready; // MEM capacity plus interrupt, fence and divide permission.
-    logic mem_ready; // MEM slot is empty or its current packet is consumed on this edge.
-    logic decode_advance; // Decode packet leaves IF/ID; hazard logic may insert a bubble in ID/EX.
-    logic ex_fire; // Current EX occupant is consumed; gates predictor update and branch redirect.
-    logic redirect_ex;
-    logic trap_request_valid; // Stable until the shared CSR-entry and redirect edge.
-    logic mret_in_ex;
-    logic mret_in_mem;
-    logic mret_in_wb;
-    logic mret_hold; // A return drains through WB while younger work is discarded.
-    logic mret_accept; // The WB return commits status and redirects on this edge.
-    stage_action_t ifid_action;
-    stage_action_t idex_action;
-    stage_action_t exmem_action;
-    stage_action_t memwb_action;
     control_if        ctif(); // Instruction decoder
     branch_control_if bctif(); // Base resolves in EX
     register_file_if #(
