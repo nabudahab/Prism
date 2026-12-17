@@ -674,6 +674,9 @@ follow [integration](integration.md#4-expose-the-output). Storage capacity comes
 | --- | --- | --- |
 | `name` | No | Descriptive platform name; the system manifest's `board.platform` selects the platform by its directory name |
 | `part` | Yes | FPGA device identifier |
+| `family` | For Quartus | FPGA device family name (for example, `"Agilex 3"`) |
+| `toolchain` | No | Default `TOOLCHAIN` for this platform; defaults to `"vivado"` |
+| `programmer` | No | Default `PROGRAMMER` for this platform; defaults to `"vivado"` |
 | `extends` | No | Parent platform manifest |
 | `system_clock.input_port`, `.reset_port` | Yes | Oscillator input and reset port names |
 | `system_clock.reset_active` | No | Reset button level that holds the system in reset: `"low"` (default) or `"high"` |

@@ -220,7 +220,10 @@ class Vivado:
         return text.splitlines()[0] if text else 'unavailable'
 
     def check(self, design):
-        """Vivado builds every board design that board_design accepts."""
+        """Vivado builds board designs targeting Vivado-compatible platforms."""
+        if design.platform.get('toolchain', 'vivado') == 'quartus':
+            raise ValueError(f'TOOLCHAIN=vivado cannot build Quartus platform {design.board.platform}; '
+                             'use TOOLCHAIN=quartus')
 
     def write(self, design, stage, goal):
         self.design, self.directory = design, design.directory

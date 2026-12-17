@@ -16,7 +16,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from scripts.build import manifests
+from scripts.build import manifests, toolchains
 from scripts.build.components import Components
 
 
@@ -38,11 +38,22 @@ def load_platform(path):
     return manifests.load_inherited(path, manifests.COMPONENT, PATH_KEYS)
 
 
-def platform_part(name=None):
+def platform_defaults(name=None):
+    """Return the platform's FPGA part, optional family, and default tool selections."""
     if name is None:
         names = sorted(path.parent.name for path in ROOT.glob('source/platform/*/platform.toml') if path.is_file())
         raise ValueError('SoC FPGA builds require PLATFORM=<name>. Available platforms: ' + (', '.join(names) or 'none'))
-    return part_number(load_platform(platform_path(name))[0])
+    data = load_platform(platform_path(name))[0]
+    return {
+        'part': part_number(data),
+        'family': data.get('family'),
+        'toolchain': data.get('toolchain', toolchains.DEFAULT),
+        'programmer': data.get('programmer', toolchains.DEFAULT_PROGRAMMER),
+    }
+
+
+def platform_part(name=None):
+    return platform_defaults(name)['part']
 
 
 def part_number(data):

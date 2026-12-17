@@ -186,7 +186,7 @@ line for each affected runner or case; a missing required tool stops the suite
 ## FPGA build stages
 
 `synth`, `route`, `bitstream`, `program` and `upload` are separate steps.
-This section and the next describe the default `TOOLCHAIN=vivado`; with
+This section and the next describe `TOOLCHAIN=vivado`; with
 another [toolchain](#fpga-toolchains), its place-and-route tool takes Vivado's
 part in each attempt.
 `route`, `gls` and `bitstream` synthesize first and reuse the netlist of an
@@ -213,12 +213,14 @@ toolchain, its version and the files that identify it, and the reports beside th
 
 ## FPGA toolchains
 
-`TOOLCHAIN` chooses the tools that build a system. `vivado` is the default and
-supports every FPGA verb.
+`TOOLCHAIN` chooses the tools that build an FPGA target. The selected
+[platform manifest](manifests.md#platforms) sets the default (`vivado` when
+omitted, `quartus` on `axc3000`).
 
 | `TOOLCHAIN` | Synthesis | Place, route and image | Verbs |
 | --- | --- | --- | --- |
 | `vivado` | Vivado | Vivado | Every FPGA verb |
+| `quartus` | Quartus Prime Pro (`quartus_sh`) | — | SoC `synth` |
 | `vivado-placebo` | Vivado, written as EDIF with its constraints | `placebo bitstream` | System `synth`, `route`, `bitstream` |
 | `placebo` | `placebo synth` | `placebo bitstream` | System `synth`, `route`, `bitstream`; SoC `synth` |
 | `openxc7` | Yosys with the yosys-slang frontend | nextpnr-xilinx, fasm2frames and xc7frames2bit | System `synth`, `route`, `bitstream` |
@@ -299,6 +301,15 @@ builds record `"setup-hold"`.
   of `[board.spi]` uses other commands, so a system with SPI inputs on board
   pins builds with Vivado;
 - a physical port lacks `PACKAGE_PIN` or `IOSTANDARD`.
+
+`TOOLCHAIN=quartus` synthesizes a SoC hierarchy for an Altera FPGA whose
+platform manifest declares `family` and `toolchain = "quartus"` (such as
+`PLATFORM=axc3000`). It runs Quartus Prime Pro with virtual pins on non-clock
+top-level ports, `VERILOG_CU_MODE MFCU` and `SYNTHESIS=1`, and writes
+`prism_synth.syn.rpt` into `synth/<boundary>/quartus/`. `GOAL=fmax` selects
+`HIGH PERFORMANCE EFFORT` and `GOAL=area` selects `AGGRESSIVE AREA`
+(`scripts/quartus/strategies.toml`). `PROGRAMMER=quartus` loads a `.sof` image
+with `quartus_pgm`.
 
 `gls` and SoC `route` use `TOOLCHAIN=vivado`.
 
@@ -409,7 +420,7 @@ Placebo applies these options during its own synthesis, so
 | `IMAGE` | `sim` | Prepared image instead of source |
 | `APP` | `sim`, `upload` | Built application ELF. Upload also accepts a binary |
 | `BOUNDARY` | `synth`, `route`, `gls` | [Hardware boundary](#hardware-boundaries) |
-| `PLATFORM` | SoC `synth`, `route`, `gls` | Directory under `source/platform/` that supplies the FPGA part, such as `nexys_video`. Required |
+| `PLATFORM` | SoC `synth`, `route`, `gls` | Directory under `source/platform/` that supplies the FPGA part and default toolchain, such as `nexys_video` or `axc3000`. Required |
 | `NETLIST` | `gls` | `functional`, `routed` or `timing` (default) |
 | `CYCLES` | `gls` | Fixed comparison window. Default uses the RTL reference halt cycle |
 | `MAX_CYCLES` | SoC bench runs, `benchmark`, `gls` | Failure limit in CPU cycles. Default 5,000,000, or 2,000,000 with GLS `BOUNDARY`. Case tables can set their own limit |
@@ -419,18 +430,18 @@ Placebo applies these options during its own synthesis, so
 | `PROFILE` | `benchmark`, `sim APP=...` | Set `1` to [profile each hart with a probe](verification.md#profile-stalls-and-compare-runs) |
 | `PROFILE_TRACE` | `benchmark`, `sim APP=...` | Maximum cycle-trace rows per hart. Requires `PROFILE=1` |
 | `CACHE_OPT` | `benchmark`, `sim APP=...` | Set `1` with `PROFILE=1` for [cache analysis](verification.md#compare-cache-misses-with-belady-opt) |
-| `SIMULATOR`, `GUI` | Directed SoC runs | Default is Verilator in batch mode. Use `SIMULATOR=xsim GUI=1` for the Xsim viewer |
-| `TOOLCHAIN` | `check`, `synth`, `route`, `gls`, `bitstream` | [FPGA toolchain](#fpga-toolchains): `vivado` (default), `placebo`, `vivado-placebo` or `openxc7`. `check` applies it to a system manifest |
-| `THREADS` | `synth`, `route`, `gls`, `bitstream` | Vivado threads, Placebo workers or nextpnr-xilinx threads, 1–8, default 4. SoC place and route uses a fixed limit of four |
+| `SIMULATOR`, `GUI` | Directed SoC runs and standalone component benches | `verilator` (default), `xsim` or `questa`. Set `GUI=1` with `SIMULATOR=xsim` or `SIMULATOR=questa` to open the waveform viewer |
+| `TOOLCHAIN` | `check`, `synth`, `route`, `gls`, `bitstream` | [FPGA toolchain](#fpga-toolchains): `vivado`, `quartus`, `placebo`, `vivado-placebo` or `openxc7`. Defaults to the platform's `toolchain` (`vivado` when omitted). `check` applies it to a system manifest |
+| `THREADS` | `synth`, `route`, `gls`, `bitstream` | Vivado, Quartus, Placebo or nextpnr-xilinx threads, 1–8, default 4. SoC place and route uses a fixed limit of four |
 | `JOBS` | `sim`, `benchmark` | Parallel C++ compile jobs for each Verilator model. Default is the number of CPUs the command may use. A model built with another value is reused |
 | `GOAL` | `synth`, `route`, `gls`, `bitstream` | [Synthesis goal](#synthesis-goal-and-effort): `fmax` (default) or `area` |
 | `EFFORT` | `route`, `gls`, `bitstream` | [Place-and-route effort](#synthesis-goal-and-effort): `low`, `medium` (default), `high` or `max` |
 | `INSTANCE` | `upload` | System SoC instance or UART bridge |
 | `PORT` | `upload` | Serial device; required |
 | `MONITOR`, `RESTART` | `upload` | Both default to `0`. Set `MONITOR=1` to read UART output or `RESTART=1` to restart a retained bridge application |
-| `PROGRAMMER` | `program` | `vivado` (default) or `openfpgaloader` |
+| `PROGRAMMER` | `program` | `vivado`, `quartus` or `openfpgaloader`. Defaults to the platform's `programmer` (`vivado` when omitted) |
 | `HW_TARGET`, `HW_SERVER` | `program` | With `PROGRAMMER=vivado`: cable-name filter (default `*`) and hardware server (default `localhost:3121`) |
-| `CABLE` | `program` | With `PROGRAMMER=openfpgaloader`: its `--cable` value. Default lets openFPGALoader choose |
+| `CABLE` | `program` | With `PROGRAMMER=openfpgaloader` or `PROGRAMMER=quartus`: cable name. Default lets the programmer choose |
 | `BITSTREAM` | `program` | Explicit image; bypasses manifest matching |
 | `OUTPUT_DIR` | `sdk` | Application directory; required |
 | `ARGS` | Directed SoC runs, `benchmark` | Extra script options |
@@ -451,7 +462,9 @@ SoC synthesis, GLS and `sim APP=...`. A system's `[clocks]` supplies board clock
 | --- | --- |
 | `CROSS_COMPILE` | RISC-V GNU tool prefix. Repository commands and the examples under `examples/` default to `riscv-none-elf-`; Prism's PlatformIO platform uses it when set, and its pinned xPack package otherwise |
 | `CXX`, `VERILATOR` | Host C++ compiler that builds Verilator models and the Spike adapter, and Verilator executable |
-| `VIVADO`, `XVLOG`, `XELAB`, `XSIM` | Vendor tool executable overrides |
+| `VIVADO`, `XVLOG`, `XELAB`, `XSIM` | Vivado and Xsim executable overrides |
+| `QUARTUS_ROOTDIR`, `QUARTUS_SH`, `QUARTUS_PGM` | Quartus Prime Pro install directory and executable overrides; defaults are `quartus_sh` and `quartus_pgm` on `PATH` |
+| `QUESTA_BIN`, `VLIB`, `VLOG`, `VSIM` | Questa bin directory and executable overrides; defaults are `vlib`, `vlog` and `vsim` on `PATH` |
 | `PLACEBO`, `PLACEBO_YOSYS`, `OPENFPGALOADER` | Placebo, the Yosys that Placebo's Yosys frontend runs, and openFPGALoader executables |
 | `PLACEBO_GRAPH`, `PLACEBO_DB_ROOT` | Placebo's compiled device graph, with its `.nodes` index beside it, and its device database directory. Required for Placebo place and route |
 | `PLACEBO_FRONTEND` | Placebo's RTL frontend, `yosys` or `slang`. Default lets Placebo choose |

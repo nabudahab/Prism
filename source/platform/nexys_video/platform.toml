@@ -1,6 +1,8 @@
 # Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
 name = "nexys_video"
 part = "xc7a200tsbg484-1"
+toolchain = "vivado"
+programmer = "vivado"
 
 # Static adapter generates requested rates as vco_hz / integer divider.
 # A divider of 10 uses the 100-MHz input directly; other domains consume MMCM outputs.

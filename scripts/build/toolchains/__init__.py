@@ -23,9 +23,9 @@ import shutil
 import subprocess
 from typing import Protocol
 
-NAMES = ('vivado', 'placebo', 'vivado-placebo', 'openxc7')
+NAMES = ('vivado', 'placebo', 'vivado-placebo', 'openxc7', 'quartus')
 DEFAULT = 'vivado'
-PROGRAMMERS = ('vivado', 'openfpgaloader')
+PROGRAMMERS = ('vivado', 'openfpgaloader', 'quartus')
 DEFAULT_PROGRAMMER = 'vivado'
 
 
@@ -98,6 +98,9 @@ def load(name, *, output, threads, run, environ=None):
     if name == 'openxc7':
         from scripts.build.toolchains.openxc7 import OpenXC7
         return OpenXC7(output=output, threads=threads, run=run, environ=environ)
+    if name == 'quartus':
+        from scripts.build.toolchains.quartus import Quartus
+        return Quartus(output=output, threads=threads, run=run, environ=environ)
     raise ValueError('TOOLCHAIN must be one of ' + ', '.join(NAMES))
 
 
@@ -145,5 +148,8 @@ def program_command(programmer, bitstream, values, environ=None):
         if 'CABLE' in values:
             command += ['--cable', values['CABLE']]
         return [*command, str(bitstream)], ('HW_TARGET', 'HW_SERVER')
+    if programmer == 'quartus':
+        from scripts.build.toolchains.quartus import program_command as quartus_program
+        return quartus_program(bitstream, values, environ), ('HW_TARGET', 'HW_SERVER')
     from scripts.build.toolchains.vivado import program_command as vivado_program
     return vivado_program(bitstream, values, environ), ('CABLE',)

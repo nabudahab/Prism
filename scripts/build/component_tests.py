@@ -19,6 +19,7 @@ from scripts.build.components import Components, path_list
 from scripts.build.memory import generate
 from scripts.build import artifacts, manifests
 from scripts.build import bench_cases
+from scripts.build import simulators
 from scripts.build import vendor
 from scripts.build.bench_bindings import require_covered
 from scripts.build.objects import simulation_bench
@@ -72,6 +73,8 @@ REQUIREMENTS = {
     'riscv-gcc': (_tool('CROSS_COMPILE', 'riscv-none-elf-', 'gcc'), False,
                   'set CROSS_COMPILE to a RISC-V GCC prefix (docs/getting-started.md)'),
     'vivado': (_tool('VIVADO', 'vivado'), True, 'put Vivado on PATH'),
+    'questa': (lambda: shutil.which(simulators.tool('VSIM', 'vsim', bin_env='QUESTA_BIN')) is not None,
+               True, 'put Questa on PATH or set QUESTA_BIN'),
     'placebo': (placebo_available, True,
                 'put placebo on PATH and set PLACEBO_GRAPH and PLACEBO_DB_ROOT (docs/build-system.md)'),
     'openxc7': (openxc7_available, True,
@@ -100,14 +103,8 @@ def supplied_map():
     return manifests.load_inherited(COMPONENT_FIXTURE, manifests.SOC, manifests.SOC_PATHS)[0]['memory']
 
 
-def compile_bench(manifest, bench, model, *, parameters=None, entrypoint=None, components=None, memory=None):
-    """Build a standalone bench against one component entry point.
-
-    The supplied memory map's generated headers come first on the include path,
-    so benches can use the map's PRISM_* constants. The caller binds model to
-    the artifact store for the compilation and simulation session, and supplies
-    entrypoint when the component declares several.
-    """
+def _prepare_bench(manifest, bench, generated, *, entrypoint=None, components=None, memory=None):
+    """Resolve sources and write generated headers for a standalone component bench."""
     components = components or Components()
     manifest = Path(manifest).resolve()
     record = components.load(manifest)
@@ -122,15 +119,12 @@ def compile_bench(manifest, bench, model, *, parameters=None, entrypoint=None, c
                                for path in components.closure(manifest.parent / dependency)] + [manifest]))
     includes = [path.parent / directory for path in paths
                 for directory in components.records[path].get('include_dirs', [])]
-    model = Path(model)
-    generated = model / 'generated'
+    generated = Path(generated)
     generated.mkdir(parents=True, exist_ok=True)
     if memory is None:
         memory = supplied_map()
     generate(ROOT, {'memory': str(memory)}, generated,
              components=((path, components.records[path]) for path in paths))
-    # The bench's directory holds its test-only includes, such as device models;
-    # they reach the include path and the fingerprint but never the entry point.
     bench_directory = Path(bench).resolve().parent
     from scripts.build.fabric import configuration
     (generated / 'fabric_config.vh').write_text(
@@ -148,6 +142,21 @@ def compile_bench(manifest, bench, model, *, parameters=None, entrypoint=None, c
         if channel == 'data':
             coherent_line = check_coherent_line(cache, cache_path, fabric, manifest)
     (generated / 'coherence_config.vh').write_text(coherence_configuration(coherent_line, fabric, manifest))
+    return components, record, sources, paths, bench_directory, includes, memory
+
+
+def compile_bench(manifest, bench, model, *, parameters=None, entrypoint=None, components=None, memory=None):
+    """Build a standalone bench against one component entry point.
+
+    The supplied memory map's generated headers come first on the include path,
+    so benches can use the map's PRISM_* constants. The caller binds model to
+    the artifact store for the compilation and simulation session, and supplies
+    entrypoint when the component declares several.
+    """
+    model = Path(model)
+    generated = model / 'generated'
+    components, record, sources, paths, bench_directory, includes, memory = _prepare_bench(
+        manifest, bench, generated, entrypoint=entrypoint, components=components, memory=memory)
     command = [os.environ.get('VERILATOR', 'verilator'), '--binary', '--timing', '--assert',
                '--timescale-override', '1ns/1ps', '--build-jobs', str(artifacts.verilator_jobs()),
                *artifacts.compiler_flags(), *['-Wno-' + warning for warning in record.get('lint_waivers', [])],
@@ -180,7 +189,7 @@ def find_bench(components, manifest, name):
 
 
 def run_bench(manifest, name, output, action, components, *, selected=None,
-              case_name=None, honor_description=False):
+              case_name=None, honor_description=False, simulator=simulators.DEFAULT, gui=False):
     bench = find_bench(components, manifest, name)
     entries = components.records[manifest].get('entrypoints', {})
     entrypoint = None
@@ -196,7 +205,7 @@ def run_bench(manifest, name, output, action, components, *, selected=None,
                          'Use parameters for a standalone component bench')
     if not selected.cases:
         _run_bench(manifest, name, bench, output, action, components,
-                   entrypoint=entrypoint, parameters=selected.parameters)
+                   entrypoint=entrypoint, parameters=selected.parameters, simulator=simulator, gui=gui)
         return
     for case in bench_cases.available(selected, None, honor_description=honor_description):
         if case_name not in (None, case['name']):
@@ -209,7 +218,7 @@ def run_bench(manifest, name, output, action, components, *, selected=None,
         _run_bench(manifest, name, bench, output / case['name'], action, components,
                    entrypoint=entrypoint, parameters=parameters,
                    plusargs=case.get('plusargs', []), memory=case.get('memory'),
-                   timeout=case.get('timeout', 600), model_root=output)
+                   timeout=case.get('timeout', 600), model_root=output, simulator=simulator, gui=gui)
 
 
 def standalone_target(manifest, name, components, *, description=None):
@@ -218,38 +227,76 @@ def standalone_target(manifest, name, components, *, description=None):
     selected = description if explicit else simulation_bench(source, None)
 
     def run(output, action, values, case_name=None):
-        bench_cases.reject_options(values, bench_cases.SV_OPTIONS, 'a standalone component bench',
+        bench_cases.reject_options(values, bench_cases.SV_OPTIONS - {'SIMULATOR', 'GUI'},
+                                   'a standalone component bench',
                                    'Use its bench description for parameters and plusargs')
-        missing(['verilator'], f'sim {manifest}')
+        simulator = values.get('SIMULATOR', simulators.DEFAULT)
+        requirement = {'xsim': 'vivado', 'questa': 'questa'}.get(simulator, simulator)
+        absent = missing([requirement], f'sim {manifest}')
+        if absent:
+            raise ValueError(f'sim {manifest} needs ' + '; '.join(absent))
         run_bench(manifest, name, output, action, components,
-                  selected=selected, case_name=case_name, honor_description=explicit)
+                  selected=selected, case_name=case_name, honor_description=explicit,
+                  simulator=simulator, gui=values.get('GUI', False))
 
     names = tuple(case['name'] for case in bench_cases.available(selected, None, honor_description=explicit))
     return bench_cases.BenchTarget(name, source, names, run)
 
 
 def _run_bench(manifest, name, bench, output, action, components, *, entrypoint=None,
-               parameters=None, plusargs=(), memory=None, timeout=600, model_root=None):
+               parameters=None, plusargs=(), memory=None, timeout=600, model_root=None,
+               simulator=simulators.DEFAULT, gui=False):
     with artifacts.session() as budget:
-        if model_root is None:
-            model_path = output / 'models' / name
+        if simulator == 'verilator':
+            if model_root is None:
+                model_path = output / 'models' / name
+            else:
+                # Keep case results separate while sharing models with equal elaboration inputs.
+                # compile_model also checks the compiler, command and contents of these inputs.
+                selected_map = Path(memory or supplied_map()).resolve()
+                identity = [manifest, bench, entrypoint or '', selected_map,
+                            *(f'{key}={value}' for key, value in sorted((parameters or {}).items()))]
+                model_path = artifacts.model_directory(model_root, name, identity)
+            model = budget.bind(model_path, generated=True)
+            executable = compile_bench(manifest, bench, model, components=components, entrypoint=entrypoint,
+                                       parameters=parameters, memory=memory)
+            command = [str(executable), *['+' + value.removeprefix('+') for value in plusargs]]
+            action.record['commands'].append({'argv': command, 'cwd': str(model)})
+            log = output / f'{name}.log'
+            artifacts.execute(command, log, cwd=model, timeout=timeout)
+            text = log.read_text()
+            if 'PASS' not in text:
+                raise RuntimeError(f'{name} failed; see {log}')
         else:
-            # Keep case results separate while sharing models with equal elaboration inputs.
-            # compile_model also checks the compiler, command and contents of these inputs.
-            selected_map = Path(memory or supplied_map()).resolve()
-            identity = [manifest, bench, entrypoint or '', selected_map,
-                        *(f'{key}={value}' for key, value in sorted((parameters or {}).items()))]
-            model_path = artifacts.model_directory(model_root, name, identity)
-        model = budget.bind(model_path, generated=True)
-        simulator = compile_bench(manifest, bench, model, components=components, entrypoint=entrypoint,
-                                  parameters=parameters, memory=memory)
-        command = [str(simulator), *['+' + value.removeprefix('+') for value in plusargs]]
-        action.record['commands'].append({'argv': command, 'cwd': str(model)})
-        log = output / f'{name}.log'
-        artifacts.execute(command, log, cwd=model, timeout=timeout)
-        text = log.read_text()
-        if 'PASS' not in text:
-            raise RuntimeError(f'{name} failed; see {log}')
+            output = Path(output).resolve()
+            output.mkdir(parents=True, exist_ok=True)
+            if not gui:
+                simulators.cleanup(simulator, output)
+            _, record, sources, _, bench_directory, includes, _ = _prepare_bench(
+                manifest, bench, output / 'generated', entrypoint=entrypoint, components=components, memory=memory)
+            stages, _ = simulators.build_stages(
+                simulator,
+                sources=[*dict.fromkeys(sources), bench],
+                include_dirs=[output / 'generated', bench_directory, *includes],
+                top=Path(bench).stem,
+                parameters=parameters,
+                plusargs=plusargs,
+                out=output,
+                gui=gui,
+                verilator_waivers=record.get('lint_waivers', ()),
+            )
+            text = ''
+            for stage, command in stages:
+                action.record['commands'].append({'argv': list(map(str, command)), 'cwd': str(output)})
+                log = output / (f'{name}.log' if stage == 'simulate' else f'{stage}.log')
+                artifacts.execute(command, log, cwd=output, timeout=timeout)
+                text = log.read_text()
+                if simulators.error_seen(text):
+                    raise RuntimeError(f'{name} {stage} failed; see {log}')
+            if not gui:
+                simulators.cleanup(simulator, output)
+                if 'PASS' not in text:
+                    raise RuntimeError(f'{name} failed; see {output / f"{name}.log"}')
     artifacts.emit_bench_skips(text)
     print(f'PASS {name}', flush=True)
 

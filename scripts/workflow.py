@@ -26,9 +26,9 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.build.artifacts import output_path, skip_line
-from scripts.build.platforms import platform_part
+from scripts.build.platforms import platform_defaults, platform_part
 from scripts.build.implementation import DEFAULT_EFFORT, DEFAULT_GOAL, EFFORTS, GOALS
-from scripts.build import toolchains
+from scripts.build import simulators, toolchains
 
 
 @dataclass(frozen=True)
@@ -105,9 +105,9 @@ VARIABLES = {
     'CACHE_OPT': ('1 requests offline cache statistics with PROFILE=1', _flag),
     'PROFILE_TRACE': ('maximum cycles to capture in a performance trace', _positive),
     'TIMEOUT_MS': ('simulated APP timeout in ms; default 100', _positive),
-    'SIMULATOR': ('verilator or xsim', _choice('verilator', 'xsim')),
-    'GUI': ('1 opens the Xsim waveform viewer', _flag),
-    'THREADS': ('host worker threads for Vivado, Placebo or nextpnr-xilinx, 1..8; default 4', _threads),
+    'SIMULATOR': (f'{", ".join(simulators.NAMES)}; default {simulators.DEFAULT}', _choice(*simulators.NAMES)),
+    'GUI': ('1 opens the Xsim or Questa waveform viewer', _flag),
+    'THREADS': ('host worker threads for Vivado, Quartus, Placebo or nextpnr-xilinx, 1..8; default 4', _threads),
     'JOBS': ('parallel C++ compile jobs per Verilator model; default: CPUs available', _positive),
     'GOAL': (f'synthesis goal: {", ".join(GOALS)}; default {DEFAULT_GOAL}', _choice(*GOALS)),
     'EFFORT': (f'place-and-route effort: {", ".join(EFFORTS)}; default {DEFAULT_EFFORT}', _choice(*EFFORTS)),
@@ -115,9 +115,9 @@ VARIABLES = {
     'PORT': ('serial device of the boot service UART', _text),
     'MONITOR': ('1 prints application UART output after upload', _flag),
     'RESTART': ('1 restarts retained applications through a UART bridge', _flag),
-    'TOOLCHAIN': (f'FPGA toolchain: {", ".join(toolchains.NAMES)}; default {toolchains.DEFAULT}',
+    'TOOLCHAIN': (f'FPGA toolchain: {", ".join(toolchains.NAMES)}; default from platform manifest',
                   _choice(*toolchains.NAMES)),
-    'PROGRAMMER': (f'bitstream loader: {", ".join(toolchains.PROGRAMMERS)}; default {toolchains.DEFAULT_PROGRAMMER}',
+    'PROGRAMMER': (f'bitstream loader: {", ".join(toolchains.PROGRAMMERS)}; default from platform manifest',
                    _choice(*toolchains.PROGRAMMERS)),
     'HW_TARGET': ('JTAG target filter for PROGRAMMER=vivado; default *', _text),
     'HW_SERVER': ('Vivado hardware server for PROGRAMMER=vivado; default localhost:3121', _text),
@@ -133,7 +133,8 @@ VARIABLES = {
 ENVIRONMENT = {'CROSS_COMPILE', 'CXX', 'VERILATOR', 'VIVADO', 'XVLOG', 'XELAB', 'XSIM', 'SPIKE_ROOT', 'SPIKE_LIB',
                'PIO', 'PRISM_VERIFY_ROOT', 'PRISM_VERIFY_KEEP_MODELS', 'PRISM_VERIFY_BUDGET_MIB',
                'PLACEBO', 'PLACEBO_GRAPH', 'PLACEBO_DB_ROOT', 'PLACEBO_FRONTEND', 'PLACEBO_YOSYS', 'OPENFPGALOADER',
-               'YOSYS', 'NEXTPNR_XILINX', 'OPENXC7_CHIPDB', 'OPENXC7_DB_ROOT', 'FASM2FRAMES', 'XC7FRAMES2BIT'}
+               'YOSYS', 'NEXTPNR_XILINX', 'OPENXC7_CHIPDB', 'OPENXC7_DB_ROOT', 'FASM2FRAMES', 'XC7FRAMES2BIT',
+               'QUARTUS_ROOTDIR', 'QUARTUS_SH', 'QUARTUS_PGM', 'QUESTA_BIN', 'VLIB', 'VLOG', 'VSIM'}
 
 VERBS = {
     'help': Verb((), (), 'Show verbs, variables and hardware boundaries'),
@@ -288,8 +289,8 @@ def validate_sim_options(values):
         raise ValueError('sim: IMAGE needs BENCH to choose a program bench')
     if not modes and 'BENCH' not in values:
         reject_options(values, SV_OPTIONS, 'the manifest suite', 'Use BENCH, CASE or PROGRAM to choose a run')
-    if values.get('GUI') and values.get('SIMULATOR') != 'xsim':
-        raise ValueError('sim: GUI=1 needs SIMULATOR=xsim')
+    if values.get('GUI') and values.get('SIMULATOR') not in simulators.GUI_SUPPORTED:
+        raise ValueError('sim: GUI=1 needs SIMULATOR=' + ' or SIMULATOR='.join(simulators.GUI_SUPPORTED))
 
 
 class Action:
@@ -418,7 +419,8 @@ def check(verb, manifest, kind, values):
     output = values.get('OUTPUT') or system_output(name, manifest)
     with directory_lock(output):
         selected = SystemLayout(specification, output=output, synthesis=True, board=board)
-        tool = toolchains.load(values.get('TOOLCHAIN', toolchains.DEFAULT), output=output, threads=4, run=None)
+        default_toolchain = platform_defaults(board.platform)['toolchain']
+        tool = toolchains.load(values.get('TOOLCHAIN', default_toolchain), output=output, threads=4, run=None)
         design = board_design(selected, board)
         tool.check(design)
         tool.write(design, 'synth', DEFAULT_GOAL)
@@ -570,14 +572,32 @@ def synthesize(verb, manifest, kind, values):
     if kind == 'system':
         return build_system(verb, manifest, kind, values)
     from scripts.build import implementation
-    toolchain = values.get('TOOLCHAIN', toolchains.DEFAULT)
-    if toolchain in ('vivado-placebo', 'openxc7') or (toolchain == 'placebo' and verb != 'synth'):
-        raise ValueError(f'{verb}: TOOLCHAIN={toolchain} builds a system manifest; a SoC {verb} uses '
-                         + ('TOOLCHAIN=vivado or placebo' if verb == 'synth' else 'TOOLCHAIN=vivado'))
+    explicit_toolchain = values.get('TOOLCHAIN')
+    if explicit_toolchain in ('vivado-placebo', 'openxc7'):
+        raise ValueError(f'{verb}: TOOLCHAIN={explicit_toolchain} builds a system manifest; a SoC {verb} uses '
+                         + ('TOOLCHAIN=quartus, vivado or placebo' if verb == 'synth' else 'TOOLCHAIN=vivado'))
+    info = platform_defaults(values.get('PLATFORM'))
+    part = info['part']
+    toolchain = explicit_toolchain or info['toolchain']
+    if toolchain in ('placebo', 'quartus') and verb != 'synth':
+        raise ValueError(f'{verb}: TOOLCHAIN={toolchain} does not support SoC {verb}; a SoC {verb} uses TOOLCHAIN=vivado')
+    if (toolchain == 'quartus') != (info['toolchain'] == 'quartus'):
+        raise ValueError(f'{verb}: TOOLCHAIN={toolchain} does not match platform {values.get("PLATFORM")} '
+                         f'(default toolchain: {info["toolchain"]})')
     selected = boundary(verb, values)
     layout = soc_layout(manifest, single_tile=selected in ('core', 'tile'))
-    part = platform_part(values.get('PLATFORM'))
     layout.synthesis_top(selected)
+    if toolchain == 'quartus':
+        from scripts.build.toolchains.quartus import SYNTHESIS_REPORT, soc_synthesis
+        output = values.get('OUTPUT') or layout.build_root / 'synth' / selected / 'quartus'
+        with Action(verb, manifest, values, output, layout=layout) as action:
+            def run(command, cwd, log):
+                return action.run(command, cwd=cwd, config=manifest, log=log)
+            soc_synthesis(layout, selected, output, part=part, family=info['family'],
+                          cpu_mhz=layout.target_clock_mhz, threads=values.get('THREADS', 4),
+                          goal=values.get('GOAL', DEFAULT_GOAL), run=run)
+            print(f'{verb}: {output / SYNTHESIS_REPORT}')
+        return
     if toolchain == 'placebo':
         from scripts.build.toolchains.placebo import soc_synthesis
         output = values.get('OUTPUT') or layout.build_root / 'synth' / selected / 'placebo'
@@ -617,10 +637,17 @@ def synthesize(verb, manifest, kind, values):
 
 def gls(verb, manifest, kind, values):
     from scripts import gate_level
-    if values.get('TOOLCHAIN', toolchains.DEFAULT) != 'vivado':
-        raise ValueError(f'gls: TOOLCHAIN={values["TOOLCHAIN"]} writes no gate-level netlist; gls uses TOOLCHAIN=vivado')
+    info = platform_defaults(values['PLATFORM']) if 'PLATFORM' in values else None
+    toolchain = values.get('TOOLCHAIN') or (info['toolchain'] if info else toolchains.DEFAULT)
+    if toolchain != 'vivado':
+        raise ValueError(f'gls: TOOLCHAIN={toolchain} writes no gate-level netlist; gls uses TOOLCHAIN=vivado')
+    if info is not None and info['toolchain'] == 'quartus':
+        raise ValueError(f'gls: TOOLCHAIN={toolchain} does not match platform {values["PLATFORM"]} '
+                         f'(default toolchain: {info["toolchain"]})')
     layout = soc_layout(manifest, single_tile=True)
-    part = platform_part(values.get('PLATFORM'))
+    if info is None:
+        info = platform_defaults(values.get('PLATFORM'))
+    part = info['part']
     selected = boundary(verb, values)
     if 'CASE' in values and 'PROGRAM' in values:
         raise ValueError('gls: choose CASE or PROGRAM')
@@ -669,7 +696,8 @@ def build_system(verb, manifest, kind, values):
             if verb == 'synth':
                 (output / 'bitstream.json').unlink(missing_ok=True)
             return action.run(command, cwd=cwd, log=log)
-        tool = toolchains.load(values.get('TOOLCHAIN', toolchains.DEFAULT), output=output,
+        default_toolchain = platform_defaults(board.platform)['toolchain']
+        tool = toolchains.load(values.get('TOOLCHAIN', default_toolchain), output=output,
                                threads=values.get('THREADS', 4), run=run)
         selected = SystemLayout(specification, output=output, synthesis=True, board=board)
         design = board_design(selected, board)
@@ -805,13 +833,14 @@ def matching_descriptor(manifest, output):
 def program(verb, manifest, kind, values):
     """Load the bitstream that bitstream.json matches, or BITSTREAM, with PROGRAMMER."""
     from scripts.build.system import load_system
-    programmer = values.get('PROGRAMMER', toolchains.DEFAULT_PROGRAMMER)
+    name, _, board, _ = load_system(manifest)
+    default_programmer = platform_defaults(board.platform)['programmer']
+    programmer = values.get('PROGRAMMER', default_programmer)
     _, rejected = toolchains.program_command(programmer, '', values)
     misplaced = [key for key in rejected if key in values]
     if misplaced:
         raise ValueError(f'program: {", ".join(misplaced)} selects a device for another programmer; '
                          f'PROGRAMMER={programmer} does not accept it')
-    name, _, _, _ = load_system(manifest)
     output = values.get('OUTPUT') or system_output(name, manifest)
     if 'BITSTREAM' in values:
         bitstream = values['BITSTREAM']

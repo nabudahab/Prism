@@ -1,0 +1,6 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "axc3000"
+part = "A3CY100BM16AE7S"
+family = "Agilex 3"
+toolchain = "quartus"
+programmer = "quartus"

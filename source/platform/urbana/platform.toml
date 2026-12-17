@@ -2,6 +2,8 @@
 name = "urbana"
 # RealDigital's Urbana DDR test project selects speed grade -1.
 part = "xc7s50csga324-1"
+toolchain = "vivado"
+programmer = "vivado"
 
 # Static adapter generates requested rates as vco_hz / integer divider.
 # A divider of 10 uses the 100-MHz input directly; other domains consume MMCM outputs.

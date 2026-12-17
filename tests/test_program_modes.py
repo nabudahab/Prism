@@ -39,6 +39,7 @@ class ProgramModeTests(unittest.TestCase):
         if runner:
             bench.with_suffix('.toml').write_text(f'source = "{bench.name}"\n' + runner)
         layout = SimpleNamespace(resolve=lambda path: bench, files=[], core={'name': core}, multitile=multitile,
+                                 include_dirs=[],
                                  test_dirs=[self.root, ROOT / 'verification'],
                                  verify_dir=self.root / 'verify',
                                  verilator_flags=lambda: [], xsim_flags=lambda: [],

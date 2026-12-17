@@ -1,0 +1,15 @@
+# Strategy table for TOOLCHAIN=quartus (docs/build-system.md).
+# Optimization mode tokens use underscores and expand to spaces in synthesize.tcl.
+
+[goal]
+fmax = ["HIGH_PERFORMANCE_EFFORT"]
+area = ["AGGRESSIVE_AREA"]
+
+[strategy]
+default = []
+
+[effort]
+low = ["default"]
+medium = ["default"]
+high = ["default"]
+max = ["default"]

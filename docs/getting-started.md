@@ -69,6 +69,13 @@ that use the tool.
   [Install Vivado](https://docs.amd.com/r/2025.2-English/ug973-vivado-release-notes-install-license/Installing-the-Vivado-Design-Suite-Tools).
   - **Cable drivers** let `make program` reach the board through JTAG.
     [Install cable drivers](https://docs.amd.com/r/2025.2-English/ug973-vivado-release-notes-install-license/Installing-Cable-Drivers).
+- **Altera Quartus Prime Pro**, optional, synthesizes SoCs for Altera platforms
+  such as `PLATFORM=axc3000` (`TOOLCHAIN=quartus`) and programs `.sof` images
+  (`PROGRAMMER=quartus`). `QUARTUS_ROOTDIR`, `QUARTUS_SH` and `QUARTUS_PGM`
+  locate its tools; the defaults are `quartus_sh` and `quartus_pgm` on `PATH`.
+- **Questa**, optional, runs SystemVerilog benches with `SIMULATOR=questa` (and
+  `GUI=1` for waveforms). `QUESTA_BIN`, `VLIB`, `VLOG` and `VSIM` locate its
+  tools; the defaults are `vlib`, `vlog` and `vsim` on `PATH`.
 - **Placebo**, optional, places, routes and writes bitstreams with
   `TOOLCHAIN=placebo` or `TOOLCHAIN=vivado-placebo`, and synthesizes with
   `TOOLCHAIN=placebo`. It needs a compiled device graph with its `.nodes` index
