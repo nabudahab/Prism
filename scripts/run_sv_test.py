@@ -144,10 +144,14 @@ def design(layout, description, *, system_program):
 
 
 def verilator_design(layout, bench, top, parameters, includes, *, defines=(), output=None):
-    """Return Verilator options shared by simulation, lint preflight and cached program models."""
-    return [*layout.verilator_flags(), *defines, *(["-I" + str(output)] if output is not None else []),
-            *['-I' + str(directory) for directory in dict.fromkeys([bench.parent, *includes])],
-            '--top-module', top, *[f'-G{k}={v}' for k, v in sorted(parameters.items())]]
+    """Return Verilator design flags for cached program models, matching simulators.build_stages."""
+    extra_includes = [*([output] if output is not None else []), bench.parent, *includes]
+    search_dirs = getattr(layout, 'include_dirs', None)
+    prefix = [] if search_dirs is not None else list(layout.verilator_flags())
+    return [*prefix, *simulators.verilator_design_flags(
+        search_dirs=search_dirs or (), include_dirs=extra_includes,
+        defines=defines, top=top, parameters=parameters,
+    )]
 
 
 def run(args, bench, top, name, overrides):
@@ -246,16 +250,17 @@ def run(args, bench, top, name, overrides):
         output = log.read_text()
         if stage == 'simulate' or failed:
             print(output)
-        failed = failed or simulators.error_seen(output)
+        parsed = simulators.normalize_log(args.simulator, output)
+        failed = failed or simulators.error_seen(parsed)
         if stage == "simulate" and not args.gui:
             # Textual failure markers also fail benches that exit successfully.
             failed = failed or (result is not None and result.error_seen)
             if getattr(args, 'require_pass', False):
-                failed = failed or not re.search(r"\bPASS\b", output)
+                failed = failed or not re.search(r"\bPASS\b", parsed)
             if 'report' in runner:
                 report = runner['report']
-                failed = failed or report['required_text'] not in output
-                rows = [line for line in output.splitlines() if line.startswith(report['line_prefix'])]
+                failed = failed or report['required_text'] not in parsed
+                rows = [line for line in parsed.splitlines() if line.startswith(report['line_prefix'])]
                 (out / "REPORT.md").write_text(f"# {report['title']}\n\n```text\n" + "\n".join(rows) + "\n```\n")
         if failed:
             print(f"FAILED: {stage}; see {log}")

@@ -57,7 +57,7 @@ class SimulatorBackendTests(unittest.TestCase):
             self.assertEqual([name for name, _ in q_stages], ['preflight', 'library', 'compile', 'simulate'])
             self.assertIn(f'+incdir+{out / "search"}', q_stages[2][1])
             self.assertIn('+define+FOO=1', q_stages[2][1])
-            self.assertIn('-gWIDTH=8', q_stages[3][1])
+            self.assertIn('-g/tb/WIDTH=8', q_stages[3][1])
             self.assertIn('+TRACE=out.csv', q_stages[3][1])
             self.assertIn('work.tb', q_stages[3][1])
 
@@ -73,6 +73,12 @@ class SimulatorBackendTests(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertTrue(simulators.error_seen(line))
         self.assertFalse(simulators.error_seen('PASS all checks\n# Errors: 0, Warnings: 0\n'))
+        raw = '# CSR_CHECK|PASS|mstatus\n# SKIP unsupported\n# ERROR: bad state\n'
+        normalized = simulators.normalize_log('questa', raw)
+        self.assertEqual(normalized, 'CSR_CHECK|PASS|mstatus\nSKIP unsupported\nERROR: bad state\n')
+        self.assertEqual(artifacts.skip_line(normalized.splitlines()[1]), 'SKIP unsupported')
+        self.assertTrue(simulators.error_seen(normalized))
+        self.assertEqual(simulators.normalize_log('verilator', '# comment\n'), '# comment\n')
 
     def test_workflow_parse_accepts_questa_and_gui(self):
         _, _, values = workflow.parse(['sim', str(BASE), 'BENCH=probe_tb.sv', 'SIMULATOR=questa', 'GUI=1'], {})
@@ -147,6 +153,20 @@ class QuartusToolchainTests(unittest.TestCase):
         self.assertIn('USB-Blaster', command)
         self.assertIn('p;design.sof', command)
         self.assertEqual(rejected, ('HW_TARGET', 'HW_SERVER'))
+
+        with tempfile.TemporaryDirectory() as directory:
+            bad_tc = Path(directory) / 'bad_tc.toml'
+            bad_tc.write_text('name = "bad"\npart = "A3CY100BM16AE7S"\ntoolchain = "unknown"\n')
+            with patch.object(platforms, 'platform_path', return_value=bad_tc):
+                with self.assertRaisesRegex(ValueError, 'toolchain must be one of'):
+                    platforms.platform_defaults('bad')
+            bad_prog = Path(directory) / 'bad_prog.toml'
+            bad_prog.write_text('name = "bad"\npart = "A3CY100BM16AE7S"\nprogrammer = "openFPGAloader"\n')
+            with patch.object(platforms, 'platform_path', return_value=bad_prog):
+                with self.assertRaisesRegex(ValueError, 'programmer must be one of'):
+                    platforms.platform_defaults('bad')
+        with self.assertRaisesRegex(ValueError, 'PROGRAMMER must be one of'):
+            toolchains.program_command('openFPGAloader', Path('design.sof'), {})
 
     def test_soc_synth_defaults_to_platform_toolchain_and_rejects_mismatch(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -559,9 +579,10 @@ input_delay_ns = 5
                              descriptor['bitstream']['path'])
 
             # Non-Quartus toolchains fail fast on a Quartus platform before any tool runs.
-            for wrong in ('placebo', 'vivado'):
-                with self.assertRaisesRegex(ValueError, 'does not match platform'):
-                    workflow.dispatch('synth', manifest, {'TOOLCHAIN': wrong, 'OUTPUT': root / wrong})
+            for verb in ('check', 'synth'):
+                for wrong in ('placebo', 'vivado'):
+                    with self.assertRaisesRegex(ValueError, 'does not match platform'):
+                        workflow.dispatch(verb, manifest, {'TOOLCHAIN': wrong, 'OUTPUT': root / f'{verb}_{wrong}'})
 
             # Verify a UART-bridged Quartus board emits required prism_false_path_pins after cdc.sdc.
             _, bridge_spec, _, _ = system.load_system(fixture_path('bridged_pair'))

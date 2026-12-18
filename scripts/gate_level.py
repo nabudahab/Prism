@@ -489,7 +489,7 @@ def simulate(layout, plan, args, directory, *, view, image, cycles=None):
             for library in quartus.sim_libraries(getattr(args, "family", None)):
                 command += ["-L", library]
         if plan.get("soc_program_case"):
-            command.append("-gPROGRAM=1")
+            command.append(f"-g/{plan['top']}/PROGRAM=1")
         command += [f"+{plusarg}" for plusarg in plusargs]
         command.append(f"work.{plan['top']}")
     else:
@@ -497,7 +497,8 @@ def simulate(layout, plan, args, directory, *, view, image, cycles=None):
         for plusarg in plusargs:
             command += ["-testplusarg", plusarg]
     returncode, log = run_logged(command, cwd=models[key], log=directory / "simulate.log")
-    failures = [line for line in log.splitlines()
+    parsed = simulators.normalize_log("questa" if toolchain == "quartus" else "xsim", log)
+    failures = [line for line in parsed.splitlines()
                 if re.match(r"^(Fatal|FATAL|Error|ERROR)\b", line) or simulators.error_seen(line)]
     windows = re.findall(r"GATE_LEVEL_WINDOW cycles=(\d+)", log)
     if returncode or failures or len(windows) != 1:

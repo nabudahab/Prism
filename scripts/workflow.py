@@ -121,7 +121,7 @@ VARIABLES = {
                    _choice(*toolchains.PROGRAMMERS)),
     'HW_TARGET': ('JTAG target filter for PROGRAMMER=vivado; default *', _text),
     'HW_SERVER': ('Vivado hardware server for PROGRAMMER=vivado; default localhost:3121', _text),
-    'CABLE': ('openFPGALoader cable for PROGRAMMER=openfpgaloader; default: its own choice', _text),
+    'CABLE': ('cable name for PROGRAMMER=openfpgaloader or PROGRAMMER=quartus; default: tool choice', _text),
     'BITSTREAM': ('explicit bitstream; skips descriptor matching', _path),
     'OUTPUT': ('relocated output directory; repeat it on consuming verbs',
                lambda value: output_path(Path(_text(value)).expanduser())),
@@ -399,6 +399,12 @@ def boundary(verb, values, kind='soc'):
     return selected
 
 
+def _require_matching_toolchain(verb, platform, toolchain, default_toolchain):
+    if (toolchain == 'quartus') != (default_toolchain == 'quartus'):
+        raise ValueError(f'{verb}: TOOLCHAIN={toolchain} does not match platform {platform} '
+                         f'(default toolchain: {default_toolchain})')
+
+
 # Verb handlers. Each receives the verb, manifest and validated variables.
 
 def check(verb, manifest, kind, values):
@@ -416,11 +422,13 @@ def check(verb, manifest, kind, values):
     from scripts.build.system import SystemLayout, load_system
     from scripts.build.system_platform import board_design
     name, specification, board, _ = load_system(manifest)
+    default_toolchain = platform_defaults(board.platform)['toolchain']
+    toolchain = values.get('TOOLCHAIN', default_toolchain)
+    _require_matching_toolchain(verb, board.platform, toolchain, default_toolchain)
     output = values.get('OUTPUT') or system_output(name, manifest)
     with directory_lock(output):
         selected = SystemLayout(specification, output=output, synthesis=True, board=board)
-        default_toolchain = platform_defaults(board.platform)['toolchain']
-        tool = toolchains.load(values.get('TOOLCHAIN', default_toolchain), output=output, threads=4, run=None)
+        tool = toolchains.load(toolchain, output=output, threads=4, run=None)
         design = board_design(selected, board)
         tool.check(design)
         tool.write(design, 'synth', DEFAULT_GOAL)
@@ -584,9 +592,7 @@ def synthesize(verb, manifest, kind, values):
     if toolchain == 'placebo' and verb != 'synth':
         raise ValueError(f'{verb}: TOOLCHAIN={toolchain} does not support SoC {verb}; '
                          f'a SoC {verb} uses TOOLCHAIN=vivado or TOOLCHAIN=quartus')
-    if (toolchain == 'quartus') != (info['toolchain'] == 'quartus'):
-        raise ValueError(f'{verb}: TOOLCHAIN={toolchain} does not match platform {values.get("PLATFORM")} '
-                         f'(default toolchain: {info["toolchain"]})')
+    _require_matching_toolchain(verb, values.get('PLATFORM'), toolchain, info['toolchain'])
     selected = boundary(verb, values)
     layout = soc_layout(manifest, single_tile=selected in ('core', 'tile'))
     layout.synthesis_top(selected)
@@ -709,9 +715,7 @@ def build_system(verb, manifest, kind, values):
     name, specification, board, files = load_system(manifest)
     default_toolchain = platform_defaults(board.platform)['toolchain']
     toolchain = values.get('TOOLCHAIN', default_toolchain)
-    if (toolchain == 'quartus') != (default_toolchain == 'quartus'):
-        raise ValueError(f'{verb}: TOOLCHAIN={toolchain} does not match platform {board.platform} '
-                         f'(default toolchain: {default_toolchain})')
+    _require_matching_toolchain(verb, board.platform, toolchain, default_toolchain)
     output = values.get('OUTPUT') or system_output(name, manifest)
     stage = {'synth': 'synth', 'route': 'implement', 'bitstream': 'bitstream'}[verb]
     with Action(verb, manifest, values, output) as action:

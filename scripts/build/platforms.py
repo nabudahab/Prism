@@ -44,11 +44,18 @@ def platform_defaults(name=None):
         names = sorted(path.parent.name for path in ROOT.glob('source/platform/*/platform.toml') if path.is_file())
         raise ValueError('SoC FPGA builds require PLATFORM=<name>. Available platforms: ' + (', '.join(names) or 'none'))
     data = load_platform(platform_path(name))[0]
+    toolchain = data.get('toolchain', toolchains.DEFAULT)
+    if toolchain not in toolchains.NAMES:
+        raise ValueError(f'Platform {name}: toolchain must be one of {", ".join(toolchains.NAMES)}; got {toolchain!r}')
+    programmer = data.get('programmer', toolchains.DEFAULT_PROGRAMMER)
+    if programmer not in toolchains.PROGRAMMERS:
+        raise ValueError(f'Platform {name}: programmer must be one of {", ".join(toolchains.PROGRAMMERS)}; '
+                         f'got {programmer!r}')
     return {
         'part': part_number(data),
         'family': data.get('family'),
-        'toolchain': data.get('toolchain', toolchains.DEFAULT),
-        'programmer': data.get('programmer', toolchains.DEFAULT_PROGRAMMER),
+        'toolchain': toolchain,
+        'programmer': programmer,
     }
 
 

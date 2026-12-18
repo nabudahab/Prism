@@ -36,6 +36,27 @@ def error_seen(text):
     return bool(ERROR_PATTERN.search(text))
 
 
+def normalize_log(simulator, text):
+    """Strip simulator transcript prefixes so bench log parsers see plain lines."""
+    if simulator != 'questa':
+        return text
+    return re.sub(r'(?m)^# ', '', text)
+
+
+def verilator_design_flags(*, search_dirs=(), include_dirs=(), defines=(), top, parameters=None):
+    """Return Verilator include, search, define, top and parameter flags."""
+    search = list(dict.fromkeys(str(directory) for directory in search_dirs))
+    extra_includes = list(dict.fromkeys(str(directory) for directory in include_dirs))
+    plain_defines = [_plain_define(item) for item in defines]
+    return [
+        *[arg for directory in search for arg in ('-I' + directory, '-y', directory)],
+        *[f'+define+{item}' for item in plain_defines],
+        *[f'-I{directory}' for directory in extra_includes],
+        '--top-module', top,
+        *[f'-G{key}={value}' for key, value in sorted((parameters or {}).items())],
+    ]
+
+
 def cleanup(simulator, out):
     """Remove scratch simulator artifacts created in OUT during a batch run."""
     out = Path(out)
@@ -82,13 +103,10 @@ def build_stages(simulator, *, sources, include_dirs=(), search_dirs=(), defines
     source_paths = [str(path) for path in sources]
 
     verilator = tool('VERILATOR', 'verilator', environ=environ)
-    verilator_design = [
-        *[arg for directory in search for arg in ('-I' + directory, '-y', directory)],
-        *[f'+define+{item}' for item in plain_defines],
-        *[f'-I{directory}' for directory in extra_includes],
-        '--top-module', top,
-        *[f'-G{key}={value}' for key, value in sorted(parameters.items())],
-    ]
+    verilator_design = verilator_design_flags(
+        search_dirs=search, include_dirs=extra_includes, defines=plain_defines,
+        top=top, parameters=parameters,
+    )
     waivers = ['-Wno-' + warning for warning in verilator_waivers]
 
     if simulator == 'verilator':
@@ -144,7 +162,7 @@ def build_stages(simulator, *, sources, include_dirs=(), search_dirs=(), defines
     simulate_cmd = [
         vsim, '-t', resolution,
         *(('-gui', '-voptargs=+acc') if gui else ('-c', '-onfinish', 'exit', '-do', 'onbreak {quit -f}; run -all; quit -f')),
-        *[f'-g{key}={value}' for key, value in sorted(parameters.items())],
+        *[f'-g/{top}/{key}={value}' for key, value in sorted(parameters.items())],
         *formatted_plusargs,
         f'work.{top}',
     ]

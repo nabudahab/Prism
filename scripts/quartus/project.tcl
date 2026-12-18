@@ -8,6 +8,7 @@ proc create_quartus_project {project family part top threads opt_mode include_di
     set_global_assignment -name NUM_PARALLEL_PROCESSORS $threads
     set_global_assignment -name VERILOG_INPUT_VERSION SYSTEMVERILOG_2012
     set_global_assignment -name VERILOG_CU_MODE MFCU
+    set_global_assignment -name AUTO_DISCOVERY_AND_SORT OFF
     set_global_assignment -name VERILOG_MACRO "SYNTHESIS=1"
     set_global_assignment -name OPTIMIZATION_MODE $opt_mode
     set_global_assignment -name PROJECT_OUTPUT_DIRECTORY .

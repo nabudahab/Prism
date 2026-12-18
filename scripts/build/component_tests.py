@@ -290,7 +290,7 @@ def _run_bench(manifest, name, bench, output, action, components, *, entrypoint=
                 action.record['commands'].append({'argv': list(map(str, command)), 'cwd': str(output)})
                 log = output / (f'{name}.log' if stage == 'simulate' else f'{stage}.log')
                 artifacts.execute(command, log, cwd=output, timeout=timeout)
-                text = log.read_text()
+                text = simulators.normalize_log(simulator, log.read_text())
                 if simulators.error_seen(text):
                     raise RuntimeError(f'{name} {stage} failed; see {log}')
             if not gui:

@@ -34,7 +34,7 @@ CONTRACT_WORDS = {
     'uart_bridge': 'host protocol module',
     'watchdog': 'reset, exemption and peripheral integration fixtures',
 }
-MANIFEST_SELECTORS = {'Layout', 'soc_config', 'load_system', 'platform_path', 'platform_part'}
+MANIFEST_SELECTORS = {'Layout', 'soc_config', 'load_system', 'platform_path', 'platform_part', 'platform_defaults'}
 
 
 def relative_files(root, directory, pattern):

@@ -170,7 +170,7 @@ class TailLog:
                 else:
                     destination.write(data)
                     destination.flush()
-            self.error_seen |= bool(re.search(rb'\b(?:FAIL|FAILED)\b|CSR_CHECK\|FAIL\||^(?:Fatal:|Error:|ERROR:)', previous + data, re.M))
+            self.error_seen |= bool(re.search(rb'\b(?:FAIL|FAILED)\b|CSR_CHECK\|FAIL\||^(?:# )?(?:Fatal:|Error:|ERROR:)', previous + data, re.M))
             previous = data[-64:]
             self.parts.append(data)
             self.length += len(data)

@@ -165,8 +165,8 @@ def program_command(programmer, bitstream, values, environ=None):
     """argv that loads BITSTREAM into the FPGA with PROGRAMMER, and the variables it rejects.
 
     Returns (argv, rejected): HW_TARGET and HW_SERVER select a Vivado hardware
-    server target and CABLE an openFPGALoader cable, so each programmer rejects
-    the other's variables.
+    server target and CABLE an openFPGALoader or Quartus programmer cable, so
+    each programmer rejects the other's variables.
     """
     environ = os.environ if environ is None else environ
     if programmer == 'openfpgaloader':
@@ -177,5 +177,7 @@ def program_command(programmer, bitstream, values, environ=None):
     if programmer == 'quartus':
         from scripts.build.toolchains.quartus import program_command as quartus_program
         return quartus_program(bitstream, values, environ), ('HW_TARGET', 'HW_SERVER')
-    from scripts.build.toolchains.vivado import program_command as vivado_program
-    return vivado_program(bitstream, values, environ), ('CABLE',)
+    if programmer == 'vivado':
+        from scripts.build.toolchains.vivado import program_command as vivado_program
+        return vivado_program(bitstream, values, environ), ('CABLE',)
+    raise ValueError('PROGRAMMER must be one of ' + ', '.join(PROGRAMMERS))
