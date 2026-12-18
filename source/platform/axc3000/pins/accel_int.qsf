@@ -1,0 +1,5 @@
+# Arrow AXC3000: onboard accelerometer interrupt outputs INT1 and INT2.
+set_location_assignment PIN_AK24 -to accel_int[0]
+set_instance_assignment -name IO_STANDARD "3.3-V LVCMOS" -to accel_int[0]
+set_location_assignment PIN_AJ25 -to accel_int[1]
+set_instance_assignment -name IO_STANDARD "3.3-V LVCMOS" -to accel_int[1]

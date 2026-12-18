@@ -680,21 +680,22 @@ follow [integration](integration.md#4-expose-the-output). Storage capacity comes
 | `extends` | No | Parent platform manifest |
 | `system_clock.input_port`, `.reset_port` | Yes | Oscillator input and reset port names |
 | `system_clock.reset_active` | No | Reset button level that holds the system in reset: `"low"` (default) or `"high"` |
-| `system_clock.input_hz`, `.vco_hz` | Yes | Reference and selected VCO frequencies in Hz |
-| `system_clock.vco_range_hz` | Yes | Inclusive VCO frequency limits in Hz |
-| `system_clock.input_divider` | Yes | Reference divider before the feedback multiplier |
-| `system_clock.feedback_multiplier_range`, `.feedback_multiplier_step` | Yes | Inclusive feedback bounds and the supported increment |
+| `system_clock.input_hz`, `.vco_hz` | Yes | Reference frequency and selected VCO frequency (Vivado) or rate-grid base `vco_hz / N` (Quartus), in Hz |
+| `system_clock.vco_range_hz` | Vivado platforms | Inclusive VCO frequency limits in Hz |
+| `system_clock.input_divider` | Vivado platforms | Reference divider before the feedback multiplier |
+| `system_clock.feedback_multiplier_range`, `.feedback_multiplier_step` | Vivado platforms | Inclusive feedback bounds and the supported increment |
 | `system_clock.max_generated_domains` | Yes | Maximum domains consuming clock generator outputs |
 | `system_clock.min_divider`, `.max_divider` | Yes | Inclusive integer output-divider limits |
-| `system_clock.primitive`, `.buffer` | Yes | RTL module names for the static MMCM and clock-buffer interfaces |
-| `system_clock.output_count`, `.inverted_output_count` | Yes | Counts of regular and inverted primitive output ports |
+| `system_clock.primitive`, `.buffer` | Yes (`.buffer` on Vivado platforms) | RTL module or IP component names for the clock manager and clock-buffer interfaces. Quartus platforms require `"altera_iopll"` |
+| `system_clock.reset_release` | No (Quartus platforms) | Optional Reset Release IP component name (for example, `"altera_s10_user_rst_clkgate"`) |
+| `system_clock.output_count`, `.inverted_output_count` | Yes (`.inverted_output_count` on Vivado platforms) | Counts of regular and inverted primitive output ports |
 | `system_clock.uncertainty_ns` | Yes | Nonnegative clock margin in nanoseconds. With external RAM it applies to the oscillator, system domains and forwarded SPI clocks. The controller supplies its internal PHY constraints. |
-| `system_clock.constraints` | Yes | Clock/reset XDC fragments beside a platform manifest of the chain |
-| `pin_buffers.bidirectional`, `.output` | For open-drain or forwarded clocks | RTL pad buffer module names matching the IOBUF and OBUF port contracts |
-| `configuration_properties.<name>` | No | [Vivado design property](https://docs.amd.com/r/en-US/ug912-vivado-properties) value as a string |
+| `system_clock.constraints` | Yes | Clock/reset constraint fragments (`.xdc` or `.qsf`) beside a platform manifest of the chain |
+| `pin_buffers.bidirectional`, `.output` | For open-drain or forwarded clocks on Vivado | RTL pad buffer module names matching the IOBUF and OBUF port contracts |
+| `configuration_properties.<name>` | No | Device or design configuration assignment value as a string (Vivado `set_property` or Quartus `set_global_assignment`) |
 | `resources.<name>.port`, `.width` | Per resource | Physical port name and positive width |
 | `resources.<name>.directions` | Per resource | Nonempty subset of `input`, `output`, `enable`; `enable` needs both others |
-| `resources.<name>.constraints` | Per resource | Pin XDC fragments beside a platform manifest of the chain |
+| `resources.<name>.constraints` | Per resource | Pin constraint fragments (`.xdc` or `.qsf`) beside a platform manifest of the chain |
 | `resources.<name>.adapter` | Analog resource | ADC adapter component with `interfaces.sample = "prism_adc_sample_v1"` |
 
 [Port to another board](fpga.md#5-port-to-another-board) describes the clock topology these values select.

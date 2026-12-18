@@ -1,6 +1,6 @@
 # Build and program an FPGA
 
-Build a bitstream for your [system](glossary.md), program a Nexys Video or RealDigital Urbana, handle clock and timing failures, connect board pins and port Prism to another board.
+Build a bitstream for your [system](glossary.md), program a Nexys Video, RealDigital Urbana or Arrow AXC3000, handle clock and timing failures, connect board pins and port Prism to another board.
 
 ## Before you start
 
@@ -8,6 +8,7 @@ Build a bitstream for your [system](glossary.md), program a Nexys Video or RealD
 - [Build and program the FPGA](nexys_video_quickstart.md#2-build-and-program-the-fpga)
 - [Nexys Video reference manual](https://digilent.com/reference/_media/reference/programmable-logic/nexys-video/nexys-video_rm.pdf)
 - [Urbana reference manual](https://www.realdigital.org/doc/496fed57c6b275735fe24c85de5718c2) and [Urbana platform notes](../source/platform/urbana/README.md)
+- [AXC3000 platform notes](../source/platform/axc3000/README.md) for Agilex 3 boards built with Quartus Prime Pro
 
 ## 1. Build a bitstream
 
@@ -124,6 +125,17 @@ BTN0, which reads high while pressed: hold BTN0 to reset the SoC, and release it
 to start the boot service. Where other steps say to press CPU_RESETN, press and
 release BTN0. The [platform notes](../source/platform/urbana/README.md) list its
 resources and header pins.
+
+### Build for the Arrow AXC3000 (Quartus Prime Pro)
+
+The [AXC3000 system manifest](../verification/configs/system_axc3000.toml) runs the `base` SoC on an Arrow AXC3000 (`A3CY100BM16AE7S`) at 100 MHz CPU and 50 MHz peripheral clocks, with `TOOLCHAIN=quartus` and `PROGRAMMER=quartus` selected by default. Supported clock rates are 25 MHz directly or `1200 / N` MHz for integer `N` from 3 through 120. Build it with:
+
+```sh
+make check verification/configs/system_axc3000.toml
+make bitstream verification/configs/system_axc3000.toml EFFORT=high
+```
+
+Expect `PASS check:`, `bitstream: …/generated/synth/board/quartus/implementation/prism_system.sof` and `Bitstream descriptor: …/bitstream.json`. Load the `.sof` onto a connected board with `make program verification/configs/system_axc3000.toml`. The board has no `CPU_RESETN` label; `USER_BTN` (active-low) resets the SoC. The [platform notes](../source/platform/axc3000/README.md) list its resources and header pins.
 
 ### Build with Placebo
 

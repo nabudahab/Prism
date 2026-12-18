@@ -1,26 +1,28 @@
-"""Quartus Prime Pro backend: SoC synthesis, place-and-route, gate-level netlist export, and programming.
-
-shortcut: board-level place-and-route, IOPLL/Reset Release IP and bitstream
-export need board pinout fragments.
-"""
+"""Quartus Prime Pro backend: SoC and board synthesis, place-and-route, GLS export, bitstream and programming."""
 from pathlib import Path
-import shutil
+import re
 
 from scripts.build import implementation, simulators
 from scripts.build.manifests import write_changed
-from scripts.build.system_platform import _tcl
-from scripts.build.toolchains import executable_identity
+from scripts.build.system_platform import _tcl, top_ports
+from scripts.build.toolchains import executable_identity, provenance
 
 ROOT = Path(__file__).resolve().parents[3]
 QUARTUS_SCRIPTS = ROOT / 'scripts/quartus'
 STRATEGIES = QUARTUS_SCRIPTS / 'strategies.toml'
+PROJECT_SCRIPT = QUARTUS_SCRIPTS / 'project.tcl'
 SYNTHESIS_SCRIPT = QUARTUS_SCRIPTS / 'synthesize.tcl'
+BOARD_SYNTHESIS_SCRIPT = QUARTUS_SCRIPTS / 'board_synthesize.tcl'
+BOARD_BITSTREAM_SCRIPT = QUARTUS_SCRIPTS / 'board_bitstream.tcl'
 CDC_SDC = QUARTUS_SCRIPTS / 'cdc.sdc'
 IMPLEMENT_SCRIPT = QUARTUS_SCRIPTS / 'implement.tcl'
 TIMING_REPORT_SCRIPT = QUARTUS_SCRIPTS / 'timing_report.tcl'
 GATE_LEVEL_SCRIPT = QUARTUS_SCRIPTS / 'gate_level.tcl'
 SYNTHESIS_REPORT = 'prism_synth.syn.rpt'
 FIT_REPORT = 'prism_synth.fit.rpt'
+BOARD_SYNTHESIS_REPORT = 'prism_system.syn.rpt'
+BOARD_FIT_REPORT = 'prism_system.fit.rpt'
+BOARD_BITSTREAM = 'prism_system.sof'
 
 # shortcut: precompiled Questa Altera FPGA Edition primitive libraries for Agilex families only.
 AGILEX_SIM_LIBRARIES = (
@@ -56,24 +58,27 @@ def program_command(bitstream, values, environ=None):
     return [*command, '-m', 'jtag', '-o', f'p;{bitstream}']
 
 
+def _tcl_path_list(paths, *, root=None):
+    """Encode PATHS as space-separated Tcl words, relative to $prism_root when ROOT is given."""
+    resolved_root = Path(root).resolve() if root is not None else None
+    items = []
+    for path in paths:
+        resolved = Path(path).resolve()
+        if resolved_root is not None and resolved.is_relative_to(resolved_root):
+            items.append('[file join $prism_root ' + _tcl(resolved.relative_to(resolved_root).as_posix()) + ']')
+        else:
+            items.append(_tcl(resolved))
+    return ' '.join(items)
+
+
 def write_sources_tcl(layout, hierarchy, directory, *, root=ROOT):
     """Write sources.tcl for synthesize.tcl using paths relative to ROOT when possible."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    root = Path(root).resolve()
-
-    def encode(path):
-        resolved = Path(path).resolve()
-        if resolved.is_relative_to(root):
-            return '[file join $prism_root ' + _tcl(resolved.relative_to(root).as_posix()) + ']'
-        return _tcl(resolved)
-
-    includes = ' '.join(encode(path) for path in layout.include_dirs)
-    sources = ' '.join(encode(path) for path in layout.synthesis_sources(hierarchy))
     text = '\n'.join([
         f'set quartus_top {_tcl(layout.synthesis_top(hierarchy))}',
-        f'set quartus_include_dirs [list {includes}]',
-        f'set quartus_sources [list {sources}]',
+        f'set quartus_include_dirs [list {_tcl_path_list(layout.include_dirs, root=root)}]',
+        f'set quartus_sources [list {_tcl_path_list(layout.synthesis_sources(hierarchy), root=root)}]',
     ]) + '\n'
     return write_changed(directory / 'sources.tcl', text)
 
@@ -90,12 +95,21 @@ def soc_synthesis(layout, hierarchy, directory, *, part, family, cpu_mhz, thread
     command = [executable, '-t', SYNTHESIS_SCRIPT, part, family, cpu_mhz, threads, directory,
                hierarchy, *options, *generics]
     key = implementation.digest(
-        [*layout.files, *layout.manifests, sources_tcl, SYNTHESIS_SCRIPT, CDC_SDC, STRATEGIES],
+        [*layout.files, *layout.manifests, sources_tcl, PROJECT_SCRIPT, SYNTHESIS_SCRIPT, CDC_SDC, STRATEGIES],
         {'hierarchy': hierarchy, 'part': part, 'family': family, 'cpu_mhz': cpu_mhz,
          'options': options, 'generics': list(generics), 'threads': threads,
          'tool': executable_identity(executable, '--version')},
     )
     return implementation.synthesize(directory, command, key, run=run, checkpoint=SYNTHESIS_REPORT)
+
+
+def _invalidate_missing_qdb(directory, report):
+    """Unlink REPORT in any attempt missing qdb/ so implementation.implement reruns it."""
+    attempts = Path(directory) / 'attempts'
+    if attempts.is_dir():
+        for target in attempts.iterdir():
+            if target.is_dir() and (target / report).is_file() and not (target / 'qdb').is_dir():
+                (target / report).unlink()
 
 
 def soc_route(synthesis_dir, directory, *, synthesis_key, threads, effort, run,
@@ -106,7 +120,7 @@ def soc_route(synthesis_dir, directory, *, synthesis_key, threads, effort, run,
     directory = Path(directory)
 
     def command(target, strategy_file):
-        argv = [executable, '-t', IMPLEMENT_SCRIPT, synthesis_dir, target, threads, strategy_file]
+        argv = [executable, '-t', IMPLEMENT_SCRIPT, 'prism_synth', synthesis_dir, target, threads, strategy_file]
         if extra_sdc is not None:
             argv.append(extra_sdc)
         return argv
@@ -114,24 +128,14 @@ def soc_route(synthesis_dir, directory, *, synthesis_key, threads, effort, run,
     inputs = [synthesis_dir / SYNTHESIS_REPORT, CDC_SDC, IMPLEMENT_SCRIPT, TIMING_REPORT_SCRIPT]
     if extra_sdc is not None:
         inputs.append(Path(extra_sdc))
-    attempts = directory / 'attempts'
-    if attempts.is_dir():
-        for target in attempts.iterdir():
-            if target.is_dir() and (target / FIT_REPORT).is_file() and not (target / 'qdb').is_dir():
-                (target / FIT_REPORT).unlink()
-    kept = implementation.implement(
+    _invalidate_missing_qdb(directory, FIT_REPORT)
+    return implementation.implement(
         directory, effort, criterion, command, run=run,
         inputs=inputs,
         settings={'synthesis': synthesis_key, 'threads': threads,
                   'tool': executable_identity(executable, '--version')},
         strategies=STRATEGIES, routed=FIT_REPORT,
     )
-    if attempts.is_dir():
-        for target in attempts.iterdir():
-            if target.is_dir() and target.name != kept['strategy']:
-                for scratch in ('qdb', 'dni'):
-                    shutil.rmtree(target / scratch, ignore_errors=True)
-    return kept
 
 
 def write_gls_boundary_sdc(path, cpu_mhz, profile, peripheral_ports=(), peripheral_outputs=()):
@@ -191,18 +195,178 @@ def export_netlist(project_dir, netlist_dir, snapshot, *, run, environ=None):
     implementation.compress_file(netlist_dir / 'netlist.v')
 
 
+def write_board_timing_sdc(design, directory):
+    """Write Quartus-specific board timing exceptions (uncertainty, CDC, reset, UART bridge)."""
+    min_period = min(1000.0 / source.mhz for source in design.board.clocks)
+    lines = [
+        '# Quartus board clock uncertainty, CDC, reset and UART-bridge exceptions.',
+        f"set_clock_uncertainty -add -from [get_clocks *] -to [get_clocks *] {design.clock['uncertainty_ns']}",
+        f'set prism_cdc_bound {min_period:.3f}',
+        'source ' + _tcl(CDC_SDC),
+        'prism_false_path_pins {*domain_*_release[*]|clrn} 1',
+    ]
+    if getattr(design.layout, 'uart_bridges', {}):
+        lines += [
+            'prism_false_path_pins {*_restart_sync[0]|d} 1',
+            'prism_false_path_pins {*_cpu_release[*]|clrn} 1',
+            'prism_false_path_pins {*_peripheral_release[*]|clrn} 1',
+        ]
+        if design.clock.get('reset_release'):
+            lines.append('prism_false_path_pins {*_cold_release[*]|clrn} 1')
+    return write_changed(Path(directory) / 'board_timing.sdc', '\n'.join(lines) + '\n')
+
+
+def write_board_config(design, directory, goal, timing_sdc):
+    """Write board_config.tcl for board_synthesize.tcl beside the Quartus board directory."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    options = implementation.synth_options(goal, STRATEGIES)
+    opt_mode = options[0].replace('_', ' ')
+    rates = {source.domain: source.mhz for source in design.board.clocks}
+    output_mhz = [f'{rates[name]:.6f}' for name in design.generated]
+    input_mhz = f"{design.clock['input_hz'] / 1_000_000:.6f}"
+    text = '\n'.join([
+        f'set quartus_part {_tcl(design.part)}',
+        f"set quartus_family {_tcl(design.platform['family'])}",
+        f'set quartus_top {_tcl(design.top)}',
+        f'set quartus_opt_mode {_tcl(opt_mode)}',
+        f'set quartus_qsf {_tcl(Path(design.qsf).resolve())}',
+        f'set quartus_sdc {_tcl(Path(design.xdc).resolve())}',
+        f'set quartus_timing_sdc {_tcl(Path(timing_sdc).resolve())}',
+        f'set quartus_spi_count {len(design.spi_bindings)}',
+        f"set quartus_clock_primitive {_tcl(design.clock['primitive'])}",
+        f"set quartus_reset_release {_tcl(design.clock.get('reset_release', ''))}",
+        f"set quartus_input_port {_tcl(design.clock['input_port'])}",
+        f'set quartus_input_mhz {_tcl(input_mhz)}',
+        'set quartus_output_mhz [list ' + ' '.join(_tcl(rate) for rate in output_mhz) + ']',
+        f'set quartus_include_dirs [list {_tcl_path_list(design.layout.include_dirs)}]',
+        f'set quartus_sources [list {_tcl_path_list(design.sources)}]',
+    ]) + '\n'
+    return write_changed(directory / 'board_config.tcl', text)
+
+
+def _qsf_pin_assignments(text):
+    """Return (located_pads, standard_pads) declared in QSF TEXT."""
+    locations, standards = set(), set()
+    for line in text.splitlines():
+        line = line.split('#', 1)[0].strip()
+        if not line:
+            continue
+        loc = re.search(r'^set_location_assignment\s+\S+\s+-to\s+["{]?([^\s"{}]+)["}]?', line)
+        if loc:
+            locations.add(loc.group(1))
+        std = re.search(
+            r'^set_instance_assignment\s+-name\s+IO_STANDARD\s+(?:"[^"]+"|\S+)\s+-to\s+["{]?([^\s"{}]+)["}]?',
+            line,
+        )
+        if std:
+            standards.add(std.group(1))
+    return locations, standards
+
+
 class Quartus:
-    """TOOLCHAIN=quartus: Altera Quartus Prime Pro backend."""
+    """TOOLCHAIN=quartus: Altera Quartus Prime Pro board backend."""
     name = 'quartus'
     label = 'Quartus'
+    criterion = 'all'
+    timing_check = 'setup-hold'
+    strategies_path = STRATEGIES
+    routed_artifact = BOARD_FIT_REPORT
+    synthesis_checkpoint = BOARD_SYNTHESIS_REPORT
+    bitstream_artifact = BOARD_BITSTREAM
+    reports = ('timing_summary.rpt', BOARD_FIT_REPORT, 'summary.txt')
 
     def __init__(self, *, output, threads, run, environ):
         self.output, self.threads, self.run = output, threads, run
         self.executable = quartus_sh(environ)
+        self._identity = None
+        self.directory = self.files = self.goal = None
+
+    def identity(self):
+        if self._identity is None:
+            self._identity = executable_identity(self.executable, '--version')
+        return self._identity
+
+    def version(self):
+        lines = [line.strip() for line in (self.identity().get('version') or '').splitlines() if line.strip()]
+        for line in lines:
+            if line.startswith('Version '):
+                return line
+        return lines[0] if lines else 'unavailable'
 
     def check(self, design):
         if design.platform.get('toolchain', 'vivado') != 'quartus' or not design.platform.get('family'):
             raise ValueError(f'TOOLCHAIN=quartus requires an Altera platform manifest declaring toolchain = "quartus" '
                              f'and family (selected platform: {design.board.platform})')
-        raise ValueError('TOOLCHAIN=quartus board builds are not implemented yet; use SoC make synth/route/gls with '
-                         f'PLATFORM={design.board.platform}')
+        if design.memory_controller:
+            raise ValueError('TOOLCHAIN=quartus rejects external memory controllers')
+        if any(domain != design.layout.instances[soc].clock
+               for soc, domains in design.layout.tile_domains.items() for domain in domains):
+            raise ValueError('TOOLCHAIN=quartus rejects cross-domain tile_clocks')
+        pads = [port if width == 1 else f'{port}[{bit}]'
+                for port, width in top_ports(design).items() for bit in range(width)]
+        locations, standards = _qsf_pin_assignments(design.qsf.read_text())
+        missing_loc = [pad for pad in pads if pad not in locations]
+        missing_std = [pad for pad in pads if pad not in standards]
+        if missing_loc or missing_std:
+            problems = []
+            if missing_loc:
+                problems.append('missing pin location for ' + ', '.join(missing_loc))
+            if missing_std:
+                problems.append('missing IO_STANDARD for ' + ', '.join(missing_std))
+            raise ValueError(f'TOOLCHAIN=quartus board QSF is incomplete: {"; ".join(problems)}')
+
+    def write(self, design, stage, goal):
+        self.goal = goal
+        self.directory = design.directory / 'quartus'
+        timing_sdc = write_board_timing_sdc(design, self.directory)
+        config = write_board_config(design, self.directory, goal, timing_sdc)
+        synthesis_inputs = [*design.inputs, timing_sdc, config, PROJECT_SCRIPT,
+                            BOARD_SYNTHESIS_SCRIPT, CDC_SDC, STRATEGIES]
+        inputs = list(synthesis_inputs)
+        if stage != 'synth':
+            inputs += [IMPLEMENT_SCRIPT, TIMING_REPORT_SCRIPT]
+        if stage == 'bitstream':
+            inputs.append(BOARD_BITSTREAM_SCRIPT)
+        record_path = provenance(design, self.directory, stage, inputs, toolchain=self.name)
+        self.files = {'config': config, 'timing_sdc': timing_sdc,
+                      'synthesis_inputs': synthesis_inputs, 'manifest': record_path}
+        return self.files
+
+    def synthesize(self):
+        checkpoint = self.directory / self.synthesis_checkpoint
+        if checkpoint.is_file() and not (self.directory / 'qdb').is_dir():
+            checkpoint.unlink()
+        _invalidate_missing_qdb(self.directory / 'implementation', self.routed_artifact)
+        key = implementation.digest(
+            self.files['synthesis_inputs'],
+            {'goal': self.goal, 'threads': self.threads, 'tool': self.identity()},
+        )
+        command = [self.executable, '-t', BOARD_SYNTHESIS_SCRIPT, self.directory, self.threads]
+        return implementation.synthesize(self.directory, command, key, run=self.run,
+                                         checkpoint=self.synthesis_checkpoint)
+
+    def attempt_command(self, target, strategy_file):
+        return [self.executable, '-t', IMPLEMENT_SCRIPT, 'prism_system', self.directory,
+                target, self.threads, strategy_file]
+
+    def attempt_inputs(self):
+        return [self.directory / self.synthesis_checkpoint, self.files['config'],
+                self.files['timing_sdc'], CDC_SDC, IMPLEMENT_SCRIPT, TIMING_REPORT_SCRIPT]
+
+    def strategy_names(self, effort):
+        return None
+
+    def export(self, attempt, image):
+        target = Path(attempt['directory'])
+        returncode, _ = self.run(
+            [self.executable, '-t', BOARD_BITSTREAM_SCRIPT, target, self.threads, image],
+            target, target / 'bitstream.log',
+        )
+        if returncode == 0 and image.is_file():
+            return True
+        image.unlink(missing_ok=True)
+        return False
+
+    def timing_advice(self, attempt):
+        return ''

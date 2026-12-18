@@ -1,0 +1,31 @@
+# Arrow AXC3000 (Agilex 3) system running the base SoC, for Quartus Prime Pro board builds.
+# Key reference: docs/manifests.md.
+name = "system_axc3000"
+
+[clocks] # Frequencies in MHz.
+cpu = 100 # CPU, fabric, RAM and ROM clock.
+peripheral = 50 # Peripheral register and serial clock.
+
+[socs.mcu]
+manifest = "../../configs/base.toml"
+clock = "cpu"
+peripheral_clock = "peripheral"
+
+[board]
+platform = "axc3000"
+
+[board.pins] # Resource name on the left; SoC signal on the right.
+uart_rx = { input = "mcu.uart_rx" } # USB-UART into the SoC.
+uart_tx = { output = "mcu.uart_tx" } # SoC UART out through the USB-UART.
+leds = { output = "mcu.gpio_out", width = 4 } # GPIO A bits 0..3 drive LED1 and RGB LED.
+switches = { input = "mcu.gpio_in", source_bit = 0, width = 2 } # DIP switches drive GPIO A bits 0..1.
+mkr_ain = { input = "mcu.gpio_in", source_bit = 2, width = 6 } # MKR A0..A5 drive GPIO A bits 2..7.
+sck = { resource = "mkr_d", bit = 0, output = "mcu.spi_sck" } # SPI and QSPI on Arduino MKR D0..D7.
+cs = { resource = "mkr_d", bit = 1, output = "mcu.spi_cs_n" }
+mosi = { resource = "mkr_d", bit = 2, output = "mcu.spi_mosi" }
+miso = { resource = "mkr_d", bit = 3, input = "mcu.spi_miso" }
+dq = { resource = "mkr_d", bit = 4, input = "mcu.qspi_dq_in", output = "mcu.qspi_dq_out", enable = "mcu.qspi_dq_oe" }
+
+[board.spi."mcu.spi"] # Return timing for SPI inputs on MKR D3..D7.
+min_divider = 2 # Firmware keeps DIVIDER at 2 or more: SCK at most 12.5 MHz.
+input_delay_ns = 5 # Device clock-to-data delay plus SCK and data trace delays.

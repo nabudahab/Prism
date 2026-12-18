@@ -79,7 +79,7 @@ COMPONENT = fields('''name extends dependencies files include_dirs test_dirs ver
     system_clock=fields('input_port reset_port reset_active input_hz vco_hz vco_range_hz input_divider '
                         'feedback_multiplier_range feedback_multiplier_step '
                         'max_generated_domains min_divider max_divider constraints primitive '
-                        'buffer output_count inverted_output_count uncertainty_ns'),
+                        'buffer reset_release output_count inverted_output_count uncertainty_ns'),
     pin_buffers=fields('bidirectional output'),
     configuration_properties=Named(),
     resources=Named(fields('port width directions constraints adapter')))

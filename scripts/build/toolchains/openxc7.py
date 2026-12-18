@@ -35,8 +35,7 @@ import sys
 from scripts.build import implementation
 from scripts.build.manifests import write_changed
 from scripts.build.system_platform import ControllerClock, constrained_ports, top_ports, xdc_commands
-from scripts.build.toolchains import executable_identity, stat_identity
-from scripts.build.toolchains import vivado
+from scripts.build.toolchains import executable_identity, provenance, stat_identity
 
 ROOT = Path(__file__).resolve().parents[3]
 STRATEGIES = ROOT / 'scripts/openxc7/strategies.toml'
@@ -198,6 +197,7 @@ class OpenXC7:
     strategies_path = STRATEGIES
     routed_artifact = 'routed.bit'
     synthesis_checkpoint = SYNTHESIS
+    bitstream_artifact = 'prism_system.bit'
     reports = ('report.json', 'summary.txt', 'timing.json')
 
     def __init__(self, *, output, threads, run, environ):
@@ -296,7 +296,7 @@ class OpenXC7:
         if stage != 'synth':
             self.require_device()
             inputs.append(STRATEGIES)
-        manifest = vivado.provenance(design, self.directory, stage, inputs, toolchain=self.name)
+        manifest = provenance(design, self.directory, stage, inputs, toolchain=self.name)
         self.files = {'script': script, 'xdc': constraints, 'manifest': manifest, 'directory': self.directory,
                       'synthesis_inputs': self.synthesis_inputs}
         return self.files

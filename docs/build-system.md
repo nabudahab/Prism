@@ -220,7 +220,7 @@ omitted, `quartus` on `axc3000`).
 | `TOOLCHAIN` | Synthesis | Place, route and image | Verbs |
 | --- | --- | --- | --- |
 | `vivado` | Vivado | Vivado | Every FPGA verb |
-| `quartus` | Quartus Prime Pro (`quartus_sh`) | Quartus Prime Pro (`quartus_fit`, `quartus_sta`) | SoC `synth`, `route`, `gls` |
+| `quartus` | Quartus Prime Pro (`quartus_sh`) | Quartus Prime Pro (`quartus_fit`, `quartus_sta`, `quartus_asm`) | System `synth`, `route`, `bitstream` (`.sof`); SoC `synth`, `route`, `gls` |
 | `vivado-placebo` | Vivado, written as EDIF with its constraints | `placebo bitstream` | System `synth`, `route`, `bitstream` |
 | `placebo` | `placebo synth` | `placebo bitstream` | System `synth`, `route`, `bitstream`; SoC `synth` |
 | `openxc7` | Yosys with the yosys-slang frontend | nextpnr-xilinx, fasm2frames and xc7frames2bit | System `synth`, `route`, `bitstream` |
@@ -519,13 +519,14 @@ separate output.
 | `synth` | `synth/<boundary>/` | `generated/synth/board/` |
 | `route` | `route/<boundary>/implementation/`, with the netlist in `synth/<boundary>/` | `generated/synth/board/implementation/` |
 | `gls` | `gls/<bench>/<case>/` for case results and `gls/<boundary>/` for each netlist | Not used |
-| `bitstream` | Not used | `generated/synth/board/implementation/prism_system.bit`; `bitstream.json` in the output directory |
+| `bitstream` | Not used | `generated/synth/board/implementation/prism_system.bit` (`.sof` under `board/quartus/` for Quartus); `bitstream.json` in the output directory |
 
-With `TOOLCHAIN=placebo`, `vivado-placebo` or `openxc7`, a system build writes its files
+With `TOOLCHAIN=placebo`, `vivado-placebo`, `openxc7` or `quartus`, a system build writes its files
 under `generated/synth/board/<toolchain>/`, so each toolchain keeps its own netlist
-and attempts. For these toolchains, `prism_system.bit` links to the selected
-`routed.bit` and uses a copy when hardlinks are unavailable.
-A SoC `synth` with `TOOLCHAIN=placebo` writes `synth/<boundary>/placebo/`.
+and attempts. For Placebo and OpenXC7, `prism_system.bit` links to the selected
+`routed.bit` and uses a copy when hardlinks are unavailable; for Quartus, `quartus_asm` writes
+`prism_system.sof`.
+A SoC `synth`, `route` or `gls` with a non-Vivado `TOOLCHAIN` writes under a `<toolchain>/` subdirectory.
 
 For a SoC, `synth` and `route` with `OUTPUT` write the netlist directly into
 that directory. `route` writes its result under `OUTPUT/implementation/`.
@@ -636,7 +637,7 @@ Expect `make route configs/duo.toml EFFORT=max PLATFORM=nexys_video` to try
 ## Use another FPGA toolchain
 
 A system build drives one backend in `scripts/build/toolchains/`; `vivado.py`,
-`placebo.py` and `openxc7.py` are the supplied ones. Another toolchain adds a backend there
+`quartus.py`, `placebo.py` and `openxc7.py` are the supplied ones. Another toolchain adds a backend there
 and its name to `NAMES` and `load()` in `__init__.py`. It keeps the same `GOAL`
 and `EFFORT` values, so Make commands, manifests and guides stay the same. The
 `Toolchain` protocol in `__init__.py` lists what a backend provides:
@@ -646,11 +647,12 @@ and `EFFORT` values, so Make commands, manifests and guides stay the same. The
 | Board check | `check(design)` | Rejects a board design the tool cannot build, before any tool runs |
 | Synthesis | `write()`, `synthesize()` | Scripts or a design file under `board/<toolchain>/`, and a synthesis record whose key changes with every input |
 | Place and route | `attempt_command()`, `strategies_path` | One command per strategy, run in its attempt directory, and a strategy table |
-| Image | `export()`, `routed_artifact`, `reports` | The bitstream from a kept attempt and the reports `bitstream.json` lists |
+| Image | `export()`, `routed_artifact`, `bitstream_artifact`, `reports` | The bitstream from a kept attempt, its filename, and the reports `bitstream.json` lists |
 | Timing gate | `criterion`, `timing_check` | The slacks an attempt keeps non-negative, and what `bitstream.json` records about the analysis |
 
 `board_design()` in `scripts/build/system_platform.py` gives every backend the
-same board top, constraint lines, clocks and inputs. A strategy table either
+same board top, clocks and inputs, plus timing constraints (`board.xdc`, or
+`board.sdc` with `board.qsf` on Quartus platforms). A strategy table either
 lists Vivado commands, as `scripts/vivado/strategies.toml` does, or lists
 command-line options per strategy, as `scripts/placebo/strategies.toml` does;
 the second form writes each attempt's `strategy.json`.
@@ -667,5 +669,5 @@ because timing missed writes `timing_miss.txt` and exits with status 1, with a
 negative slack in `timing.json`; any other nonzero exit is a tool failure.
 `scripts/placebo/attempt.py` and `scripts/openxc7/attempt.py` write these files
 from their tools' reports.
-SoC builds, gate-level simulation and the Vivado programmer use the Vivado
-scripts in `scripts/vivado/` directly.
+SoC builds, gate-level simulation and programming use the Vivado scripts in
+`scripts/vivado/` or the Quartus scripts in `scripts/quartus/` directly.

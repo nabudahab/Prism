@@ -4,3 +4,92 @@ part = "A3CY100BM16AE7S"
 family = "Agilex 3"
 toolchain = "quartus"
 programmer = "quartus"
+
+# Static adapter accepts rates of 1200 / N MHz (N in 3..120) via altera_iopll.
+# A request of 25 MHz uses the 25-MHz oscillator directly.
+[system_clock]
+input_port = "CLK_25M_C"
+reset_port = "USER_BTN"
+reset_active = "low"
+input_hz = 25000000
+vco_hz = 1200000000
+max_generated_domains = 7
+min_divider = 3
+max_divider = 120
+primitive = "altera_iopll"
+reset_release = "altera_s10_user_rst_clkgate"
+output_count = 7
+uncertainty_ns = "0.200"
+constraints = ["pins/clock_reset.qsf"]
+
+# AXC3000 SDM, power-management and configuration settings from Arrow's reference design.
+[configuration_properties]
+PWRMGT_VOLTAGE_OUTPUT_FORMAT = "LINEAR FORMAT"
+PWRMGT_LINEAR_FORMAT_N = "-12"
+MIN_CORE_JUNCTION_TEMP = "0"
+MAX_CORE_JUNCTION_TEMP = "100"
+AUTO_RESTART_CONFIGURATION = "OFF"
+ON_CHIP_BITSTREAM_DECOMPRESSION = "OFF"
+USE_CONF_DONE = "SDM_IO16"
+USE_INIT_DONE = "SDM_IO0"
+ACTIVE_SERIAL_CLOCK = "AS_FREQ_25MHZ"
+DEVICE_INITIALIZATION_CLOCK = "OSC_CLK_1_25MHZ"
+GENERATE_COMPRESSED_SOF = "ON"
+ERROR_CHECK_FREQUENCY_DIVISOR = "1"
+
+[resources.uart_rx]
+port = "uart_rx"
+width = 1
+directions = ["input"]
+constraints = ["pins/uart_rx.qsf"]
+
+[resources.uart_tx]
+port = "uart_tx"
+width = 1
+directions = ["output"]
+constraints = ["pins/uart_tx.qsf"]
+
+# Bit 0 is LED1; bits 1..3 are the red, green and blue RGB LED channels.
+[resources.leds]
+port = "led"
+width = 4
+directions = ["output"]
+constraints = ["pins/leds.qsf"]
+
+[resources.switches]
+port = "sw"
+width = 2
+directions = ["input"]
+constraints = ["pins/switches.qsf"]
+
+[resources.i2c_scl]
+port = "i2c_scl"
+width = 1
+directions = ["input", "output", "enable"]
+constraints = ["pins/i2c_scl.qsf"]
+
+[resources.i2c_sda]
+port = "i2c_sda"
+width = 1
+directions = ["input", "output", "enable"]
+constraints = ["pins/i2c_sda.qsf"]
+
+[resources.accel_int]
+port = "accel_int"
+width = 2
+directions = ["input"]
+constraints = ["pins/accel_int.qsf"]
+
+# Arduino MKR digital header D0..D14.
+[resources.mkr_d]
+port = "mkr_d"
+width = 15
+directions = ["input", "output", "enable"]
+constraints = ["pins/mkr_d.qsf"]
+
+# Arduino MKR analog-header digital I/O A0..A6.
+[resources.mkr_ain]
+port = "mkr_ain"
+width = 7
+directions = ["input", "output", "enable"]
+constraints = ["pins/mkr_ain.qsf"]

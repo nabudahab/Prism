@@ -1,0 +1,6 @@
+# Arrow AXC3000 (Agilex 3 A3CY100BM16AE7S): 25-MHz oscillator and active-low user button.
+set_location_assignment PIN_A7 -to CLK_25M_C
+set_instance_assignment -name IO_STANDARD "1.2-V" -to CLK_25M_C
+set_location_assignment PIN_A12 -to USER_BTN
+set_instance_assignment -name IO_STANDARD "1.2-V" -to USER_BTN
+set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to USER_BTN

@@ -37,6 +37,7 @@ proc run_synthesis {arguments} {
     }
     set script_dir [file dirname [file normalize [info script]]]
     set prism_root [file dirname [file dirname $script_dir]]
+    source [file join $script_dir project.tcl]
     set output [file normalize $output]
     file mkdir $output
     foreach artifact {prism_synth.syn.rpt summary.txt synthesis.sdc} {
@@ -50,29 +51,10 @@ proc run_synthesis {arguments} {
     set cdc_bound [format %.3f [expr {min(1000.0 / $cpu_mhz, $peripheral_period)}]]
 
     cd $output
-    project_new -overwrite prism_synth
-    set_global_assignment -name FAMILY $family
-    set_global_assignment -name DEVICE $part
-    set_global_assignment -name TOP_LEVEL_ENTITY $top
-    set_global_assignment -name NUM_PARALLEL_PROCESSORS $threads
-    set_global_assignment -name VERILOG_INPUT_VERSION SYSTEMVERILOG_2012
-    set_global_assignment -name VERILOG_CU_MODE MFCU
-    set_global_assignment -name VERILOG_MACRO "SYNTHESIS=1"
-    set_global_assignment -name OPTIMIZATION_MODE $opt_mode
-    set_global_assignment -name PROJECT_OUTPUT_DIRECTORY .
+    create_quartus_project prism_synth $family $part $top $threads $opt_mode $quartus_include_dirs $quartus_sources
     foreach pair $generics {
         lassign $pair name value
         set_parameter -name $name $value
-    }
-    foreach directory $quartus_include_dirs {
-        set_global_assignment -name SEARCH_PATH $directory
-    }
-    foreach source $quartus_sources {
-        if {[file extension $source] eq ".v"} {
-            set_global_assignment -name VERILOG_FILE $source
-        } else {
-            set_global_assignment -name SYSTEMVERILOG_FILE $source
-        }
     }
 
     # Mark non-clock top ports virtual so out-of-context synthesis and fitting

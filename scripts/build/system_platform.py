@@ -2,8 +2,8 @@
 
 Called by workflow.py system operations and system_boot.
 board_design turns Board/SystemLayout inputs into a top-level SV adapter and
-literal XDC that every FPGA toolchain reads; render_board adds the Vivado
-operation Tcl and provenance JSON (scripts/build/toolchains/vivado.py).
+an XDC (Vivado-family) or SDC plus QSF (Quartus) constraint set; render_board
+adds the Vivado operation Tcl and provenance JSON (scripts/build/toolchains/vivado.py).
 Rejects unrealizable clocks, pin conflicts, missing routes and colliding
 board-top port and adapter declaration names."""
 from dataclasses import dataclass
@@ -153,27 +153,42 @@ def _clock_alternatives(domain, mhz, clock):
     return '; '.join(alternatives) + '. No synthesis was run; these are clock-generator choices, not timing results.'
 
 
+def _is_quartus(platform):
+    return platform.get('toolchain', 'vivado') == 'quartus'
+
+
 def clock_resources(platform):
     """Validate the platform's static clock adapter parameters."""
     clock = platform.get('system_clock', {})
-    names = ('input_port', 'reset_port', 'primitive', 'buffer')
-    counts = ('input_hz', 'vco_hz', 'input_divider', 'max_generated_domains', 'min_divider',
-              'max_divider', 'output_count')
-    vco_range = clock.get('vco_range_hz', [])
-    inverted = clock.get('inverted_output_count')
+    is_quartus = _is_quartus(platform)
+    if is_quartus != (clock.get('primitive') == 'altera_iopll'):
+        raise ValueError('Quartus platforms require system_clock.primitive = "altera_iopll"; '
+                         'other platforms cannot use it')
+    if 'reset_release' in clock and not is_quartus:
+        raise ValueError('system_clock.reset_release is only supported on Quartus platforms')
+    names = ('input_port', 'reset_port', 'primitive') if is_quartus else ('input_port', 'reset_port', 'primitive', 'buffer')
+    counts = ('input_hz', 'vco_hz', 'max_generated_domains', 'min_divider', 'max_divider', 'output_count')
+    if not is_quartus:
+        counts = (*counts, 'input_divider')
     uncertainty = clock.get('uncertainty_ns')
     if (any(not rtl_identifier(clock.get(key)) for key in names) or
+            ('reset_release' in clock and not rtl_identifier(clock['reset_release'])) or
             any(type(clock.get(key)) is not int or clock[key] <= 0 for key in counts) or
-            not isinstance(vco_range, list) or len(vco_range) != 2 or
-            any(type(hz) is not int or hz <= 0 for hz in vco_range) or
-            not vco_range[0] <= clock['vco_hz'] <= vco_range[1] or
             not clock['min_divider'] <= clock['max_divider'] or
             not clock['max_generated_domains'] <= clock['output_count'] or
-            type(inverted) is not int or not 0 <= inverted <= clock['output_count'] or
-            not isinstance(uncertainty, str) or not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', uncertainty)):
+            not isinstance(uncertainty, str) or not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', uncertainty) or
+            (not is_quartus and (
+                not isinstance(clock.get('vco_range_hz'), list) or len(clock['vco_range_hz']) != 2 or
+                any(type(hz) is not int or hz <= 0 for hz in clock['vco_range_hz']) or
+                not clock['vco_range_hz'][0] <= clock['vco_hz'] <= clock['vco_range_hz'][1] or
+                type(clock.get('inverted_output_count')) is not int or
+                not 0 <= clock['inverted_output_count'] <= clock['output_count']
+            ))):
         raise ValueError('Platform requires valid system_clock pads, primitives, limits and uncertainty')
     if clock.get('reset_active', 'low') not in RESET_LEVELS:
         raise ValueError('Platform system_clock.reset_active must be "low" or "high"')
+    if is_quartus:
+        return clock
     limits = clock.get('feedback_multiplier_range', [])
     step = clock.get('feedback_multiplier_step')
     multiplier = Fraction(clock['vco_hz'] * clock['input_divider'], clock['input_hz'])
@@ -333,15 +348,21 @@ def _sample_names(layout, board, links):
     return names
 
 
-def _board_scope_names(clock, layout, board, bindings, generated, selected_resources, links, spi_bindings):
+def _board_scope_names(clock, layout, board, bindings, generated, selected_resources, links, spi_bindings,
+                       *, is_quartus=False):
     """Ports and declarations that share the prism_system_fpga scope, as board_design emits them."""
     names = [clock['input_port'], clock['reset_port'], 'locked', 'reset_ready', 'system_i']
+    if clock.get('reset_release'):
+        names += ['ninit_done', 'reset_release_i']
     names += [resource['port'] for resource in selected_resources.values()]
     if generated:
-        names += ['feedback_raw', 'feedback', 'clock_raw', 'feedback_buffer', 'clock_manager']
+        if is_quartus:
+            names += ['clock_raw', 'clock_manager']
+        else:
+            names += ['feedback_raw', 'feedback', 'clock_raw', 'feedback_buffer', 'clock_manager']
     for name, divider in bindings.items():
         names += [f'domain_{name}_clk', f'domain_{name}_n_rst', f'domain_{name}_release']
-        if name in generated:
+        if name in generated and not is_quartus:
             names.append(f'clock_buffer_{name}')
     names += [f'{name}_cold_release' for name in getattr(layout, 'uart_bridges', {})]
     names += ['io_' + name for name in layout.io]
@@ -534,7 +555,8 @@ def bind_board(layout, board):
     spi_bindings = _spi_bindings(layout, board, links)
     if mapped_inputs != {(name, bit) for name, io in layout.io.items() if io.direction == 'input' for bit in range(io.width)} or mapped_outputs != {name for name, io in layout.io.items() if io.direction == 'output'}:
         raise ValueError('Every declared system IO must be connected to a physical resource')
-    names = _board_scope_names(clock, layout, board, bindings, generated, selected_resources, links, spi_bindings)
+    names = _board_scope_names(clock, layout, board, bindings, generated, selected_resources, links, spi_bindings,
+                               is_quartus=_is_quartus(data))
     if controller:
         names += ['storage_controller', 'storage_ready', *controller[1]['pads']]
         names += [f'storage_{pin}' for pin in layout.layouts[board.memory.soc].memory_ports]
@@ -570,12 +592,15 @@ def peripheral_clock_requirements(layout):
         yield record['clock'], name, record['clock_requirement']
 
 
-def clock_endpoint(clock, domain, divider, *, quiet=False):
-    """Return the Vivado selector for the domain's reference port or buffer output."""
+def clock_endpoint(clock, domain, divider, *, quiet=False, generated=(), is_quartus=False):
+    """Return the SDC/XDC selector for the domain's reference port or clock output."""
     if isinstance(divider, ControllerClock):
         return 'get_nets ' + ('-quiet ' if quiet else '') + _tcl(f'domain_{domain}_clk')
     if divider is None:
         return 'get_ports ' + clock['input_port']
+    if is_quartus:
+        index = generated.index(domain)
+        return f'get_clock_info -targets [get_clocks {{*clock_manager*outclk{index}}}]'
     return 'get_pins ' + ('-quiet ' if quiet else '') + _tcl(f'clock_buffer_{domain}/O')
 
 
@@ -612,10 +637,11 @@ def controller_ip_inputs(manifest):
 class BoardDesign:
     """A validated board binding and the toolchain-independent files that board_design writes.
 
-    directory holds source (the board-top adapter, top) and xdc (literal
-    constraints, also as xdc_lines). sources lists every RTL file of the board
-    top in read order, ending with source. inputs lists the files that
-    determine source and xdc. requirements pairs each clock domain with a
+    directory holds source (the board-top adapter, top) and xdc (board.xdc, or
+    board.sdc with qsf board.qsf for Quartus platforms; also as xdc_lines).
+    sources lists every RTL file of the board top in read order, ending with
+    source. inputs lists the files that determine source, xdc and qsf.
+    requirements pairs each clock domain with a
     component's peripheral_clock requirement, including the ADC adapter's.
     memory_controller is true when board.memory binds an external RAM
     controller; ip_inputs lists its IP generation script followed by the files
@@ -637,7 +663,7 @@ class BoardDesign:
     spi_bindings: list
     directory: Path
     source: Path
-    xdc: Path
+    xdc: Path  # board.xdc on Vivado-family platforms; board.sdc on Quartus platforms
     xdc_lines: list
     sources: list
     adapter_manifests: list
@@ -647,6 +673,7 @@ class BoardDesign:
     memory_controller: bool = False
     ip_inputs: list = ()
     init_files: list = ()
+    qsf: Path | None = None
 
 
 def top_ports(design):
@@ -757,7 +784,10 @@ def board_design(layout, board):
     spi_bindings = _spi_bindings(layout, board, links)
     spi_clocks = {record[1][0].output: index for index, record in enumerate(spi_bindings)}
     output = layout.generated / 'board'
-    source, xdc = output / 'prism_system_fpga.sv', output / 'board.xdc'
+    is_quartus = _is_quartus(platform)
+    source = output / 'prism_system_fpga.sv'
+    xdc = output / ('board.sdc' if is_quartus else 'board.xdc')
+    qsf = output / 'board.qsf' if is_quartus else None
     # Physical top ports come from selected resources; bidirectional banks become inouts.
     declarations = [f'input wire {input_port}, {reset_port}']
     for resource in selected_resources.values():
@@ -766,33 +796,46 @@ def board_design(layout, board):
         width = f"[{resource['width'] - 1}:0] " if resource['width'] > 1 else ''
         declarations.append(f"{direction} wire {width}{resource['port']}")
     released, asserted = reset_levels(clock)
+    reset_release = clock.get('reset_release')
+    init_gate = '!ninit_done && ' if reset_release else ''
+    pll_reset = f'ninit_done || ({asserted})' if reset_release else asserted
     body = ['// Static clock domains; reset assertion is coordinated across CPU and peripherals.',
-            'wire locked;', f'wire reset_ready = {released} && locked;']
+            'wire locked;']
+    if reset_release:
+        body += ['wire ninit_done;', 'prism_reset_release reset_release_i(.ninit_done(ninit_done));']
     controller = memory_controller(layout, board, platform, clock)
     memory_domain = layout.instances[board.memory.soc].clock if controller else None
     if controller:
-        body = ['wire locked;', 'wire storage_ready;',
-                f'wire reset_ready = {released} && locked && storage_ready;']
-    # The static adapter uses the MMCM port contract. CLKOUT0 takes a real
-    # divider literal and the other outputs take integer literals.
+        body += ['wire storage_ready;',
+                 f'wire reset_ready = {init_gate}{released} && locked && storage_ready;']
+    else:
+        body.append(f'wire reset_ready = {init_gate}{released} && locked;')
     if generated:
-        period = 1_000_000_000 / clock['input_hz']
-        multiplier = clock['vco_hz'] * clock['input_divider'] / clock['input_hz']
-        parameters = [f'.CLKIN1_PERIOD({period})', f".DIVCLK_DIVIDE({clock['input_divider']})",
-                      f'.CLKFBOUT_MULT_F({multiplier})', '.STARTUP_WAIT("FALSE")']
-        for index, name in enumerate(generated):
-            parameter = f'CLKOUT{index}_DIVIDE' + ('_F' if index == 0 else '')
-            value = f'{bindings[name]}.0' if index == 0 else str(bindings[name])
-            parameters.append(f'.{parameter}({value})')
-        body += ['wire feedback_raw, feedback;', f'wire [{len(generated) - 1}:0] clock_raw;',
-                 f"{clock['buffer']} feedback_buffer(.I(feedback_raw), .O(feedback));"]
-        ports = [f'.CLKIN1({input_port})', '.CLKFBIN(feedback)', '.CLKFBOUT(feedback_raw)', '.CLKFBOUTB()',
-                 '.LOCKED(locked)', ".PWRDWN(1'b0)", f'.RST({asserted})']
-        for index in range(clock['output_count']):
-            ports.append(f'.CLKOUT{index}(' + (f'clock_raw[{index}]' if index < len(generated) else '') + ')')
-        ports += [f'.CLKOUT{index}B()' for index in range(clock['inverted_output_count'])]
-        body.append(clock['primitive'] + ' #(\n    ' + ',\n    '.join(parameters) +
-                    '\n) clock_manager(\n    ' + ',\n    '.join(ports) + '\n);')
+        if is_quartus:
+            body.append(f'wire [{len(generated) - 1}:0] clock_raw;')
+            ports = [f'.refclk({input_port})', f'.rst({pll_reset})', '.locked(locked)',
+                     *(f'.outclk_{index}(clock_raw[{index}])' for index in range(len(generated)))]
+            body.append('prism_iopll clock_manager(\n    ' + ',\n    '.join(ports) + '\n);')
+        else:
+            # The static adapter uses the MMCM port contract. CLKOUT0 takes a real
+            # divider literal and the other outputs take integer literals.
+            period = 1_000_000_000 / clock['input_hz']
+            multiplier = clock['vco_hz'] * clock['input_divider'] / clock['input_hz']
+            parameters = [f'.CLKIN1_PERIOD({period})', f".DIVCLK_DIVIDE({clock['input_divider']})",
+                          f'.CLKFBOUT_MULT_F({multiplier})', '.STARTUP_WAIT("FALSE")']
+            for index, name in enumerate(generated):
+                parameter = f'CLKOUT{index}_DIVIDE' + ('_F' if index == 0 else '')
+                value = f'{bindings[name]}.0' if index == 0 else str(bindings[name])
+                parameters.append(f'.{parameter}({value})')
+            body += ['wire feedback_raw, feedback;', f'wire [{len(generated) - 1}:0] clock_raw;',
+                     f"{clock['buffer']} feedback_buffer(.I(feedback_raw), .O(feedback));"]
+            ports = [f'.CLKIN1({input_port})', '.CLKFBIN(feedback)', '.CLKFBOUT(feedback_raw)', '.CLKFBOUTB()',
+                     '.LOCKED(locked)', ".PWRDWN(1'b0)", f'.RST({pll_reset})']
+            for index in range(clock['output_count']):
+                ports.append(f'.CLKOUT{index}(' + (f'clock_raw[{index}]' if index < len(generated) else '') + ')')
+            ports += [f'.CLKOUT{index}B()' for index in range(clock['inverted_output_count'])]
+            body.append(clock['primitive'] + ' #(\n    ' + ',\n    '.join(parameters) +
+                        '\n) clock_manager(\n    ' + ',\n    '.join(ports) + '\n);')
     else:
         body.append("assign locked = 1'b1;")
     system_ports = []
@@ -809,14 +852,23 @@ def board_design(layout, board):
         if divider is None:
             body.append(f'assign {signal}_clk = {input_port};')
         elif name in generated:
-            body.append(f"{clock['buffer']} clock_buffer_{name}(.I(clock_raw[{generated.index(name)}]), .O({signal}_clk));")
+            if is_quartus:
+                body.append(f'assign {signal}_clk = clock_raw[{generated.index(name)}];')
+            else:
+                body.append(f"{clock['buffer']} clock_buffer_{name}(.I(clock_raw[{generated.index(name)}]), .O({signal}_clk));")
         system_ports += [f'.{name}_clk({signal}_clk)', f'.{name}_n_rst({signal}_n_rst)']
     # Cold validity reset is configuration/power-on state in the bridge domain
     # and stays released during application reset.
     for name, record in getattr(layout, 'uart_bridges', {}).items():
-        body += [f'logic [2:0] {name}_cold_release = 0;',
-                 f'always_ff @(posedge domain_{record["clock"]}_clk)',
-                 f"    {name}_cold_release <= {{{name}_cold_release[1:0], 1'b1}};"]
+        if reset_release:
+            body += [f'logic [2:0] {name}_cold_release = 0;',
+                     f'always_ff @(posedge domain_{record["clock"]}_clk or posedge ninit_done)',
+                     f'    if (ninit_done) {name}_cold_release <= 0;',
+                     f"    else {name}_cold_release <= {{{name}_cold_release[1:0], 1'b1}};"]
+        else:
+            body += [f'logic [2:0] {name}_cold_release = 0;',
+                     f'always_ff @(posedge domain_{record["clock"]}_clk)',
+                     f"    {name}_cold_release <= {{{name}_cold_release[1:0], 1'b1}};"]
         system_ports.append(f'.{name}_cold_n_rst({name}_cold_release[2])')
     for name, io in layout.io.items():
         width = f'[{io.width - 1}:0] ' if io.width > 1 else ''
@@ -865,7 +917,7 @@ def board_design(layout, board):
         physical = _slice(resource['port'], pin.bit, width, resource['width'])
         if pin.drive_low:
             iobuf = buffers.get('bidirectional')
-            if not rtl_identifier(iobuf):
+            if not is_quartus and not rtl_identifier(iobuf):
                 raise ValueError('Open-drain pins require a platform bidirectional pin buffer')
             vector = f'[{width - 1}:0] ' if width > 1 else ''
             body.append(f'wire {vector}pad_input_{index};')
@@ -873,9 +925,13 @@ def board_design(layout, board):
                 pad = _slice(resource['port'], pin.bit + bit, 1, resource['width'])
                 low = _slice('io_' + pin.drive_low, pin.source_bit + bit, 1, layout.io[pin.drive_low].width)
                 sample = _slice(f'pad_input_{index}', bit, 1, width)
-                body += ['// The controller state releases T during reset and when idle.',
-                         f'{iobuf} open_drain_{index}_{bit}(.IO({pad}), .I(1\'b0), '
-                         f'.T(!{low}), .O({sample}));']
+                if rtl_identifier(iobuf):
+                    body += ['// The controller state releases T during reset and when idle.',
+                             f'{iobuf} open_drain_{index}_{bit}(.IO({pad}), .I(1\'b0), '
+                             f'.T(!{low}), .O({sample}));']
+                else:
+                    body += [f"assign {pad} = {low} ? 1'b0 : 1'bz;",
+                             f'assign {sample} = {pad};']
             physical = f'pad_input_{index}'
         if pin.input:
             io = layout.io[pin.input]
@@ -901,9 +957,12 @@ def board_design(layout, board):
                     # tristate T introduces another clock propagation path; SPI
                     # itself parks SCK low during reset.
                     obuf = buffers.get('output')
-                    if not rtl_identifier(obuf):
+                    if rtl_identifier(obuf):
+                        body.append(f'{obuf} spi_clock_{spi_clocks[pin.output]}(.I({value}), .O({pad}));')
+                    elif is_quartus:
+                        body.append(f'assign {pad} = {value};')
+                    else:
                         raise ValueError('Forwarded SPI clocks require a platform output pin buffer')
-                    body.append(f'{obuf} spi_clock_{spi_clocks[pin.output]}(.I({value}), .O({pad}));')
                 elif 'enable' in resource['directions']:
                     enable = _slice('io_' + pin.enable, pin.source_bit + bit, 1, layout.io[pin.enable].width) if pin.enable else "1'b1"
                     body.append(f"assign {pad} = {enable} ? {value} : 1'bz;")
@@ -929,16 +988,24 @@ def board_design(layout, board):
 
     # XDC's restricted interpreter does not execute nested Tcl source commands.
     # Flatten only these derived artifacts; platform fragments remain canonical.
-    constraint_lines = ['# Generated from platform-owned constraint fragments.']
+    # Quartus separates physical pin/device settings (board.qsf) from timing (board.sdc).
+    qsf_lines = ['# Generated from platform-owned constraint fragments.'] if is_quartus else None
+    constraint_lines = ['# Generated board timing constraints.'] if is_quartus else [
+        '# Generated from platform-owned constraint fragments.'
+    ]
+    physical_lines = qsf_lines if is_quartus else constraint_lines
     for path in constraints:
-        constraint_lines += ['# Derived from ' + str(path), path.read_text()]
+        physical_lines += ['# Derived from ' + str(path), path.read_text()]
+    value_pattern = r'[A-Za-z0-9_.+ -]+' if is_quartus else r'[A-Za-z0-9_.+-]+'
     for key, value in platform.get('configuration_properties', {}).items():
-        if not IDENTIFIER.fullmatch(key) or not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9_.+-]+', value):
+        if (not IDENTIFIER.fullmatch(key) or not isinstance(value, str) or
+                value != value.strip() or not re.fullmatch(value_pattern, value)):
             raise ValueError(f'Invalid platform configuration property {key!r}')
-        constraint_lines.append(f'set_property {key} {value} [current_design]')
+        physical_lines.append(f'set_global_assignment -name {key} "{value}"' if is_quartus
+                              else f'set_property {key} {value} [current_design]')
     constraint_lines += ['# Asynchronous inputs use false paths; SPI returns are timed below.',
                          f'set_false_path -from [get_ports {reset_port}]']
-    if controller:
+    if not is_quartus and controller:
         # storage_ready launches in the controller's user clock and reaches
         # every domain's release chain, which synchronizes reset_ready itself.
         constraint_lines.append('set_false_path -to [get_pins -filter {REF_PIN_NAME == CLR} '
@@ -956,7 +1023,7 @@ def board_design(layout, board):
             constraint_lines.append('set_false_path -to [get_ports ' + _tcl(selector) + ']')
     for index, (timing, (clock_pin, clock_resource, _), returns) in enumerate(spi_bindings):
         domain = layout.instances[timing.soc].peripheral_clock
-        endpoint = clock_endpoint(clock, domain, bindings[domain])
+        endpoint = clock_endpoint(clock, domain, bindings[domain], generated=generated, is_quartus=is_quartus)
         clock_pad = _slice(clock_resource['port'], clock_pin.bit, 1, clock_resource['width'])
         name = f'board_spi_{index}'
         pads = [_slice(resource['port'], pin.bit + bit, 1, resource['width'])
@@ -969,16 +1036,29 @@ def board_design(layout, board):
         # Capture enables are separated by at least min_divider input clocks.
         # Move setup by that count, then restore the conservative same-launch
         # hold edge. A faster firmware DIVIDER invalidates this timing contract.
-        constraint_lines += [f'# {timing.soc}.{timing.peripheral}: firmware DIVIDER >= {timing.min_divider}; '
-                             f'device plus traces <= {timing.input_delay_ns:g} ns.',
-                             f'create_generated_clock -name {name} -source [{endpoint}] '
-                             f'-divide_by {2 * timing.min_divider} [get_ports {_tcl(clock_pad)}]',
-                             f'set_input_delay -clock {name} -clock_fall -max {timing.input_delay_ns:g} {selector}',
+        constraint_lines.append(f'# {timing.soc}.{timing.peripheral}: firmware DIVIDER >= {timing.min_divider}; '
+                                f'device plus traces <= {timing.input_delay_ns:g} ns.')
+        if is_quartus:
+            # Chain through the SCK register so Quartus includes clock-insertion skew.
+            constraint_lines += [
+                f'set prism_spi_sck_{index} [get_fanins -synch [get_ports {_tcl(clock_pad)}]]',
+                f'if {{[get_collection_size $prism_spi_sck_{index}] == 0}} {{',
+                f'    post_message -type critical_warning "PRISM_SPI: no synchronous driver for {_tcl(clock_pad)}"',
+                '}',
+                f'create_generated_clock -name {name}_reg -source [{endpoint}] '
+                f'-divide_by {2 * timing.min_divider} $prism_spi_sck_{index}',
+                f'create_generated_clock -name {name} -source $prism_spi_sck_{index} [get_ports {_tcl(clock_pad)}]',
+            ]
+        else:
+            constraint_lines.append(f'create_generated_clock -name {name} -source [{endpoint}] '
+                                    f'-divide_by {2 * timing.min_divider} [get_ports {_tcl(clock_pad)}]')
+        constraint_lines += [f'set_input_delay -clock {name} -clock_fall -max {timing.input_delay_ns:g} {selector}',
                              f'set_input_delay -clock {name} -clock_fall -min 0 {selector}']
         if timing.min_divider > 1:
             constraint_lines += [f'set_multicycle_path {timing.min_divider} -setup -end -from {selector}',
                                  f'set_multicycle_path {timing.min_divider - 1} -hold -end -from {selector}']
-    constraint_lines.extend(clock_uncertainty(clock, bindings, len(spi_bindings)))
+    if not is_quartus:
+        constraint_lines.extend(clock_uncertainty(clock, bindings, len(spi_bindings)))
     # A controller may generate its IP before synthesis and read
     # initialization images by name from the synthesis directory.
     ip_inputs = controller_ip_inputs(Path(board.memory.controller)) if board.memory else []
@@ -997,14 +1077,16 @@ def board_design(layout, board):
     xdc_text = '\n'.join(constraint_lines) + '\n'
     write_changed(source, rtl)
     write_changed(xdc, xdc_text)
+    if qsf is not None:
+        write_changed(qsf, '\n'.join(qsf_lines) + '\n')
     inputs = [*platform_files, layout.generated / 'manifest.json', *constraints, *layout.sources,
-              *adapter_sources, *adapter_manifests, *ip_inputs, source, xdc]
+              *adapter_sources, *adapter_manifests, *ip_inputs, source, xdc, *([qsf] if qsf is not None else [])]
     return BoardDesign(layout=layout, board=board, manifest=manifest, platform=platform, part=part, clock=clock,
                        bindings=bindings, generated=generated, selected_resources=selected_resources, links=links,
                        constraints=constraints, spi_bindings=spi_bindings, directory=output, source=source, xdc=xdc,
                        xdc_lines=xdc_text.splitlines(), sources=[*layout.sources, *adapter_sources, source],
                        adapter_manifests=adapter_manifests, requirements=requirements, inputs=inputs,
-                       memory_controller=bool(controller), ip_inputs=ip_inputs, init_files=init_files)
+                       memory_controller=bool(controller), ip_inputs=ip_inputs, init_files=init_files, qsf=qsf)
 
 
 def render_board(layout, board, *, stage='synth', goal='fmax'):

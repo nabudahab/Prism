@@ -7,15 +7,13 @@ UART-bridge exceptions of scripts/vivado/, and writes post_synth.dcp beside
 itself. implement.tcl reopens that checkpoint, so the attempts inherit every
 constraint applied during synthesis.
 """
-from dataclasses import asdict
-import hashlib
-import json
 import os
 from pathlib import Path
 
 from scripts.build import implementation
 from scripts.build.manifests import write_changed
 from scripts.build.system_platform import ControllerClock, _tcl, clock_endpoint
+from scripts.build.toolchains import provenance
 
 ROOT = Path(__file__).resolve().parents[3]
 VIVADO_SCRIPTS = ROOT / 'scripts/vivado'
@@ -110,15 +108,6 @@ def synthesis_script(design, goal, *, exports=()):
     return lines, inputs
 
 
-def provenance(design, directory, stage, inputs, **fields):
-    """Write directory/manifest.json: the board binding, STAGE and the sha256 of every input."""
-    record = {'board': asdict(design.board), 'stage': stage, **fields,
-              'inputs': {str(path): hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in inputs}}
-    path = directory / 'manifest.json'
-    write_changed(path, json.dumps(record, indent=2) + '\n')
-    return path
-
-
 def write_board(design, *, stage, goal):
     """Write the Vivado scripts of STAGE beside the board design; return their paths and the top name.
 
@@ -201,6 +190,7 @@ class Vivado:
     strategies_path = implementation.TABLE
     routed_artifact = implementation.ROUTED
     synthesis_checkpoint = 'post_synth.dcp'
+    bitstream_artifact = 'prism_system.bit'
     reports = ('timing_summary.rpt', 'utilization.rpt', 'route_status.rpt', 'drc.rpt')
 
     def __init__(self, *, output, threads, run, environ):

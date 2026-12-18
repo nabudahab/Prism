@@ -1,0 +1,12 @@
+# Arrow AXC3000: LED1 (bit 0) and RGB LED R/G/B (bits 1..3).
+set_location_assignment PIN_AG21 -to led[0]
+set_instance_assignment -name IO_STANDARD "3.3-V LVCMOS" -to led[0]
+set_location_assignment PIN_AH22 -to led[1]
+set_instance_assignment -name IO_STANDARD "3.3-V LVCMOS" -to led[1]
+set_instance_assignment -name CURRENT_STRENGTH_NEW 9MA -to led[1]
+set_location_assignment PIN_AK21 -to led[2]
+set_instance_assignment -name IO_STANDARD "3.3-V LVCMOS" -to led[2]
+set_instance_assignment -name CURRENT_STRENGTH_NEW 9MA -to led[2]
+set_location_assignment PIN_AK20 -to led[3]
+set_instance_assignment -name IO_STANDARD "3.3-V LVCMOS" -to led[3]
+set_instance_assignment -name CURRENT_STRENGTH_NEW 9MA -to led[3]

@@ -2,16 +2,18 @@
 
 Run: PYTHONPATH=.:verification python3 -m unittest tests.test_quartus_and_simulators
 """
+import json
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import tomllib
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from scripts import gate_level, workflow
-from scripts.build import artifacts, component_tests, platforms, simulators, toolchains
+from scripts.build import artifacts, component_tests, platforms, simulators, system, system_platform, toolchains
 from scripts.build.components import Components
 from scripts.build.toolchains import quartus
 from tests.soc_inputs import fixture_path
@@ -350,6 +352,8 @@ class QuartusToolchainTests(unittest.TestCase):
             strategy.write_text('{"strategy": "seed2", "options": ["SEED", "2", "PLACEMENT_EFFORT_MULTIPLIER", "4.0"]}\n')
             empty = root / 'empty.json'
             empty.write_text('{"strategy": "default", "options": []}\n')
+            board_dir = root / 'board_proj'
+            board_dir.mkdir()
             probe = root / 'probe.tcl'
             probe.write_text(f"""
 set ::prism_tcl_probe 1
@@ -376,8 +380,276 @@ if {{![catch {{parse_synthesis_tail [list "bad arg"]}}]}} {{
 if {{[min_slack null 1.250] ne "1.250" || [min_slack 1.250 null] ne "1.250" || [min_slack 1.250 -0.500] ne "-0.500"}} {{
     error "unexpected min_slack behavior"
 }}
+
+# Verify run_timing folds negative recovery into setup and negative removal into hold,
+# and labels a recovery-limited worst path as recovery in summary.txt.
+proc project_open {{args}} {{}}
+proc project_close {{args}} {{}}
+proc create_timing_netlist {{args}} {{}}
+proc delete_timing_netlist {{args}} {{}}
+proc read_sdc {{args}} {{}}
+proc update_timing_netlist {{args}} {{}}
+proc all_registers {{args}} {{ return regs }}
+proc get_available_operating_conditions {{args}} {{ return [list slow fast] }}
+proc set_operating_conditions {{c}} {{ set ::probe_corner $c }}
+proc get_operating_conditions_info {{c opt}} {{ return $c }}
+proc get_collection_size {{col}} {{ return [llength $col] }}
+proc foreach_in_collection {{var col body}} {{ tailcall foreach $var $col $body }}
+proc get_clocks {{args}} {{ return {{}} }}
+proc report_clock_fmax_summary {{args}} {{}}
+proc report_timing {{args}} {{}}
+proc get_node_info {{opt node}} {{ return $node }}
+proc get_path_info {{path opt}} {{
+    if {{$opt eq "-slack"}} {{ return [lindex $path 0] }}
+    if {{$opt eq "-from"}} {{ return [lindex $path 1] }}
+    return [lindex $path 2]
+}}
+proc get_timing_paths {{args}} {{
+    set check [lindex $args 0]
+    if {{$check eq "-setup"}} {{ return [list [list 1.200 reg_a reg_b]] }}
+    if {{$check eq "-recovery" && $::probe_corner eq "slow"}} {{ return [list [list -0.250 rst_src rst_dst]] }}
+    if {{$check eq "-recovery"}} {{ return [list [list 0.500 rst_src rst_dst]] }}
+    if {{$check eq "-hold"}} {{ return [list [list 0.150 reg_c reg_d]] }}
+    if {{$check eq "-removal" && $::probe_corner eq "fast"}} {{ return [list [list -0.050 rem_src rem_dst]] }}
+    return [list [list 0.100 rem_src rem_dst]]
+}}
+run_timing [list prism_system {{{board_dir}}} default]
+set fh [open [file join {{{board_dir}}} timing.json] r]
+set tjson [read $fh]
+close $fh
+if {{![string match {{*"setup": -0.250*"hold": -0.050*"internal_setup": -0.250*"internal_hold": -0.050*}} $tjson]}} {{
+    error "expected recovery/removal folded into timing.json, got: $tjson"
+}}
+set sfh [open [file join {{{board_dir}}} summary.txt] r]
+set stext [read $sfh]
+close $sfh
+if {{![string match {{*Worst recovery path (slow): rst_src -> rst_dst*}} $stext]}} {{
+    error "expected recovery path label in summary.txt, got: $stext"
+}}
+set cfh [open [file join {{{board_dir}}} board_config.tcl] w]
+puts $cfh "set quartus_spi_count 1"
+close $cfh
+if {{![catch {{run_timing [list prism_system {{{board_dir}}} default]}}]}} {{
+    error "expected missing board_spi_0 clock to fail run_timing"
+}}
 puts "TCL_HELPERS_OK"
 """)
             result = subprocess.run([tclsh, str(probe)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('TCL_HELPERS_OK', result.stdout)
+
+    def _quartus_platform(self):
+        for manifest in sorted((ROOT / 'source/platform').glob('*/platform.toml')):
+            data = tomllib.loads(manifest.read_text())
+            if data.get('toolchain') == 'quartus' and 'system_clock' in data:
+                return manifest.parent.name, data
+        self.fail('Expected at least one Quartus board platform manifest under source/platform/')
+
+    def test_quartus_board_design_and_backend_bitstream_flow(self):
+        platform_name, pdata = self._quartus_platform()
+        resources = pdata['resources']
+        in1 = next(name for name, res in resources.items() if res['directions'] == ['input'] and res['width'] == 1)
+        out1 = next(name for name, res in resources.items() if res['directions'] == ['output'] and res['width'] == 1)
+        bidir_wide = next(name for name, res in resources.items()
+                          if {'input', 'output', 'enable'} <= set(res['directions']) and res['width'] >= 10)
+        bidir_port = resources[bidir_wide]['port']
+        extended = fixture_path('extended_devices')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / 'quartus_system.toml'
+            manifest.write_text(f"""
+name = "quartus_board_test"
+
+[clocks]
+cpu = 100
+peripheral = 50
+
+[socs.mcu]
+manifest = "{extended}"
+clock = "cpu"
+peripheral_clock = "peripheral"
+
+[board]
+platform = "{platform_name}"
+
+[board.pins]
+serial_in = {{ resource = "{in1}", input = "mcu.uart_rx" }}
+serial_out = {{ resource = "{out1}", output = "mcu.uart_tx" }}
+scl = {{ resource = "{bidir_wide}", bit = 8, input = "mcu.i2c_scl_in", drive_low = "mcu.i2c_scl_low" }}
+sda = {{ resource = "{bidir_wide}", bit = 9, input = "mcu.i2c_sda_in", drive_low = "mcu.i2c_sda_low" }}
+sck = {{ resource = "{bidir_wide}", bit = 0, output = "mcu.spi_sck" }}
+cs = {{ resource = "{bidir_wide}", bit = 1, output = "mcu.spi_cs_n" }}
+mosi = {{ resource = "{bidir_wide}", bit = 2, output = "mcu.spi_mosi" }}
+miso = {{ resource = "{bidir_wide}", bit = 3, input = "mcu.spi_miso" }}
+dq = {{ resource = "{bidir_wide}", bit = 4, input = "mcu.qspi_dq_in", output = "mcu.qspi_dq_out", enable = "mcu.qspi_dq_oe" }}
+
+[board.spi."mcu.spi"]
+min_divider = 2
+input_delay_ns = 5
+""")
+            _, spec, board, _ = system.load_system(manifest)
+            out = root / 'out'
+            selected = system.SystemLayout(spec, output=out, synthesis=True, board=board)
+            design = system_platform.board_design(selected, board)
+
+            self.assertIsNotNone(design.qsf)
+            self.assertTrue(design.qsf.is_file())
+            self.assertEqual(design.xdc.name, 'board.sdc')
+            rtl = design.source.read_text()
+            self.assertIn('prism_reset_release reset_release_i(.ninit_done(ninit_done));', rtl)
+            self.assertIn('prism_iopll clock_manager(', rtl)
+            self.assertIn('.outclk_0(clock_raw[0])', rtl)
+            self.assertIn('.outclk_1(clock_raw[1])', rtl)
+            self.assertIn(f"assign {bidir_port}[8] = io_mcu_i2c_scl_low ? 1'b0 : 1'bz;", rtl)
+            self.assertIn(f'assign {bidir_port}[0] = io_mcu_spi_sck;', rtl)
+            qsf_text = design.qsf.read_text()
+            for key, value in pdata.get('configuration_properties', {}).items():
+                self.assertIn(f'set_global_assignment -name {key} "{value}"', qsf_text)
+            sdc_text = design.xdc.read_text()
+            self.assertNotIn('create_clock -name board_clk', sdc_text)
+            self.assertIn('get_fanins -synch', sdc_text)
+            self.assertIn('get_clock_info -targets [get_clocks {*clock_manager*outclk1}]', sdc_text)
+
+            calls = []
+
+            def fake_run(command, cwd, log=None, **options):
+                argv = list(map(str, command))
+                calls.append(argv)
+                cwd = Path(cwd)
+                if str(quartus.BOARD_SYNTHESIS_SCRIPT) in argv:
+                    (cwd / 'qdb').mkdir(exist_ok=True)
+                    (cwd / quartus.BOARD_SYNTHESIS_REPORT).write_text('syn\n')
+                elif str(quartus.IMPLEMENT_SCRIPT) in argv:
+                    (cwd / 'qdb').mkdir(exist_ok=True)
+                    (cwd / quartus.BOARD_FIT_REPORT).write_text('fit\n')
+                    (cwd / 'timing.json').write_text(
+                        '{"strategy": "default", "setup": 1.5, "hold": 0.1, '
+                        '"internal_setup": 1.5, "internal_hold": 0.1}\n'
+                    )
+                    (cwd / 'summary.txt').write_text('Worst setup slack: 1.5 ns\nWorst hold slack: 0.1 ns\n')
+                    (cwd / 'timing_summary.rpt').write_text('fmax\n')
+                elif str(quartus.BOARD_BITSTREAM_SCRIPT) in argv:
+                    Path(argv[-1]).write_bytes(b'SOF-IMAGE')
+                return 0, 'ok'
+
+            with patch.object(workflow.Action, 'run', side_effect=fake_run), \
+                 patch.object(quartus, 'executable_identity', return_value={
+                     'executable': '/fake/quartus_sh', 'bytes': 1, 'mtime_ns': 1,
+                     'version': 'Quartus Prime Shell\nVersion 26.3.0 Build 114',
+                 }):
+                workflow.dispatch(*workflow.parse(['bitstream', str(manifest), f'OUTPUT={out}', 'THREADS=4'], {}))
+
+            self.assertEqual(len(calls), 3)
+            self.assertIn(str(quartus.BOARD_SYNTHESIS_SCRIPT), calls[0])
+            self.assertIn(str(quartus.IMPLEMENT_SCRIPT), calls[1])
+            self.assertIn(str(quartus.BOARD_BITSTREAM_SCRIPT), calls[2])
+
+            timing_sdc = (out / 'generated/synth/board/quartus/board_timing.sdc').read_text()
+            self.assertIn('set_clock_uncertainty -add -from [get_clocks *] -to [get_clocks *]', timing_sdc)
+            self.assertLess(timing_sdc.index(str(quartus.CDC_SDC)),
+                            timing_sdc.index('prism_false_path_pins {*domain_*_release[*]|clrn} 1'))
+
+            descriptor = json.loads((out / 'bitstream.json').read_text())
+            self.assertEqual(descriptor['toolchain']['name'], 'quartus')
+            self.assertEqual(descriptor['toolchain']['version'], 'Version 26.3.0 Build 114')
+            self.assertTrue(descriptor['bitstream']['path'].endswith('prism_system.sof'))
+            self.assertTrue(Path(descriptor['bitstream']['path']).is_file())
+            # matching_descriptor verifies every recorded input hash and the .sof hash.
+            self.assertEqual(workflow.matching_descriptor(manifest, out)['bitstream']['path'],
+                             descriptor['bitstream']['path'])
+
+            # Non-Quartus toolchains fail fast on a Quartus platform before any tool runs.
+            for wrong in ('placebo', 'vivado'):
+                with self.assertRaisesRegex(ValueError, 'does not match platform'):
+                    workflow.dispatch('synth', manifest, {'TOOLCHAIN': wrong, 'OUTPUT': root / wrong})
+
+            # Verify a UART-bridged Quartus board emits required prism_false_path_pins after cdc.sdc.
+            _, bridge_spec, _, _ = system.load_system(fixture_path('bridged_pair'))
+            bridge_component = bridge_spec.uart_bridges[0].component
+            bridged_manifest = root / 'quartus_bridged.toml'
+            bridged_manifest.write_text(f"""
+name = "quartus_bridged_test"
+
+[clocks]
+cpu = 100
+peripheral = 100
+
+[socs.mcu]
+manifest = "{BASE}"
+clock = "cpu"
+peripheral_clock = "peripheral"
+
+[uart_bridges.bridge]
+component = "{bridge_component}"
+targets = ["mcu"]
+
+[board]
+platform = "{platform_name}"
+
+[board.pins]
+serial_in = {{ resource = "{in1}", input = "bridge.rx" }}
+serial_out = {{ resource = "{out1}", output = "bridge.tx" }}
+""")
+            _, bspec, bboard, _ = system.load_system(bridged_manifest)
+            bselected = system.SystemLayout(bspec, output=root / 'bridged_out', synthesis=True, board=bboard)
+            bdesign = system_platform.board_design(bselected, bboard)
+            btool = quartus.Quartus(output=root / 'bridged_out', threads=4, run=None, environ={})
+            bfiles = btool.write(bdesign, 'synth', 'fmax')
+            btiming_sdc = bfiles['timing_sdc'].read_text()
+            self.assertIn('always_ff @(posedge domain_peripheral_clk or posedge ninit_done)',
+                          bdesign.source.read_text())
+            self.assertLess(btiming_sdc.index(str(quartus.CDC_SDC)),
+                            btiming_sdc.index('prism_false_path_pins {*_restart_sync[0]|d} 1'))
+            self.assertIn('prism_false_path_pins {*_cpu_release[*]|clrn} 1', btiming_sdc)
+            self.assertIn('prism_false_path_pins {*_peripheral_release[*]|clrn} 1', btiming_sdc)
+            self.assertIn('prism_false_path_pins {*_cold_release[*]|clrn} 1', btiming_sdc)
+
+    def test_quartus_board_check_rejects_unsupported_configurations(self):
+        tool = quartus.Quartus(output=Path('/tmp'), threads=4, run=None, environ={})
+        with tempfile.TemporaryDirectory() as directory:
+            qsf = Path(directory) / 'board.qsf'
+            qsf.write_text(
+                'set_location_assignment PIN_A7 -to clk_in\n'
+                'set_instance_assignment -name IO_STANDARD "1.2-V" -to clk_in\n'
+                'set_location_assignment PIN_A12 -to n_rst\n'
+                'set_instance_assignment -name IO_STANDARD "1.2-V" -to n_rst\n'
+                'set_location_assignment PIN_AG21 -to led[0]\n'
+                'set_instance_assignment -name IO_STANDARD "3.3-V LVCMOS" -to led[0]\n'
+            )
+            base_design = SimpleNamespace(
+                platform={'toolchain': 'quartus', 'family': 'Agilex 3'},
+                board=SimpleNamespace(platform='demo'),
+                clock={'input_port': 'clk_in', 'reset_port': 'n_rst'},
+                selected_resources={'leds': {'port': 'led', 'width': 1}},
+                qsf=qsf,
+                memory_controller=False,
+                layout=SimpleNamespace(instances={'mcu': SimpleNamespace(clock='cpu')}, tile_domains={'mcu': ['cpu']}),
+            )
+            # Width-1 port expects 'led' without index, so 'led[0]' alone must fail.
+            with self.assertRaisesRegex(ValueError, 'missing pin location for led'):
+                tool.check(base_design)
+
+            qsf.write_text(qsf.read_text() +
+                           'set_location_assignment PIN_AG21 -to "led"\n'
+                           'set_instance_assignment -name IO_STANDARD "3.3-V LVCMOS" -to "led"\n')
+            tool.check(base_design)
+
+            with self.assertRaisesRegex(ValueError, 'external memory'):
+                tool.check(SimpleNamespace(**{**base_design.__dict__, 'memory_controller': True}))
+            with self.assertRaisesRegex(ValueError, 'tile_clocks'):
+                tool.check(SimpleNamespace(**{
+                    **base_design.__dict__,
+                    'layout': SimpleNamespace(instances={'mcu': SimpleNamespace(clock='cpu')},
+                                              tile_domains={'mcu': ['cpu', 'fast']}),
+                }))
+            with self.assertRaisesRegex(ValueError, 'toolchain = "quartus"'):
+                tool.check(SimpleNamespace(**{**base_design.__dict__, 'platform': {'toolchain': 'vivado'}}))
+            with self.assertRaisesRegex(ValueError, 'altera_iopll'):
+                system_platform.clock_resources({'toolchain': 'quartus', 'system_clock': {'primitive': 'MMCME2_BASE'}})
+            with self.assertRaisesRegex(ValueError, 'altera_iopll'):
+                system_platform.clock_resources({'toolchain': 'vivado', 'system_clock': {'primitive': 'altera_iopll'}})
+            with self.assertRaisesRegex(ValueError, 'reset_release'):
+                system_platform.clock_resources({
+                    'toolchain': 'vivado',
+                    'system_clock': {'primitive': 'MMCME2_BASE', 'reset_release': 'altera_s10_user_rst_clkgate'},
+                })

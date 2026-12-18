@@ -27,7 +27,7 @@ import sys
 from scripts.build import implementation
 from scripts.build.manifests import write_changed
 from scripts.build.system_platform import constrained_ports, top_ports, xdc_commands
-from scripts.build.toolchains import executable_identity, stat_identity
+from scripts.build.toolchains import executable_identity, provenance, stat_identity
 from scripts.build.toolchains import vivado
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -148,6 +148,7 @@ class Placebo:
     timing_check = 'setup-hold'
     strategies_path = STRATEGIES
     routed_artifact = 'routed.bit'
+    bitstream_artifact = 'prism_system.bit'
     reports = ('report.json', 'summary.txt', 'timing.json')
 
     def __init__(self, *, output, threads, run, environ, netlist=False):
@@ -252,7 +253,7 @@ class Placebo:
         if stage != 'synth':
             self.require_device()
             inputs.append(STRATEGIES)
-        manifest = vivado.provenance(design, self.directory, stage, inputs, toolchain=self.name)
+        manifest = provenance(design, self.directory, stage, inputs, toolchain=self.name)
         self.files = {'design': toml, 'manifest': manifest, 'directory': self.directory,
                       'synthesis_inputs': self.synthesis_inputs}
         return self.files

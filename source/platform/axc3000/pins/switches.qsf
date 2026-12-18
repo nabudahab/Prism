@@ -1,0 +1,7 @@
+# Arrow AXC3000: two-position DIP switch.
+set_location_assignment PIN_A14 -to sw[0]
+set_instance_assignment -name IO_STANDARD "1.2-V" -to sw[0]
+set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to sw[0]
+set_location_assignment PIN_A13 -to sw[1]
+set_instance_assignment -name IO_STANDARD "1.2-V" -to sw[1]
+set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to sw[1]

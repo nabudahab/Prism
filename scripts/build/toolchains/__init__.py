@@ -17,11 +17,16 @@ Vivado backend writes into the board directory itself; every other backend
 writes into board/<name>/, so attempts of different toolchains never share a
 directory. program_command() chooses the tool that loads a bitstream.
 """
+from dataclasses import asdict
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 from typing import Protocol
+
+from scripts.build.manifests import write_changed
 
 NAMES = ('vivado', 'placebo', 'vivado-placebo', 'openxc7', 'quartus')
 DEFAULT = 'vivado'
@@ -39,6 +44,7 @@ class Toolchain(Protocol):
     strategies_path: the strategy table that implementation.table() reads.
     routed_artifact: the file each attempt writes for its routed design.
     synthesis_checkpoint: the netlist file that synthesis writes in directory.
+    bitstream_artifact: the output bitstream filename written in implementation/.
     reports: files of the implementation directory that bitstream.json lists.
     directory: where write() put the backend's files; files: what it wrote,
     including 'manifest', the provenance record whose 'inputs' bitstream.json
@@ -51,6 +57,7 @@ class Toolchain(Protocol):
     strategies_path: Path
     routed_artifact: str
     synthesis_checkpoint: str
+    bitstream_artifact: str
     reports: tuple
     directory: Path
     files: dict
@@ -102,6 +109,15 @@ def load(name, *, output, threads, run, environ=None):
         from scripts.build.toolchains.quartus import Quartus
         return Quartus(output=output, threads=threads, run=run, environ=environ)
     raise ValueError('TOOLCHAIN must be one of ' + ', '.join(NAMES))
+
+
+def provenance(design, directory, stage, inputs, **fields):
+    """Write directory/manifest.json: the board binding, STAGE and the sha256 of every input."""
+    record = {'board': asdict(design.board), 'stage': stage, **fields,
+              'inputs': {str(path): hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in inputs}}
+    path = directory / 'manifest.json'
+    write_changed(path, json.dumps(record, indent=2) + '\n')
+    return path
 
 
 def stat_identity(path):

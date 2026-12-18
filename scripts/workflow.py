@@ -697,8 +697,8 @@ def build_system(verb, manifest, kind, values):
     board/<toolchain>/ otherwise) and is reused while its inputs are
     unchanged. route and bitstream run the same attempts in its
     implementation/ directory and reuse unchanged ones. bitstream writes
-    prism_system.bit from each passing attempt's routed result in strategy
-    order and keeps the first attempt whose export succeeds.
+    the backend's bitstream_artifact from each passing attempt's routed result
+    in strategy order and keeps the first attempt whose export succeeds.
     """
     from scripts.build import implementation
     from scripts.build.system import SystemLayout, load_system
@@ -707,6 +707,11 @@ def build_system(verb, manifest, kind, values):
     if 'PLATFORM' in values:
         raise ValueError(f'{verb}: PLATFORM applies to SoC manifests. The system board selects its platform')
     name, specification, board, files = load_system(manifest)
+    default_toolchain = platform_defaults(board.platform)['toolchain']
+    toolchain = values.get('TOOLCHAIN', default_toolchain)
+    if (toolchain == 'quartus') != (default_toolchain == 'quartus'):
+        raise ValueError(f'{verb}: TOOLCHAIN={toolchain} does not match platform {board.platform} '
+                         f'(default toolchain: {default_toolchain})')
     output = values.get('OUTPUT') or system_output(name, manifest)
     stage = {'synth': 'synth', 'route': 'implement', 'bitstream': 'bitstream'}[verb]
     with Action(verb, manifest, values, output) as action:
@@ -714,8 +719,7 @@ def build_system(verb, manifest, kind, values):
             if verb == 'synth':
                 (output / 'bitstream.json').unlink(missing_ok=True)
             return action.run(command, cwd=cwd, log=log)
-        default_toolchain = platform_defaults(board.platform)['toolchain']
-        tool = toolchains.load(values.get('TOOLCHAIN', default_toolchain), output=output,
+        tool = toolchains.load(toolchain, output=output,
                                threads=values.get('THREADS', 4), run=run)
         selected = SystemLayout(specification, output=output, synthesis=True, board=board)
         design = board_design(selected, board)
@@ -728,7 +732,7 @@ def build_system(verb, manifest, kind, values):
             print(f'{verb}: {tool.directory / tool.synthesis_checkpoint}')
             return
         implemented = tool.directory / 'implementation'
-        image = implemented / 'prism_system.bit'
+        image = implemented / tool.bitstream_artifact
         image.unlink(missing_ok=True)
         effort = values.get('EFFORT', DEFAULT_EFFORT)
         kept = implementation.implement(

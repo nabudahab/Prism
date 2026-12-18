@@ -442,6 +442,8 @@ def prune_checkpoints(target, status, routed=ROUTED):
             record['export_failed'] = status == 'export failed'
             write_attempt_record(target, record)
     (target / 'post_place.dcp').unlink(missing_ok=True)
+    for scratch in ('qdb', 'dni'):
+        shutil.rmtree(target / scratch, ignore_errors=True)
 
 
 def implement(directory, effort, criterion, command, *, run, inputs, settings, export=None,

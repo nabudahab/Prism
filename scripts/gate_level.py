@@ -257,7 +257,7 @@ def implement_quartus(layout, scope, plan, args, work):
     netlist_dir = work / "netlist"
     tool_identity = executable_identity(quartus.quartus_sh(), "--version")
     key = digest([*layout.files, *layout.manifests, *plan["rtl"], Path(quartus.__file__),
-                  quartus.SYNTHESIS_SCRIPT, quartus.CDC_SDC, quartus.IMPLEMENT_SCRIPT,
+                  quartus.PROJECT_SCRIPT, quartus.SYNTHESIS_SCRIPT, quartus.CDC_SDC, quartus.IMPLEMENT_SCRIPT,
                   quartus.TIMING_REPORT_SCRIPT, quartus.GATE_LEVEL_SCRIPT, quartus.STRATEGIES],
                  {"toolchain": "quartus", "scope": scope, "routed": args.mode != "functional",
                   "cpu_mhz": args.cpu_mhz, "part": args.part, "family": args.family,

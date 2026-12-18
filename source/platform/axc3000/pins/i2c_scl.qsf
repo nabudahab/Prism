@@ -1,0 +1,3 @@
+# Arrow AXC3000: onboard accelerometer I2C clock.
+set_location_assignment PIN_AH25 -to i2c_scl
+set_instance_assignment -name IO_STANDARD "3.3-V LVCMOS" -to i2c_scl

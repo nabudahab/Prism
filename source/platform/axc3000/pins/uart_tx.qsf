@@ -1,0 +1,3 @@
+# Arrow AXC3000: USB-UART TX (FPGA to FTDI).
+set_location_assignment PIN_AG24 -to uart_tx
+set_instance_assignment -name IO_STANDARD "3.3-V LVCMOS" -to uart_tx
