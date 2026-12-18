@@ -220,7 +220,7 @@ omitted, `quartus` on `axc3000`).
 | `TOOLCHAIN` | Synthesis | Place, route and image | Verbs |
 | --- | --- | --- | --- |
 | `vivado` | Vivado | Vivado | Every FPGA verb |
-| `quartus` | Quartus Prime Pro (`quartus_sh`) | — | SoC `synth` |
+| `quartus` | Quartus Prime Pro (`quartus_sh`) | Quartus Prime Pro (`quartus_fit`, `quartus_sta`) | SoC `synth`, `route`, `gls` |
 | `vivado-placebo` | Vivado, written as EDIF with its constraints | `placebo bitstream` | System `synth`, `route`, `bitstream` |
 | `placebo` | `placebo synth` | `placebo bitstream` | System `synth`, `route`, `bitstream`; SoC `synth` |
 | `openxc7` | Yosys with the yosys-slang frontend | nextpnr-xilinx, fasm2frames and xc7frames2bit | System `synth`, `route`, `bitstream` |
@@ -302,16 +302,20 @@ builds record `"setup-hold"`.
   pins builds with Vivado;
 - a physical port lacks `PACKAGE_PIN` or `IOSTANDARD`.
 
-`TOOLCHAIN=quartus` synthesizes a SoC hierarchy for an Altera FPGA whose
-platform manifest declares `family` and `toolchain = "quartus"` (such as
-`PLATFORM=axc3000`). It runs Quartus Prime Pro with virtual pins on non-clock
-top-level ports, `VERILOG_CU_MODE MFCU` and `SYNTHESIS=1`, and writes
-`prism_synth.syn.rpt` into `synth/<boundary>/quartus/`. `GOAL=fmax` selects
-`HIGH PERFORMANCE EFFORT` and `GOAL=area` selects `AGGRESSIVE AREA`
-(`scripts/quartus/strategies.toml`). `PROGRAMMER=quartus` loads a `.sof` image
-with `quartus_pgm`.
-
-`gls` and SoC `route` use `TOOLCHAIN=vivado`.
+`TOOLCHAIN=quartus` synthesizes, places, routes and exports gate-level netlists
+for a SoC hierarchy targeting an Altera FPGA whose platform manifest declares
+`family` and `toolchain = "quartus"` (such as `PLATFORM=axc3000`). It runs
+Quartus Prime Pro with virtual pins on non-clock top-level ports,
+`VERILOG_CU_MODE MFCU` and `SYNTHESIS=1`, writing `prism_synth.syn.rpt` into
+`synth/<boundary>/quartus/` and `prism_synth.fit.rpt`, `timing.json` and
+`summary.txt` into `route/<boundary>/quartus/implementation/`. `GOAL=fmax`
+selects `HIGH PERFORMANCE EFFORT` and `GOAL=area` selects `AGGRESSIVE AREA`,
+while `EFFORT` tries the Fitter strategies in `scripts/quartus/strategies.toml`.
+`gls` with `TOOLCHAIN=quartus` exports functional post-synthesis
+(`NETLIST=functional`) or post-route (`NETLIST=routed`, default) Verilog
+netlists via `quartus_eda` and compares them against RTL in Questa;
+`NETLIST=timing` is unavailable with `TOOLCHAIN=quartus`. `PROGRAMMER=quartus`
+loads a `.sof` image with `quartus_pgm`.
 
 ## Hardware boundaries
 
@@ -331,8 +335,9 @@ On a tile array such as `configs/duo.toml`, `synth` and `route` accept `cpu` and
 
 `gls` uses the simulation suite's cases. Each supported program bench
 selects its hardware boundary. Use `NETLIST=routed` to run a suite that
-includes a core bench with same-cycle responses. The default `NETLIST=timing`
-requires the entire same-cycle path inside the netlist.
+includes a core bench with same-cycle responses. With Vivado, the default
+`NETLIST=timing` requires the entire same-cycle path inside the netlist;
+`TOOLCHAIN=quartus` defaults to `NETLIST=routed` and supports Agilex families.
 Use `BOUNDARY` on its own to run that boundary's supplied workload, or pair
 it with `PROGRAM` to run a specific workload at that boundary.
 Use [verification](verification.md) for tests and gate-level simulation, and
@@ -409,6 +414,16 @@ only and rejects `GOAL=area`. Each strategy adds `placebo bitstream` options:
 Placebo applies these options during its own synthesis, so
 `TOOLCHAIN=vivado-placebo` tries `default` only at every `EFFORT`.
 
+Quartus reads `scripts/quartus/strategies.toml`. `GOAL=fmax` selects
+`HIGH PERFORMANCE EFFORT` and `GOAL=area` selects `AGGRESSIVE AREA`. Each
+strategy adds Fitter QSF assignments:
+
+| `EFFORT` | Strategies tried | QSF assignments |
+| --- | --- | --- |
+| `low`, `medium` | `default` | None |
+| `high` | `default`, `high_effort` | `high_effort`: `PLACEMENT_EFFORT_MULTIPLIER 4.0`, `ROUTER_TIMING_OPTIMIZATION_LEVEL MAXIMUM` |
+| `max` | `default`, `high_effort`, `seed2`, `seed3` | `seed2`/`seed3`: `high_effort` with `SEED 2` / `SEED 3` |
+
 ## Variables
 
 | Variable | Applies to | Meaning |
@@ -421,7 +436,7 @@ Placebo applies these options during its own synthesis, so
 | `APP` | `sim`, `upload` | Built application ELF. Upload also accepts a binary |
 | `BOUNDARY` | `synth`, `route`, `gls` | [Hardware boundary](#hardware-boundaries) |
 | `PLATFORM` | SoC `synth`, `route`, `gls` | Directory under `source/platform/` that supplies the FPGA part and default toolchain, such as `nexys_video` or `axc3000`. Required |
-| `NETLIST` | `gls` | `functional`, `routed` or `timing` (default) |
+| `NETLIST` | `gls` | `functional`, `routed` or `timing` (default `timing` with Vivado; default `routed` with Quartus) |
 | `CYCLES` | `gls` | Fixed comparison window. Default uses the RTL reference halt cycle |
 | `MAX_CYCLES` | SoC bench runs, `benchmark`, `gls` | Failure limit in CPU cycles. Default 5,000,000, or 2,000,000 with GLS `BOUNDARY`. Case tables can set their own limit |
 | `MAX_INSTRUCTIONS` | `sim` Spike comparisons, `benchmark` | Reference instruction limit. Default 5,000,000 for `PROGRAM` runs and benchmarks, or the case's limit |
@@ -432,7 +447,7 @@ Placebo applies these options during its own synthesis, so
 | `CACHE_OPT` | `benchmark`, `sim APP=...` | Set `1` with `PROFILE=1` for [cache analysis](verification.md#compare-cache-misses-with-belady-opt) |
 | `SIMULATOR`, `GUI` | Directed SoC runs and standalone component benches | `verilator` (default), `xsim` or `questa`. Set `GUI=1` with `SIMULATOR=xsim` or `SIMULATOR=questa` to open the waveform viewer |
 | `TOOLCHAIN` | `check`, `synth`, `route`, `gls`, `bitstream` | [FPGA toolchain](#fpga-toolchains): `vivado`, `quartus`, `placebo`, `vivado-placebo` or `openxc7`. Defaults to the platform's `toolchain` (`vivado` when omitted). `check` applies it to a system manifest |
-| `THREADS` | `synth`, `route`, `gls`, `bitstream` | Vivado, Quartus, Placebo or nextpnr-xilinx threads, 1–8, default 4. SoC place and route uses a fixed limit of four |
+| `THREADS` | `synth`, `route`, `gls`, `bitstream` | Vivado, Quartus, Placebo or nextpnr-xilinx threads, 1–8, default 4. Vivado SoC place and route uses a fixed limit of four |
 | `JOBS` | `sim`, `benchmark` | Parallel C++ compile jobs for each Verilator model. Default is the number of CPUs the command may use. A model built with another value is reused |
 | `GOAL` | `synth`, `route`, `gls`, `bitstream` | [Synthesis goal](#synthesis-goal-and-effort): `fmax` (default) or `area` |
 | `EFFORT` | `route`, `gls`, `bitstream` | [Place-and-route effort](#synthesis-goal-and-effort): `low`, `medium` (default), `high` or `max` |

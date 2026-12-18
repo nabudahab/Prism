@@ -3,12 +3,14 @@
 Run: PYTHONPATH=.:verification python3 -m unittest tests.test_quartus_and_simulators
 """
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from scripts import workflow
+from scripts import gate_level, workflow
 from scripts.build import artifacts, component_tests, platforms, simulators, toolchains
 from scripts.build.components import Components
 from scripts.build.toolchains import quartus
@@ -173,3 +175,209 @@ class QuartusToolchainTests(unittest.TestCase):
                     verb, manifest, values = workflow.parse(
                         ['synth', str(BASE), 'PLATFORM=probe', 'TOOLCHAIN=vivado', f'OUTPUT={output}'], {})
                     workflow.dispatch(verb, manifest, values)
+
+    def test_soc_route_runs_quartus_implement_and_reuses_attempt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'out'
+            recorded = []
+
+            def fake_run(action, command, **options):
+                argv = list(map(str, command))
+                recorded.append(argv)
+                cwd = Path(options['cwd'])
+                if str(quartus.SYNTHESIS_SCRIPT) in argv:
+                    (cwd / quartus.SYNTHESIS_REPORT).write_text('Quartus synthesis report\n')
+                elif str(quartus.IMPLEMENT_SCRIPT) in argv:
+                    (cwd / 'qdb').mkdir(exist_ok=True)
+                    (cwd / quartus.FIT_REPORT).write_text('Quartus fitter report\n')
+                    (cwd / 'timing.json').write_text(
+                        '{"strategy": "default", "setup": 1.25, "hold": 0.15, '
+                        '"internal_setup": 1.25, "internal_hold": 0.15}\n'
+                    )
+                    (cwd / 'summary.txt').write_text('Worst setup slack: 1.25 ns\nWorst hold slack: 0.15 ns\n')
+                return 0, 'ok'
+
+            info = {'part': 'A3CY100BM16AE7S', 'family': 'Agilex 3', 'toolchain': 'quartus',
+                    'programmer': 'quartus'}
+            with patch.object(workflow, 'platform_defaults', return_value=info), \
+                    patch.object(workflow.Action, 'run', autospec=True, side_effect=fake_run):
+                verb, manifest, values = workflow.parse(['route', str(BASE), 'PLATFORM=probe', f'OUTPUT={output}'], {})
+                workflow.dispatch(verb, manifest, values)
+                self.assertEqual(len(recorded), 2)
+                self.assertIn(str(quartus.SYNTHESIS_SCRIPT), recorded[0])
+                self.assertIn(str(quartus.IMPLEMENT_SCRIPT), recorded[1])
+                self.assertTrue((output / 'implementation/summary.txt').is_file())
+                # Second identical run reuses both synthesis and the passing strategy attempt.
+                workflow.dispatch(verb, manifest, values)
+                self.assertEqual(len(recorded), 2)
+
+    def test_gls_boundary_sdc_and_questa_gate_level_flow(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sdc = quartus.write_gls_boundary_sdc(root / 'boundary.sdc', 100.0, 'registered',
+                                                 ['uart_rx', 'uart_tx', 'gpio_out'], ['uart_tx', 'gpio_out'])
+            text = sdc.read_text()
+            self.assertIn('set_input_delay -clock system_clk -max 2.500000', text)
+            self.assertIn('gpio_out[*]', text)
+            self.assertNotIn('uart_rx', text.split('prism_periph_outputs', 1)[1])
+            self.assertIn('set_output_delay -clock peripheral_clk -max 0.0', text)
+
+            info = {'part': 'A3CY100BM16AE7S', 'family': 'Agilex 3', 'toolchain': 'quartus',
+                    'programmer': 'quartus'}
+            with patch.object(workflow, 'platform_defaults', return_value=info):
+                with self.assertRaisesRegex(ValueError, 'without SDF'):
+                    verb, manifest, values = workflow.parse(
+                        ['gls', str(BASE), 'BOUNDARY=soc', 'PLATFORM=probe', 'NETLIST=timing'], {})
+                    workflow.dispatch(verb, manifest, values)
+
+                with patch.object(gate_level, 'run', return_value=[{'scope': 'soc', 'status': 'passed'}]) as mock_gls:
+                    verb, manifest, values = workflow.parse(
+                        ['gls', str(BASE), 'BOUNDARY=soc', 'PLATFORM=probe'], {})
+                    workflow.dispatch(verb, manifest, values)
+                mock_gls.assert_called_once()
+                _, gls_kwargs = mock_gls.call_args
+                self.assertEqual(gls_kwargs['mode'], 'routed')
+                self.assertEqual(gls_kwargs['toolchain'], 'quartus')
+                self.assertEqual(gls_kwargs['family'], 'Agilex 3')
+                self.assertEqual(Path(mock_gls.call_args.args[2]).name, 'quartus')
+
+            netlist = root / 'netlist.v'
+            netlist.write_text('module dut; endmodule\n')
+            bench = root / 'dut_tb.sv'
+            bench.write_text('module dut_tb; endmodule\n')
+            layout = SimpleNamespace(include_dirs=[root / 'inc'])
+            plan = {'bench': bench, 'top': 'dut_tb', 'support': [], 'rtl': [], 'netlist': str(netlist)}
+            calls = []
+
+            def fake_run_logged(command, cwd, log, **options):
+                argv = list(map(str, command))
+                calls.append(argv)
+                return 0, '# GATE_LEVEL_WINDOW cycles=10\n'
+
+            args = SimpleNamespace(toolchain='quartus', family='Agilex 3', mode='routed', cpu_mhz=100.0, latency=2,
+                                   max_cycles=100, models={}, case_models=set())
+            with patch.object(gate_level, 'run_logged', side_effect=fake_run_logged):
+                result = gate_level.simulate(layout, plan, args, root / 'sim', view='netlist',
+                                             image=root / 'image.hex', cycles=10)
+            self.assertEqual(result['window_cycles'], 10)
+            self.assertEqual(len(calls), 4)  # vlib, vlog netlist, vlog bench, vsim
+            self.assertIn('-L', calls[3])
+            self.assertIn('tennm_sm_ver', calls[3])
+            self.assertIn('work.dut_tb', calls[3])
+            with self.assertRaisesRegex(ValueError, 'Agilex families only'):
+                quartus.sim_libraries('Arria 10')
+
+    def test_quartus_gls_implement_reuses_netlist_reexports_from_attempt_and_prunes_qdb(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            rtl = root / 'top.sv'
+            rtl.write_text('module synthesis_top; endmodule\n')
+            manifest = root / 'soc.toml'
+            manifest.write_text('name = "probe"\n')
+            layout = SimpleNamespace(
+                files=[rtl], manifests=[manifest], include_dirs=[], build_root=root / 'build',
+                memory={'ram_base': 0x80000000},
+                synthesis_top=lambda h: 'synthesis_top',
+                synthesis_sources=lambda h: [rtl],
+            )
+            plan = {'wrapper': 'synthesis_top', 'rtl': [rtl], 'profile': 'registered', 'peripheral_ports': []}
+            args = SimpleNamespace(
+                toolchain='quartus', mode='routed', cpu_mhz=100.0, part='A3CY100BM16AE7S',
+                family='Agilex 3', threads=4, goal='fmax', effort='high',
+            )
+            calls = []
+
+            def fake_run_logged(command, cwd, log, **options):
+                argv = list(map(str, command))
+                calls.append(argv)
+                cwd = Path(cwd)
+                if str(quartus.SYNTHESIS_SCRIPT) in argv:
+                    (cwd / quartus.SYNTHESIS_REPORT).write_text('synth\n')
+                elif str(quartus.IMPLEMENT_SCRIPT) in argv:
+                    (cwd / 'qdb').mkdir(exist_ok=True)
+                    (cwd / 'qdb/snap').write_text('db')
+                    (cwd / quartus.FIT_REPORT).write_text('fit\n')
+                    # First strategy (default) misses timing; second (high_effort) passes.
+                    passes = cwd.name == 'high_effort'
+                    slack_val = 0.5 if passes else -0.5
+                    (cwd / 'timing.json').write_text(
+                        f'{{"strategy": "{cwd.name}", "setup": {slack_val}, "hold": 0.1, '
+                        f'"internal_setup": {slack_val}, "internal_hold": 0.1}}\n'
+                    )
+                    (cwd / 'summary.txt').write_text(
+                        f'Worst setup slack: {slack_val} ns\nWorst hold slack: 0.1 ns\n'
+                    )
+                elif str(quartus.GATE_LEVEL_SCRIPT) in argv:
+                    (cwd / 'netlist.v').write_text('module synthesis_top; endmodule\n')
+                return 0, 'ok'
+
+            work = root / 'gls/soc/implementation'
+            with patch.object(gate_level, 'run_logged', side_effect=fake_run_logged):
+                first = gate_level.implement(layout, 'soc', plan, args, work)
+                # synth + default(miss) + high_effort(pass) + gate_level.tcl
+                self.assertEqual(len(calls), 4)
+                self.assertEqual(first['strategy'], 'high_effort')
+                self.assertFalse((work / 'route/attempts/default/qdb').exists())
+                self.assertTrue((work / 'route/attempts/high_effort/qdb').is_dir())
+                self.assertTrue(Path(first['netlist']).is_file())
+
+                # Second identical call reuses everything without running any tool.
+                second = gate_level.implement(layout, 'soc', plan, args, work)
+                self.assertEqual(len(calls), 4)
+                self.assertEqual(second['netlist'], first['netlist'])
+
+                # Deleting the compressed netlist re-exports from the winning attempt directory.
+                Path(first['netlist']).unlink()
+                gate_level.implement(layout, 'soc', plan, args, work)
+                self.assertEqual(len(calls), 5)
+                self.assertIn(str(quartus.GATE_LEVEL_SCRIPT), calls[4])
+                self.assertEqual(Path(calls[4][3]), (work / 'route/attempts/high_effort').resolve())
+
+                # Deleting both netlist and qdb/ forces rerouting and re-exporting rather than crashing quartus_eda.
+                Path(first['netlist']).unlink()
+                shutil.rmtree(work / 'route/attempts/high_effort/qdb')
+                gate_level.implement(layout, 'soc', plan, args, work)
+                self.assertEqual(len(calls), 7)  # reran high_effort implement.tcl + gate_level.tcl
+                self.assertTrue((work / 'route/attempts/high_effort/qdb').is_dir())
+
+    def test_quartus_tcl_helpers_parse_strategies_generics_and_slacks(self):
+        tclsh = shutil.which('tclsh')
+        if tclsh is None:
+            self.skipTest('tclsh is not installed')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            strategy = root / 'strategy.json'
+            strategy.write_text('{"strategy": "seed2", "options": ["SEED", "2", "PLACEMENT_EFFORT_MULTIPLIER", "4.0"]}\n')
+            empty = root / 'empty.json'
+            empty.write_text('{"strategy": "default", "options": []}\n')
+            probe = root / 'probe.tcl'
+            probe.write_text(f"""
+set ::prism_tcl_probe 1
+proc package {{args}} {{}}
+source {{{quartus.SYNTHESIS_SCRIPT}}}
+source {{{quartus.IMPLEMENT_SCRIPT}}}
+source {{{quartus.TIMING_REPORT_SCRIPT}}}
+
+lassign [read_strategy {{{strategy}}}] name opts
+if {{$name ne "seed2" || $opts ne {{SEED 2 PLACEMENT_EFFORT_MULTIPLIER 4.0}}}} {{
+    error "unexpected strategy: $name $opts"
+}}
+lassign [read_strategy {{{empty}}}] ename eopts
+if {{$ename ne "default" || [llength $eopts] != 0}} {{
+    error "unexpected empty strategy: $ename $eopts"
+}}
+lassign [parse_synthesis_tail [list AGGRESSIVE_AREA "RESET_PC=32'h80000000"]] mode generics
+if {{$mode ne "AGGRESSIVE AREA" || $generics ne {{{{RESET_PC 32'h80000000}}}}}} {{
+    error "unexpected synthesis tail: $mode $generics"
+}}
+if {{![catch {{parse_synthesis_tail [list "bad arg"]}}]}} {{
+    error "expected invalid synthesis argument to fail"
+}}
+if {{[min_slack null 1.250] ne "1.250" || [min_slack 1.250 null] ne "1.250" || [min_slack 1.250 -0.500] ne "-0.500"}} {{
+    error "unexpected min_slack behavior"
+}}
+puts "TCL_HELPERS_OK"
+""")
+            result = subprocess.run([tclsh, str(probe)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('TCL_HELPERS_OK', result.stdout)

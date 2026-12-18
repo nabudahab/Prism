@@ -324,10 +324,10 @@ A failure names the hart, its retirement order and PC, the address and the value
 
 ## 8. Compare a netlist with RTL
 
-Gate-level simulation (GLS) runs a case on RTL and on the netlist that Vivado builds, then compares them.
+Gate-level simulation (GLS) runs a case on RTL and on the netlist that Vivado or Quartus builds, then compares them.
 It needs one tile on the direct fabric, so these commands use `configs/base.toml`. They test the core that its `tile` line selects: Base, in the supplied file.
 To test your own core, first give it [what its boundary needs](adding-a-core.md#5-synthesize-the-core-alone), then keep its tile selected while you run these commands.
-GLS also needs Vivado with its Xsim tools on `PATH` ([install the tools](getting-started.md#2-install-the-tools)). `PLATFORM=nexys_video` selects the FPGA part.
+With `TOOLCHAIN=vivado` (such as `PLATFORM=nexys_video`), GLS needs Vivado and Xsim on `PATH`. With `TOOLCHAIN=quartus` (such as `PLATFORM=axc3000`, Agilex families only), GLS needs Quartus Prime Pro (`quartus_sh` on `PATH` or `QUARTUS_SH`) and Questa with precompiled Altera primitive libraries (`vlib`, `vlog` and `vsim` on `PATH` or selected through `QUESTA_BIN`; [install the tools](getting-started.md#2-install-the-tools)).
 
 ### Run one case
 
@@ -377,9 +377,11 @@ Add `BENCH` to run one bench's cases, or `PROGRAM` for your own source: C select
 | --- | --- | --- |
 | `functional` | Post-synthesis | None |
 | `routed` | Routed | None |
-| `timing` (default) | Routed | From the Standard Delay Format ([SDF](https://docs.amd.com/r/en-US/ug900-vivado-logic-simulation)) file |
+| `timing` | Routed | From the Standard Delay Format ([SDF](https://docs.amd.com/r/en-US/ug900-vivado-logic-simulation)) file |
 
+`TOOLCHAIN=vivado` defaults to `NETLIST=timing`; `TOOLCHAIN=quartus` defaults to `NETLIST=routed` and does not offer `NETLIST=timing`.
 A timing comparison passes when routed setup and hold slack are nonnegative, Xsim reports a successful SDF annotation, traces and final RAM agree, and Prism finds no timing violations in the Xsim log.
+A Quartus comparison runs `NETLIST=routed` or `NETLIST=functional` in Questa and passes when traces and final RAM agree.
 A core bench that gets same-cycle responses from RTL outside the netlist has no timing view: expect an error about the missing continuous timing netlist, and use `NETLIST=routed` or the tile or SoC bench.
 
 `BOUNDARY` runs the supplied diagnostic program at one [hardware boundary](build-system.md#hardware-boundaries) instead of the suite:

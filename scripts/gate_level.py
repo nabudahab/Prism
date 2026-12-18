@@ -6,19 +6,21 @@ workload. CONFIG names the same SoC for the synthesis Tcl callbacks. For
 each supported case:
 
 1. prepares the program image using the simulation record's build inputs;
-2. synthesizes the scope out of context (scripts/vivado/synthesize.tcl), sets
-   the bench boundary timing and places/routes it (scripts/vivado/gate_level.tcl
-   constrain, scripts/vivado/implement_checkpoint.tcl), then writes the
-   post-route timing netlist and SDF (gate_level.tcl netlist). Routed mode
-   writes the same post-route netlist without SDF; functional mode writes the
-   post-synthesis netlist and skips place/route. Core and tile scopes share
-   make synth's netlist directory for the same GOAL. The SoC implementation
-   resets into RAM and the fixture loads it through the debug port. Place and
-   route tries EFFORT's strategies
-   (scripts/build/implementation.py);
-3. runs the bench in xsim three times: a reference run of the simulation view
-   with +FINISH_ON_WFI that measures the halt cycle (skipped with --cycles),
-   then the SYNTHESIS view of the RTL and the netlist for that many cycles;
+2. synthesizes the scope out of context, optionally constrains and places/routes
+   it across EFFORT's strategies (scripts/build/implementation.py), and exports
+   the netlist. With TOOLCHAIN=vivado (default), scripts/vivado/{synthesize,
+   gate_level,implement_checkpoint}.tcl write a post-route timing netlist and
+   SDF (NETLIST=timing), a post-route functional netlist (NETLIST=routed), or a
+   post-synthesis functional netlist (NETLIST=functional). With TOOLCHAIN=quartus,
+   scripts/quartus/{synthesize,implement,gate_level}.tcl write a post-route
+   (NETLIST=routed) or post-synthesis (NETLIST=functional) Verilog netlist
+   without SDF. Core and tile scopes share make synth's directory for the same
+   GOAL. The SoC implementation resets into RAM and the fixture loads it
+   through the debug port;
+3. runs the bench three times in Xsim (Vivado) or Questa with the precompiled
+   Altera libraries (Quartus): a reference run of the simulation view with
+   +FINISH_ON_WFI that measures the halt cycle (skipped with --cycles), then
+   the SYNTHESIS view of the RTL and the netlist for that many cycles;
 4. compares the two cycle-by-cycle traces of the wrapper outputs and the final
    memory images.
 
@@ -48,8 +50,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.build import implementation
 from scripts.build.implementation import digest, run_logged
-from scripts.build import bench_cases, dcache
+from scripts.build import bench_cases, dcache, simulators
 from scripts.build.soc import gls_peripheral_outputs
+from scripts.build.toolchains import executable_identity, quartus
 
 BENCHES = ROOT / "verification/gate_level"
 SUPPORT = [BENCHES / "gate_level_harness.sv", BENCHES / "gate_level_memory.sv"]
@@ -82,6 +85,8 @@ def scope_plan(layout, scope):
         return {"bench": BENCHES / f"{top}.sv", "top": top,
                 "support": [], "profile": "registered",
                 "peripheral_ports": list(peripheral_ports),
+                "peripheral_outputs": [name for name, info in peripheral_ports.items()
+                                       if info.get("direction") == "output"],
                 "peripheral_nibbles": peripheral_nibbles,
                 "wrapper": layout.synthesis_top(scope), "rtl": layout.synthesis_sources(scope)}
     if scope != "core":
@@ -218,8 +223,90 @@ def write_implementation(stamp, result, netlist_dir, mode):
     return result
 
 
+def reuse_implementation(work, stamp, key, netlist_dir, netlist_mode, reexport,
+                         *, checkpoint_ready=lambda path: path.is_file()):
+    """Return a matching saved implementation, re-exporting from its checkpoint if netlist files changed."""
+    try:
+        result = json.loads(stamp.read_text())
+    except (OSError, ValueError):
+        return None
+    if not (isinstance(result, dict) and result.get("key") == key and isinstance(result.get("checkpoint"), str)):
+        return None
+    checkpoint = Path(result["checkpoint"])
+    netlist = netlist_artifact(netlist_dir, "netlist.v")
+    if result.get("netlist_mode") == netlist_mode:
+        expected = result.get("netlist_checksum")
+        checksum = netlist_checksum(netlist_dir, netlist_mode, validate_compressed=expected is None)
+        if checksum is not None and expected in (None, checksum):
+            print(f"Reusing implementation in {work}", flush=True)
+            if expected is None or result.get("netlist") != str(netlist):
+                write_implementation(stamp, result, netlist_dir, netlist_mode)
+            return result
+    if checkpoint_ready(checkpoint):
+        print(f"Reusing checkpoint in {work}", flush=True)
+        stamp.unlink()
+        reexport(checkpoint)
+        return write_implementation(stamp, result, netlist_dir, netlist_mode)
+    return None
+
+
+def implement_quartus(layout, scope, plan, args, work):
+    """Synthesize, optionally place/route, and export a Quartus gate-level netlist; reuse when unchanged."""
+    quartus.sim_libraries(args.family)
+    work.mkdir(parents=True, exist_ok=True)
+    netlist_dir = work / "netlist"
+    tool_identity = executable_identity(quartus.quartus_sh(), "--version")
+    key = digest([*layout.files, *layout.manifests, *plan["rtl"], Path(quartus.__file__),
+                  quartus.SYNTHESIS_SCRIPT, quartus.CDC_SDC, quartus.IMPLEMENT_SCRIPT,
+                  quartus.TIMING_REPORT_SCRIPT, quartus.GATE_LEVEL_SCRIPT, quartus.STRATEGIES],
+                 {"toolchain": "quartus", "scope": scope, "routed": args.mode != "functional",
+                  "cpu_mhz": args.cpu_mhz, "part": args.part, "family": args.family,
+                  "profile": plan["profile"], "peripheral": plan["peripheral_ports"], "wrapper": plan["wrapper"],
+                  "tool": tool_identity, "threads": args.threads, "goal": args.goal, "effort": args.effort})
+    stamp = work / "implementation.json"
+    snapshot = "final" if args.mode == "routed" else "synthesized"
+    synthesis = work / "synthesis" if scope == "soc" else layout.build_root / "synth" / scope / "quartus"
+
+    def reexport(checkpoint):
+        lock = (implementation.directory_lock(synthesis)
+                if scope != "soc" and checkpoint.parent == synthesis else nullcontext())
+        with lock:
+            quartus.export_netlist(checkpoint.parent, netlist_dir, snapshot, run=run_logged)
+
+    reused = reuse_implementation(
+        work, stamp, key, netlist_dir, "functional", reexport,
+        checkpoint_ready=lambda path: path.is_file() and (path.parent / "qdb").is_dir())
+    if reused is not None:
+        return reused
+    stamp.unlink(missing_ok=True)
+    generics = [f"RESET_PC=32'h{layout.memory['ram_base']:08x}"] if scope == "soc" else []
+    shared = nullcontext() if scope == "soc" else implementation.directory_lock(synthesis)
+    with shared:
+        synthesized = quartus.soc_synthesis(
+            layout, scope, synthesis, part=args.part, family=args.family, cpu_mhz=args.cpu_mhz,
+            threads=args.threads, goal=args.goal, run=run_logged, generics=generics)
+        result = {"key": key, "synthesis": str(synthesis), "tool": tool_identity, "toolchain": "quartus"}
+        checkpoint = synthesis / quartus.SYNTHESIS_REPORT
+        if args.mode == "routed":
+            route = work / "route"
+            route.mkdir(exist_ok=True)
+            boundary_sdc = quartus.write_gls_boundary_sdc(
+                route / "gate_level_boundary.sdc", args.cpu_mhz, plan["profile"],
+                plan["peripheral_ports"], plan.get("peripheral_outputs", ()))
+            kept = quartus.soc_route(
+                synthesis, route, synthesis_key=synthesized["key"], threads=args.threads,
+                effort=args.effort, run=run_logged, criterion="all", extra_sdc=boundary_sdc)
+            checkpoint = Path(kept["directory"]) / quartus.FIT_REPORT
+            result.update(route=str(route), strategy=kept["strategy"], slack=slack(route / "summary.txt"))
+        quartus.export_netlist(checkpoint.parent, netlist_dir, snapshot, run=run_logged)
+    result["checkpoint"] = str(checkpoint)
+    return write_implementation(stamp, result, netlist_dir, "functional")
+
+
 def implement(layout, scope, plan, args, work):
     """Synthesize, constrain, place/route and export the netlist; reuse when unchanged."""
+    if getattr(args, "toolchain", "vivado") == "quartus":
+        return implement_quartus(layout, scope, plan, args, work)
     vivado = tool("VIVADO", "vivado")
     # Core and tile netlists live in the shared synth directory, so nothing
     # else creates this scope's implementation directory.
@@ -234,29 +321,13 @@ def implement(layout, scope, plan, args, work):
                   'tool': tool_identity, 'threads': args.threads, 'goal': args.goal, 'effort': args.effort})
     stamp = work / "implementation.json"
     netlist_mode = "timing" if args.mode == "timing" else "functional"
-    try:
-        result = json.loads(stamp.read_text())
-    except (OSError, ValueError):
-        result = None
-    if isinstance(result, dict) and result.get("key") == key and isinstance(result.get("checkpoint"), str):
-        checkpoint = Path(result["checkpoint"])
-        if "route" in result and checkpoint.is_file():
-            (Path(result["route"]) / "gate_level_constrained.dcp").unlink(missing_ok=True)
-        netlist = netlist_artifact(netlist_dir, "netlist.v")
-        if result.get("netlist_mode") == netlist_mode:
-            expected = result.get("netlist_checksum")
-            checksum = netlist_checksum(netlist_dir, netlist_mode, validate_compressed=expected is None)
-            if checksum is not None and expected in (None, checksum):
-                print(f"Reusing implementation in {work}", flush=True)
-                if expected is None or result.get("netlist") != str(netlist):
-                    write_implementation(stamp, result, netlist_dir, netlist_mode)
-                return result
-        # Re-export missing or changed artifacts, or switch between timing and routed mode.
-        if checkpoint.is_file():
-            print(f"Reusing checkpoint in {work}", flush=True)
-            stamp.unlink()
-            export_netlist(vivado, checkpoint, netlist_dir, plan["wrapper"], netlist_mode)
-            return write_implementation(stamp, result, netlist_dir, netlist_mode)
+    reused = reuse_implementation(
+        work, stamp, key, netlist_dir, netlist_mode,
+        lambda checkpoint: export_netlist(vivado, checkpoint, netlist_dir, plan["wrapper"], netlist_mode))
+    if reused is not None:
+        if "route" in reused and Path(reused["checkpoint"]).is_file():
+            (Path(reused["route"]) / "gate_level_constrained.dcp").unlink(missing_ok=True)
+        return reused
     stamp.unlink(missing_ok=True)
     generics = []
     if scope == "soc":
@@ -315,16 +386,7 @@ def export_netlist(vivado, checkpoint, netlist_dir, top, mode):
          checkpoint, netlist_dir, top, mode], cwd=netlist_dir, log=netlist_dir / "run.log", check=True)
     names = ["netlist.v", "netlist.sdf"] if mode == "timing" else ["netlist.v"]
     for name in names:
-        source = netlist_dir / name
-        target = netlist_dir / (name + ".gz")
-        staged = netlist_dir / (name + ".gz.tmp")
-        try:
-            with source.open("rb") as raw, gzip.open(staged, "wb", compresslevel=6) as compressed:
-                shutil.copyfileobj(raw, compressed)
-            staged.replace(target)
-            source.unlink()
-        finally:
-            staged.unlink(missing_ok=True)
+        implementation.compress_file(netlist_dir / name)
     if mode != "timing":
         (netlist_dir / "netlist.sdf.gz").unlink(missing_ok=True)
 
@@ -348,9 +410,28 @@ def materialize_netlist(source, directory, mode):
     return netlist
 
 
-def compile_view(layout, plan, mode, directory, view):
-    """Compile an Xsim snapshot of the bench and its selected DUT view."""
+def compile_view(layout, plan, mode, directory, view, *, toolchain="vivado"):
+    """Compile an Xsim or Questa snapshot of the bench and its selected DUT view."""
     bench_sources = [*SUPPORT, *plan["support"], plan["bench"]]
+    if toolchain == "quartus":
+        vlib = simulators.tool("VLIB", "vlib", bin_env="QUESTA_BIN")
+        vlog = simulators.tool("VLOG", "vlog", bin_env="QUESTA_BIN")
+        run_logged([vlib, "work"], cwd=directory, log=directory / "library.log", check=True)
+        includes = [f"+incdir+{path}" for path in dict.fromkeys([*layout.include_dirs, BENCHES, plan["bench"].parent])]
+        defines = ["+define+PRISM_GATE_LEVEL_SOC"] if plan.get("soc_program_case") else []
+        if view == "netlist":
+            netlist = materialize_netlist(Path(plan["netlist"]), directory, "functional")
+            run_logged([vlog, "-work", "work", "-timescale", "1ns/1ps", netlist],
+                       cwd=directory, log=directory / "compile_netlist.log", check=True)
+            defines = ["+define+SYNTHESIS", *defines]
+            sources = bench_sources
+        else:
+            sources = [*plan["rtl"], *bench_sources]
+            defines = ["+define+PRISM_GATE_LEVEL_RTL", *(["+define+SYNTHESIS"] if view == "rtl" else []), *defines]
+        run_logged([vlog, "-sv", "-mfcu", "-work", "work", "-timescale", "1ns/1ps", *defines, *includes,
+                    *[source for source in sources if source.suffix in (".sv", ".v")]],
+                   cwd=directory, log=directory / "compile.log", check=True)
+        return
     defines = []
     elaborate = [tool("XELAB", "xelab"), "-debug", "off", "--timescale", "1ns/1ps", "--relax"]
     if view == "netlist":
@@ -387,10 +468,11 @@ def simulate(layout, plan, args, directory, *, view, image, cycles=None):
     if directory.exists():
         shutil.rmtree(directory)
     directory.mkdir(parents=True)
+    toolchain = getattr(args, "toolchain", "vivado")
     models = getattr(args, 'models', {})
-    key = (plan["top"], plan.get("netlist"), args.mode, view)
+    key = (plan["top"], plan.get("netlist"), args.mode, view, toolchain)
     if key not in models:
-        compile_view(layout, plan, args.mode, directory, view)
+        compile_view(layout, plan, args.mode, directory, view, toolchain=toolchain)
         models[key] = directory
     getattr(args, 'case_models', set()).add(models[key])
     plusargs = [f"CLOCK_PERIOD_PS={round(1e6 / args.cpu_mhz)}", "PERIPHERAL_PERIOD_PS=10000",
@@ -400,11 +482,23 @@ def simulate(layout, plan, args, directory, *, view, image, cycles=None):
         plusargs += ["RUN_TO_HALT", "FINISH_ON_WFI"]
     else:
         plusargs += [f"CYCLES={cycles}"]
-    command = [tool("XSIM", "xsim"), "snapshot", "-R"]
-    for plusarg in plusargs:
-        command += ["-testplusarg", plusarg]
+    if toolchain == "quartus":
+        vsim = simulators.tool("VSIM", "vsim", bin_env="QUESTA_BIN")
+        command = [vsim, "-c", "-t", "1ps", "-onfinish", "exit", "-do", "onbreak {quit -f}; run -all; quit -f"]
+        if view == "netlist":
+            for library in quartus.sim_libraries(getattr(args, "family", None)):
+                command += ["-L", library]
+        if plan.get("soc_program_case"):
+            command.append("-gPROGRAM=1")
+        command += [f"+{plusarg}" for plusarg in plusargs]
+        command.append(f"work.{plan['top']}")
+    else:
+        command = [tool("XSIM", "xsim"), "snapshot", "-R"]
+        for plusarg in plusargs:
+            command += ["-testplusarg", plusarg]
     returncode, log = run_logged(command, cwd=models[key], log=directory / "simulate.log")
-    failures = [line for line in log.splitlines() if re.match(r"^(Fatal|FATAL|Error|ERROR)\b", line)]
+    failures = [line for line in log.splitlines()
+                if re.match(r"^(Fatal|FATAL|Error|ERROR)\b", line) or simulators.error_seen(line)]
     windows = re.findall(r"GATE_LEVEL_WINDOW cycles=(\d+)", log)
     if returncode or failures or len(windows) != 1:
         reason = failures[0] if failures else (f"exit {returncode}" if returncode else "no window end")
@@ -656,7 +750,7 @@ def available_scopes(layout):
 
 def run(layout, scope, output, *, mode='timing', cpu_mhz, part, threads=4, latency=2, cycles=None,
         max_cycles=None, program=None, bench=None, case_name=None, goal=implementation.DEFAULT_GOAL,
-        effort=implementation.DEFAULT_EFFORT):
+        effort=implementation.DEFAULT_EFFORT, toolchain='vivado', family=None):
     """Run the simulation case inventory, a selection, or one boundary workload.
 
     cpu_mhz is the analysis clock; latency is the tile/core bench memory latency;
@@ -669,7 +763,7 @@ def run(layout, scope, output, *, mode='timing', cpu_mhz, part, threads=4, laten
     program = Path(program) if program is not None else None
     bench = Path(bench) if bench is not None else None
     options = argparse.Namespace(program=program, mode=mode, cpu_mhz=cpu_mhz, part=part, threads=threads,
-                                 latency=latency, cycles=cycles,
+                                 latency=latency, cycles=cycles, toolchain=toolchain, family=family,
                                  max_cycles=dcache.cycle_limit(2_000_000, layout, explicit=max_cycles),
                                  goal=goal, effort=effort, models={}, implementations={}, failed_models=set())
     output = Path(output).resolve()
@@ -716,11 +810,11 @@ def run(layout, scope, output, *, mode='timing', cpu_mhz, part, threads=4, laten
     finally:
         # Snapshots serve multiple cases, so defer cleanup until every case
         # finishes. Keep any model a failed comparison used for debugging.
+        simulator = "questa" if options.toolchain == "quartus" else "xsim"
         for directory in set(options.models.values()) - options.failed_models:
-            for scratch in ("xsim.dir", ".Xil"):
-                shutil.rmtree(directory / scratch, ignore_errors=True)
+            simulators.cleanup(simulator, directory)
             (directory / "netlist.v").unlink(missing_ok=True)
-            for pattern in ("*.pb", "*.wdb", "*.sdf"):
+            for pattern in ("*.pb", "*.sdf"):
                 for path in directory.glob(pattern):
                     path.unlink()
     if scope is not None:

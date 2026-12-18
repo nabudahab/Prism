@@ -565,9 +565,10 @@ def benchmark(verb, manifest, kind, values):
 def synthesize(verb, manifest, kind, values):
     """synth or route for a SoC hierarchy; route reuses an unchanged make synth netlist and attempts.
 
-    Without OUTPUT, synthesis lives in the SoC's synth/<boundary> directory for
-    both verbs and route writes route/<boundary>/implementation; OUTPUT holds
-    both, with implementation/ inside it.
+    Without OUTPUT, Vivado synthesis lives in synth/<boundary> and route writes
+    route/<boundary>/implementation; Quartus writes synth/<boundary>/quartus
+    and route/<boundary>/quartus/implementation. OUTPUT holds both, with
+    implementation/ inside it.
     """
     if kind == 'system':
         return build_system(verb, manifest, kind, values)
@@ -575,12 +576,14 @@ def synthesize(verb, manifest, kind, values):
     explicit_toolchain = values.get('TOOLCHAIN')
     if explicit_toolchain in ('vivado-placebo', 'openxc7'):
         raise ValueError(f'{verb}: TOOLCHAIN={explicit_toolchain} builds a system manifest; a SoC {verb} uses '
-                         + ('TOOLCHAIN=quartus, vivado or placebo' if verb == 'synth' else 'TOOLCHAIN=vivado'))
+                         + ('TOOLCHAIN=quartus, vivado or placebo' if verb == 'synth'
+                            else 'TOOLCHAIN=vivado or TOOLCHAIN=quartus'))
     info = platform_defaults(values.get('PLATFORM'))
     part = info['part']
     toolchain = explicit_toolchain or info['toolchain']
-    if toolchain in ('placebo', 'quartus') and verb != 'synth':
-        raise ValueError(f'{verb}: TOOLCHAIN={toolchain} does not support SoC {verb}; a SoC {verb} uses TOOLCHAIN=vivado')
+    if toolchain == 'placebo' and verb != 'synth':
+        raise ValueError(f'{verb}: TOOLCHAIN={toolchain} does not support SoC {verb}; '
+                         f'a SoC {verb} uses TOOLCHAIN=vivado or TOOLCHAIN=quartus')
     if (toolchain == 'quartus') != (info['toolchain'] == 'quartus'):
         raise ValueError(f'{verb}: TOOLCHAIN={toolchain} does not match platform {values.get("PLATFORM")} '
                          f'(default toolchain: {info["toolchain"]})')
@@ -588,15 +591,24 @@ def synthesize(verb, manifest, kind, values):
     layout = soc_layout(manifest, single_tile=selected in ('core', 'tile'))
     layout.synthesis_top(selected)
     if toolchain == 'quartus':
-        from scripts.build.toolchains.quartus import SYNTHESIS_REPORT, soc_synthesis
-        output = values.get('OUTPUT') or layout.build_root / 'synth' / selected / 'quartus'
-        with Action(verb, manifest, values, output, layout=layout) as action:
+        from scripts.build.toolchains.quartus import SYNTHESIS_REPORT, soc_route, soc_synthesis
+        output = values.get('OUTPUT') or layout.build_root / verb / selected / 'quartus'
+        synthesis = values.get('OUTPUT') or layout.build_root / 'synth' / selected / 'quartus'
+        shared = nullcontext() if synthesis == output else implementation.directory_lock(synthesis)
+        with Action(verb, manifest, values, output, layout=layout) as action, shared:
             def run(command, cwd, log):
                 return action.run(command, cwd=cwd, config=manifest, log=log)
-            soc_synthesis(layout, selected, output, part=part, family=info['family'],
-                          cpu_mhz=layout.target_clock_mhz, threads=values.get('THREADS', 4),
-                          goal=values.get('GOAL', DEFAULT_GOAL), run=run)
-            print(f'{verb}: {output / SYNTHESIS_REPORT}')
+            record = soc_synthesis(layout, selected, synthesis, part=part, family=info['family'],
+                                   cpu_mhz=layout.target_clock_mhz, threads=values.get('THREADS', 4),
+                                   goal=values.get('GOAL', DEFAULT_GOAL), run=run)
+            if verb == 'synth':
+                print(f'{verb}: {synthesis / SYNTHESIS_REPORT}')
+                return
+            directory = output / 'implementation'
+            soc_route(synthesis, directory, synthesis_key=record['key'],
+                      threads=values.get('THREADS', 4), effort=values.get('EFFORT', DEFAULT_EFFORT),
+                      run=run)
+            print((directory / 'summary.txt').read_text(), end='')
         return
     if toolchain == 'placebo':
         from scripts.build.toolchains.placebo import soc_synthesis
@@ -639,11 +651,16 @@ def gls(verb, manifest, kind, values):
     from scripts import gate_level
     info = platform_defaults(values['PLATFORM']) if 'PLATFORM' in values else None
     toolchain = values.get('TOOLCHAIN') or (info['toolchain'] if info else toolchains.DEFAULT)
-    if toolchain != 'vivado':
-        raise ValueError(f'gls: TOOLCHAIN={toolchain} writes no gate-level netlist; gls uses TOOLCHAIN=vivado')
-    if info is not None and info['toolchain'] == 'quartus':
+    if toolchain not in ('vivado', 'quartus'):
+        raise ValueError(f'gls: TOOLCHAIN={toolchain} writes no gate-level netlist; '
+                         'gls uses TOOLCHAIN=vivado or TOOLCHAIN=quartus')
+    if info is not None and (toolchain == 'quartus') != (info['toolchain'] == 'quartus'):
         raise ValueError(f'gls: TOOLCHAIN={toolchain} does not match platform {values["PLATFORM"]} '
                          f'(default toolchain: {info["toolchain"]})')
+    netlist = values.get('NETLIST', 'routed' if toolchain == 'quartus' else 'timing')
+    if toolchain == 'quartus' and netlist == 'timing':
+        raise ValueError('gls: TOOLCHAIN=quartus exports functional post-synthesis and post-route netlists without SDF; '
+                         'use NETLIST=routed or NETLIST=functional')
     layout = soc_layout(manifest, single_tile=True)
     if info is None:
         info = platform_defaults(values.get('PLATFORM'))
@@ -653,8 +670,9 @@ def gls(verb, manifest, kind, values):
         raise ValueError('gls: choose CASE or PROGRAM')
     if selected is not None and values.keys() & {'BENCH', 'CASE'}:
         raise ValueError('gls: choose BOUNDARY or use BENCH and CASE to select simulation records')
-    netlist = values.get('NETLIST', 'timing')
     output = soc_output(layout, verb, values)
+    if toolchain == 'quartus' and 'OUTPUT' not in values:
+        output = output / 'quartus'
     with Action(verb, manifest, values, output) as action:
         os.environ['CONFIG'] = str(manifest)
         reports = gate_level.run(layout, selected, output, mode=netlist, cpu_mhz=layout.target_clock_mhz,
@@ -662,7 +680,7 @@ def gls(verb, manifest, kind, values):
                                  goal=values.get('GOAL', DEFAULT_GOAL), effort=values.get('EFFORT', DEFAULT_EFFORT),
                                  cycles=values.get('CYCLES'), max_cycles=values.get('MAX_CYCLES'),
                                  program=values.get('PROGRAM'), bench=values.get('BENCH'),
-                                 case_name=values.get('CASE'))
+                                 case_name=values.get('CASE'), toolchain=toolchain, family=info['family'])
         action.record['reports'] = [{key: report[key] for key in ('scope', 'bench', 'case', 'mode',
                                                                   'cpu_mhz', 'status', 'reason') if key in report}
                                     for report in reports]

@@ -1,5 +1,6 @@
 # Strategy table for TOOLCHAIN=quartus (docs/build-system.md).
-# Optimization mode tokens use underscores and expand to spaces in synthesize.tcl.
+# Goal tokens expand underscores to spaces in synthesize.tcl.
+# Strategy lists hold QSF (name, value) pairs applied in implement.tcl.
 
 [goal]
 fmax = ["HIGH_PERFORMANCE_EFFORT"]
@@ -7,9 +8,12 @@ area = ["AGGRESSIVE_AREA"]
 
 [strategy]
 default = []
+high_effort = ["PLACEMENT_EFFORT_MULTIPLIER", "4.0", "ROUTER_TIMING_OPTIMIZATION_LEVEL", "MAXIMUM"]
+seed2 = ["PLACEMENT_EFFORT_MULTIPLIER", "4.0", "ROUTER_TIMING_OPTIMIZATION_LEVEL", "MAXIMUM", "SEED", "2"]
+seed3 = ["PLACEMENT_EFFORT_MULTIPLIER", "4.0", "ROUTER_TIMING_OPTIMIZATION_LEVEL", "MAXIMUM", "SEED", "3"]
 
 [effort]
 low = ["default"]
 medium = ["default"]
-high = ["default"]
-max = ["default"]
+high = ["default", "high_effort"]
+max = ["default", "high_effort", "seed2", "seed3"]

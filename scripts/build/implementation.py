@@ -32,6 +32,7 @@ host rather than the inputs.
 """
 from contextlib import contextmanager
 import fcntl
+import gzip
 import hashlib
 import json
 import math
@@ -209,6 +210,21 @@ def file_digest(path):
     """Hash one artifact without loading an entire checkpoint into memory."""
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def compress_file(source):
+    """Gzip SOURCE to SOURCE.gz atomically and remove the uncompressed file."""
+    source = Path(source)
+    target = source.with_name(source.name + '.gz')
+    staged = source.with_name(source.name + '.gz.tmp')
+    try:
+        with source.open('rb') as raw, gzip.open(staged, 'wb', compresslevel=6) as compressed:
+            shutil.copyfileobj(raw, compressed)
+        staged.replace(target)
+        source.unlink()
+    finally:
+        staged.unlink(missing_ok=True)
+    return target
 
 
 def publish(source, destination):

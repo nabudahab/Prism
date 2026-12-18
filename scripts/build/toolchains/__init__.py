@@ -119,20 +119,30 @@ def stat_identity(path):
     return {'path': str(path.resolve()), 'bytes': status.st_size, 'mtime_ns': status.st_mtime_ns}
 
 
+_EXECUTABLE_CACHE = {}
+
+
 def executable_identity(command, version_argument):
     """Executable path, size, time and version text of COMMAND, found on PATH or as a file."""
     found = shutil.which(command) or (command if Path(command).is_file() else None)
     if found is None:
         return {'command': command, 'available': False}
     executable = Path(found).resolve()
+    status = executable.stat()
+    cache_key = (str(executable), status.st_size, status.st_mtime_ns, version_argument)
+    cached = _EXECUTABLE_CACHE.get(cache_key)
+    if cached is not None:
+        return dict(cached)
     try:
         version = subprocess.run([str(executable), version_argument], capture_output=True, text=True,
                                  check=True).stdout
     except (OSError, subprocess.CalledProcessError) as error:
-        version = f'unavailable: {error}'
-    status = executable.stat()
-    return {'executable': str(executable), 'bytes': status.st_size, 'mtime_ns': status.st_mtime_ns,
-            'version': version.strip()}
+        return {'executable': str(executable), 'bytes': status.st_size, 'mtime_ns': status.st_mtime_ns,
+                'version': f'unavailable: {error}'}
+    record = {'executable': str(executable), 'bytes': status.st_size, 'mtime_ns': status.st_mtime_ns,
+              'version': version.strip()}
+    _EXECUTABLE_CACHE[cache_key] = record
+    return dict(record)
 
 
 def program_command(programmer, bitstream, values, environ=None):

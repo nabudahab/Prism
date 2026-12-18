@@ -1,19 +1,31 @@
 # Out-of-context Quartus Prime Pro synthesis of a SoC hierarchy.
-# Arguments: part family cpu_mhz threads output_directory hierarchy(soc|cpu|tile|core) [opt_mode]
+# Arguments: part family cpu_mhz threads output_directory hierarchy(soc|cpu|tile|core) [OPT_MODE | NAME=VALUE ...]
 # Expects sources.tcl in output_directory defining quartus_top, quartus_include_dirs,
 # and quartus_sources (written by scripts/build/toolchains/quartus.py).
 package require ::quartus::project
 package require ::quartus::flow
 
+proc parse_synthesis_tail {words} {
+    set opt_mode "HIGH_PERFORMANCE_EFFORT"
+    set generics {}
+    foreach word $words {
+        if {[regexp {^([A-Za-z_][A-Za-z0-9_]*)=([^\s"]+)$} $word -> name value]} {
+            lappend generics [list $name $value]
+        } elseif {[regexp {^[A-Za-z][A-Za-z0-9_]*$} $word]} {
+            set opt_mode $word
+        } else {
+            error "Unexpected synthesis argument: $word"
+        }
+    }
+    return [list [string map {_ " "} $opt_mode] $generics]
+}
+
 proc run_synthesis {arguments} {
     if {[llength $arguments] < 6} {
-        error "Expected: part family cpu_mhz threads output_directory hierarchy(soc|cpu|tile|core) \[opt_mode\]"
+        error "Expected: part family cpu_mhz threads output_directory hierarchy(soc|cpu|tile|core) \[OPT_MODE | NAME=VALUE ...\]"
     }
-    lassign $arguments part family cpu_mhz threads output hierarchy opt_mode
-    if {$opt_mode eq ""} {
-        set opt_mode "HIGH_PERFORMANCE_EFFORT"
-    }
-    set opt_mode [string map {_ " "} $opt_mode]
+    lassign $arguments part family cpu_mhz threads output hierarchy
+    lassign [parse_synthesis_tail [lrange $arguments 6 end]] opt_mode generics
     if {![string is double -strict $cpu_mhz] || $cpu_mhz <= 0} {
         error "CPU_MHZ must be positive"
     }
@@ -23,15 +35,19 @@ proc run_synthesis {arguments} {
     if {$hierarchy ni {soc cpu tile core}} {
         error "Synthesis hierarchy must be soc, cpu, tile, or core"
     }
+    set script_dir [file dirname [file normalize [info script]]]
+    set prism_root [file dirname [file dirname $script_dir]]
     set output [file normalize $output]
     file mkdir $output
     foreach artifact {prism_synth.syn.rpt summary.txt synthesis.sdc} {
         file delete -force [file join $output $artifact]
     }
-    set prism_root [file dirname [file dirname [file dirname [file normalize [info script]]]]]
     source [file join $output sources.tcl]
     set top $quartus_top
     set system_period [format %.6f [expr {1000.0 / $cpu_mhz}]]
+    # 10.000 ns = fixed 100-MHz peripheral_clk period (matches scripts/vivado/synthesize.tcl).
+    set peripheral_period 10.000
+    set cdc_bound [format %.3f [expr {min(1000.0 / $cpu_mhz, $peripheral_period)}]]
 
     cd $output
     project_new -overwrite prism_synth
@@ -44,6 +60,10 @@ proc run_synthesis {arguments} {
     set_global_assignment -name VERILOG_MACRO "SYNTHESIS=1"
     set_global_assignment -name OPTIMIZATION_MODE $opt_mode
     set_global_assignment -name PROJECT_OUTPUT_DIRECTORY .
+    foreach pair $generics {
+        lassign $pair name value
+        set_parameter -name $name $value
+    }
     foreach directory $quartus_include_dirs {
         set_global_assignment -name SEARCH_PATH $directory
     }
@@ -55,8 +75,8 @@ proc run_synthesis {arguments} {
         }
     }
 
-    # Mark non-clock top ports virtual so out-of-context synthesis does not
-    # fail on package pin limits.
+    # Mark non-clock top ports virtual so out-of-context synthesis and fitting
+    # do not fail on package pin limits.
     set_instance_assignment -name VIRTUAL_PIN ON -to *
     set_instance_assignment -name VIRTUAL_PIN OFF -to clk
     if {$hierarchy eq "soc"} {
@@ -66,15 +86,21 @@ proc run_synthesis {arguments} {
     set sdc [file join $output synthesis.sdc]
     set handle [open $sdc w]
     puts $handle "create_clock -name system_clk -period $system_period \[get_ports {clk}\]"
-    puts $handle {set_clock_uncertainty 0.200 [get_clocks *]}
     if {$hierarchy eq "soc"} {
-        puts $handle {create_clock -name peripheral_clk -period 10.000 [get_ports {peripheral_clk}]}
+        puts $handle "create_clock -name peripheral_clk -period $peripheral_period \[get_ports {peripheral_clk}\]"
         puts $handle {set_false_path -from [get_ports {n_rst peripheral_n_rst}]}
+        puts $handle {set_input_delay 0.0 -clock system_clk [get_ports -nowarn {dbg_addr[*] dbg_write dbg_data_in[*]}]}
+        puts $handle {set_output_delay 0.0 -clock system_clk [get_ports -nowarn {dbg_data_out[*] halted}]}
+        puts $handle "set prism_cdc_bound $cdc_bound"
+        puts $handle "source {[file join $script_dir cdc.sdc]}"
     } else {
         puts $handle {set_false_path -from [get_ports {n_rst}]}
+        puts $handle {set_input_delay 0.0 -clock system_clk [remove_from_collection [all_inputs] [get_ports {clk n_rst}]]}
+        puts $handle {set_output_delay 0.0 -clock system_clk [all_outputs]}
     }
+    puts $handle {set_clock_uncertainty -from [get_clocks *] -to [get_clocks *] 0.200}
     close $handle
-    set_global_assignment -name SDC_FILE $sdc
+    set_global_assignment -name SDC_FILE synthesis.sdc
 
     puts "Quartus synthesis target: $part ($family); hierarchy $hierarchy; top $top; system clock $cpu_mhz MHz; mode $opt_mode"
     export_assignments
@@ -93,9 +119,11 @@ proc run_synthesis {arguments} {
     close $summary
 }
 
-if {[catch {run_synthesis $argv} message options]} {
-    puts stderr "Synthesis failed: $message"
-    puts stderr [dict get $options -errorinfo]
-    exit 1
+if {![info exists ::prism_tcl_probe]} {
+    if {[catch {run_synthesis $argv} message options]} {
+        puts stderr "Synthesis failed: $message"
+        puts stderr [dict get $options -errorinfo]
+        exit 1
+    }
+    exit 0
 }
-exit 0
