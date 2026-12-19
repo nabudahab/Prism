@@ -470,8 +470,9 @@ stop that [step 4](#4-add-retirement-reporting) lists, and one more feature each
 needs the `core` row above. Tile and core comparisons run the program in that
 netlist's gate-level bench, not in the bench that declares the case.
 
-Prism prints `SKIP` and compares nothing when the bench does not set `gls_scope` or
-your core does not support the one it sets. The bench's `[runner]` table also needs
+In suite runs, Prism prints `SKIP` and compares nothing when the bench does not set
+`gls_scope` or your core does not support the one it sets; an explicit `BOUNDARY`,
+`BENCH`, `CASE` or `PROGRAM` that skips every selected case fails. The bench's `[runner]` table also needs
 `program = "c"` or `program = "assembly"`. A case on a C bench needs
 `case = "program"`, or the name `program` when it omits `case`. Every case needs one
 RAM program that the runner builds, with no image override, bench or case

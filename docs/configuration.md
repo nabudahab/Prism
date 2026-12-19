@@ -48,10 +48,11 @@ Expect `PASS check:`, a `bitstream:` line and a `PROGRAMMED:` line, as in
 [After a hardware change](#after-a-hardware-change) lists the other steps each
 recipe needs, such as refreshing the SDK.
 
-Program comparisons that check every retirement record against Spike run on
-`configs/base.toml`, which has one Base tile on the direct fabric, because they
-need one hart. The [one-tile rule](build-system.md#verbs) lists the other commands
-that need it. Without the [Spike headers and libraries](verification.md#set-up-spike),
+C program comparisons with Spike run on any on-chip-RAM SoC whose tiles all publish
+retirement records, including `configs/duo.toml` and `configs/base.toml`;
+assembly program comparisons run on `configs/base.toml`, which has one Base tile
+on the direct fabric. The [one-tile rule](build-system.md#verbs) lists the
+boundaries that need one tile. Without the [Spike headers and libraries](verification.md#set-up-spike),
 each comparison prints `SKIP`.
 
 ## Choices that depend on each other

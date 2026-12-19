@@ -210,7 +210,7 @@ This checks both the dependent instruction and the store, beyond decode alone.
 ### 4. Check standard instructions against Spike
 
 Run the standard-instruction test after changing shared decode or ALU logic.
-The Spike retirement comparison needs one tile, so run it on `configs/base.toml`:
+This assembly comparison runs on the single-tile `core_tile_tb` bench, so run it on `configs/base.toml`:
 
 ```sh
 make sim configs/base.toml PROGRAM=verification/programs/single_core/test_alu_fwd.asm

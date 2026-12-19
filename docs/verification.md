@@ -141,7 +141,7 @@ Expect the cases that printed `SKIP ... needs spike` to run and print `PASS`.
 
 ### Compare one program
 
-The ordered comparison needs one hart, so these commands use `configs/base.toml`, the supplied SoC with one Base tile on the direct fabric.
+C program comparisons run on any on-chip-RAM SoC whose tiles all publish retirement records, such as `configs/base.toml` (one hart) or `configs/duo.toml` (two harts checked under the [RVWMO memory model](#how-the-spike-comparison-works)). Assembly program comparisons run on `core_tile_tb` with one tile, so the examples below use `configs/base.toml`.
 They test the core that its `tile` line selects: Base, in the supplied file.
 To compare your own core, first give it [what the comparison needs](adding-a-core.md#4-add-retirement-reporting), then select its tile.
 

@@ -549,8 +549,7 @@ Accesses outside installed storage, writes to ROM, and instruction fetches from 
 The map supplies both storage depths and the software memory bounds;
 [change RAM or ROM size](configuration.md#4-change-ram-or-rom-size) to resize them.
 The on-chip RAM debug port reads the full installed RAM and accepts word writes during
-reset for [gate-level program loading](verification.md#8-compare-a-netlist-with-rtl),
-which needs a one-tile SoC such as `configs/base.toml`.
+reset for [gate-level program loading](verification.md#8-compare-a-netlist-with-rtl).
 
 The [bus contract](interfaces.md#system-bus-and-targets) gives on-chip RAM, ROM, system bus
 and MMIO latencies counted from presentation, command stability through completion
