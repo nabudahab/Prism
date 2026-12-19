@@ -39,7 +39,7 @@ Guide locations:
 - A documentation-only change preserves executable behavior, public names, parameters, hierarchy, timing and test expectations. Keep tool directives (synthesis pragmas, `verilator`/lint comments, `ASYNC_REG` attributes) byte-identical. Do not reformat unrelated code.
 - Do not fix defects silently. Report each one separately with file references, evidence and remaining uncertainty.
 - Leave third-party and generated files unchanged unless authorized. Change generated output by changing its generator and regenerating. Keep licences and attribution.
-- Preserve existing workspace changes. Never reset or clean the working tree to simplify a task.
+- Leave other people's uncommitted changes alone. If they are in your way, use a temporary detached worktree, remove it when done, and leave no branch behind. Never reset or clean the working tree to simplify a task.
 - Keep changes inside this repository unless the user explicitly asks for work elsewhere.
 - Name new branches for the feature, such as `feat/i2c`. Omit dates, timestamps, sprint identifiers and temporary run labels.
 - Do not add yourself as a co-author or contributor in commits, pull requests or other contribution metadata: no `Co-Authored-By:` trailers or tool attribution lines.
