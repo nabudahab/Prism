@@ -628,6 +628,12 @@ class HandlerTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'soc failed'):
                 self.invoke('gls', str(BASE), PLATFORM, 'BOUNDARY=soc')
         with patch.object(gate_level, 'run', return_value=[{'bench': 'system_tb', 'status': 'skipped', 'reason': 'no view'}]):
+            self.invoke('gls', str(BASE), PLATFORM)
+            with self.assertRaisesRegex(RuntimeError, 'skipped every requested case: no view'):
+                self.invoke('gls', str(BASE), PLATFORM, 'BENCH=system_tb')
+        with patch.object(gate_level, 'run', return_value=[
+                {'bench': 'system_tb', 'case': 'a', 'status': 'passed'},
+                {'bench': 'system_tb', 'case': 'b', 'status': 'skipped', 'reason': 'no view'}]):
             self.invoke('gls', str(BASE), PLATFORM, 'BENCH=system_tb')
 
     def test_fpga_verbs_require_platform_only_for_soc_manifests(self):

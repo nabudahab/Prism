@@ -328,6 +328,69 @@ class SelectionTests(unittest.TestCase):
                          [("system_tb", view, source) for view in ("reference", "rtl", "netlist")])
         self.assertEqual(compare.call_args.args[2], self.layout.memory["ram_bytes"] // 4)
 
+    @unittest.skipUnless(shutil.which('verilator'), 'Verilator unavailable')
+    def test_tile_array_runs_soc_scope_and_skips_scalar_only_scopes(self):
+        source = gate_level.DEFAULT_PROGRAMS["soc"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            array = Layout(fixture_path('coherent_pair'), build_root=root / 'layout')
+            self.assertEqual(gate_level.available_scopes(array), ["soc"])
+            self.assertEqual(gate_level.scope_plan(array, "soc")["wrapper"], array.synthesis_top("soc"))
+
+            def fake_prepare(command, cwd, log, env=None, check=True):
+                self.assertEqual(env["CONFIG"], str(array.config_path))
+                out = Path(command[-1])
+                out.mkdir(parents=True, exist_ok=True)
+                (out / "image.hex").write_text("00000000\n")
+                return 0, ""
+
+            with patch.object(gate_level, 'run_logged', side_effect=fake_prepare) as run_logged, \
+                    patch.object(gate_level, 'implement', return_value={"netlist": str(source)}), \
+                    patch.object(gate_level, 'simulate', return_value={"halt_cycle": 5}), \
+                    patch.object(gate_level, 'compare_traces', return_value=[]), \
+                    patch.object(gate_level, 'compare_images', return_value=[]):
+                soc_reports = gate_level.run(array, "soc", root / 'soc-explicit', program=source,
+                                             mode="functional", cpu_mhz=100, part="test")
+                self.assertEqual(soc_reports[0]["status"], "passed")
+                self.assertEqual(soc_reports[0]["tiles"], array.tile_records)
+                run_logged.assert_called_once()
+                saved = json.loads((root / 'soc-explicit/soc/gate_level.json').read_text())
+                self.assertEqual(saved["tiles"], array.tile_records)
+                self.assertEqual(saved["program"], str(source.resolve()))
+
+                for scalar_scope in ("tile", "core"):
+                    skipped = gate_level.run(array, scalar_scope, root / f'skip-{scalar_scope}',
+                                             mode="functional", cpu_mhz=100, part="test")
+                    self.assertEqual(skipped[0]["status"], "skipped")
+                    self.assertIn(f"the {scalar_scope} netlist view requires a scalar SoC", skipped[0]["reason"])
+                    self.assertIn("BOUNDARY=soc", skipped[0]["reason"])
+
+            with patch.object(gate_level.bench_cases, 'prepare', return_value=({}, [], source)), \
+                    patch.object(gate_level, 'implement', return_value={"netlist": str(source)}), \
+                    patch.object(gate_level, 'simulate', return_value={"halt_cycle": 5}), \
+                    patch.object(gate_level, 'compare_traces', return_value=[]), \
+                    patch.object(gate_level, 'compare_images', return_value=[]):
+                suite = gate_level.run(array, None, root / 'suite', mode="functional", cpu_mhz=100, part="test")
+                passed = [report for report in suite if report["status"] == "passed"]
+                skipped_scalar = [report for report in suite
+                                  if report["status"] == "skipped" and "requires a scalar SoC" in report["reason"]]
+                self.assertTrue(passed)
+                self.assertTrue(all(report["scope"] == "soc" and report["tiles"] == array.tile_records
+                                    for report in passed))
+                self.assertTrue(skipped_scalar)
+
+                explicit_program = gate_level.run(array, None, root / 'program-c', program=source,
+                                                  mode="functional", cpu_mhz=100, part="test")
+                self.assertEqual(explicit_program[0]["status"], "passed")
+                self.assertEqual(explicit_program[0]["scope"], "soc")
+
+                # Mixed-core arrays whose shared ISA lacks every suite RAM case's extensions skip all suite cases.
+                mixed = Layout(fixture_path('mixed_cores'), build_root=root / 'mixed')
+                mixed_suite = gate_level.run(mixed, None, root / 'mixed-suite',
+                                             mode="functional", cpu_mhz=100, part="test")
+                self.assertTrue(mixed_suite)
+                self.assertTrue(all(report["status"] == "skipped" for report in mixed_suite))
+
 
 @unittest.skipUnless(shutil.which('verilator'), 'Verilator unavailable')
 class ResetTests(unittest.TestCase):
@@ -469,7 +532,7 @@ class GateLevelModelTests(unittest.TestCase):
             root = Path(directory)
             source = root / 'program.asm'
             source.write_text('wfi\n')
-            layout = SimpleNamespace(name='unit', memory={'ram_bytes': 65536},
+            layout = SimpleNamespace(name='unit', config_path=root / 'unit.toml', memory={'ram_bytes': 65536},
                                      core={'entrypoints': {'core_gate_level': {}}})
             plan = {'profile': 'registered', 'bench': source, 'support': [], 'rtl': [], 'top': 'unit'}
 
@@ -604,9 +667,9 @@ class GateLevelModelTests(unittest.TestCase):
             source.write_text("wfi\n")
             manifest = root / "soc.toml"
             manifest.write_text('name = "unit"\n')
-            layout = SimpleNamespace(name="unit", files=[source], manifests=[manifest], build_root=root / "build",
-                                     memory={"ram_bytes": 4}, core={"entrypoints": {"core_gate_level": {}}},
-                                     xsim_flags=lambda: [])
+            layout = SimpleNamespace(name="unit", config_path=manifest, files=[source], manifests=[manifest],
+                                     build_root=root / "build", memory={"ram_bytes": 4},
+                                     core={"entrypoints": {"core_gate_level": {}}}, xsim_flags=lambda: [])
             plan = {"rtl": [source], "profile": "registered", "peripheral_ports": [], "wrapper": "top",
                     "top": "top", "support": [], "bench": source}
             work = root / "gls/core"

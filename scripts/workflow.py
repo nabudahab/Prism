@@ -371,11 +371,11 @@ def soc_layout(manifest, build_root=None, *, single_tile=False):
     if single_tile and getattr(layout, 'multitile', False):
         fabric = (layout.config_root / layout.config['fabric']).resolve()
         count = layout.config['num_tiles']
-        raise ValueError(f'{layout.config_path}: gls and BOUNDARY=core or tile need one tile on a fabric '
+        raise ValueError(f'{layout.config_path}: BOUNDARY=core or tile needs one tile on a fabric '
                          f'without integration.tile_array; fabric {fabric} declares it, so this {count}-tile SoC '
                          'is a tile array. Set fabric in your SoC manifest to a fabric without '
-                         'integration.tile_array and keep one tile; check, lint, sim, benchmark, and synth or route '
-                         'with BOUNDARY=cpu or soc accept a tile array')
+                         'integration.tile_array and keep one tile; check, lint, sim, benchmark, and synth, route '
+                         'or gls with BOUNDARY=soc (or BOUNDARY=cpu for synth and route) accept a tile array')
     return layout
 
 
@@ -670,11 +670,11 @@ def gls(verb, manifest, kind, values):
     if toolchain == 'quartus' and netlist == 'timing':
         raise ValueError('gls: TOOLCHAIN=quartus exports functional post-synthesis and post-route netlists without SDF; '
                          'use NETLIST=routed or NETLIST=functional')
-    layout = soc_layout(manifest, single_tile=True)
+    selected = boundary(verb, values)
+    layout = soc_layout(manifest, single_tile=selected in ('core', 'tile'))
     if info is None:
         info = platform_defaults(values.get('PLATFORM'))
     part = info['part']
-    selected = boundary(verb, values)
     if 'CASE' in values and 'PROGRAM' in values:
         raise ValueError('gls: choose CASE or PROGRAM')
     if selected is not None and values.keys() & {'BENCH', 'CASE'}:
@@ -682,7 +682,7 @@ def gls(verb, manifest, kind, values):
     output = soc_output(layout, verb, values)
     if toolchain == 'quartus' and 'OUTPUT' not in values:
         output = output / 'quartus'
-    with Action(verb, manifest, values, output) as action:
+    with Action(verb, manifest, values, output, layout=layout) as action:
         os.environ['CONFIG'] = str(manifest)
         reports = gate_level.run(layout, selected, output, mode=netlist, cpu_mhz=layout.target_clock_mhz,
                                  part=part, threads=values.get('THREADS', 4),
@@ -697,6 +697,10 @@ def gls(verb, manifest, kind, values):
         if failed:
             raise RuntimeError('Gate-level comparison failed: ' +
                                ', '.join(f'{label} failed' for label in failed))
+        explicit = selected is not None or bool(values.keys() & {'BENCH', 'CASE', 'PROGRAM'})
+        if explicit and reports and all(report['status'] == 'skipped' for report in reports):
+            reasons = list(dict.fromkeys(report.get('reason', 'skipped') for report in reports))
+            raise RuntimeError('Gate-level selection skipped every requested case: ' + '; '.join(reasons))
 
 
 def build_system(verb, manifest, kind, values):

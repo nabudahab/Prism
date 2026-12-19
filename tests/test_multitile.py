@@ -24,7 +24,7 @@ from scripts.build.components import Components
 from scripts.build.layout import Layout
 from scripts.build.multitile import module_sources
 from scripts.build.software import target_description
-from tests.soc_inputs import fixture_input, fixture_path, fixture_tile, soc_text
+from tests.soc_inputs import fixture_board, fixture_input, fixture_path, fixture_tile, soc_text
 from tests.tile_inputs import transport_for
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -314,16 +314,44 @@ class MultitileTests(unittest.TestCase):
         clusters = ((self.selected(), 2), (self.selected(fixture_path('extended_devices'), name='one_tile'), 1))
         for selected, count in clusters:
             fabric = (selected.config_root / selected.config['fabric']).resolve()
-            with self.subTest(verb='gls', tiles=count), patch.object(layout, 'Layout', return_value=selected), \
-                    patch.object(workflow.Action, 'run') as run:
-                output = io.StringIO()
-                with contextlib.redirect_stderr(output):
-                    self.assertEqual(workflow.main(['gls', str(selected.config_path)]), 1)
-                message = ' '.join(output.getvalue().split())
-                self.assertIn('need one tile on a fabric without integration.tile_array; '
-                              f'fabric {fabric} declares it, so this {count}-tile SoC is a tile array', message)
-                self.assertIn('Set fabric in your SoC manifest', message)
-                run.assert_not_called()
+            for scope in ('core', 'tile'):
+                arguments = ['gls', str(selected.config_path), f'PLATFORM={fixture_board()}', f'BOUNDARY={scope}']
+                with self.subTest(scope=scope, tiles=count), patch.object(layout, 'Layout', return_value=selected), \
+                        patch.object(workflow.Action, 'run') as run:
+                    output = io.StringIO()
+                    with contextlib.redirect_stderr(output):
+                        self.assertEqual(workflow.main(arguments), 1)
+                    message = ' '.join(output.getvalue().split())
+                    self.assertIn('BOUNDARY=core or tile needs one tile on a fabric without integration.tile_array; '
+                                  f'fabric {fabric} declares it, so this {count}-tile SoC is a tile array', message)
+                    self.assertIn('Set fabric in your SoC manifest', message)
+                    run.assert_not_called()
+
+    def test_gls_soc_scope_accepts_a_cluster(self):
+        from scripts import gate_level, workflow
+        from scripts.build import layout
+        clusters = ((self.selected(), 2), (self.selected(fixture_path('extended_devices'), name='one_tile'), 1))
+        for selected, count in clusters:
+            for extra in ([], ['BOUNDARY=soc']):
+                arguments = ['gls', str(selected.config_path), f'PLATFORM={fixture_board()}', *extra]
+                with self.subTest(extra=extra, tiles=count), patch.object(layout, 'Layout', return_value=selected), \
+                        patch.object(gate_level, 'run', return_value=[{'scope': 'soc', 'status': 'passed'}]) as run:
+                    self.assertEqual(workflow.main(arguments), 0)
+                    run.assert_called_once()
+                    self.assertEqual(run.call_args.args[1], 'soc' if extra else None)
+                    record = json.loads((selected.build_root / 'gls/run.json').read_text())
+                    self.assertEqual(record['tiles'], selected.tile_records)
+
+        # Explicit assembly PROGRAM on a cluster skips the scalar-only view and fails.
+        selected = self.selected()
+        assembly = gate_level.DEFAULT_PROGRAMS['tile']
+        arguments = ['gls', str(selected.config_path), f'PLATFORM={fixture_board()}', f'PROGRAM={assembly}']
+        with patch.object(layout, 'Layout', return_value=selected):
+            output = io.StringIO()
+            with contextlib.redirect_stderr(output):
+                self.assertEqual(workflow.main(arguments), 1)
+            self.assertIn('Gate-level selection skipped every requested case', output.getvalue())
+            self.assertIn('requires a scalar SoC', output.getvalue())
 
     def test_benchmark_accepts_a_cluster(self):
         from scripts import workflow

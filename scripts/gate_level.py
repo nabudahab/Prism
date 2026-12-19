@@ -164,8 +164,8 @@ def skip_reason(layout, name, bench, case):
         return 'the SoC netlist fixture requires a physical RAM debug port'
     if scope is None:
         return 'the bench has no netlist view'
-    if layout.multitile:
-        return 'the netlist view requires a scalar SoC'
+    if getattr(layout, 'multitile', False) and scope != 'soc':
+        return f'the {scope} netlist view requires a scalar SoC; use BOUNDARY=soc or a scalar SoC'
     if scope not in available_scopes(layout):
         return f'the selected core supplies no {scope} netlist bench'
     if case is None or not bench_cases.program_record(bench, case):
@@ -647,6 +647,8 @@ def run_scope(layout, scope, args, output, *, bench=None, case=None):
     work.mkdir(parents=True, exist_ok=True)
     report = {"scope": scope, "soc": layout.name, "mode": args.mode, "cpu_mhz": args.cpu_mhz,
               "part": args.part, "status": "failed"}
+    if getattr(layout, 'multitile', False):
+        report["tiles"] = layout.tile_records
     if case is not None:
         report.update(bench=bench.top, case=case["name"])
     args.case_models = set()
@@ -657,8 +659,9 @@ def run_scope(layout, scope, args, output, *, bench=None, case=None):
             program = (args.program or DEFAULT_PROGRAMS[scope]).resolve()
             program_kind(scope, program)
             report["program"] = str(program)
+            env = {**os.environ, "CONFIG": str(layout.config_path)}
             run_logged([sys.executable, ROOT / "verification/program_io.py", "prepare", program, work / "program"],
-                cwd=ROOT, log=work / "program.log", check=True)
+                cwd=ROOT, log=work / "program.log", env=env, check=True)
             image = work / "image.hex"
             shutil.copyfile(work / "program" / "image.hex", image)
         else:
@@ -743,6 +746,8 @@ def report_label(report):
 
 
 def available_scopes(layout):
+    if getattr(layout, 'multitile', False):
+        return ["soc"]
     scopes = ["soc", "tile"]
     if "core_gate_level" in layout.core.get("entrypoints", {}):
         scopes.append("core")
@@ -772,8 +777,9 @@ def run(layout, scope, output, *, mode='timing', cpu_mhz, part, threads=4, laten
     reports = []
     try:
         if scope is not None:
-            if getattr(layout, 'multitile', False):
-                reports.append({"scope": scope, "status": "skipped", "reason": "the netlist view requires a scalar SoC"})
+            if getattr(layout, 'multitile', False) and scope != 'soc':
+                reports.append({"scope": scope, "status": "skipped",
+                                "reason": f"the {scope} netlist view requires a scalar SoC; use BOUNDARY=soc or a scalar SoC"})
             elif scope == 'soc' and getattr(layout, 'external_memory', False):
                 reports.append({"scope": scope, "status": "skipped",
                                 "reason": "the SoC netlist fixture requires a physical RAM debug port"})
