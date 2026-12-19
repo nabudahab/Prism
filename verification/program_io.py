@@ -202,21 +202,32 @@ def spike_isa(capabilities):
     return f'{isa}_za{size}rs'
 
 
+def spike_isas(layout, harts):
+    """Return one Spike ISA string per hart, or a single ISA when identical."""
+    if getattr(layout, 'multitile', False):
+        tiles = layout.tiles[:harts]
+        if len(tiles) != harts:
+            raise ValueError(f'Expected at least {harts} tile(s), got {len(tiles)}')
+        isas = [spike_isa(tile.core['capabilities']) for tile in tiles]
+        return ','.join(isas) if len(set(isas)) > 1 else isas[0]
+    return spike_isa(layout.core['capabilities'])
+
+
 def reference_command(work, max_instructions=10000, isa=None, trace='{trace}', *,
                       layout=None, harts=None, rtl_input=False):
     """Write the final-RAM mask and return the spike_reference argv.
 
     Arguments: image, trace path ('{trace}' is filled in by stream_compare), RAM
-    dump, instruction limit, RAM bytes, ISA, entry address (ELF e_entry),
+    dump, instruction limit, RAM bytes, ISA (or comma-separated per-hart ISAs
+    on heterogeneous tile arrays), entry address (ELF e_entry),
     masked-WFI completion flag and hart count. harts defaults to the layout's
     software hart count; the native single-hart benches pass 1. rtl_input
     requests one validated RTL row on stdin per reference step. In standalone
     runs the mapped MMIO window identifies accesses that need RTL inputs."""
     if layout is None:
         layout = Layout()
-        isa = isa or layout.core['capabilities']['compiler_march']
-    else:
-        isa = isa or spike_isa(layout.core['capabilities'])
+    harts = harts or layout.software_target["hart_count"]
+    isa = isa or spike_isas(layout, harts)
     ram_bytes = layout.memory["ram_bytes"]
     entry = int.from_bytes((work / "program.elf").read_bytes()[24:28], "little")
     write_reference_mask(work, layout=layout)
@@ -242,7 +253,7 @@ def reference_command(work, max_instructions=10000, isa=None, trace='{trace}', *
         identity.write_text(fingerprint + '\n')
     # The positional 1 enables terminal WFI with interrupts masked.
     command = [reference, work / "program.bin", trace, work / "spike.hex", max_instructions,
-               ram_bytes, isa, entry, 1, harts or layout.software_target["hart_count"]]
+               ram_bytes, isa, entry, 1, harts]
     if rtl_input:
         command.append('--rtl-stdin')
     elif mmio := layout.memory.get('mmio'):

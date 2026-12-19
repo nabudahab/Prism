@@ -558,6 +558,30 @@ static bool run_multiple_harts(flat_machine& machine, const std::vector<std::uni
     return remaining == 0;
 }
 
+static std::vector<std::string> parse_hart_isas(std::string_view spec, size_t hart_count) {
+    std::vector<std::string> parts;
+    size_t start = 0;
+    while (true) {
+        const size_t comma = spec.find(',', start);
+        const std::string_view item = comma == spec.npos ? spec.substr(start) : spec.substr(start, comma - start);
+        if (item.empty()) {
+            throw std::runtime_error("Empty ISA in per-hart ISA list");
+        }
+        parts.emplace_back(item);
+        if (comma == spec.npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+    if (parts.size() == 1) {
+        return std::vector<std::string>(hart_count, parts.front());
+    }
+    if (parts.size() != hart_count) {
+        throw std::runtime_error("Per-hart ISA list length must equal hart_count");
+    }
+    return parts;
+}
+
 int main(int argc, char** argv) try {
     const bool rtl_input = argc == 11 && std::string_view(argv[10]) == "--rtl-stdin";
     constexpr std::string_view mmio_option = "--mmio-window=";
@@ -565,7 +589,7 @@ int main(int argc, char** argv) try {
     const bool mmio_window = option.starts_with(mmio_option);
     if (argc < 6 || (argc > 10 && !rtl_input && !mmio_window)) {
         throw std::runtime_error("usage: spike_reference image.bin trace.csv memory.hex max_instructions "
-                                 "memory_bytes [isa [base [finish_on_wfi [hart_count "
+                                 "memory_bytes [isa[,isa...] [base [finish_on_wfi [hart_count "
                                  "[--rtl-stdin|--mmio-window=base:bytes]]]]]");
     }
     const auto limit = std::stoull(argv[4]);
@@ -573,7 +597,8 @@ int main(int argc, char** argv) try {
     if (hart_count == 0 || hart_count > std::numeric_limits<uint32_t>::max()) {
         throw std::runtime_error("Invalid reference hart count");
     }
-    flat_machine machine(std::stoull(argv[5]), argc >= 7 ? argv[6] : "rv32i_zicsr_zalrsc",
+    const auto hart_isas = parse_hart_isas(argc >= 7 ? argv[6] : "rv32i_zicsr_zalrsc", hart_count);
+    flat_machine machine(std::stoull(argv[5]), hart_isas.front().c_str(),
                          argc >= 8 ? std::stoull(argv[7]) : 0, hart_count);
     // RTL decides when WFI wakes and supplies the next interrupt boundary.
     if (rtl_input) {
@@ -602,7 +627,7 @@ int main(int argc, char** argv) try {
     std::vector<std::unique_ptr<processor_t>> harts;
     for (size_t id : machine.cfg.hartids) {
         auto& hart = harts.emplace_back(
-            std::make_unique<processor_t>(machine.cfg.isa, "m", &machine.cfg, &machine, id, false, quiet, std::cerr));
+            std::make_unique<processor_t>(hart_isas[id].c_str(), "m", &machine.cfg, &machine, id, false, quiet, std::cerr));
         machine.harts[id] = hart.get();
         hart->get_state()->pc = machine.base;
     }

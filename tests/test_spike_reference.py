@@ -358,6 +358,39 @@ peer:
                 words = (work / 'spike.hex').read_text().splitlines()
                 self.assertEqual(int(words[0x1000 // 4], 16), 7)
 
+    def test_per_hart_isas_construct_distinct_misa_per_hart(self):
+        program = self.directory / 'program.asm'
+        program.write_text('''
+    csrr t0, mhartid
+    csrr t1, misa
+    li t2, PRISM_RAM_BASE + 0x1000
+    slli t0, t0, 2
+    add t2, t2, t0
+    sw t1, 0(t2)
+    wfi
+''')
+        work = self.directory / 'run'
+        program_io.prepare_program(program, work, fixture_isa='rv32i_zicsr_zifencei', layout=self.layout)
+        layout = SimpleNamespace(memory=self.layout.memory, software_target={'hart_count': 2})
+        trace = work / 'spike.csv'
+        command = program_io.reference_command(
+            work, 200, 'rv32im_zicsr_zifencei,rv32i_zicsr_zifencei', trace=trace, layout=layout
+        )
+        result = subprocess.run(list(map(str, command)), capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        words = (work / 'spike.hex').read_text().splitlines()
+        misa0 = int(words[0x1000 // 4], 16)
+        misa1 = int(words[0x1000 // 4 + 1], 16)
+        self.assertNotEqual(misa0 & (1 << 12), 0)  # M bit on hart 0
+        self.assertEqual(misa1 & (1 << 12), 0)     # no M bit on hart 1
+
+        bad = program_io.reference_command(
+            work, 200, 'rv32im_zicsr,rv32i_zicsr,rv32i_zicsr', trace=trace, layout=layout
+        )
+        failed = subprocess.run(list(map(str, bad)), capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn('Per-hart ISA list length must equal hart_count', failed.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

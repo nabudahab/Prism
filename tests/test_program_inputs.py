@@ -123,6 +123,49 @@ class ProgramInputTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '4 to 512 bytes; this core reserves 1024'):
             isa('rv32ia_zicsr', 1024)
 
+    def test_spike_isas_emits_per_hart_list_for_heterogeneous_tiles(self):
+        tile0 = SimpleNamespace(core={'capabilities': {'compiler_march': 'rv32imac_zicsr_zifencei',
+                                                       'reservation_bytes': 16}})
+        tile1 = SimpleNamespace(core={'capabilities': {'compiler_march': 'rv32iac_zicsr_zifencei',
+                                                       'reservation_bytes': 4}})
+        mixed = SimpleNamespace(multitile=True, tiles=[tile0, tile1],
+                                core={'capabilities': {'compiler_march': 'rv32iac_zicsr_zifencei'}})
+        uniform = SimpleNamespace(multitile=True, tiles=[tile0, tile0],
+                                  core={'capabilities': {'compiler_march': 'rv32imac_zicsr_zifencei',
+                                                         'reservation_bytes': 16}})
+        self.assertEqual(program_io.spike_isas(mixed, 2),
+                         'rv32imac_zicsr_zifencei_za16rs,rv32iac_zicsr_zifencei')
+        self.assertEqual(program_io.spike_isas(mixed, 1), 'rv32imac_zicsr_zifencei_za16rs')
+        self.assertEqual(program_io.spike_isas(uniform, 2), 'rv32imac_zicsr_zifencei_za16rs')
+        with self.assertRaisesRegex(ValueError, 'Expected at least 3'):
+            program_io.spike_isas(mixed, 3)
+
+    def test_reference_command_passes_per_hart_isas_for_heterogeneous_tiles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            entry = 0x80000000
+            (work / 'program.elf').write_bytes(bytes(24) + entry.to_bytes(4, 'little'))
+            tile0 = SimpleNamespace(core={'capabilities': {'compiler_march': 'rv32imac_zicsr_zifencei'}})
+            tile1 = SimpleNamespace(core={'capabilities': {'compiler_march': 'rv32iac_zicsr_zifencei'}})
+            layout = SimpleNamespace(
+                multitile=True,
+                tiles=[tile0, tile1],
+                core={'capabilities': {'compiler_march': 'rv32iac_zicsr_zifencei'}},
+                software_target={'hart_count': 2},
+                memory={'ram_bytes': 4096},
+            )
+            store = Mock()
+            store.cache.return_value = work
+            spike = {'SPIKE_ROOT': directory, 'SPIKE_LIB': directory}
+            with patch.dict(os.environ, spike), \
+                    patch.object(program_io, 'write_reference_mask'), \
+                    patch.object(program_io, 'reference_fingerprint', return_value='fingerprint'), \
+                    patch.object(program_io, 'store', return_value=store), \
+                    patch.object(program_io, 'execute'):
+                command = program_io.reference_command(work, layout=layout, rtl_input=True)
+            self.assertEqual(command[6], 'rv32imac_zicsr_zifencei,rv32iac_zicsr_zifencei')
+            self.assertEqual(command[9], 2)
+
     def test_reference_command_uses_the_software_target_hart_count(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
