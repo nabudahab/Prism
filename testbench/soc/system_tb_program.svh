@@ -137,12 +137,10 @@
         return text;
     endfunction
 
-    // The Base profile needs a one-tile SoC with both Base probes.
-`ifndef PRISM_TILE_ARRAY
+    // The Base profile reads slot 0's probes, so it needs both slot-0 Base probes.
 `ifdef PRISM_SLOT0_PROBE_BASE_PIPELINE
 `ifdef PRISM_SLOT0_PROBE_TILE_CHANNELS
 `define PRISM_BASE_PROFILE
-`endif
 `endif
 `endif
 

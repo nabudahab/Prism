@@ -54,6 +54,8 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
     selector = selectors.DefaultSelector()
     count = 0
     trap_count = 0
+    hart_records = [0] * harts
+    hart_traps = [0] * harts
     halted = set()
     started = False
     finished = False
@@ -224,6 +226,8 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
                 digest.update(b''.join(v.to_bytes(8, 'little') for v in expected))
                 count += 1
                 trap_count += record[TRAP]
+                hart_records[hart] += 1
+                hart_traps[hart] += record[TRAP]
                 if observer is not None:
                     observer(hart, record)
 
@@ -273,6 +277,11 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
             'queue_capacity_records': QUEUE_RECORDS, 'error': error,
             'peak_queue_records': {k: s['peak_queue'] for k, s in states.items()},
             'peak_buffer_bytes': {k: s['peak_buffer'] for k, s in states.items()}}
+    if shared:
+        result['matched_records_per_hart'] = hart_records
+        result['matched_instructions_per_hart'] = [
+            records - traps for records, traps in zip(hart_records, hart_traps)
+        ]
     (work / 'stream.json').write_text(json.dumps(result, indent=2) + '\n')
     failure = work / 'failure.json'
     if error:

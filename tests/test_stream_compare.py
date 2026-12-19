@@ -64,6 +64,8 @@ with open(path,'w') as f:
   halt=int(order==total//2-1 and not (mode=='nohalt1' and hart==1))
   if mode=='order' and hart==1 and order==2: order=5
   values=[hart,order,order*4,19,order*4+4,1,1,order+(mode=='mismatch' and i==5),0,0,0,0,0,0,0,0,halt]
+  if mode=='trap0' and hart==0 and order==2:
+   values=[hart,order,order*4,0x73,0x100,0,0,0,0,0,0,0,0,0,1,11,0]
   f.write(','.join(format(v,'x') for v in values)+'\n')
 '''
 
@@ -149,8 +151,14 @@ class StreamTests(unittest.TestCase):
                                  observer=lambda hart, record: seen.append((hart, record[0])),
                                  region=(4, 12))
         self.assertEqual(result['matched_records'], 20)
+        self.assertEqual(result['matched_records_per_hart'], [10, 10])
+        self.assertEqual(result['matched_instructions_per_hart'], [10, 10])
         self.assertEqual(result['region_instructions'], 2)  # hart 0's PCs 4 and 8
         self.assertEqual(seen[:4], [(0, 0), (1, 0), (0, 1), (1, 1)])
+        trapped = compare_streams(command('trap0'), command('trap0'), self.root / 'artifacts/tmp/case',
+                                  timeout=5, harts=2)
+        self.assertEqual(trapped['matched_records_per_hart'], [10, 10])
+        self.assertEqual(trapped['matched_instructions_per_hart'], [9, 10])
         for mode, message in [('nohalt1', r'final halt record of every hart; halted: \[0\]'),
                               ('order', 'order discontinuity on hart 1'),
                               ('mismatch', r'instruction 5 \(hart 1, Spike PC 0x00000008\): rd_value')]:

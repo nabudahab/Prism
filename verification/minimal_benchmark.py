@@ -80,6 +80,8 @@ def build_program(layout, program, work):
             program.parent,
             '-I',
             layout.generated,
+            '-I',
+            ROOT / 'firmware/include',
             '-Wl,--no-relax',
             '-L',
             layout.generated,
@@ -115,9 +117,8 @@ def build_program(layout, program, work):
 
 
 def benchmark_capabilities(layout):
-    if getattr(layout, 'multitile', False):
-        return {}
-    return getattr(layout, 'tile', {}).get('capabilities', {})
+    source = layout.tiles[0] if getattr(layout, 'multitile', False) else layout
+    return getattr(source, 'tile', {}).get('capabilities', {})
 
 
 def build_model(layout, out, ram_latency=1, *, profile=False, cache_opt=False):
@@ -130,6 +131,7 @@ def build_model(layout, out, ram_latency=1, *, profile=False, cache_opt=False):
         *probe_inputs,
         *layout.files,
         *layout.manifests,
+        layout.generated / 'tile_selection.vh',
         bench,
         Path(__file__),
         *sorted(bench.parent.glob("system_tb_*.svh")),
@@ -187,9 +189,15 @@ def build_model(layout, out, ram_latency=1, *, profile=False, cache_opt=False):
 
 
 def run_suite(layout, args):
-    if layout.core['capabilities'].get('benchmark_counters') is not True:
+    if getattr(layout, 'external_memory', False):
         raise ValueError(
-            f'{layout.core_path}: counter benchmarks require capabilities.benchmark_counters = true'
+            f'{layout.config_path}: benchmark requires on-chip RAM; '
+            'this SoC uses external memory (use make sim with APP= to run applications on external memory)'
+        )
+    primary = layout.tiles[0] if getattr(layout, 'multitile', False) else layout
+    if primary.core['capabilities'].get('benchmark_counters') is not True:
+        raise ValueError(
+            f'{primary.core_path}: counter benchmarks require capabilities.benchmark_counters = true'
         )
     march = layout.software_target['compiler']['march']
     if 'zicsr' not in isa.implied_extensions(isa.parse(march)):
@@ -274,5 +282,7 @@ def run_suite(layout, args):
         'benchmarks': rows,
         'compiler': layout.software_target['compiler'],
     }
+    if getattr(layout, 'multitile', False):
+        result['tiles'] = layout.tile_records
     (out / 'results.json').write_text(json.dumps(result, indent=2) + '\n')
     return result

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compile C workloads, compare retirement and RAM with Spike and report region IPC.
 
-Run: make benchmark <one-tile SoC manifest> [PROGRAM=FILE], or
+Run: make benchmark <SoC manifest> [PROGRAM=FILE], or
      CONFIG=NAME python3 verification/benchmark.py [--program FILE ...]
 Each workload brackets its measured region with benchmark_start/benchmark_end and
 stores PASS_SIGNATURE at benchmark_status. Writes results.json, results.csv and
@@ -39,6 +39,7 @@ from program_io import (
 )
 from scripts.build.artifacts import (compiler_flags, session, finish_case, store, reset_case,
                                      verilator_environment, verilator_jobs)
+from memory_model import MemoryModel
 from stream_compare import compare_streams
 
 LAYOUT = None
@@ -86,6 +87,7 @@ def build_model(output, *, profile=False, cache_opt=False):
                 "--timing",
                 "--assert",
                 "-Wno-fatal",
+                "-Wno-WIDTH",
                 "--timescale-override",  # 1 ns units and 1 ps precision
                 "1ns/1ps",
                 "--build-jobs",  # parallel C++ compile jobs (JOBS)
@@ -121,13 +123,21 @@ def run_benchmark(program, output, binary, args, profile_config):
     """Count one region after checking the complete program run against Spike."""
     work = output / "runs" / program.stem
     work.mkdir(parents=True, exist_ok=True)
-    prepare_program(program, work)
+    prepare_program(program, work, layout=LAYOUT)
     labels = symbols(work / "program.elf")
     required = ("benchmark_start", "benchmark_end", "benchmark_status", "benchmark_checksum")
     if any(name not in labels for name in required):
         raise RuntimeError(f"Missing benchmark boundary/status symbols in {program}")
     if labels["benchmark_start"] == labels["benchmark_end"]:
         raise RuntimeError("Empty benchmark measurement region")
+    harts = LAYOUT.config.get("num_tiles", 1)
+    model = None
+    if harts > 1:
+        initial = b"".join(
+            int(word, 16).to_bytes(4, "little")
+            for word in (work / "image.hex").read_text().split()
+        )
+        model = MemoryModel(initial, LAYOUT.memory["ram_base"], harts)
     # Terminal WFI triggers cleanup so dirty cache lines reach the final RAM dump.
     profile_output = work / "profile"
     comparison = compare_streams(
@@ -143,11 +153,13 @@ def run_benchmark(program, output, binary, args, profile_config):
             f"+MAX_CYCLES={args.max_cycles}",
             *(performance.capture_args(profile_output, args.profile_trace, cache_opt=args.cache_opt) if args.profile else []),
         ],
-        reference_command(work, args.max_instructions, rtl_input=True),
+        reference_command(work, args.max_instructions, layout=LAYOUT, harts=harts, rtl_input=True),
         work,
         timeout=180,  # wall-clock seconds for both producers and the comparison
         max_instructions=args.max_instructions,
         region=(labels['benchmark_start'], labels['benchmark_end']),
+        harts=harts,
+        observer=model,
     )
     # Matching runs can still compute the wrong answer. Check the program's
     # pass word in both dumps, using its ELF byte address to index RAM words.
@@ -156,24 +168,34 @@ def run_benchmark(program, output, binary, args, profile_config):
         expected_memory[(labels["benchmark_status"] - LAYOUT.memory["ram_base"]) // 4]
         != PASS_SIGNATURE
     ):
-        raise RuntimeError(
-            f"{program.stem}: independent workload correctness check failed in Spike"
-        )
+        message = f"{program.stem}: independent workload correctness check failed in Spike"
+        record_comparison(work, [message])
+        raise RuntimeError(message)
     expected_instructions = comparison['region_instructions']
-    errors = compare_memory(work / 'rtl.hex', work / 'spike.hex', work / 'spike.mask')
+    errors = compare_memory(work / 'rtl.hex', work / 'spike.hex', work / 'spike.mask',
+                            layout=LAYOUT, model=model)
     if errors:
+        record_comparison(work, errors)
         raise RuntimeError(f"{program.stem}: " + "; ".join(errors))
     actual_memory = [int(word, 16) for word in (work / "rtl.hex").read_text().splitlines()]
     if (
         actual_memory[(labels["benchmark_status"] - LAYOUT.memory["ram_base"]) // 4]
         != PASS_SIGNATURE
     ):
-        raise RuntimeError(f"{program.stem}: RTL workload correctness signature failed")
+        message = f"{program.stem}: RTL workload correctness signature failed"
+        record_comparison(work, [message])
+        raise RuntimeError(message)
     metrics = json.loads((work / "metrics.json").read_text())
     if metrics["region_instructions"] != expected_instructions or metrics["region_cycles"] <= 0:
-        raise RuntimeError(f"{program.stem}: invalid region counts")
-    if metrics['retired_instructions'] != comparison['matched_instructions']:
-        raise RuntimeError(f'{program.stem}: retirement metric differs from checked stream')
+        message = f"{program.stem}: invalid region counts"
+        record_comparison(work, [message])
+        raise RuntimeError(message)
+    expected_retired = (comparison['matched_instructions_per_hart'][0] if harts > 1
+                        else comparison['matched_instructions'])
+    if metrics['retired_instructions'] != expected_retired:
+        message = f'{program.stem}: retirement metric differs from checked stream'
+        record_comparison(work, [message])
+        raise RuntimeError(message)
     record_comparison(work, [])
     # The start PC contributes an instruction. The end PC closes the window
     # before it contributes one. Cycles include both retirement edges.
@@ -226,6 +248,11 @@ def main():
         parser.error("limits must be positive")
 
     LAYOUT = Layout()
+    if getattr(LAYOUT, "external_memory", False):
+        raise ValueError(
+            f"{LAYOUT.config_path}: benchmark requires on-chip RAM; "
+            "this SoC uses external memory (use make sim with APP= to run applications on external memory)"
+        )
     if args.profile:
         performance.require_probe(LAYOUT)
     args.max_cycles = dcache.cycle_limit(5_000_000, LAYOUT, explicit=args.max_cycles)
@@ -258,6 +285,8 @@ def main():
     result = {"configuration": LAYOUT.name, "rtl_sha256": digest, "benchmarks": rows}
     result["isa"] = LAYOUT.isa
     result["extensions"] = LAYOUT.extensions
+    if getattr(LAYOUT, "multitile", False):
+        result["tiles"] = LAYOUT.tile_records
     if digest != LAYOUT.digest():
         raise RuntimeError("RTL/build inputs changed during measurement")
     # Weight each workload's IPC by its cycle count.
@@ -288,12 +317,23 @@ def main():
         f"| {r['name']} | {r['region_instructions']} | {r['region_cycles']} | {r['region_ipc']:.6f} |"
         for r in rows
     ]
-    lines += [
-        "",
-        "Initialization and result validation are outside the measured region.",
-        "Each workload passed its own result check, and its retirement trace and its RAM "
-        "outside `.unchecked` matched Spike.",
-    ]
+    harts = LAYOUT.config.get("num_tiles", 1)
+    if harts > 1:
+        lines += [
+            "",
+            "Measured instructions, cycles and IPC are for hart 0; initialization and result "
+            "validation are outside the measured region.",
+            "Each workload passed its own result check, its retirement trace matched Spike across "
+            "all harts, and its RAM outside `.unchecked` matched Spike under the RVWMO "
+            "store-visibility check.",
+        ]
+    else:
+        lines += [
+            "",
+            "Initialization and result validation are outside the measured region.",
+            "Each workload passed its own result check, and its retirement trace and its RAM "
+            "outside `.unchecked` matched Spike.",
+        ]
     (output / "REPORT.md").write_text("\n".join(lines) + "\n")
     print(f"Results: {output / 'REPORT.md'}", flush=True)
 

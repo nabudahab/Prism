@@ -371,10 +371,10 @@ def soc_layout(manifest, build_root=None, *, single_tile=False):
     if single_tile and getattr(layout, 'multitile', False):
         fabric = (layout.config_root / layout.config['fabric']).resolve()
         count = layout.config['num_tiles']
-        raise ValueError(f'{layout.config_path}: benchmark, gls and BOUNDARY=core or tile need one tile on a fabric '
+        raise ValueError(f'{layout.config_path}: gls and BOUNDARY=core or tile need one tile on a fabric '
                          f'without integration.tile_array; fabric {fabric} declares it, so this {count}-tile SoC '
                          'is a tile array. Set fabric in your SoC manifest to a fabric without '
-                         'integration.tile_array and keep one tile; check, lint, sim, and synth or route '
+                         'integration.tile_array and keep one tile; check, lint, sim, benchmark, and synth or route '
                          'with BOUNDARY=cpu or soc accept a tile array')
     return layout
 
@@ -552,10 +552,13 @@ def sim_app(verb, manifest, values):
 
 
 def benchmark(verb, manifest, kind, values):
-    """Pass workload and limits to the one-tile benchmark dispatcher."""
-    layout = soc_layout(manifest, single_tile=True)
+    """Pass workload and limits to the benchmark dispatcher."""
+    layout = soc_layout(manifest)
+    if getattr(layout, 'external_memory', False):
+        raise ValueError(f'{layout.config_path}: benchmark requires on-chip RAM; '
+                         'this SoC uses external memory (use make sim with APP= to run applications on external memory)')
     output = soc_output(layout, verb, values)
-    with Action(verb, manifest, values, output) as action:
+    with Action(verb, manifest, values, output, layout=layout) as action:
         arguments = ['--output', output,
                      '--max-cycles', values.get('MAX_CYCLES', 5_000_000),
                      '--max-instructions', values.get('MAX_INSTRUCTIONS', 5_000_000)]

@@ -314,18 +314,29 @@ class MultitileTests(unittest.TestCase):
         clusters = ((self.selected(), 2), (self.selected(fixture_path('extended_devices'), name='one_tile'), 1))
         for selected, count in clusters:
             fabric = (selected.config_root / selected.config['fabric']).resolve()
-            for verb in ('gls', 'benchmark'):
-                arguments = [verb, str(selected.config_path)]
-                with self.subTest(verb=verb, tiles=count), patch.object(layout, 'Layout', return_value=selected), \
-                        patch.object(workflow.Action, 'run') as run:
-                    output = io.StringIO()
-                    with contextlib.redirect_stderr(output):
-                        self.assertEqual(workflow.main(arguments), 1)
-                    message = ' '.join(output.getvalue().split())
-                    self.assertIn('need one tile on a fabric without integration.tile_array; '
-                                  f'fabric {fabric} declares it, so this {count}-tile SoC is a tile array', message)
-                    self.assertIn('Set fabric in your SoC manifest', message)
-                    run.assert_not_called()
+            with self.subTest(verb='gls', tiles=count), patch.object(layout, 'Layout', return_value=selected), \
+                    patch.object(workflow.Action, 'run') as run:
+                output = io.StringIO()
+                with contextlib.redirect_stderr(output):
+                    self.assertEqual(workflow.main(['gls', str(selected.config_path)]), 1)
+                message = ' '.join(output.getvalue().split())
+                self.assertIn('need one tile on a fabric without integration.tile_array; '
+                              f'fabric {fabric} declares it, so this {count}-tile SoC is a tile array', message)
+                self.assertIn('Set fabric in your SoC manifest', message)
+                run.assert_not_called()
+
+    def test_benchmark_accepts_a_cluster(self):
+        from scripts import workflow
+        from scripts.build import layout
+        clusters = ((self.selected(), 2), (self.selected(fixture_path('extended_devices'), name='one_tile'), 1))
+        for selected, count in clusters:
+            with self.subTest(tiles=count), patch.object(layout, 'Layout', return_value=selected), \
+                    patch.object(workflow.Action, 'run') as run:
+                self.assertEqual(workflow.main(['benchmark', str(selected.config_path)]), 0)
+                run.assert_called_once()
+                self.assertEqual(run.call_args.kwargs['config'], selected.config_path)
+                record = json.loads((selected.build_root / 'benchmark/run.json').read_text())
+                self.assertEqual(record['tiles'], selected.tile_records)
 
     def test_module_isolation_preserves_shared_members_ports_and_name_prefixes(self):
         text = '''package shared; typedef struct packed {logic control; logic alu;} packet; endpackage

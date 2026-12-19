@@ -9,6 +9,7 @@ import shutil
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -592,6 +593,12 @@ class HandlerTests(unittest.TestCase):
         self.assertNotIn('--cpu-mhz', command)
         self.assertNotIn('--part', command)
         self.assertEqual(command[-1], '--counters')
+
+    def test_benchmark_rejects_external_memory_soc(self):
+        layout = SimpleNamespace(config_path=BASE, external_memory=True)
+        with patch.object(workflow, 'soc_layout', return_value=layout):
+            with self.assertRaisesRegex(ValueError, 'requires on-chip RAM'):
+                self.invoke('benchmark', str(BASE))
 
     @patch.dict(os.environ)
     def test_gls_uses_suite_and_selectors_at_the_analysis_clock(self):

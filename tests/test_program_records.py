@@ -292,19 +292,31 @@ class ModelReuseTests(unittest.TestCase):
 class CounterBenchmarkTests(unittest.TestCase):
     """Check that tile capabilities supply elaboration parameters for the counter runner."""
 
-    def test_scalar_tile_supplies_generic_benchmark_parameters(self):
+    def test_scalar_and_slot0_tile_supply_generic_benchmark_parameters(self):
         from verification import minimal_benchmark
 
-        layout = SimpleNamespace(files=[], manifests=[], multitile=False,
-                                 verilator_flags=lambda: [], bench_parameters=lambda source: {},
-                                 tile={'capabilities': {'benchmark_parameters': {'EXTRA_COUNTERS': 1}}})
         with tempfile.TemporaryDirectory() as directory, patch.object(minimal_benchmark, 'execute') as execute:
-            minimal_benchmark.build_model(layout, Path(directory), ram_latency=9)
+            generated = Path(directory) / 'generated'
+            generated.mkdir()
+            (generated / 'tile_selection.vh').write_text('`define PRISM_NUM_HARTS 1\n')
+            slot0 = SimpleNamespace(tile={'capabilities': {'benchmark_parameters': {'EXTRA_COUNTERS': 1}}})
+            slot1 = SimpleNamespace(tile={'capabilities': {'benchmark_parameters': {'OTHER_COUNTERS': 1}}})
+            layout = SimpleNamespace(files=[], manifests=[], multitile=False, generated=generated,
+                                     verilator_flags=lambda: [], bench_parameters=lambda source: {},
+                                     tile=slot0.tile, tiles=[slot0, slot1])
+            minimal_benchmark.build_model(layout, Path(directory) / 'scalar', ram_latency=9)
             self.assertIn('-GEXTRA_COUNTERS=1', execute.call_args.args[0])
             self.assertIn('-GRAM_LAT=9', execute.call_args.args[0])
+
             layout.multitile = True
-            minimal_benchmark.build_model(layout, Path(directory), ram_latency=9)
+            minimal_benchmark.build_model(layout, Path(directory) / 'array-slot0', ram_latency=9)
+            self.assertIn('-GEXTRA_COUNTERS=1', execute.call_args.args[0])
+            self.assertNotIn('-GOTHER_COUNTERS=1', execute.call_args.args[0])
+
+            layout.tiles = [SimpleNamespace(tile={'capabilities': {}}), slot1]
+            minimal_benchmark.build_model(layout, Path(directory) / 'array-plain', ram_latency=9)
             self.assertNotIn('-GEXTRA_COUNTERS=1', execute.call_args.args[0])
+            self.assertNotIn('-GOTHER_COUNTERS=1', execute.call_args.args[0])
 
 
 class ProgramRunnerTests(unittest.TestCase):
