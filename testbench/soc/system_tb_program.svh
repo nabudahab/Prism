@@ -222,7 +222,7 @@
 `else
     if (PROFILE_BASE) begin : base_profile_unavailable
         initial begin
-            $fatal(1, "PROFILE_BASE needs one tile whose core declares PRISM_PROBE_BASE_PIPELINE and PRISM_PROBE_TILE_CHANNELS");
+            $fatal(1, "PROFILE_BASE needs slot 0's core to declare PRISM_PROBE_BASE_PIPELINE and PRISM_PROBE_TILE_CHANNELS");
         end
     end
 `endif

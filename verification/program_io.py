@@ -266,11 +266,11 @@ def run_reference(work, max_instructions=10000, isa=None, *, layout=None):
     execute(reference_command(work, max_instructions, isa, trace='/dev/null', layout=layout), work / 'spike.log', timeout=30)
 
 
-def record_comparison(work, errors):
+def record_comparison(work, errors, *, memory_checked=None):
     """Keep the durable result after fixed-size RAM dumps are discarded."""
     path = work / 'stream.json'
     result = json.loads(path.read_text())
-    result['memory_checked'] = not errors
+    result['memory_checked'] = (not errors) if memory_checked is None else memory_checked
     result['passed'] = result['passed'] and not errors
     if errors:
         result['error'] = '; '.join(map(str, errors))

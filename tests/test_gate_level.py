@@ -20,6 +20,7 @@ from scripts import gate_level
 from scripts.build import implementation, layout as layout_module
 from scripts.build.soc import gls_peripheral_outputs
 from tests.soc_inputs import copy_configs, fixture_input, fixture_path, soc_text
+from tests.source_gate import require_socs
 from scripts.build.layout import Layout
 
 
@@ -384,12 +385,16 @@ class SelectionTests(unittest.TestCase):
                 self.assertEqual(explicit_program[0]["status"], "passed")
                 self.assertEqual(explicit_program[0]["scope"], "soc")
 
-                # Mixed-core arrays whose shared ISA lacks every suite RAM case's extensions skip all suite cases.
-                mixed = Layout(fixture_path('mixed_cores'), build_root=root / 'mixed')
-                mixed_suite = gate_level.run(mixed, None, root / 'mixed-suite',
-                                             mode="functional", cpu_mhz=100, part="test")
-                self.assertTrue(mixed_suite)
-                self.assertTrue(all(report["status"] == "skipped" for report in mixed_suite))
+    @unittest.skipUnless(shutil.which('verilator'), 'Verilator unavailable')
+    def test_mixed_core_tile_array_skips_all_suite_cases_when_no_ram_case_applies(self):
+        require_socs(fixture_path('mixed_cores'))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            mixed = Layout(fixture_path('mixed_cores'), build_root=root / 'mixed')
+            mixed_suite = gate_level.run(mixed, None, root / 'mixed-suite',
+                                         mode="functional", cpu_mhz=100, part="test")
+            self.assertTrue(mixed_suite)
+            self.assertTrue(all(report["status"] == "skipped" for report in mixed_suite))
 
 
 @unittest.skipUnless(shutil.which('verilator'), 'Verilator unavailable')

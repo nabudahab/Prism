@@ -3,7 +3,6 @@ from contextlib import redirect_stdout
 import io
 import json
 from pathlib import Path
-import struct
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -189,7 +188,7 @@ class TileArrayBenchmarkTests(unittest.TestCase):
                 self._run_stream(Path(directory), harts=2, matched_per_hart=[100, 12], retired_hart0=112)
             stream = json.loads((Path(directory) / 'runs/sample/stream.json').read_text())
             self.assertFalse(stream['passed'])
-            self.assertFalse(stream['memory_checked'])
+            self.assertTrue(stream['memory_checked'])
 
     def test_single_tile_array_omits_memory_model_and_records_tiles(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -209,6 +208,87 @@ class TileArrayBenchmarkTests(unittest.TestCase):
                     output, harts=2, matched_per_hart=[100, 12], retired_hart0=100,
                     memory_errors=['memory 0x80000008: RTL=0x00000001, Spike=0x00000002'],
                 )
+            stream = json.loads((output / 'runs/sample/stream.json').read_text())
+            self.assertFalse(stream['passed'])
+            self.assertFalse(stream['memory_checked'])
+            self.assertIn('0x80000008', stream['error'])
+
+    def test_late_memory_model_finish_error_marks_stream_json_failed(self):
+        from verification import benchmark
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            program = output / 'sample.c'
+            program.write_text('void benchmark_main(void) {}\n')
+            labels = {
+                'benchmark_start': 0x80000010,
+                'benchmark_end': 0x80000040,
+                'benchmark_status': 0x80000000,
+                'benchmark_checksum': 0x80000004,
+            }
+            layout = SimpleNamespace(
+                name='array_fixture',
+                config_path=output / 'array.toml',
+                config={'num_tiles': 2},
+                core={'retirement_stream': True},
+                isa='rv32ima',
+                extensions=['i', 'm', 'a'],
+                memory={'ram_base': 0x80000000, 'ram_bytes': 16},
+                multitile=True,
+                external_memory=False,
+                tiles=[SimpleNamespace(cache_components={}), SimpleNamespace(cache_components={})],
+                tile_records=[{'slot': 0, 'hart_id': 0}, {'slot': 1, 'hart_id': 1}],
+                digest=lambda: 'digest-1',
+            )
+
+            def fake_prepare(prog, work, *, layout=None):
+                work.mkdir(parents=True, exist_ok=True)
+                (work / 'program.elf').write_bytes(b'')
+                (work / 'image.hex').write_text('00000000\n' * 4)
+
+            def fake_compare(rtl_cmd, ref_cmd, work, *, timeout=180, max_instructions=0,
+                             region=None, harts=1, observer=None):
+                # Feed an impossible load of 0x99 from zero-initialized word 0x80000008
+                # on hart 1; MemoryModel buffers it and raises during final_errors()->finish().
+                record = (0, 0x80000010, 0x00002503, 0x80000014, 1, 10, 0x99,
+                          1, 0x80000008, 0xf, 0, 0x99, 0, 0, 0, 1)
+                observer(1, record)
+                dump = f'{benchmark.PASS_SIGNATURE:08x}\n0000002a\n00000000\n00000000\n'
+                (work / 'spike.hex').write_text(dump)
+                (work / 'rtl.hex').write_text(dump)
+                (work / 'spike.mask').write_text('1\n' * 4)
+                (work / 'metrics.json').write_text(json.dumps({
+                    'region_instructions': 10,
+                    'region_cycles': 20,
+                    'retired_instructions': 1,
+                }))
+                stream = {
+                    'passed': True,
+                    'matched_records': 1,
+                    'matched_instructions': 1,
+                    'matched_records_per_hart': [0, 1],
+                    'matched_instructions_per_hart': [0, 1],
+                    'region_instructions': 10,
+                }
+                (work / 'stream.json').write_text(json.dumps(stream))
+                return stream
+
+            argv = ['benchmark.py', '--output', str(output), '--program', str(program)]
+            with patch.object(sys, 'argv', argv), \
+                    patch.object(benchmark, 'Layout', return_value=layout), \
+                    patch.object(benchmark, 'LAYOUT'), \
+                    patch.object(benchmark, 'store'), \
+                    patch.object(benchmark, 'reset_case'), \
+                    patch.object(benchmark, 'finish_case'), \
+                    patch.object(benchmark, 'build_model', return_value=output / 'sim'), \
+                    patch.object(benchmark, 'benchmark_programs', return_value=[program]), \
+                    patch.object(benchmark, 'prepare_program', side_effect=fake_prepare), \
+                    patch.object(benchmark, 'symbols', return_value=labels), \
+                    patch.object(benchmark, 'reference_command', return_value=['spike']), \
+                    patch.object(benchmark, 'compare_streams', side_effect=fake_compare):
+                with self.assertRaisesRegex(RuntimeError, '0x80000008'):
+                    benchmark.main()
+
             stream = json.loads((output / 'runs/sample/stream.json').read_text())
             self.assertFalse(stream['passed'])
             self.assertFalse(stream['memory_checked'])

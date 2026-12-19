@@ -169,13 +169,18 @@ def run_benchmark(program, output, binary, args, profile_config):
         != PASS_SIGNATURE
     ):
         message = f"{program.stem}: independent workload correctness check failed in Spike"
-        record_comparison(work, [message])
+        record_comparison(work, [message], memory_checked=False)
         raise RuntimeError(message)
     expected_instructions = comparison['region_instructions']
-    errors = compare_memory(work / 'rtl.hex', work / 'spike.hex', work / 'spike.mask',
-                            layout=LAYOUT, model=model)
+    try:
+        errors = compare_memory(work / 'rtl.hex', work / 'spike.hex', work / 'spike.mask',
+                                layout=LAYOUT, model=model)
+    except RuntimeError as error:
+        message = f"{program.stem}: {error}"
+        record_comparison(work, [str(error)], memory_checked=False)
+        raise RuntimeError(message) from error
     if errors:
-        record_comparison(work, errors)
+        record_comparison(work, errors, memory_checked=False)
         raise RuntimeError(f"{program.stem}: " + "; ".join(errors))
     actual_memory = [int(word, 16) for word in (work / "rtl.hex").read_text().splitlines()]
     if (
@@ -183,20 +188,20 @@ def run_benchmark(program, output, binary, args, profile_config):
         != PASS_SIGNATURE
     ):
         message = f"{program.stem}: RTL workload correctness signature failed"
-        record_comparison(work, [message])
+        record_comparison(work, [message], memory_checked=True)
         raise RuntimeError(message)
     metrics = json.loads((work / "metrics.json").read_text())
     if metrics["region_instructions"] != expected_instructions or metrics["region_cycles"] <= 0:
         message = f"{program.stem}: invalid region counts"
-        record_comparison(work, [message])
+        record_comparison(work, [message], memory_checked=True)
         raise RuntimeError(message)
     expected_retired = (comparison['matched_instructions_per_hart'][0] if harts > 1
                         else comparison['matched_instructions'])
     if metrics['retired_instructions'] != expected_retired:
         message = f'{program.stem}: retirement metric differs from checked stream'
-        record_comparison(work, [message])
+        record_comparison(work, [message], memory_checked=True)
         raise RuntimeError(message)
-    record_comparison(work, [])
+    record_comparison(work, [], memory_checked=True)
     # The start PC contributes an instruction. The end PC closes the window
     # before it contributes one. Cycles include both retirement edges.
     metrics["region_ipc"] = expected_instructions / metrics["region_cycles"]

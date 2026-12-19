@@ -1,7 +1,7 @@
 """Measure IPC for the benchmarks/*.c RAM programs with firmware counters.
 
-For make benchmark, benchmark.py calls run_suite when the core manifest sets
-retirement_stream = false or the caller passes ARGS=--counters. Firmware reads
+For make benchmark, benchmark.py calls run_suite when any tile's core manifest
+sets retirement_stream = false or the caller passes ARGS=--counters. Firmware reads
 mcycle and minstret at each region boundary and stores the deltas in RAM. The
 counts include snapshot overhead. The runner executes each workload once and
 fails when its status word is not BENCHMARK_OK, a count is zero, or a tile
