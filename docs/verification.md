@@ -325,8 +325,8 @@ A failure names the hart, its retirement order and PC, the address and the value
 ## 8. Compare a netlist with RTL
 
 Gate-level simulation (GLS) runs a case on RTL and on the netlist that Vivado or Quartus builds, then compares them.
-It needs one tile on the direct fabric, so these commands use `configs/base.toml`. They test the core that its `tile` line selects: Base, in the supplied file.
-To test your own core, first give it [what its boundary needs](adding-a-core.md#5-synthesize-the-core-alone), then keep its tile selected while you run these commands.
+Scalar SoCs such as `configs/base.toml` support all three boundaries (`core`, `tile` and `soc`); [tile arrays](glossary.md) such as `configs/duo.toml` support the SoC boundary (`BOUNDARY=soc`, C `PROGRAM` runs and `system_tb` RAM cases such as `multihart_memory`) and skip `core` and `tile` views in suite runs.
+To test your own core at the `core` or `tile` boundary, first give it [what its boundary needs](adding-a-core.md#5-synthesize-the-core-alone), then keep its tile selected in a scalar SoC while you run those commands.
 With `TOOLCHAIN=vivado` (such as `PLATFORM=nexys_video`), GLS needs Vivado and Xsim on `PATH`. With `TOOLCHAIN=quartus` (such as `PLATFORM=axc3000`, Agilex families only), GLS needs Quartus Prime Pro (`quartus_sh` on `PATH` or `QUARTUS_SH`) and Questa with precompiled Altera primitive libraries (`vlib`, `vlog` and `vsim` on `PATH` or selected through `QUESTA_BIN`; [install the tools](getting-started.md#2-install-the-tools)).
 
 ### Run one case
@@ -368,7 +368,8 @@ make gls configs/base.toml NETLIST=routed PLATFORM=nexys_video
 
 Expect a `PASS` or `SKIP` line for each case of the simulation suite, then `Gate-level summary:` with the passed, failed and skipped counts.
 A case without a netlist view prints `SKIP` with the reason; [gate-level benches](test-catalog.md#gate-level-benches) lists the views.
-Add `BENCH` to run one bench's cases, or `PROGRAM` for your own source: C selects `system_tb` and assembly the tile bench, and `BENCH=datapath_tb` selects the core bench.
+A heterogeneous tile array whose shared ISA excludes every suite RAM case skips all suite cases; pass `BOUNDARY=soc` or a C `PROGRAM` for an explicit SoC netlist comparison.
+Add `BENCH` to run one bench's cases, or `PROGRAM` for your own source: C selects `system_tb` and assembly the tile bench, and `BENCH=datapath_tb` selects the core bench. An explicit `BOUNDARY`, `BENCH`, `CASE` or `PROGRAM` that skips every selected case fails.
 `CYCLES` fixes the comparison window and `MAX_CYCLES` changes the timeout.
 
 ### Choose a netlist mode
@@ -399,8 +400,8 @@ See Base timing GLS in [known issues](roadmap.md#known-issues), and the [FPGA wo
 
 ## Measure a benchmark
 
-`make benchmark` runs the C workloads in `benchmarks/` on one tile, compares each with Spike and reports the instructions and cycles of its measured region.
-It needs one tile on the direct fabric and, for the Spike comparison, the [Spike setup](#set-up-spike):
+`make benchmark` runs the C workloads in `benchmarks/` on an on-chip-RAM SoC, compares each with Spike and reports the instructions and cycles of hart 0's measured region.
+It accepts both scalar SoCs such as `configs/base.toml` and [tile arrays](glossary.md) such as `configs/duo.toml` (rejecting external-memory SoCs), and needs the [Spike setup](#set-up-spike) for the retirement-stream comparison:
 
 ```sh
 make benchmark configs/base.toml PROGRAM=benchmarks/matrix_multiply.c
@@ -409,14 +410,15 @@ make benchmark configs/base.toml PROGRAM=benchmarks/matrix_multiply.c
 Expect `PASS matrix_multiply:` with its instruction count, cycle count and IPC, then `Results:` with the path of `REPORT.md`.
 `results.json` and `results.csv` sit beside it, and `runs/<workload>/` holds each workload's inputs and comparison.
 Omit `PROGRAM` to run every RAM workload in `benchmarks/`; the command prints `SKIP benchmark` for `parallel.c`, an application the boot service runs, whose suite case is `coherent_parallel`.
-`MAX_CYCLES` and `MAX_INSTRUCTIONS` raise the simulated-cycle and Spike instruction limits from 5,000,000 each.
+`MAX_CYCLES` and `MAX_INSTRUCTIONS` raise the simulated-cycle limit and total Spike record limit across all harts from 5,000,000 each.
 
-A workload passes when its own result check stores the pass signature and its retirement records and RAM outside `.unchecked` match Spike.
-The measured region runs from `benchmark_start` up to `benchmark_end`; its cycle count includes both labels' retirement cycles. Initialize inputs before the region and check a deterministic result after it.
+A workload passes when its own result check stores the pass signature and its retirement records and RAM outside `.unchecked` match Spike (under the [RVWMO memory model](#how-the-spike-comparison-works) on several harts).
+On several harts, hart 0 runs `benchmark_main()` while each secondary hart calls `benchmark_hart(unsigned hart)`—whose weak default returns immediately—and halts after returning; Spike checks every hart's retirement records.
+The measured region runs from `benchmark_start` up to `benchmark_end` on hart 0; its cycle count includes both labels' retirement cycles. Initialize inputs before the region and check a deterministic result after it.
 
-Any core with retirement records gets the instruction, cycle and IPC results with any caches.
+Any on-chip-RAM SoC whose tiles all publish retirement records gets the instruction, cycle and IPC results with any caches.
 `results.json` also has `region_i_stall_cycles`, `region_d_stall_cycles` and `region_redirect_cycles`.
-The bench counts these from signals inside the tile, so each count needs a probe define from the manifest that owns those signals: the core's `integration.defines`, or the selected cache entry point's `entrypoints.<entry>.integration.defines`. Without its define, a count is `null`:
+The bench counts these from signals inside hart 0's tile, so each count needs a probe define from the manifest that owns those signals on slot 0: the core's `integration.defines`, or the selected cache entry point's `entrypoints.<entry>.integration.defines`. Without its define, a count is `null`:
 
 | Define | Supplied in | Signals the bench reads | Counts |
 | --- | --- | --- | --- |
@@ -424,10 +426,10 @@ The bench counts these from signals inside the tile, so each count needs a probe
 | `PRISM_PROBE_BASE_PIPELINE` | Base | The tile's datapath instance `core` | Data stalls and redirects |
 | `PRISM_PROBE_DCACHE_CAPTURE_MISS` | `probed_data` and `live_data` data caches | `capture_miss` in the data cache instance that the core manifest's `integration.data_cache_instance` names, high on the edge a demand miss captures its line | Load and store misses in Base's counter profile |
 
-For a core without retirement records, such as Hazard3, or with `ARGS=--counters`, the command skips Spike and measures the region with `mcycle` and `minstret` deltas, which include the counter reads.
+When any tile omits retirement records, such as Hazard3, or with `ARGS=--counters`, the command skips Spike and measures hart 0's region with `mcycle` and `minstret` deltas, which include the counter reads.
 It runs each workload once, checks its status word and nonzero counts, and writes `results.json`. Compare counter results only with other counter results.
-Base's tile adds a `profile` record to each counter result: data stalls, loads, stores, load and store misses, and fabric beats in the same region.
-Its `load_misses` and `store_misses` need `PRISM_PROBE_DCACHE_CAPTURE_MISS` from the data cache; with the uncached transport, the record omits them.
+When slot 0 uses Base's tile, the counter result adds a `profile` record: data stalls, loads, stores, load and store misses, and fabric beats in the same region.
+Its `load_misses` and `store_misses` need `PRISM_PROBE_DCACHE_CAPTURE_MISS` from slot 0's data cache; with the uncached transport, the record omits them.
 
 ## Profile stalls and compare runs
 
@@ -774,7 +776,7 @@ The adapter checks each RTL record's PC and encoding before it uses any of the r
 - For loads outside RAM, the adapter takes the bytes from the RTL memory effect.
 - For stores outside RAM, the comparator checks the address, mask and data. Device state is not modeled, so check device behavior with a directed bench.
 
-On several harts, each record carries a hart number and the records arrive in RTL retirement order. The adapter steps the hart that each record names, so harts interleave as they retired in the RTL.
+On several harts, each record carries a hart number and the records arrive in RTL retirement order. The adapter constructs each Spike hart with its slot's ISA and steps the hart that each record names, so harts interleave as they retired in the RTL; `stream.json` adds `matched_records_per_hart` and `matched_instructions_per_hart`.
 A store can become visible to another hart before or after it retires, so Spike takes each shared-RAM load value and SC result from the RTL record. The memory model, `verification/memory_model.py`, checks those values against [RVWMO](https://docs.riscv.org/reference/isa/v20260120/unpriv/rvwmo.html):
 
 - A load returns a value from the program image or from some store, and never a value that the loading hart knows was overwritten. A hart knows its own stores and the stores it read at that byte. After a FENCE or `.aq` that orders its earlier loads before later ones, it also knows each store that the stores it read were ordered after by the writer's FENCE or `.rl`.

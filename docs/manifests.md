@@ -195,7 +195,7 @@ cover bridge targets.
 | `core` | Yes | Core component manifest |
 | `instruction_cache` | Yes | Instruction-cache component path or `false` for a direct fabric adapter |
 | `data_cache` | Yes | Data-cache component path or `false` for a direct fabric adapter |
-| `capabilities` | No | Tile values for its one-tile counter benchmark: `benchmark_parameters` and `benchmark_profile_prefix` |
+| `capabilities` | No | Tile values for the counter benchmark (read from slot 0 on a tile array): `benchmark_parameters` and `benchmark_profile_prefix` |
 
 If the core adapter declares both `interfaces.instruction` and `interfaces.data`,
 name a component for each channel. For an uncached channel, name a transport
@@ -213,7 +213,7 @@ needs a core with the same `interfaces.coherent`. Tiles list all four component
 keys in full; [Change caches](configuration.md#change-caches) shows Base's tile manifest.
 
 `capabilities.benchmark_parameters` supplies elaboration overrides for the
-tile's one-tile SoC counter benchmark. Declare
+SoC counter benchmark (read from slot 0 on a tile array). Declare
 `capabilities.benchmark_profile_prefix` when those overrides enable a line of
 named counters whose cycle count matches the firmware measurement.
 

@@ -75,10 +75,10 @@ Keep each assignment in one argument, with no spaces around `=`. For example,
 | `check` | [SoC](glossary.md) or system | — | Validate and prepare build inputs |
 | `lint` | SoC or system | — | Elaborate connected RTL with Verilator |
 | `sim` | Component, SoC or system | — | Run a suite, bench, case, program or boot-service application |
-| `benchmark` | One-tile SoC | — | Measure C workloads |
+| `benchmark` | SoC | — | Measure C workloads on on-chip RAM |
 | `synth` | SoC or system | `PLATFORM` for a SoC | Netlist, utilization and timing estimate |
 | `route` | SoC or system | `PLATFORM` for a SoC | Place, route and report timing |
-| `gls` | One-tile SoC | `PLATFORM` | Compare the suite, a bench, case or program with gate-level netlists |
+| `gls` | SoC | `PLATFORM` | Compare the suite, a bench, case or program with gate-level netlists |
 | `bitstream` | System | — | Build a timing-checked FPGA image and `bitstream.json` |
 | `program` | System | — | Program the matching image through JTAG |
 | `upload` | SoC or system | `PORT` plus either `APP` or `RESTART=1` | Upload or restart an application |
@@ -94,12 +94,13 @@ SoC-level `synth`, `route` and `gls` take `PLATFORM=nexys_video`, the directory
 under `source/platform/` that supplies the FPGA part. A system manifest's `[board]`
 table selects its platform, so system builds reject `PLATFORM`.
 
-One-tile rule: `benchmark`, `gls`, `BOUNDARY=core` and `BOUNDARY=tile` need one
-tile on a fabric whose manifest omits `integration.tile_array`, such as `direct`.
-A SoC on a tile-array fabric such as `atomic_snoop` is a [tile array](glossary.md)
-even with `num_tiles = 1`, so these commands reject `configs/duo.toml`. Run them on
-`configs/base.toml`, which holds one Base tile on the direct fabric. A program comparison checks every retirement
-record against Spike only on one [hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts), so it also uses `configs/base.toml`.
+One-tile rule: `BOUNDARY=core` and `BOUNDARY=tile` need one tile on a fabric
+whose manifest omits `integration.tile_array`, such as `direct` in
+`configs/base.toml`. A SoC on a tile-array fabric such as `atomic_snoop` is a
+[tile array](glossary.md) even with `num_tiles = 1`, so `BOUNDARY=core` and
+`BOUNDARY=tile` reject `configs/duo.toml`. Tile arrays support `check`, `lint`,
+`sim`, `benchmark` (with on-chip RAM), `synth` and `route` at `BOUNDARY=cpu` or
+`soc`, and `gls` at `BOUNDARY=soc` or on `system_tb` RAM cases.
 
 `check` checks whether the parts in your configuration can be connected. For
 example, it rejects a core and fabric with different bus interfaces, a peripheral
@@ -331,7 +332,10 @@ and `route` take their top from `[board]`. Omit `BOUNDARY` for those builds.
 | `soc` | Complete SoC | SoC gate-level bench |
 
 On a tile array such as `configs/duo.toml`, `synth` and `route` accept `cpu` and
-`soc`; the [one-tile rule](#verbs) covers `core`, `tile` and `gls`.
+`soc`. `gls` accepts `soc` and skips the scalar-only `core` and `tile` views in
+suite runs; the [one-tile rule](#verbs) covers `BOUNDARY=core` and
+`BOUNDARY=tile`. An explicit `gls` selection (`BOUNDARY`, `BENCH`, `CASE` or
+`PROGRAM`) that skips every requested case fails.
 
 `gls` uses the simulation suite's cases. Each supported program bench
 selects its hardware boundary. Use `NETLIST=routed` to run a suite that
@@ -439,7 +443,7 @@ strategy adds Fitter QSF assignments:
 | `NETLIST` | `gls` | `functional`, `routed` or `timing` (default `timing` with Vivado; default `routed` with Quartus) |
 | `CYCLES` | `gls` | Fixed comparison window. Default uses the RTL reference halt cycle |
 | `MAX_CYCLES` | SoC bench runs, `benchmark`, `gls` | Failure limit in CPU cycles. Default 5,000,000, or 2,000,000 with GLS `BOUNDARY`. Case tables can set their own limit |
-| `MAX_INSTRUCTIONS` | `sim` Spike comparisons, `benchmark` | Reference instruction limit. Default 5,000,000 for `PROGRAM` runs and benchmarks, or the case's limit |
+| `MAX_INSTRUCTIONS` | `sim` Spike comparisons, `benchmark` | Reference record limit across all harts. Default 5,000,000 for `PROGRAM` runs and benchmarks, or the case's limit |
 | `EXPECT` | `sim APP=...` | UART text that completes the test. Omit it to finish on WFI with interrupts masked |
 | `TIMEOUT_MS` | `sim APP=...` | Simulated timeout. Default 100 ms |
 | `PROFILE` | `benchmark`, `sim APP=...` | Set `1` to [profile each hart with a probe](verification.md#profile-stalls-and-compare-runs) |

@@ -151,8 +151,10 @@ The SPI and I2C suites also compile their
 
 ## Gate-level benches
 
-`make gls` uses the simulation suite's case names and needs one tile on the
-direct fabric, so these commands use `configs/base.toml`. Each program view below
+`make gls` uses the simulation suite's case names. The `datapath_tb` and
+`core_tile_tb` netlist views need a scalar SoC such as `configs/base.toml`;
+the `system_tb` view (`synthesis_top_tb`) runs on both scalar SoCs and
+[tile arrays](glossary.md) such as `configs/duo.toml`. Each program view below
 runs the same program on RTL and on the netlist. Cases without a view print
 `SKIP` with a reason. See [Compare a netlist with RTL](verification.md#8-compare-a-netlist-with-rtl).
 
@@ -160,7 +162,7 @@ runs the same program on RTL and on the netlist. Cases without a view print
 | --- | --- | --- | --- |
 | `datapath_tb` | Core's `core_synthesis_top_tb` | Core requests and final memory | `make gls configs/base.toml BENCH=datapath_tb NETLIST=functional PLATFORM=nexys_video` |
 | `core_tile_tb` | `tile_synthesis_top_tb` | Tile requests and final memory | `make gls configs/base.toml BENCH=core_tile_tb NETLIST=routed PLATFORM=nexys_video` |
-| `system_tb` | `synthesis_top_tb` | SoC trace and full RAM readback | `make gls configs/base.toml BENCH=system_tb CASE=unchecked_memory NETLIST=functional PLATFORM=nexys_video` |
+| `system_tb` | `synthesis_top_tb` | SoC trace and full RAM readback | `make gls configs/duo.toml BENCH=system_tb CASE=multihart_memory NETLIST=functional PLATFORM=nexys_video` |
 
 ## SoC cases
 
