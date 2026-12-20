@@ -86,7 +86,9 @@ module csr_file_tb;
         .mepc(mepc),
         .mie(mie),
         .global_interrupt_enable(global_interrupt_enable),
-        .enabled_pending(enabled_pending)
+        .enabled_pending(enabled_pending),
+        .wake_pending_out(),
+        .irq_ready_out()
     );
 
     // Inputs change 1 ns after a rising edge and take effect on the next one.

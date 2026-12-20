@@ -174,7 +174,9 @@ module lsq_tb_fixture #(
     lsq #(.REQUESTS(REQUESTS), .TRANSFERS(TRANSFERS), .BUFFER_SLOTS(BUFFER_SLOTS), .FORWARD_LAT(FORWARD_LAT)) dut (
         .clk(clk), .n_rst(n_rst), .stream(stream), .request(request), .request_first(request_first),
         .request_ready(request_ready),
-        .response(response), .immediate(immediate), .commit(commit), .discard(discard), .result(result),
+        .response(response), .immediate(immediate), .commit(commit), .discard(discard),
+        .response_commit(commit), .response_discard(discard), .result(result),
+        .bypass_cache_valid(), .bypass_cache_tag(), .bypass_cache_value(), .bypass_owed_value(), .bypass_owed_valid(), .bypass_owed_tag(),
         .head_valid(head_valid), .head_tag(head_tag), .idle(idle), .drained(drained), .hold(hold),
         .clean(clean), .clean_done(clean_done), .halt(halt), .flushed(flushed),
         .writeback_failed(writeback_failed), .writeback_failed_line(writeback_failed_line), .dcache(dcache)

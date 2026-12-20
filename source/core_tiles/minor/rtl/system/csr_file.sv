@@ -59,7 +59,9 @@ module csr_file #(
     output riscv_pkg::word_t mepc,
     output riscv_pkg::word_t mie,
     output logic global_interrupt_enable, // mstatus.MIE
-    output riscv_pkg::word_t enabled_pending // mie & mip, machine bits only
+    output riscv_pkg::word_t enabled_pending, // mie & mip, machine bits only
+    output logic wake_pending_out, // registered |enabled_pending
+    output logic irq_ready_out // registered global_interrupt_enable && |enabled_pending
 );
     import riscv_pkg::*;
     import core_uarch_pkg::*;
@@ -120,13 +122,26 @@ module csr_file #(
     assign global_interrupt_enable = state.mstatus[MSTATUS_MIE_BIT];
     assign enabled_pending = state.mie & mip & MIE_MACHINE_MASK;
 
+    logic wake_pending_r;
+    logic irq_ready_r;
+    logic next_wake_pending;
+
+    assign next_wake_pending = |(next_state.mie &
+        (next_state.mip | (word_t'(next_state.mwberr[0]) << MIP_WBEIP_BIT)) & MIE_MACHINE_MASK);
+    assign wake_pending_out = wake_pending_r;
+    assign irq_ready_out = irq_ready_r;
+
     always_ff @(posedge clk or negedge n_rst) begin
         if (!n_rst) begin
             state <= '0;
             state.mstatus <= MSTATUS_MPP_MASK;
+            wake_pending_r <= 1'b0;
+            irq_ready_r <= 1'b0;
         end
         else begin
             state <= next_state;
+            wake_pending_r <= next_wake_pending;
+            irq_ready_r <= next_state.mstatus[MSTATUS_MIE_BIT] && next_wake_pending;
         end
     end
 
@@ -135,84 +150,102 @@ module csr_file #(
     word_t settled_value; // the value read, unless that is half of minstret
     logic reads_minstret;
     logic reads_minstreth;
+    logic reads_any_minstret;
+    (* max_fanout = 16 *) logic [3:0] settled_sel;
+    word_t [15:0] settled_table;
+    word_t instret_read_value;
 
     // minstret's user alias is instret (0xC02).
     assign reads_minstret = read_address == CSR_MINSTRET || read_address == 12'hC02;
     assign reads_minstreth = read_address == CSR_MINSTRETH || read_address == 12'hC82;
+    assign reads_any_minstret = reads_minstret || reads_minstreth;
 
-    always_comb begin
-        if (reads_minstret) begin
-            read_value = instret_now[31:0];
-        end
-        else if (reads_minstreth) begin
-            read_value = instret_now[63:32];
-        end
-        else begin
-            read_value = settled_value;
-        end
-    end
-
-    always_comb begin
+    // Encode the 12-bit CSR address into a compact 4-bit index so the 32-bit
+    // read mux synthesizes as a balanced 16:1 tree instead of a deep chain.
+    always_comb begin : decode_settled_csr
         case (read_address)
             CSR_MSTATUS: begin
-                settled_value = state.mstatus;
+                settled_sel = 4'd0;
             end
 
             CSR_MIE: begin
-                settled_value = state.mie;
+                settled_sel = 4'd1;
             end
 
             CSR_MTVEC: begin
-                settled_value = state.mtvec;
+                settled_sel = 4'd2;
             end
 
             CSR_MSCRATCH: begin
-                settled_value = state.mscratch;
+                settled_sel = 4'd3;
             end
 
             CSR_MEPC: begin
-                settled_value = state.mepc;
+                settled_sel = 4'd4;
             end
 
             CSR_MCAUSE: begin
-                settled_value = state.mcause;
+                settled_sel = 4'd5;
             end
 
             CSR_MTVAL: begin
-                settled_value = state.mtval;
+                settled_sel = 4'd6;
             end
 
             CSR_MIP: begin
-                settled_value = mip;
+                settled_sel = 4'd7;
             end
 
             CSR_MISA: begin
-                settled_value = MISA;
+                settled_sel = 4'd8;
             end
 
             CSR_MHARTID: begin
-                settled_value = HART_ID;
+                settled_sel = 4'd9;
             end
 
             CSR_MWBERR: begin
-                settled_value = state.mwberr;
+                settled_sel = 4'd10;
             end
 
             // mcycle and its user alias cycle (0xC00).
             CSR_MCYCLE, 12'hC00: begin
-                settled_value = state.mcycle[31:0];
+                settled_sel = 4'd11;
             end
 
             CSR_MCYCLEH, 12'hC80: begin
-                settled_value = state.mcycle[63:32];
+                settled_sel = 4'd12;
             end
 
             // MSTATUSH, mcounteren, menvcfg(h), mcountinhibit and the ID
-            // registers read zero. minstret and minstreth join above.
+            // registers read zero. minstret and minstreth join below.
             default: begin
-                settled_value = '0;
+                settled_sel = 4'd15;
             end
         endcase
+
+        settled_table = '0;
+        settled_table[0] = state.mstatus;
+        settled_table[1] = state.mie;
+        settled_table[2] = state.mtvec;
+        settled_table[3] = state.mscratch;
+        settled_table[4] = state.mepc;
+        settled_table[5] = state.mcause;
+        settled_table[6] = state.mtval;
+        settled_table[7] = mip;
+        settled_table[8] = MISA;
+        settled_table[9] = HART_ID;
+        settled_table[10] = state.mwberr;
+        settled_table[11] = state.mcycle[31:0];
+        settled_table[12] = state.mcycle[63:32];
+        settled_value = settled_table[settled_sel];
+    end
+
+    // Select the half of minstret for each possible retired_before count in
+    // parallel with settled_value so non-minstret CSRs bypass the count mux.
+    always_comb begin : select_read_value
+        instret_read_value = reads_minstret ? instret_now[31:0] : instret_now[63:32];
+        read_value = reads_any_minstret ? instret_read_value : settled_value;
     end
 
     logic writes_mcycle;
@@ -228,6 +261,16 @@ module csr_file #(
     assign writes_minstret = write_enable && (write_address == CSR_MINSTRET || write_address == CSR_MINSTRETH);
     assign operated = csr_operate(write_op, settled_value, write_operand);
     assign instret_operated = csr_operate(write_op, read_value, write_operand);
+
+    logic write_is_mwberr;
+    logic mwberr_v_after_sw_if0;
+    logic mwberr_v_after_sw_if1;
+    logic mwberr_v_after_sw;
+
+    assign write_is_mwberr = write_enable && write_address == CSR_MWBERR;
+    assign mwberr_v_after_sw_if0 = state.mwberr[0] && !(write_is_mwberr && write_op == CSR_WRITE);
+    assign mwberr_v_after_sw_if1 = state.mwberr[0] && !(write_is_mwberr && write_op == CSR_CLEAR);
+    assign mwberr_v_after_sw = write_operand[0] ? mwberr_v_after_sw_if1 : mwberr_v_after_sw_if0;
 
     always_comb begin
         word_t written_mstatus;
@@ -269,10 +312,9 @@ module csr_file #(
                 end
 
                 CSR_MWBERR: begin
-                    next_state.mwberr = csr_apply_write(CSR_MWBERR, state.mwberr, operated);
+                    next_state.mwberr[1:0] = state.mwberr[1:0] & operated[1:0];
                 end
 
-                // Counters are handled below; the rest ignore writes.
                 default: begin
                 end
             endcase
@@ -280,7 +322,7 @@ module csr_file #(
 
         // A lost line after a same-edge software clear starts a new record.
         if (writeback_failed) begin
-            if (next_state.mwberr[0]) begin
+            if (mwberr_v_after_sw) begin
                 next_state.mwberr[1] = 1'b1;
             end
             else begin

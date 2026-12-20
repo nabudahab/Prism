@@ -40,6 +40,8 @@ module decode #(
     input  logic fetch2_reserve,
     input  logic execute_can_reserve, // late: execute's input buffer has a free slot after its pops
     output logic can_reserve, // for fetch2: a slot is free after this cycle's pops
+    output logic can_reserve_if_exec, // precomputed can_reserve when execute_can_reserve is high
+    output logic can_reserve_if_held, // precomputed can_reserve when execute_can_reserve is low
     output pipeline_pkg::uop_t [OUT_LANES-1:0] group_out // registered; a lane is meaningful only with valid
 );
     import riscv_pkg::*;
@@ -119,7 +121,6 @@ module decode #(
     logic all_taken; // fewer candidates than output lanes: the walk empties the list
     count_t [OUT_LANES-1:0] selected_group; // zero, a written position, for an empty output lane
     logic [OUT_LANES-1:0][INDEX_W-1:0] selected_lane;
-    fetched_instruction_t [OUT_LANES-1:0] selected; // meaningful with selected_valid
     logic [OUT_LANES-1:0] selected_valid;
     count_t run_pops;
     logic [INDEX_W-1:0] run_index;
@@ -173,29 +174,38 @@ module decode #(
         end
     end
 
-    // Each input lane's memory as output lane n addresses it.
-    fetched_instruction_t [IN_LANES-1:0][OUT_LANES-1:0] lane_read;
+    // Decode arriving instructions from fetch2's registered group_in ahead of
+    // the buffer RAMs so the read path out of lane_memories goes directly into
+    // group_out without traversing uop_decoder.
+    uop_t [IN_LANES-1:0] decoded_in;
+
+    for (genvar lane = 0; lane < BUILT_IN_LANES; lane++) begin : decoders
+        uop_decoder decoder(.fetched(group_in[lane]), .uop(decoded_in[lane]));
+    end
+
+    // Each input lane's decoded micro-op memory as output lane n addresses it.
+    uop_t [IN_LANES-1:0][OUT_LANES-1:0] lane_read;
 
     for (genvar lane = 0; lane < BUILT_IN_LANES; lane++) begin : lane_memories
         localparam int PORTS = lane == 0 ? OUT_LANES : (OUT_LANES + 1) / 2;
         localparam int OUTPUTS_PER_PORT = lane == 0 ? 1 : 2;
 
-        slot_t [PORTS-1:0] read_slot;
-        fetched_instruction_t [PORTS-1:0] read;
+        (* max_fanout = 16 *) slot_t [PORTS-1:0] read_slot;
+        uop_t [PORTS-1:0] read;
 
         for (genvar port = 0; port < PORTS; port++) begin : ports
             assign read_slot[port] = head + slot_t'(selected_group[port * OUTPUTS_PER_PORT]);
         end
 
         lut_ram #(
-            .WIDTH($bits(fetched_instruction_t)),
+            .WIDTH($bits(uop_t)),
             .ADDRESS_WIDTH(SLOT_W),
             .READ_PORTS(PORTS)
         ) words (
             .clk(clk),
             .write_enable(arrived),
             .write_address(tail),
-            .write_data(group_in[lane]),
+            .write_data(decoded_in[lane]),
             .read_address(read_slot),
             .read_data(read)
         );
@@ -205,28 +215,24 @@ module decode #(
         end
     end
 
+    uop_t [OUT_LANES-1:0] decoded;
+
     for (genvar output_lane = 0; output_lane < BUILT_OUT_LANES; output_lane++) begin : output_lanes
         if (IN_LANES == 1) begin : one_lane
-            assign selected[output_lane] = selected_group[output_lane] == buffer_count ? group_in[0]
+            assign decoded[output_lane] = selected_group[output_lane] == buffer_count ? decoded_in[0]
                 : lane_read[0][output_lane];
         end
         else begin : two_lanes
             always_comb begin : select
                 if (selected_group[output_lane] == buffer_count) begin
-                    selected[output_lane] = selected_lane[output_lane] == '0 ? group_in[0] : group_in[IN_LANES-1];
+                    decoded[output_lane] = selected_lane[output_lane] == '0 ? decoded_in[0] : decoded_in[IN_LANES-1];
                 end
                 else begin
-                    selected[output_lane] = selected_lane[output_lane] == '0 ? lane_read[0][output_lane]
+                    decoded[output_lane] = selected_lane[output_lane] == '0 ? lane_read[0][output_lane]
                         : lane_read[IN_LANES-1][output_lane];
                 end
             end
         end
-    end
-
-    uop_t [OUT_LANES-1:0] decoded;
-
-    for (genvar lane = 0; lane < BUILT_OUT_LANES; lane++) begin : decoders
-        uop_decoder decoder(.fetched(selected[lane]), .uop(decoded[lane]));
     end
 
     // A select written as AND-OR. Synthesis rewrites a ternary between two
@@ -245,6 +251,8 @@ module decode #(
     assign run_used = used - run_pops;
     assign can_reserve_run = run_used < count_t'(CAPACITY);
     assign can_reserve_held = used < count_t'(CAPACITY);
+    assign can_reserve_if_exec = can_reserve_run;
+    assign can_reserve_if_held = can_reserve_held;
     assign can_reserve = execute_can_reserve ? can_reserve_run : can_reserve_held;
 
     always_ff @(posedge clk, negedge n_rst) begin : buffer_state

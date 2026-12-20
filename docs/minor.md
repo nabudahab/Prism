@@ -13,10 +13,10 @@ You will run the Minor core on its supplied SoC, compare a program with Spike an
 ## What Minor is
 
 Minor is an in-order core that issues and retires up to two instructions in a cycle.
-Its stages and scheduling rules come from gem5's MinorCPU model. With the supplied settings,
-and while the program's code and data stay in the caches, a gem5 run with the same settings predicts
-the cycle in which each instruction retires, apart from the
-[differences below](#differences-from-gem5-minorcpu).
+Its stages and scheduling rules follow gem5's MinorCPU model. To compare timing, use the
+[same pipeline settings](#pipeline-settings) and measure a loop after its instructions and data
+are in both caches. Even on cache hits, [load dependencies and branch recovery](#differences-from-gem5-minorcpu)
+can change the cycle in which an instruction retires.
 
 | Stage | Work |
 | --- | --- |
@@ -69,7 +69,19 @@ make sim configs/minor.toml PROGRAM=benchmarks/binary_search.c
 
 Expect `PASS system_tb case=binary_search`. Prism compares every
 [retirement record](interfaces.md#retirement-report) with Spike, then final RAM. Two records can share
-a cycle; the comparison uses their order.
+a cycle. The comparison uses their order.
+
+For a shared-memory check, [select Minor in `configs/duo.toml`](configuration.md#2-change-the-core)
+and run the following command with Spike set up.
+
+```sh
+make sim configs/duo.toml CASE=multihart_memory
+```
+
+Expect both harts to publish retirement records. Each hart writes its partial sum to RAM
+before signalling completion. Hart 0 waits for both results and adds them. The
+[shared-memory check](verification.md#compare-several-harts-with-spike) covers both instruction
+streams and final RAM.
 
 ## 3. Change a pipeline setting
 

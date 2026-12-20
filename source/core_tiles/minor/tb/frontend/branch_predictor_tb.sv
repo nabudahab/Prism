@@ -53,6 +53,13 @@
 //   random, random_smallest (branch_predictor_tb_random.svh): random lookups,
 //     allocations, idle gaps and outcomes in both geometries; a segment
 //     restarts with a reset once the model may differ
+//   integrated_directed, integrated_16_directed
+//     (branch_predictor_tb_integrated.svh),
+//     integrated_random, integrated_16_random
+//     (branch_predictor_tb_integrated_random.svh): direct tests of the
+//     integrated fetch2 configuration (RECORDS=32 and RECORDS=16,
+//     COMMIT_WINDOW=4, BANKED_BTB=1, CONSECUTIVE_LANES=1) with consecutive
+//     line-crossing lookups, saturation, orphan training and recovery
 // Run: make sim source/core_tiles/minor/core.toml BENCH=branch_predictor_tb
 module branch_predictor_tb;
     import riscv_pkg::*;
@@ -67,18 +74,27 @@ module branch_predictor_tb;
 
     // Each case has its own DUT and fixture. The cases run one after another,
     // and a fixture's clock runs only in its turn.
-    localparam int CASES = 10;
+    localparam int CASES = 14;
     int turn; // position of the running case
     int failures; // failed cases
 
     // Table geometries of the cases. The directed cases, the first five, use
-    // addresses written for one geometry.
-    localparam int COUNTER_COUNTS [CASES] = '{1024, 1024, 1024, 1024, 1024, BP_COUNTERS, 32, 32, BP_COUNTERS, 32};
-    localparam int SET_COUNTS [CASES] = '{512, 512, 512, 512, 512, BTB_ENTRIES, 8, 512, BTB_ENTRIES, 8};
-    localparam int STACK_COUNTS [CASES] = '{16, 16, 16, 16, 16, RAS_ENTRIES, 2, 2, RAS_ENTRIES, 2};
+    // addresses written for one geometry. Cases 10..13 instantiate the
+    // integrated fetch2 predictor configuration with RECORDS=32 and RECORDS=16.
+    localparam int RECORD_COUNTS [CASES] = '{32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 16, 16};
+    localparam int WINDOW_COUNTS [CASES] = '{2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 4, 4, 4, 4};
+    localparam bit BANKED_FLAGS [CASES] = '{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1};
+    localparam bit CONSEC_FLAGS [CASES] = '{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1};
+    localparam int COUNTER_COUNTS [CASES] = '{1024, 1024, 1024, 1024, 1024, BP_COUNTERS, 32, 32, BP_COUNTERS, 32, BP_COUNTERS, BP_COUNTERS, BP_COUNTERS, BP_COUNTERS};
+    localparam int SET_COUNTS [CASES] = '{512, 512, 512, 512, 512, BTB_ENTRIES, 8, 512, BTB_ENTRIES, 8, BTB_ENTRIES, BTB_ENTRIES, BTB_ENTRIES, BTB_ENTRIES};
+    localparam int STACK_COUNTS [CASES] = '{16, 16, 16, 16, 16, RAS_ENTRIES, 2, 2, RAS_ENTRIES, 2, RAS_ENTRIES, RAS_ENTRIES, RAS_ENTRIES, RAS_ENTRIES};
 
     for (genvar index = 0; index < CASES; index++) begin : cases
         localparam int TURN = index;
+        localparam int CASE_RECORDS = RECORD_COUNTS[index];
+        localparam int CASE_WINDOW = WINDOW_COUNTS[index];
+        localparam bit CASE_BANKED = BANKED_FLAGS[index];
+        localparam bit CASE_CONSEC = CONSEC_FLAGS[index];
         localparam int COUNTERS = COUNTER_COUNTS[index];
         localparam int SETS = SET_COUNTS[index];
         localparam int STACK = STACK_COUNTS[index];
@@ -105,11 +121,20 @@ module branch_predictor_tb;
             assign lookup_fall_through[lane] = lookup_pc[lane] + (lookup_compressed[lane] ? 32'd2 : 32'd4);
         end
 
+        word_t dut_line0;
+        word_t dut_line1;
+
+        assign dut_line0 = CASE_CONSEC ? lookup_pc[0] : '0;
+        assign dut_line1 = CASE_CONSEC ? {lookup_pc[0][31:3] + 29'd1, 3'b000} : '0;
+
         branch_predictor #(
-            .RECORDS(RECORDS),
+            .RECORDS(CASE_RECORDS),
+            .COMMIT_WINDOW(CASE_WINDOW),
             .BP_COUNTERS(COUNTERS),
             .BTB_ENTRIES(SETS),
-            .RAS_ENTRIES(STACK)
+            .RAS_ENTRIES(STACK),
+            .BANKED_BTB(CASE_BANKED),
+            .CONSECUTIVE_LANES(CASE_CONSEC)
         ) dut(
             .clk(clk),
             .n_rst(n_rst),
@@ -122,7 +147,9 @@ module branch_predictor_tb;
             .predict_id(predict_id),
             .allocate_if_sent(allocate_if_sent),
             .allocate_enable(allocate_enable),
-            .outcome(outcome)
+            .outcome(outcome),
+            .lookup_line0(dut_line0),
+            .lookup_line1(dut_line1)
         );
 
         // The predictor's state that the cases read.
@@ -623,6 +650,46 @@ module branch_predictor_tb;
                 wait (turn == TURN);
                 case_random();
                 end_case("random_smallest");
+            end
+        end
+
+        if (index == 10) begin : integrated_directed
+            `include "branch_predictor_tb_integrated.svh"
+
+            initial begin : run
+                wait (turn == TURN);
+                case_integrated_directed("integrated_directed");
+                end_case("integrated_directed");
+            end
+        end
+
+        if (index == 11) begin : integrated_random
+            `include "branch_predictor_tb_integrated_random.svh"
+
+            initial begin : run
+                wait (turn == TURN);
+                case_integrated_random("integrated_random");
+                end_case("integrated_random");
+            end
+        end
+
+        if (index == 12) begin : integrated_16_directed
+            `include "branch_predictor_tb_integrated.svh"
+
+            initial begin : run
+                wait (turn == TURN);
+                case_integrated_directed("integrated_16_directed");
+                end_case("integrated_16_directed");
+            end
+        end
+
+        if (index == 13) begin : integrated_16_random
+            `include "branch_predictor_tb_integrated_random.svh"
+
+            initial begin : run
+                wait (turn == TURN);
+                case_integrated_random("integrated_16_random");
+                end_case("integrated_16_random");
             end
         end
     end

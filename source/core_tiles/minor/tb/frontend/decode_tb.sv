@@ -87,6 +87,8 @@ module decode_tb;
                 .fetch2_reserve(fetch2_reserve),
                 .execute_can_reserve(execute_can_reserve),
                 .can_reserve(can_reserve),
+                .can_reserve_if_exec(),
+                .can_reserve_if_held(),
                 .group_out(group_out)
             );
 

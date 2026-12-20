@@ -76,7 +76,15 @@ module datapath #(
     memory_response_t memory_immediate; // the access accepted this cycle completes in this cycle
     logic memory_commit;
     logic memory_discard;
+    logic memory_response_commit;
+    logic memory_response_discard;
     result_t memory_result;
+    logic memory_bypass_cache_valid;
+    tag_t memory_bypass_cache_tag;
+    word_t memory_bypass_cache_value;
+    word_t memory_bypass_owed_value;
+    logic memory_bypass_owed_valid;
+    tag_t memory_bypass_owed_tag;
     logic head_valid;
     tag_t head_tag;
     logic memory_idle;
@@ -123,7 +131,9 @@ module datapath #(
         .fetch_idle(fetch_idle)
     );
 
-    execute back (
+    execute #(
+        .SPLIT_LOAD_BYPASS(1'b1)
+    ) back (
         .clk(clk),
         .n_rst(n_rst),
         .group_in(decoded_group),
@@ -137,7 +147,15 @@ module datapath #(
         .memory_immediate(memory_immediate),
         .memory_commit(memory_commit),
         .memory_discard(memory_discard),
+        .memory_response_commit(memory_response_commit),
+        .memory_response_discard(memory_response_discard),
         .memory_result(memory_result),
+        .memory_bypass_cache_valid(memory_bypass_cache_valid),
+        .memory_bypass_cache_tag(memory_bypass_cache_tag),
+        .memory_bypass_cache_value(memory_bypass_cache_value),
+        .memory_bypass_owed_value(memory_bypass_owed_value),
+        .memory_bypass_owed_valid(memory_bypass_owed_valid),
+        .memory_bypass_owed_tag(memory_bypass_owed_tag),
         .head_valid(head_valid),
         .head_tag(head_tag),
         .memory_idle(memory_idle),
@@ -153,7 +171,10 @@ module datapath #(
         .commits(commits)
     );
 
-    lsq memory (
+    lsq #(
+        .SPLIT_RESPONSE_COMMIT(1'b1),
+        .HAS_OFFSET(1'b0)
+    ) memory (
         .clk(clk),
         .n_rst(n_rst),
         .stream(execute_stream),
@@ -164,7 +185,15 @@ module datapath #(
         .immediate(memory_immediate),
         .commit(memory_commit),
         .discard(memory_discard),
+        .response_commit(memory_response_commit),
+        .response_discard(memory_response_discard),
         .result(memory_result),
+        .bypass_cache_valid(memory_bypass_cache_valid),
+        .bypass_cache_tag(memory_bypass_cache_tag),
+        .bypass_cache_value(memory_bypass_cache_value),
+        .bypass_owed_value(memory_bypass_owed_value),
+        .bypass_owed_valid(memory_bypass_owed_valid),
+        .bypass_owed_tag(memory_bypass_owed_tag),
         .head_valid(head_valid),
         .head_tag(head_tag),
         .idle(memory_idle),

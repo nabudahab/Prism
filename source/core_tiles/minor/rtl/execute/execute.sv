@@ -88,7 +88,9 @@ module execute
     import core_uarch_pkg::*;
     import pipeline_pkg::*;
     import execute_pkg::*;
-(
+#(
+    parameter bit SPLIT_LOAD_BYPASS = 1'b0
+) (
     input logic clk,
     input logic n_rst,
     input uop_group_t group_in, // decode's registered group
@@ -102,7 +104,15 @@ module execute
     input memory_response_t memory_immediate,
     output logic memory_commit,
     output logic memory_discard,
+    output logic memory_response_commit, // commit evaluated with memory_immediate.valid = 0
+    output logic memory_response_discard, // discard evaluated with memory_immediate.valid = 0
     input result_t memory_result,
+    input logic memory_bypass_cache_valid,
+    input tag_t memory_bypass_cache_tag,
+    input word_t memory_bypass_cache_value,
+    input word_t memory_bypass_owed_value,
+    input logic memory_bypass_owed_valid,
+    input tag_t memory_bypass_owed_tag,
     output logic head_valid,
     output tag_t head_tag,
     input logic memory_idle, // gem5 !lsq.accessesInFlight()
@@ -278,6 +288,21 @@ module execute
         prediction_t prediction;
     } control_t;
 
+    // Compact record-side decision bits stored in flip-flops alongside
+    // control_ff so system_response, the commit loop and reg_we avoid RAMD32
+    // read delay on records[bank].entries.
+    typedef struct packed {
+        uop_kind_t kind;
+        logic system;
+        logic serialize_after;
+        logic predicted_taken;
+        logic pred_hits_trap; // predicted_target == trap_target (mtvec serializes on write)
+        logic csr_legal;
+        csridx_t csr_address;
+        logic write_rd;
+        logic rd_nz;
+    } record_meta_t;
+
     // What commit needs of the micro-ops it records.
     typedef struct packed {
         word_t pc;
@@ -321,11 +346,11 @@ module execute
     prediction_t last_prediction; // prediction number of the last popped micro-op
     logic flush_pending; // discard the input buffer: the cycle after an interrupt or wake
 
-    tag_t head;
-    tag_t tail; // the next micro-op's tag: head + count
+    (* max_fanout = 24 *) tag_t head;
+    (* max_fanout = 24 *) tag_t tail; // the next micro-op's tag: head + count
     logic [COUNT_W-1:0] count;
     logic [COUNT_W-1:0] wrong_count; // the oldest wrong_count entries predate the current stream
-    tag_t current_tag; // the oldest current-stream entry: head + wrong_count
+    (* max_fanout = 24 *) tag_t current_tag; // the oldest current-stream entry: head + wrong_count
     logic [TAGS-1:0] entry_in_lsq; // the access entered the memory unit
     logic [TAGS-1:0] entry_done; // complete: its result is in its unit's result RAM, or it has none
 
@@ -359,6 +384,7 @@ module execute
     logic [FU_COUNT-1:0] unit_complete;
     logic [FU_COUNT-1:0] unit_stalled;
     tag_t [FU_COUNT-1:0] unit_front;
+    tag_t [FU_COUNT-1:0] unit_next_front;
     logic [FU_COUNT-1:0] unit_insert_ready;
 
     for (genvar unit_index = 0; unit_index < FU_COUNT; unit_index++) begin : pipelines
@@ -373,6 +399,7 @@ module execute
             .complete(unit_complete[unit_index]),
             .stalled(unit_stalled[unit_index]),
             .front_tag(unit_front[unit_index]),
+            .next_front_tag(unit_next_front[unit_index]),
             .insert_ready(unit_insert_ready[unit_index])
         );
     end
@@ -386,64 +413,90 @@ module execute
     memory_operation_t memory_payload;
     result_t unit_result [FU_COUNT];
     branch_outcome_t unit_outcome [FU_COUNT];
+    logic [INT_UNITS-1:0] unit_outcome_has_branch;
+    logic [INT_UNITS-1:0] unit_outcome_changes;
     result_t commit_bus;
-    result_t [BUS_COUNT-1:0] settled_buses;
     result_t [BUS_COUNT-1:0] buses;
+    result_t [BUS_COUNT-1:0] bus_r; // registered result buses read by operand queues in the next cycle
 
     // A load's value is on memory_result no later than its commit, except that
     // a load the memory unit completes as it is placed has it on commit_bus
     // only. The memory unit drives no other load's result in that cycle (lsq
-    // contract, checked below), so one bus carries both. Which loads commit is
-    // known last: settled_buses are the buses without commit_bus.
+    // contract, checked below), so one bus carries both.
     always_comb begin
         for (int index = 0; index < FU_MEM_INDEX; index++) begin
-            settled_buses[index] = unit_result[index];
+            buses[index] = unit_result[index];
         end
-        settled_buses[FU_MEM_INDEX] = memory_result;
-        buses = settled_buses;
-        if (!memory_result.valid) begin
-            buses[FU_MEM_INDEX] = commit_bus;
+        buses[FU_MEM_INDEX] = memory_result.valid ? memory_result : commit_bus;
+    end
+
+    always_ff @(posedge clk or negedge n_rst) begin
+        if (!n_rst) begin
+            bus_r <= '0;
+        end
+        else if (flush_units) begin
+            for (int index = 0; index < BUS_COUNT; index++) begin
+                bus_r[index].valid <= 1'b0;
+            end
+        end
+        else begin
+            bus_r <= buses;
         end
     end
 
     for (genvar unit_index = 0; unit_index < FU_COUNT; unit_index++) begin : units
         if (unit_index < FU_FIRST_MUL) begin : integer_unit
-            int_unit datapath (
+            int_unit #(
+                .STAGED_BUSES(1'b1),
+                .SPLIT_BYPASS(SPLIT_LOAD_BYPASS)
+            ) datapath (
                 .clk(clk),
                 .n_rst(n_rst),
                 .flush(flush_units),
                 .push(datapath_push[unit_index]),
                 .push_operation(int_payload[unit_index]),
                 .push_operands(datapath_operands[unit_index]),
-                .buses(buses),
+                .buses(bus_r),
                 .load_result(memory_result),
+                .bypass_cache_valid(memory_bypass_cache_valid),
+                .bypass_cache_tag(memory_bypass_cache_tag),
+                .bypass_cache_value(memory_bypass_cache_value),
+                .bypass_owed_value(memory_bypass_owed_value),
+                .bypass_owed_valid(memory_bypass_owed_valid),
+                .bypass_owed_tag(memory_bypass_owed_tag),
                 .result(unit_result[unit_index]),
-                .outcome(unit_outcome[unit_index])
+                .outcome(unit_outcome[unit_index]),
+                .outcome_has_branch(unit_outcome_has_branch[unit_index]),
+                .outcome_changes(unit_outcome_changes[unit_index])
             );
         end
         else if (unit_index < FU_FIRST_DIV) begin : multiply_unit
-            mul_unit datapath (
+            mul_unit #(
+                .STAGED_BUSES(1'b1)
+            ) datapath (
                 .clk(clk),
                 .n_rst(n_rst),
                 .flush(flush_units),
                 .push(datapath_push[unit_index]),
                 .push_operation(mul_payload[unit_index]),
                 .push_operands(datapath_operands[unit_index]),
-                .buses(buses),
+                .buses(bus_r),
                 .load_result(memory_result),
                 .result(unit_result[unit_index])
             );
             assign unit_outcome[unit_index] = '0;
         end
         else if (unit_index < FU_MEM_INDEX) begin : divide_unit
-            div_unit datapath (
+            div_unit #(
+                .STAGED_BUSES(1'b1)
+            ) datapath (
                 .clk(clk),
                 .n_rst(n_rst),
                 .flush(flush_units),
                 .push(datapath_push[unit_index]),
                 .push_operation(div_payload[unit_index]),
                 .push_operands(datapath_operands[unit_index]),
-                .buses(buses),
+                .buses(bus_r),
                 .load_result(memory_result),
                 .result(unit_result[unit_index])
             );
@@ -466,12 +519,13 @@ module execute
     memory_operation_t memory_head;
     word_t [1:0] memory_operands; // address (rs1 plus offset), store data (rs2)
     word_t memory_offset; // of the access memory_payload describes
-    logic early_issue;
+    (* max_fanout = 24 *) logic early_issue;
 
     operand_queue #(
         .DEPTH(MEM_OP_LAT),
         .payload_t(memory_operation_t),
-        .ADD_OFFSET(1'b1)
+        .ADD_OFFSET(1'b1),
+        .STAGED_BUSES(1'b1)
     ) memory_waiting (
         .clk(clk),
         .n_rst(n_rst),
@@ -480,13 +534,21 @@ module execute
         .push_payload(memory_payload),
         .push_operands(datapath_operands[FU_MEM_INDEX]),
         .push_offset(memory_offset),
-        .buses(buses),
+        .buses(bus_r),
         .bypass('0),
+        .bypass_cache_valid(1'b0),
+        .bypass_cache_tag('0),
+        .bypass_cache_value('0),
+        .bypass_owed_value('0),
+        .bypass_owed_valid(1'b0),
+        .bypass_owed_tag('0),
         .pop(early_issue),
         .head_valid(memory_head_valid),
         .head_ready(memory_head_ready),
         .head_payload(memory_head),
-        .head_values(memory_operands)
+        .head_values(memory_operands),
+        .head_non_cache_values(),
+        .head_use_cache_bypass()
     );
 
     register_file_if #(
@@ -523,29 +585,29 @@ module execute
     bank_row_t [BANKS-1:0] issue_row;
     entry_t [BANKS-1:0] issue_entry;
     control_t [BANKS-1:0] issue_control;
+    record_meta_t [BANKS-1:0] issue_record_meta;
     fu_index_t [BANKS-1:0] issue_unit;
     entry_t [BANKS-1:0] record_entry;
+    record_meta_t [BANKS-1:0] record_meta_r; // registered meta_ff[bank][record_row_r[bank]]
+    record_meta_t [BANKS-1:0] record_meta;
     tag_t [BANKS-1:0] record_tag;
-    control_t [BANKS-1:0][LANE_READS-1:0] control_read;
-    tag_t [BANKS-1:0][1:0] operand_writer; // writer of each issue bank's rs1 and rs2
-    fu_index_t [BANKS-1:0][BANKS-1:0][1:0] unit_read; // [bank of the writer][issue bank][source]
+    control_t [BANKS-1:0][BANK_ROWS-1:0] control_ff;
+    record_meta_t [BANKS-1:0][BANK_ROWS-1:0] meta_ff;
+    control_t [LANES-1:0] lane_control_r; // registered control_ff for commit window lanes 0..LANES-1
+    logic [LANES-1:0] lane_in_lsq_r; // registered entry_in_lsq[head + k] for lanes 0..LANES-1
+    logic [LANES-1:0] lane_done_r; // registered entry_done[head + k] for lanes 0..LANES-1
+    (* max_fanout = 16 *) tag_t [BANKS-1:0][1:0] operand_writer; // writer of each issue bank's rs1 and rs2
+    fu_index_t [REGISTER_COUNT-1:0] reg_writer_unit; // unit entered by each register's youngest writer
+    (* max_fanout = 24 *) bank_row_t [BANKS-1:0] record_row_r; // registered first_row(current_tag, bank)
+    (* max_fanout = 24 *) bank_row_t [BANKS-1:0] lane_row_r; // registered first_row(head, bank)
+
+    assign record_meta = record_meta_r;
 
     for (genvar bank = 0; bank < BANKS; bank++) begin : records
-        (* ram_style = "distributed" *) fu_index_t units_taken [BANK_ROWS];
-        bank_row_t lane_row;
-        bank_row_t [LANE_READS-1:0] control_row;
         bank_row_t record_row;
 
-        always_ff @(posedge clk) begin
-            units_taken[issue_row[bank]] <= issue_unit[bank];
-        end
-
-        assign lane_row = first_row(head, bank);
-        assign record_row = first_row(current_tag, bank);
+        assign record_row = record_row_r[bank];
         assign record_tag[bank] = {record_row, 1'(bank)};
-        for (genvar index = 0; index < LANE_READS; index++) begin : lanes
-            assign control_row[index] = lane_row + bank_row_t'(index);
-        end
 
         lut_ram #(
             .WIDTH($bits(entry_t)),
@@ -559,28 +621,9 @@ module execute
             .read_data(record_entry[bank])
         );
 
-        for (genvar copy = 0; copy < CONTROL_COPIES; copy++) begin : control_copies
-            localparam int FIRST = copy * COPY_READS;
-            localparam int READERS = LANE_READS - FIRST < COPY_READS ? LANE_READS - FIRST : COPY_READS;
-
-            lut_ram #(
-                .WIDTH($bits(control_t)),
-                .ADDRESS_WIDTH(TAG_W - 1),
-                .READ_PORTS(READERS)
-            ) controls (
-                .clk(clk),
-                .write_enable(1'b1),
-                .write_address(issue_row[bank]),
-                .write_data(issue_control[bank]),
-                .read_address(control_row[FIRST +: READERS]),
-                .read_data(control_read[bank][FIRST +: READERS])
-            );
-        end
-
-        for (genvar reader = 0; reader < BANKS; reader++) begin : operand_units
-            for (genvar source = 0; source < 2; source++) begin : sources
-                assign unit_read[bank][reader][source] = units_taken[operand_writer[reader][source][TAG_W-1:1]];
-            end
+        always_ff @(posedge clk) begin
+            control_ff[bank][issue_row[bank]] <= issue_control[bank];
+            meta_ff[bank][issue_row[bank]] <= issue_record_meta[bank];
         end
     end
 
@@ -592,10 +635,31 @@ module execute
     // primitive; Placebo builds a RAM with more than four from flip-flops.
     word_t [FU_COUNT-1:0] front_value;
     branch_outcome_t [INT_UNITS-1:0] front_outcome;
+    logic [INT_UNITS-1:0] front_has_branch_r; // registered front_outcome[u].reason != BRANCH_NONE
+    logic [INT_UNITS-1:0] front_changes_r; // registered branch_changes_stream(front_outcome[u].reason)
     word_t [BANKS-1:0][1:0][FU_COUNT-1:0] result_read; // [issue bank][source][unit]
 
     for (genvar unit_index = 0; unit_index < FU_COUNT; unit_index++) begin : results
-        if (unit_index <= FU_MEM_INDEX) begin : computed
+        if (unit_index == FU_FIRST_DIV && M_EXTENSION && DIV_ISSUE_LAT >= DIV_OP_LAT) begin : div_single
+            // With DIV_ISSUE_LAT >= DIV_OP_LAT, fu_pipeline blocks a second
+            // division until the first commits, so one 32-bit register holds
+            // the sole live divider result (saving 120 LUTRAMs).
+            word_t div_value_r;
+
+            always_ff @(posedge clk) begin
+                if (unit_result[unit_index].valid) begin
+                    div_value_r <= unit_result[unit_index].value;
+                end
+            end
+
+            assign front_value[unit_index] = div_value_r;
+            for (genvar reader = 0; reader < BANKS; reader++) begin : copies
+                for (genvar source = 0; source < 2; source++) begin : sources
+                    assign result_read[reader][source][unit_index] = div_value_r;
+                end
+            end
+        end
+        else if (unit_index <= FU_MEM_INDEX) begin : computed
             for (genvar reader = 0; reader < BANKS; reader++) begin : copies
                 (* ram_style = "distributed" *) word_t values [TAGS];
 
@@ -626,6 +690,16 @@ module execute
         end
 
         if (unit_index < INT_UNITS) begin : resolved
+            logic [TAGS-1:0] outcome_has_branch_ff;
+            logic [TAGS-1:0] outcome_changes_ff;
+            logic res_has_branch;
+            logic res_changes;
+            logic adv_front;
+            logic stay_hb;
+            logic adv_hb;
+            logic stay_ch;
+            logic adv_ch;
+
             lut_ram #(
                 .WIDTH($bits(branch_outcome_t)),
                 .ADDRESS_WIDTH(TAG_W)
@@ -637,6 +711,38 @@ module execute
                 .read_address(unit_front[unit_index]),
                 .read_data(front_outcome[unit_index])
             );
+
+            // Mirror the two commit-loop outcome flags in flip-flops and
+            // register the unit-front bits to remove outcomes RAMD32 from the
+            // commit loop start.
+            assign res_has_branch = unit_outcome_has_branch[unit_index];
+            assign res_changes = unit_outcome_changes[unit_index];
+            assign adv_front = !unit_stalled[unit_index] || unit_complete[unit_index];
+            assign stay_hb = (unit_result[unit_index].valid && unit_result[unit_index].tag == unit_front[unit_index]) ?
+                res_has_branch : outcome_has_branch_ff[unit_front[unit_index]];
+            assign adv_hb = (unit_result[unit_index].valid && unit_result[unit_index].tag == unit_next_front[unit_index]) ?
+                res_has_branch : outcome_has_branch_ff[unit_next_front[unit_index]];
+            assign stay_ch = (unit_result[unit_index].valid && unit_result[unit_index].tag == unit_front[unit_index]) ?
+                res_changes : outcome_changes_ff[unit_front[unit_index]];
+            assign adv_ch = (unit_result[unit_index].valid && unit_result[unit_index].tag == unit_next_front[unit_index]) ?
+                res_changes : outcome_changes_ff[unit_next_front[unit_index]];
+
+            always_ff @(posedge clk or negedge n_rst) begin
+                if (!n_rst) begin
+                    outcome_has_branch_ff <= '0;
+                    outcome_changes_ff <= '0;
+                    front_has_branch_r[unit_index] <= 1'b0;
+                    front_changes_r[unit_index] <= 1'b0;
+                end
+                else begin
+                    if (unit_result[unit_index].valid) begin
+                        outcome_has_branch_ff[unit_result[unit_index].tag] <= res_has_branch;
+                        outcome_changes_ff[unit_result[unit_index].tag] <= res_changes;
+                    end
+                    front_has_branch_r[unit_index] <= adv_front ? adv_hb : stay_hb;
+                    front_changes_r[unit_index] <= adv_front ? adv_ch : stay_ch;
+                end
+            end
         end
     end
 
@@ -669,21 +775,30 @@ module execute
     control_t [LANES-1:0] lane_control;
     lane_t [LANES-1:0] lane;
     logic [LANES-1:0] oldest_current; // one-hot: lane wrong_count, if it is in the window
+    tag_t [FU_COUNT-1:0] unit_front_dist_r; // registered unit_front[u] - head; keeps head off front_lane/complete_after
+    tag_t [FU_COUNT-1:0] unit_front_dist;
+    tag_t wait_offset_r; // registered memory_head.wait_tag - head for MEM_OP_LAT == 1
     logic [FU_COUNT-1:0][LANES-1:0] front_lane; // lane k is at the front of the unit's token pipeline
     tag_t memory_front_tag;
+    logic early_possible_alone; // memory front ready without checking memory_request_ready
     logic early_possible; // the memory unit's front can early-issue, producers aside
-    // One-hot or zero: the early memory issue happens in the loop iteration of
-    // lane k, or after the last lane for [LANES], if the loop gets there.
-    logic [LANES:0] early_at;
-    logic [LANES:0] early_alone; // early_at in a cycle without a memory response
+    // Iterations in which the early memory issue is eligible; since reaches
+    // is a prefix, OR-prefix of open matches the lowest set bit without a
+    // ripple priority encoder.
+    logic [LANES:0] open_alone;
+    logic [LANES:0] open_r1;
     logic full_loop; // instructions commit, not only memory responses
+
+    for (genvar unit_index = 0; unit_index < FU_COUNT; unit_index++) begin : front_dists
+        assign unit_front_dist[unit_index] = unit_front_dist_r[unit_index];
+    end
 
     for (genvar k = 0; k < LANES; k++) begin : commit_lanes
         assign lane_tag[k] = head + tag_t'(k);
-        assign lane_control[k] = control_read[lane_tag[k][0]][k / BANKS];
+        assign lane_control[k] = lane_control_r[k];
         assign oldest_current[k] = wrong_count == COUNT_W'(k);
         for (genvar unit_index = 0; unit_index < FU_COUNT; unit_index++) begin : fronts
-            assign front_lane[unit_index][k] = unit_stalled[unit_index] && unit_front[unit_index] == lane_tag[k];
+            assign front_lane[unit_index][k] = unit_stalled[unit_index] && unit_front_dist[unit_index] == tag_t'(k);
         end
     end
 
@@ -692,16 +807,19 @@ module execute
     // unit's front may enter it.
     always_comb begin
         memory_front_tag = unit_front[FU_MEM_INDEX];
-        early_possible = unit_stalled[FU_MEM_INDEX] && memory_head_ready && memory_head.tag == memory_front_tag &&
-            memory_request_ready;
+        early_possible_alone = unit_stalled[FU_MEM_INDEX] && memory_head_ready && memory_head.tag == memory_front_tag;
+        early_possible = early_possible_alone && memory_request_ready;
     end
 
-    always_comb begin
-        logic system_seen;
-        logic branch_seen;
+    logic [LANES-1:0] lane_resp_match; // tag match without memory_response.valid
+    (* max_fanout = 24 *) logic resp_valid;
 
-        system_seen = 1'b0;
-        branch_seen = 1'b0;
+    assign resp_valid = memory_response.valid;
+
+    always_comb begin
+        logic [LANES-1:0] lane_cur_sys;
+        logic [LANES-1:0] lane_cur_branch;
+
         for (int k = 0; k < LANES; k++) begin
             control_t control;
             logic [FU_COUNT-1:0] fronts;
@@ -715,33 +833,34 @@ module execute
                 fronts[unit] = front_lane[unit][k];
             end
             for (int unit = 0; unit < INT_UNITS; unit++) begin
-                branches[unit] = front_lane[unit][k] && front_outcome[unit].reason != BRANCH_NONE;
-                changes[unit] = front_lane[unit][k] && branch_changes_stream(front_outcome[unit].reason);
+                branches[unit] = front_lane[unit][k] && front_has_branch_r[unit];
+                changes[unit] = front_lane[unit][k] && front_changes_r[unit];
             end
             has_branch = control.serialize_after || (control.resolves ? |branches : control.predicted_taken);
             lane[k].occupied = count > COUNT_W'(k);
             lane[k].wrong = wrong_count > COUNT_W'(k);
-            lane[k].in_memory = entry_in_lsq[lane_tag[k]];
+            lane[k].in_memory = lane_in_lsq_r[k];
             // Whether the micro-op leaves is the late part of each class.
             leaves = !lane[k].in_memory && (control.no_cost || (|fronts));
             lane[k].access = leaves && (!lane[k].wrong && control.memory);
             lane[k].discard = leaves && lane[k].wrong;
             lane[k].fault = leaves && (!lane[k].wrong && control.fault);
             lane[k].system = leaves && (!lane[k].wrong && control.system);
-            lane[k].done = leaves && ((!lane[k].wrong && entry_done[lane_tag[k]]) &&
+            lane[k].done = leaves && ((!lane[k].wrong && lane_done_r[k]) &&
                 !(control.memory || control.fault || control.system));
             lane[k].wfi = control.wfi;
-            lane[k].response = lane[k].in_memory && (memory_response.valid && memory_response.tag == lane_tag[k]);
-            lane[k].memory_front = early_possible && front_lane[FU_MEM_INDEX][k];
+            lane_resp_match[k] = lane[k].in_memory && memory_response.tag == lane_tag[k];
+            lane[k].response = lane_resp_match[k] && resp_valid;
+            lane[k].memory_front = front_lane[FU_MEM_INDEX][k];
             lane[k].changes_stream = control.serialize_after ||
                 (control.resolves ? |changes : control.predicted_taken);
             lane[k].last_record = k >= COMMIT_LIMIT - 1 && |(oldest_current & (LANES'(1) << (k - (COMMIT_LIMIT - 1))));
-            lane[k].system_before = system_seen;
-            lane[k].branch_before = branch_seen;
-            if (lane[k].occupied && !lane[k].wrong) begin
-                system_seen = system_seen || control.system;
-                branch_seen = branch_seen || has_branch;
-            end
+            lane_cur_sys[k] = lane[k].occupied && !lane[k].wrong && control.system;
+            lane_cur_branch[k] = lane[k].occupied && !lane[k].wrong && has_branch;
+        end
+        for (int k = 0; k < LANES; k++) begin
+            lane[k].system_before = |(lane_cur_sys & ~({LANES{1'b1}} << k));
+            lane[k].branch_before = |(lane_cur_branch & ~({LANES{1'b1}} << k));
         end
     end
 
@@ -749,15 +868,15 @@ module execute
     // has left, gem5's loop takes its memory answer, and ends there if that
     // makes the COMMIT_LIMIT-th record or a trap. No access then enters the
     // memory unit behind it.
-    logic next_ends;
+    logic next_ends_r1;
 
     always_comb begin
         tag_t next_tag;
-        logic next_answered;
+        logic next_answered_r1;
 
         next_tag = head + tag_t'(LANES);
-        next_answered = entry_in_lsq[next_tag] && (memory_response.valid && memory_response.tag == next_tag);
-        next_ends = next_answered && (wrong_count == COUNT_W'(LANES - (COMMIT_LIMIT - 1)) ||
+        next_answered_r1 = entry_in_lsq[next_tag] && memory_response.tag == next_tag;
+        next_ends_r1 = next_answered_r1 && (wrong_count == COUNT_W'(LANES - (COMMIT_LIMIT - 1)) ||
             (memory_response.fault && wrong_count <= COUNT_W'(LANES)));
     end
 
@@ -770,23 +889,16 @@ module execute
     always_comb begin
         tag_t wait_offset;
         logic writer_gone; // the awaited writer is not in flight ahead of the access
-        logic [LANES:0] open; // the iteration can take the early issue
-        logic [LANES:0] open_alone;
 
-        wait_offset = tag_offset(memory_head.wait_tag, head);
-        writer_gone = !memory_head.wait_valid || wait_offset >= tag_offset(memory_front_tag, head);
+        wait_offset = (MEM_OP_LAT == 1) ? wait_offset_r : tag_offset(memory_head.wait_tag, head);
+        writer_gone = !memory_head.wait_valid || wait_offset >= unit_front_dist[FU_MEM_INDEX];
         for (int k = 0; k < LANES; k++) begin
             open_alone[k] = (lane[k].occupied && !lane[k].system_before) && (writer_gone || wait_offset < tag_t'(k));
-            open[k] = open_alone[k] && !lane[k].response;
+            open_r1[k] = open_alone[k] && !lane_resp_match[k];
         end
         open_alone[LANES] = int'(count) > LANES && (writer_gone || int'(wait_offset) < LANES) &&
             !(lane[LANES-1].system_before || (!lane[LANES-1].wrong && lane_control[LANES-1].system));
-        open[LANES] = open_alone[LANES] && !next_ends;
-        for (int k = 0; k <= LANES; k++) begin
-            early_at[k] = (early_possible && full_loop) && (open[k] && !(|(open & ~({(LANES + 1){1'b1}} << k))));
-            early_alone[k] = (early_possible && full_loop) &&
-                (open_alone[k] && !(|(open_alone & ~({(LANES + 1){1'b1}} << k))));
-        end
+        open_r1[LANES] = open_alone[LANES] && !next_ends_r1;
     end
 
     typedef struct packed {
@@ -821,13 +933,17 @@ module execute
     function automatic chain_t commit_chain(
         input chain_mode_t mode,
         input lane_t [LANES-1:0] lanes,
+        input logic [LANES-1:0] resp_match,
+        input logic response_valid,
         input logic enabled,
         input logic instructions,
         input logic [LANES:0] early_lane, // where the early issue happens; zero without instructions
         input logic response_fault,
         input logic immediate_valid,
         input logic immediate_fault,
-        input system_response_t answer
+        input logic answer_done,
+        input logic answer_exception,
+        input logic answer_stops // exception || redirect || suspend || halt
     );
         chain_t result;
         logic [LANES-1:0] by_response;
@@ -844,7 +960,7 @@ module execute
             logic by_system;
             logic ends; // a retirement of lane k ends the loop
 
-            by_response[k] = lanes[k].response && !immediate_valid;
+            by_response[k] = response_valid && resp_match[k] && !immediate_valid;
             issued_early = |(early_lane & ~({(LANES + 1){1'b1}} << (k + 1)));
             by_immediate[k] = (mode != CHAIN_EARLY && immediate_valid) && issued_early &&
                 (lanes[k].access && lanes[k].memory_front);
@@ -852,15 +968,15 @@ module execute
             // already carries branch information (gem5 isQuiesce).
             requests[k] = (mode != CHAIN_EARLY && instructions) && lanes[k].system &&
                 !(lanes[k].system_before || (lanes[k].wfi && lanes[k].branch_before));
-            by_system = requests[k] && (mode == CHAIN_FULL && answer.done);
+            by_system = requests[k] && (mode == CHAIN_FULL && answer_done);
             ends = !lanes[k].wrong && (lanes[k].changes_stream || lanes[k].last_record);
             pops[k] = lanes[k].occupied && (|{by_response[k], by_immediate[k], by_system,
                 instructions && (|{lanes[k].discard, lanes[k].fault, lanes[k].done})});
             traps[k] = (lanes[k].occupied && !lanes[k].wrong) && (|{by_response[k] && response_fault,
-                by_immediate[k] && immediate_fault, by_system && answer.exception, instructions && lanes[k].fault});
+                by_immediate[k] && immediate_fault, by_system && answer_exception, instructions && lanes[k].fault});
             steps[k] = (lanes[k].occupied && !ends) && (|{by_response[k] && (lanes[k].wrong || !response_fault),
                 by_immediate[k] && !immediate_fault,
-                by_system && !(|{answer.exception, answer.redirect, answer.suspend, answer.halt}),
+                by_system && !answer_stops,
                 instructions && (lanes[k].discard || lanes[k].done)});
         end
         for (int k = 0; k <= LANES; k++) begin
@@ -883,20 +999,36 @@ module execute
         return result;
     endfunction
 
-    // memory_immediate, the last of the memory unit's answers to settle,
-    // reaches commit through a final select between evaluations for each of
-    // its outcomes, so its depth adds only the select.
-    localparam int OUTCOMES = 3;
-    localparam int OUTCOME_NONE = 0; // no immediate answer
-    localparam int OUTCOME_ACCEPTED = 1;
-    localparam int OUTCOME_FAULTED = 2;
+    // Both memory_response.valid and memory_immediate are mutually exclusive
+    // (lsq contract), giving four total outcomes so neither late LSQ answer
+    // enters commit, issue planning or can_reserve before the final 4:1 select.
+    localparam int OUTCOMES = 4;
+    localparam int OUTCOME_NONE_NO_RESP = 0; // !imm_valid && !resp_valid
+    localparam int OUTCOME_NONE_RESP = 1; // !imm_valid && resp_valid
+    localparam int OUTCOME_ACCEPTED = 2; // imm_valid && !imm_fault (resp_valid == 0)
+    localparam int OUTCOME_FAULTED = 3; // imm_valid && imm_fault (resp_valid == 0)
 
     logic interrupt_take; // gem5 takeInterrupt: no commit or issue this cycle
+    logic interrupt_wait; // interrupt pending while device accesses remain: only lane 0 memory response pops
     logic wake_take; // a WFI sleep ends without an interrupt: refetch from arch_pc
+    logic normal_enabled_r0; // commit loop enabled with resp_valid == 0
+    logic normal_enabled_r1; // commit loop enabled with resp_valid == 1
+    logic normal_enabled; // commit loop enabled in normal mode (independent of memory_idle / interrupt_pending)
     logic loop_enabled;
+    chain_t early_chain_full_r0;
+    chain_t early_chain_full_r1;
+    chain_t early_chain_full;
+    chain_t [OUTCOMES-1:0] request_choices_full;
+    chain_t [OUTCOMES-1:0] final_choices_full;
+    chain_t resp_only_chain_r1;
+    chain_t resp_only_chain;
     chain_t early_chain;
     chain_t [OUTCOMES-1:0] request_choices;
     chain_t [OUTCOMES-1:0] final_choices;
+    logic system_stops;
+
+    assign system_stops = |{system_response.exception, system_response.redirect,
+        system_response.suspend, system_response.halt};
 
     assign interrupt_take = interrupt_pending && memory_idle && pc_known && !halted;
     assign wake_take = sleeping && wake_pending && !interrupt_pending && !halted;
@@ -904,59 +1036,134 @@ module execute
     // commit; a taken interrupt stops commit. gem5's commit gate: commit does
     // not run while the head waits in the memory unit for its response.
     assign full_loop = !interrupt_pending || (memory_idle && !pc_known);
-    assign loop_enabled = !(wake_take || halted || (interrupt_pending && memory_idle && pc_known)) &&
-        !(lane[0].occupied && lane[0].in_memory && !lane[0].response);
+    assign interrupt_wait = interrupt_pending && !memory_idle && !halted && !wake_take;
+    assign normal_enabled_r0 = !(wake_take || halted) && !(lane[0].occupied && lane[0].in_memory);
+    assign normal_enabled_r1 = !(wake_take || halted) &&
+        !(lane[0].occupied && lane[0].in_memory && !lane_resp_match[0]);
+    assign normal_enabled = resp_valid ? normal_enabled_r1 : normal_enabled_r0;
+    assign loop_enabled = normal_enabled && !interrupt_take;
 
-    // The three evaluations differ only at the early-issued access and the
-    // system micro-op; each lives in its own block because memory_request
-    // depends on the first and system_request on the second.
+    // When full_loop is low (interrupt_wait), only a memory response can pop.
+    // Because memory_response names at most one tag, only lane 0 can pop.
     always_comb begin
-        early_chain = commit_chain(CHAIN_EARLY, lane, loop_enabled, full_loop, early_at, memory_response.fault,
-            1'b0, 1'b0, '0);
+        logic resp0_r1;
+
+        resp0_r1 = lane[0].occupied && lane_resp_match[0];
+        resp_only_chain_r1 = '0;
+        resp_only_chain_r1.pop[0] = resp0_r1;
+        resp_only_chain_r1.commit[0] = resp0_r1 && !lane[0].wrong;
+        resp_only_chain_r1.trap[0] = resp0_r1 && !lane[0].wrong && memory_response.fault;
+        resp_only_chain_r1.by_response[0] = resp0_r1;
+        resp_only_chain = resp_valid ? resp_only_chain_r1 : '0;
     end
 
+    // Evaluate all three commit chains assuming full_loop = 1 (independent of
+    // memory_idle, interrupt_pending, memory_request_ready and resp_valid),
+    // then select at the output.
     always_comb begin
-        for (int outcome = 0; outcome < OUTCOMES; outcome++) begin
-            request_choices[outcome] = commit_chain(CHAIN_REQUEST, lane, loop_enabled, full_loop,
-                outcome == OUTCOME_NONE ? early_at : early_alone, memory_response.fault, outcome != OUTCOME_NONE,
-                outcome == OUTCOME_FAULTED, '0);
+        early_chain_full_r0 = commit_chain(CHAIN_EARLY, lane, lane_resp_match, 1'b0, normal_enabled_r0, 1'b1,
+            open_alone, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0);
+        early_chain_full_r1 = commit_chain(CHAIN_EARLY, lane, lane_resp_match, 1'b1, normal_enabled_r1, 1'b1,
+            open_r1, memory_response.fault, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0);
+        early_chain_full = resp_valid ? early_chain_full_r1 : early_chain_full_r0;
+        if (interrupt_take) begin
+            early_chain = '0;
+        end
+        else if (interrupt_wait) begin
+            early_chain = resp_only_chain;
+        end
+        else begin
+            early_chain = early_chain_full;
         end
     end
 
     always_comb begin
         for (int outcome = 0; outcome < OUTCOMES; outcome++) begin
-            final_choices[outcome] = commit_chain(CHAIN_FULL, lane, loop_enabled, full_loop,
-                outcome == OUTCOME_NONE ? early_at : early_alone, memory_response.fault, outcome != OUTCOME_NONE,
-                outcome == OUTCOME_FAULTED, system_response);
+            logic o_resp;
+            logic o_imm;
+            logic o_en;
+
+            o_resp = outcome == OUTCOME_NONE_RESP;
+            o_imm = outcome == OUTCOME_ACCEPTED || outcome == OUTCOME_FAULTED;
+            o_en = o_resp ? normal_enabled_r1 : normal_enabled_r0;
+            request_choices_full[outcome] = commit_chain(CHAIN_REQUEST, lane, lane_resp_match, o_resp, o_en, 1'b1,
+                o_resp ? open_r1 : open_alone, o_resp ? memory_response.fault : 1'b0,
+                o_imm, outcome == OUTCOME_FAULTED, 1'b0, 1'b0, 1'b0);
+            if (interrupt_take) begin
+                request_choices[outcome] = '0;
+            end
+            else if (interrupt_wait) begin
+                request_choices[outcome] = o_resp ? resp_only_chain_r1 : '0;
+            end
+            else begin
+                request_choices[outcome] = request_choices_full[outcome];
+            end
+        end
+    end
+
+    always_comb begin
+        for (int outcome = 0; outcome < OUTCOMES; outcome++) begin
+            logic o_resp;
+            logic o_imm;
+            logic o_en;
+
+            o_resp = outcome == OUTCOME_NONE_RESP;
+            o_imm = outcome == OUTCOME_ACCEPTED || outcome == OUTCOME_FAULTED;
+            o_en = o_resp ? normal_enabled_r1 : normal_enabled_r0;
+            final_choices_full[outcome] = commit_chain(CHAIN_FULL, lane, lane_resp_match, o_resp, o_en, 1'b1,
+                o_resp ? open_r1 : open_alone, o_resp ? memory_response.fault : 1'b0,
+                o_imm, outcome == OUTCOME_FAULTED, system_response.done,
+                system_response.exception, system_stops);
+            if (interrupt_take) begin
+                final_choices[outcome] = '0;
+            end
+            else if (interrupt_wait) begin
+                final_choices[outcome] = o_resp ? resp_only_chain_r1 : '0;
+            end
+            else begin
+                final_choices[outcome] = final_choices_full[outcome];
+            end
         end
     end
 
     // Issue is planned for every popped count n before the loop has run, and
     // the plan needs to know whether the memory unit's front leaves early.
-    // With n lanes popped and no stream change, the loop has passed every lane
-    // before n-1, and lane n-1 too unless its record is the cycle's last or a
-    // trap (one to a correctly predicted handler keeps the stream). A lane
-    // that pops through memory_immediate follows the early issue, and early_at
-    // has no lane behind a system micro-op, so neither answer matters here.
+    // Separate r0 (resp_valid == 0) and r1 (resp_valid == 1) vectors keep
+    // memory_response.valid off issue planning until the final outcome select.
+    logic early_enable;
+    logic [LANES:0] early_after_no_ready_r0;
+    logic [LANES:0] early_after_no_ready_r1;
+    logic [LANES:0] early_after_r0;
+    logic [LANES:0] early_after_r1;
     logic [LANES:0] early_after; // [n]: meaningful when exactly n lanes pop without a stream change
+
+    assign early_enable = memory_request_ready && early_possible_alone && !interrupt_take && !interrupt_wait;
 
     always_comb begin
         for (int n = 0; n <= LANES; n++) begin
-            logic stopped;
+            logic stopped_r0;
+            logic stopped_r1;
 
-            stopped = 1'b0;
+            stopped_r0 = 1'b0;
+            stopped_r1 = 1'b0;
             if (n > 0) begin
-                stopped = !lane[n-1].wrong && (|{lane[n-1].last_record, lane[n-1].fault,
-                    lane[n-1].response && memory_response.fault});
+                stopped_r0 = !lane[n-1].wrong && (|{lane[n-1].last_record, lane[n-1].fault});
+                stopped_r1 = stopped_r0 || (!lane[n-1].wrong && lane_resp_match[n-1] && memory_response.fault);
             end
-            early_after[n] = loop_enabled &&
-                ((|(early_at & ~({(LANES + 1){1'b1}} << n))) || (early_at[n] && !stopped));
+            early_after_no_ready_r0[n] = normal_enabled_r0 &&
+                ((|(open_alone & ~({(LANES + 1){1'b1}} << n))) || (open_alone[n] && !stopped_r0));
+            early_after_no_ready_r1[n] = normal_enabled_r1 &&
+                ((|(open_r1 & ~({(LANES + 1){1'b1}} << n))) ||
+                (open_r1[n] && !stopped_r1));
+            early_after_r0[n] = early_enable && early_after_no_ready_r0[n];
+            early_after_r1[n] = early_enable && early_after_no_ready_r1[n];
+            early_after[n] = resp_valid ? early_after_r1[n] : early_after_r0[n];
         end
     end
 
     // Early memory issue (gem5 executeMemRefInst from commit): the memory
     // unit's front enters the memory unit with its registered operands.
-    assign early_issue = |early_chain.early;
+    assign early_issue = memory_request_ready && early_possible_alone && |early_chain.early;
 
     always_comb begin
         memory_request.valid = early_issue;
@@ -973,24 +1180,20 @@ module execute
     // gem5 pushes the request in the loop iteration of its early issue. A
     // response popped in an earlier iteration has left the memory unit by
     // then; one popped later is still in its queues when the request is
-    // placed. The iterations before the early issue are the same in every
-    // chain, so the early one decides.
+    // placed. The first set bit of early_chain.early precedes by_response[k]
+    // iff some bit below k of early_chain.early is set.
     always_comb begin
-        logic popped;
+        logic any_resp;
+        logic early_before_resp;
 
-        popped = 1'b0;
-        memory_request_first = 1'b0;
-        for (int k = 0; k < LANES; k++) begin
-            if (early_chain.early[k]) begin
-                memory_request_first = !popped;
-            end
+        any_resp = |early_chain.by_response;
+        early_before_resp = 1'b0;
+        for (int k = 1; k < LANES; k++) begin
             if (early_chain.by_response[k]) begin
-                popped = 1'b1;
+                early_before_resp = |(early_chain.early & ~({(LANES + 1){1'b1}} << k));
             end
         end
-        if (early_chain.early[LANES]) begin
-            memory_request_first = !popped;
-        end
+        memory_request_first = any_resp ? early_before_resp : (|early_chain.early);
     end
 
     // The current-stream lanes are consecutive, so the records of a cycle come
@@ -1027,13 +1230,13 @@ module execute
                     unit_outcomes = unit_outcomes | front_outcome[unit];
                 end
             end
-            if (integer_kind(record_entry[bank].kind)) begin
+            if (integer_kind(record_meta[bank].kind)) begin
                 record_outcome[bank] = unit_outcomes;
             end
             else begin
                 record_outcome[bank].next_pc = sequential_pc(record_entry[bank].pc, record_entry[bank].compressed);
                 record_outcome[bank].taken = 1'b0;
-                record_outcome[bank].reason = record_entry[bank].predicted_taken ? BRANCH_BAD_PREDICTION : BRANCH_NONE;
+                record_outcome[bank].reason = record_meta[bank].predicted_taken ? BRANCH_BAD_PREDICTION : BRANCH_NONE;
             end
         end
     end
@@ -1042,7 +1245,7 @@ module execute
     // memory_response are never valid together.
     memory_response_t access;
 
-    assign access = memory_immediate.valid ? memory_immediate : memory_response;
+    assign access = imm_valid ? memory_immediate : memory_response;
 
     // The first current-stream system micro-op in the window is the only one
     // that can reach the system unit this cycle. The loop reaches it only as
@@ -1057,73 +1260,72 @@ module execute
     logic system_bank;
     entry_t system_entry;
     entry_t older_entry; // the older record, read when system_entry is the younger one
-    logic older_retires; // the older record is a retirement
+    logic older_retires; // when system_request.valid is high, the older record always retired
 
-    typedef struct packed {
-        logic valid; // of system_request
-        logic older_retires;
-        logic [RETIRE_W-1:0] retired_before;
-    } request_decision_t;
-
-    request_decision_t [OUTCOMES-1:0] request_decisions;
-    request_decision_t request_decision;
+    logic [OUTCOMES-1:0] request_valid_choices;
+    (* keep = "true" *) logic [2:0] request_valid_imm; // 0=no_imm, 1=imm_ok, 2=imm_fault
+    logic request_valid;
 
     always_comb begin
         for (int outcome = 0; outcome < OUTCOMES; outcome++) begin
-            logic [LANES-1:0] retires;
-
-            retires = request_choices[outcome].commit & ~request_choices[outcome].trap;
-            request_decisions[outcome].valid = |request_choices[outcome].system;
-            request_decisions[outcome].older_retires = |(retires & oldest_current);
-            request_decisions[outcome].retired_before = RETIRE_W'(|(retires & record_lane[0])) +
-                RETIRE_W'(|(retires & record_lane[1]));
+            request_valid_choices[outcome] = |request_choices[outcome].system;
         end
-        if (!memory_immediate.valid) begin
-            request_decision = request_decisions[OUTCOME_NONE];
-        end
-        else if (memory_immediate.fault) begin
-            request_decision = request_decisions[OUTCOME_FAULTED];
-        end
-        else begin
-            request_decision = request_decisions[OUTCOME_ACCEPTED];
-        end
+        request_valid_imm[0] = resp_valid ?
+            request_valid_choices[OUTCOME_NONE_RESP] : request_valid_choices[OUTCOME_NONE_NO_RESP];
+        request_valid_imm[1] = request_valid_choices[OUTCOME_ACCEPTED];
+        request_valid_imm[2] = request_valid_choices[OUTCOME_FAULTED];
+        request_valid = imm_valid ?
+            (imm_fault ? request_valid_imm[2] : request_valid_imm[1]) : request_valid_imm[0];
     end
 
-    assign first_is_system = record_entry[first_bank].system;
+    assign first_is_system = record_meta[first_bank].system;
     assign system_bank = (COMMIT_LIMIT > 1 && !first_is_system) ? !first_bank : first_bank;
     assign system_entry = record_entry[system_bank];
     assign older_entry = record_entry[first_bank];
-    assign older_retires = request_decision.older_retires;
-    assign retired_before = request_decision.retired_before;
+    // Whenever system_request.valid is high for the second record (!first_is_system),
+    // the commit loop stepped past the first current-stream record, so it retired
+    // without trapping. This severs retired_before and csr_file from memory_immediate.
+    assign older_retires = COMMIT_LIMIT > 1 && !first_is_system;
+    assign retired_before = RETIRE_W'(older_retires);
+
+    // Keep late memory_immediate.load_value on one final 2:1 mux for
+    // system_request.operand so it does not chain behind the operand select.
+    word_t system_base_operand;
+    logic older_is_load_rs1;
 
     always_comb begin
         logic reads_older; // rs1 is the older record's rd
+        logic older_imm_load;
 
-        system_request.valid = request_decision.valid;
-        system_request.kind = system_entry.kind;
+        system_request.valid = request_valid;
+        system_request.kind = record_meta[system_bank].kind;
         system_request.pc = system_entry.pc;
         system_request.instruction = system_entry.instruction;
         system_request.compressed = system_entry.compressed;
         system_request.csr_op = system_entry.csr_op;
         system_request.csr_read = system_entry.csr_read;
         system_request.csr_write = system_entry.csr_write;
-        system_request.csr_address = system_entry.csr_address;
-        system_request.csr_legal = system_entry.csr_legal;
+        system_request.csr_address = record_meta[system_bank].csr_address;
+        system_request.csr_legal = record_meta[system_bank].csr_legal;
         // Whether the older record retires, and a load's value, settle last.
         reads_older = (!system_entry.csr_immediate && system_entry.read_rs1) &&
             (older_entry.write_rd && older_entry.rd == system_entry.rs1);
+        older_is_load_rs1 = reads_older && older_retires && older_entry.kind == KIND_LOAD;
         if (reads_older && older_retires) begin
-            system_request.operand = older_entry.kind == KIND_LOAD ? access.load_value : record_value[first_bank];
+            system_base_operand = older_entry.kind == KIND_LOAD ?
+                memory_response.load_value : record_value[first_bank];
         end
         else if (system_entry.csr_immediate) begin
-            system_request.operand = {27'b0, system_entry.imm[4:0]};
+            system_base_operand = {27'b0, system_entry.imm[4:0]};
         end
         else if (!system_entry.read_rs1) begin
-            system_request.operand = '0;
+            system_base_operand = '0;
         end
         else begin
-            system_request.operand = registers_if.read_data[SYSTEM_READ_PORT];
+            system_base_operand = registers_if.read_data[SYSTEM_READ_PORT];
         end
+        older_imm_load = older_is_load_rs1 && imm_valid;
+        system_request.operand = older_imm_load ? memory_immediate.load_value : system_base_operand;
     end
 
     // What each record does apart from the memory unit's answer.
@@ -1136,32 +1338,34 @@ module execute
     always_comb begin
         for (int bank = 0; bank < BANKS; bank++) begin
             entry_t info;
+            record_meta_t meta;
 
             info = record_entry[bank];
-            record_access[bank] = memory_kind(info.kind);
-            record_system[bank] = info.system;
-            record_traps_alone[bank] = info.kind == KIND_FAULT || (info.system && system_response.exception);
+            meta = record_meta[bank];
+            record_access[bank] = memory_kind(meta.kind);
+            record_system[bank] = meta.system;
+            record_traps_alone[bank] = meta.kind == KIND_FAULT || (meta.system && system_response.exception);
 
             // gem5 tryToBranch with a fault: a serialize-after micro-op forces
             // the stream change (gem5's isFault() is the fetch fault only,
             // which never has serialize_after); otherwise a taken prediction
             // of the handler address counts as correct.
-            if (info.serialize_after || !info.predicted_taken) begin
+            if (meta.serialize_after || !meta.predicted_taken) begin
                 record_trap_reason[bank] = BRANCH_UNPREDICTED;
             end
-            else if (info.predicted_target == trap_target) begin
+            else if (meta.pred_hits_trap) begin
                 record_trap_reason[bank] = BRANCH_CORRECT;
             end
             else begin
                 record_trap_reason[bank] = BRANCH_BAD_TARGET;
             end
-            if (info.system && system_response.halt) begin
+            if (meta.system && system_response.halt) begin
                 record_retire_reason[bank] = BRANCH_HALT;
             end
-            else if (info.system && system_response.suspend) begin
+            else if (meta.system && system_response.suspend) begin
                 record_retire_reason[bank] = BRANCH_SUSPEND;
             end
-            else if (info.serialize_after || (info.system && system_response.redirect)) begin
+            else if (meta.serialize_after || (meta.system && system_response.redirect)) begin
                 record_retire_reason[bank] = BRANCH_UNPREDICTED;
             end
             else begin
@@ -1188,17 +1392,51 @@ module execute
     } decision_t;
 
     logic [BANKS-1:0][LANES:0] record_within; // [bank][n]: the bank's record is one of lanes 0..n-1
+    logic [OUTCOMES-1:0][LANES:0] changed_by_outcome; // [o][n]: one of lanes 0..n-1 changes stream
+    logic [LANES:0] changed_resp_only_r1;
+    decision_t [OUTCOMES-1:0] decision_choices_full;
+    decision_t decision_resp_only_r1;
+    decision_t decision_resp_only;
+    decision_t decision_no_pop;
+    decision_t decision_int_take;
     decision_t [OUTCOMES-1:0] decision_choices;
     decision_t decision;
+    (* max_fanout = 24 *) logic imm_valid;
+    (* max_fanout = 24 *) logic imm_fault;
+    (* max_fanout = 24 *) logic [1:0] outcome_sel;
+    localparam int POP_COUNT_W = $clog2(LANES + 1);
+    logic [OUTCOMES-1:0][POP_COUNT_W-1:0] pop_count_choices;
+    logic [OUTCOMES-1:0] changes_stream_choices;
+    (* keep = "true" *) logic [POP_COUNT_W-1:0] pop_count_no_imm;
+    (* keep = "true" *) logic [POP_COUNT_W-1:0] pop_count_imm_ok;
+    (* keep = "true" *) logic [POP_COUNT_W-1:0] pop_count_imm_fault;
+    (* keep = "true" *) logic changes_stream_no_imm;
+    (* keep = "true" *) logic changes_stream_imm_ok;
+    (* keep = "true" *) logic changes_stream_imm_fault;
+    (* max_fanout = 20 *) logic [POP_COUNT_W-1:0] pop_count_sel;
+    logic changes_stream_sel;
+
+    assign imm_valid = early_issue && memory_immediate.valid;
+    assign imm_fault = memory_immediate.fault;
+    assign outcome_sel = imm_valid ? (imm_fault ? 2'd3 : 2'd2) : {1'b0, resp_valid};
 
     always_comb begin
+        logic [BANKS-1:0] resp_trapped;
+        logic [BANKS-1:0] resp_changes;
+        logic [LANES+1:0] resp_prefix;
+        logic resp_retires_load;
+
         for (int bank = 0; bank < BANKS; bank++) begin
             for (int n = 0; n <= LANES; n++) begin
                 record_within[bank][n] = |(record_lane[bank] & ~({LANES{1'b1}} << n));
             end
         end
+        // Full-loop decisions (independent of memory_idle, interrupt_pending,
+        // memory_response.valid and memory_immediate).
         for (int outcome = 0; outcome < OUTCOMES; outcome++) begin
             chain_t loop;
+            logic o_resp;
+            logic o_imm;
             logic access_fault;
             logic [BANKS-1:0] trapped; // the bank's record traps if it is produced
             logic [BANKS-1:0] changes; // the bank's record changes stream if it is produced
@@ -1207,46 +1445,110 @@ module execute
             logic [LANES-1:0] answered; // lanes popped through the memory unit's answer
             logic answer_retires_load; // unless the loop discards the lane or does not get to it
 
-            loop = final_choices[outcome];
-            access_fault = outcome == OUTCOME_NONE ? memory_response.fault : outcome == OUTCOME_FAULTED;
+            o_resp = outcome == OUTCOME_NONE_RESP;
+            o_imm = outcome == OUTCOME_ACCEPTED || outcome == OUTCOME_FAULTED;
+            loop = final_choices_full[outcome];
+            access_fault = o_resp ? memory_response.fault : (outcome == OUTCOME_FAULTED);
             for (int bank = 0; bank < BANKS; bank++) begin
                 trapped[bank] = record_traps_alone[bank] || (record_access[bank] && access_fault);
                 changes[bank] = trapped[bank] ? branch_changes_stream(record_trap_reason[bank]) :
                     branch_changes_stream(record_retire_reason[bank]);
-                decision_choices[outcome].commits[bank] = |(loop.commit & record_lane[bank]);
-                decision_choices[outcome].traps[bank] = decision_choices[outcome].commits[bank] && trapped[bank];
-                decision_choices[outcome].branches[bank] = decision_choices[outcome].commits[bank] &&
+                decision_choices_full[outcome].commits[bank] = |(loop.commit & record_lane[bank]);
+                decision_choices_full[outcome].traps[bank] = decision_choices_full[outcome].commits[bank] &&
+                    trapped[bank];
+                decision_choices_full[outcome].branches[bank] = decision_choices_full[outcome].commits[bank] &&
                     (trapped[bank] || record_retire_reason[bank] != BRANCH_NONE);
             end
             prefix = {1'b0, loop.pop, 1'b1};
             for (int n = 0; n <= LANES; n++) begin
                 changed[n] = (changes[0] && record_within[0][n]) || (changes[1] && record_within[1][n]);
-                decision_choices[outcome].popped[n] = prefix[n] && !prefix[n + 1];
-                decision_choices[outcome].issues[n] = prefix[n] && !prefix[n + 1] && !changed[n];
+                changed_by_outcome[outcome][n] = changed[n];
+                decision_choices_full[outcome].popped[n] = prefix[n] && !prefix[n + 1];
+                decision_choices_full[outcome].issues[n] = prefix[n] && !prefix[n + 1] && !changed[n];
             end
             answered = loop.by_response | loop.by_immediate;
-            decision_choices[outcome].leaves = loop.pop;
-            decision_choices[outcome].changes_stream = |(decision_choices[outcome].commits & changes);
+            decision_choices_full[outcome].leaves = loop.pop;
+            decision_choices_full[outcome].changes_stream = |(decision_choices_full[outcome].commits & changes);
             answer_retires_load = !access_fault &&
-                !(outcome == OUTCOME_NONE ? memory_response.store : memory_head.store);
-            decision_choices[outcome].load_retires = |(answered & loop.commit & {LANES{answer_retires_load}});
-            decision_choices[outcome].memory_commit = |(answered & loop.commit);
-            decision_choices[outcome].memory_discard = |(answered & ~loop.commit);
-            decision_choices[outcome].retired =
-                RETIRE_W'(decision_choices[outcome].commits[0] && !trapped[0]) +
-                RETIRE_W'(decision_choices[outcome].commits[1] && !trapped[1]);
+                !(o_imm ? memory_head.store : memory_response.store);
+            decision_choices_full[outcome].load_retires = |(answered & loop.commit & {LANES{answer_retires_load}});
+            decision_choices_full[outcome].memory_commit = |(answered & loop.commit);
+            decision_choices_full[outcome].memory_discard = |(answered & ~loop.commit);
+            decision_choices_full[outcome].retired =
+                RETIRE_W'(decision_choices_full[outcome].commits[0] && !trapped[0]) +
+                RETIRE_W'(decision_choices_full[outcome].commits[1] && !trapped[1]);
         end
-        if (!memory_immediate.valid) begin
-            decision = decision_choices[OUTCOME_NONE];
+
+        // Interrupt-wait (resp_only_chain) and interrupt-take decisions.
+        decision_int_take = '0;
+        decision_int_take.popped[0] = 1'b1;
+        decision_no_pop = '0;
+        decision_no_pop.popped[0] = 1'b1;
+        decision_no_pop.issues[0] = 1'b1;
+
+        decision_resp_only_r1 = '0;
+        for (int bank = 0; bank < BANKS; bank++) begin
+            resp_trapped[bank] = record_traps_alone[bank] || (record_access[bank] && memory_response.fault);
+            resp_changes[bank] = resp_trapped[bank] ? branch_changes_stream(record_trap_reason[bank]) :
+                branch_changes_stream(record_retire_reason[bank]);
+            decision_resp_only_r1.commits[bank] = |(resp_only_chain_r1.commit & record_lane[bank]);
+            decision_resp_only_r1.traps[bank] = decision_resp_only_r1.commits[bank] && resp_trapped[bank];
+            decision_resp_only_r1.branches[bank] = decision_resp_only_r1.commits[bank] &&
+                (resp_trapped[bank] || record_retire_reason[bank] != BRANCH_NONE);
         end
-        else if (memory_immediate.fault) begin
-            decision = decision_choices[OUTCOME_FAULTED];
+        resp_prefix = {1'b0, resp_only_chain_r1.pop, 1'b1};
+        for (int n = 0; n <= LANES; n++) begin
+            changed_resp_only_r1[n] = (resp_changes[0] && record_within[0][n]) ||
+                (resp_changes[1] && record_within[1][n]);
+            decision_resp_only_r1.popped[n] = resp_prefix[n] && !resp_prefix[n + 1];
+            decision_resp_only_r1.issues[n] = resp_prefix[n] && !resp_prefix[n + 1] && !changed_resp_only_r1[n];
         end
-        else begin
-            decision = decision_choices[OUTCOME_ACCEPTED];
+        decision_resp_only_r1.leaves = resp_only_chain_r1.pop;
+        decision_resp_only_r1.changes_stream = |(decision_resp_only_r1.commits & resp_changes);
+        resp_retires_load = !memory_response.fault && !memory_response.store;
+        decision_resp_only_r1.load_retires = |(resp_only_chain_r1.by_response & resp_only_chain_r1.commit &
+            {LANES{resp_retires_load}});
+        decision_resp_only_r1.memory_commit = |(resp_only_chain_r1.by_response & resp_only_chain_r1.commit);
+        decision_resp_only_r1.memory_discard = |(resp_only_chain_r1.by_response & ~resp_only_chain_r1.commit);
+        decision_resp_only_r1.retired =
+            RETIRE_W'(decision_resp_only_r1.commits[0] && !resp_trapped[0]) +
+            RETIRE_W'(decision_resp_only_r1.commits[1] && !resp_trapped[1]);
+        decision_resp_only = resp_valid ? decision_resp_only_r1 : decision_no_pop;
+
+        for (int outcome = 0; outcome < OUTCOMES; outcome++) begin
+            if (interrupt_take) begin
+                decision_choices[outcome] = decision_int_take;
+            end
+            else if (interrupt_wait) begin
+                decision_choices[outcome] = (outcome == OUTCOME_NONE_RESP) ?
+                    decision_resp_only_r1 : decision_no_pop;
+            end
+            else begin
+                decision_choices[outcome] = decision_choices_full[outcome];
+            end
+            pop_count_choices[outcome] = '0;
+            for (int n = 0; n <= LANES; n++) begin
+                if (decision_choices[outcome].popped[n]) begin
+                    pop_count_choices[outcome] = pop_count_choices[outcome] | POP_COUNT_W'(n);
+                end
+            end
+            changes_stream_choices[outcome] = decision_choices[outcome].changes_stream;
         end
+        decision = decision_choices[outcome_sel];
+        pop_count_no_imm = resp_valid ? pop_count_choices[OUTCOME_NONE_RESP] : pop_count_choices[OUTCOME_NONE_NO_RESP];
+        pop_count_imm_ok = pop_count_choices[OUTCOME_ACCEPTED];
+        pop_count_imm_fault = pop_count_choices[OUTCOME_FAULTED];
+        pop_count_sel = imm_valid ? (imm_fault ? pop_count_imm_fault : pop_count_imm_ok) : pop_count_no_imm;
+        changes_stream_no_imm = resp_valid ?
+            changes_stream_choices[OUTCOME_NONE_RESP] : changes_stream_choices[OUTCOME_NONE_NO_RESP];
+        changes_stream_imm_ok = changes_stream_choices[OUTCOME_ACCEPTED];
+        changes_stream_imm_fault = changes_stream_choices[OUTCOME_FAULTED];
+        changes_stream_sel = imm_valid ?
+            (imm_fault ? changes_stream_imm_fault : changes_stream_imm_ok) : changes_stream_no_imm;
     end
 
+    word_t [BANKS-1:0] record_base_rd_value; // load(response) or unit result before CSR and immediate selects
+    word_t [COMMIT_LIMIT-1:0] port_base_rd_value;
     commit_record_t [BANKS-1:0] record; // valid aside
     branch_t [BANKS-1:0] record_branch;
     trap_request_t [BANKS-1:0] record_trap;
@@ -1301,13 +1603,19 @@ module execute
             record[bank].write_rd = info.write_rd && !trapped;
             record[bank].rd = info.rd;
             if (info.kind == KIND_LOAD) begin
-                record[bank].rd_value = access.load_value;
+                record_base_rd_value[bank] = memory_response.load_value;
+            end
+            else begin
+                record_base_rd_value[bank] = record_value[bank];
+            end
+            if (info.kind == KIND_LOAD && imm_valid) begin
+                record[bank].rd_value = memory_immediate.load_value;
             end
             else if (info.kind == KIND_CSR) begin
                 record[bank].rd_value = system_response.value;
             end
             else begin
-                record[bank].rd_value = record_value[bank];
+                record[bank].rd_value = record_base_rd_value[bank];
             end
             record[bank].memory = record_access[bank] && !trapped;
             record[bank].memory_address = access.address;
@@ -1358,21 +1666,67 @@ module execute
     // has one (gem5 lets a later branch overwrite an earlier one). A record's
     // fields are meaningful only with its valid, its destination only with
     // write_rd and its memory fields only with memory.
-    logic commit_branch_valid;
-    logic commit_branch_bank;
+    (* keep = "true" *) logic commit_branch_valid_no_imm;
+    (* keep = "true" *) logic commit_branch_valid_imm_ok;
+    (* keep = "true" *) logic commit_branch_valid_imm_fault;
+    (* keep = "true" *) logic commit_branch_bank_no_imm;
+    (* keep = "true" *) logic commit_branch_bank_imm_ok;
+    (* keep = "true" *) logic commit_branch_bank_imm_fault;
+    (* keep = "true" *) logic [2:0] trap_valid_imm; // 0=no_imm, 1=imm_ok, 2=imm_fault
+    (* keep = "true" *) logic [2:0] trap_bank_imm;
+    (* keep = "true" *) logic [2:0][RETIRE_W-1:0] retire_count_imm;
+    (* keep = "true" *) logic [2:0][COMMIT_LIMIT-1:0] commit_valid_imm;
+    (* max_fanout = 24 *) logic trap_valid_fast;
+    (* max_fanout = 16 *) logic trap_bank_fast;
+    (* max_fanout = 16 *) logic commit_branch_valid;
+    (* max_fanout = 16 *) logic commit_branch_bank;
 
     always_comb begin
+        logic [OUTCOMES-1:0] commit_branch_valid_choices;
+        logic [OUTCOMES-1:0] commit_branch_bank_choices;
+        logic [OUTCOMES-1:0] trap_v_choices;
+        logic [OUTCOMES-1:0] trap_b_choices;
+
         commits = '0;
         for (int slot = 0; slot < COMMIT_LIMIT; slot++) begin
             logic bank;
 
             bank = slot == 0 ? first_bank : !first_bank;
+            commit_valid_imm[0][slot] = resp_valid ?
+                decision_choices[OUTCOME_NONE_RESP].commits[bank] :
+                decision_choices[OUTCOME_NONE_NO_RESP].commits[bank];
+            commit_valid_imm[1][slot] = decision_choices[OUTCOME_ACCEPTED].commits[bank];
+            commit_valid_imm[2][slot] = decision_choices[OUTCOME_FAULTED].commits[bank];
             commits[slot] = record[bank];
-            commits[slot].valid = decision.commits[bank];
+            commits[slot].valid = imm_valid ?
+                (imm_fault ? commit_valid_imm[2][slot] : commit_valid_imm[1][slot]) :
+                commit_valid_imm[0][slot];
         end
-        retire_count = decision.retired;
-        trap = record_trap[decision.traps[1]];
-        trap.valid = |decision.traps;
+        retire_count_imm[0] = resp_valid ?
+            decision_choices[OUTCOME_NONE_RESP].retired :
+            decision_choices[OUTCOME_NONE_NO_RESP].retired;
+        retire_count_imm[1] = decision_choices[OUTCOME_ACCEPTED].retired;
+        retire_count_imm[2] = decision_choices[OUTCOME_FAULTED].retired;
+        retire_count = imm_valid ?
+            (imm_fault ? retire_count_imm[2] : retire_count_imm[1]) :
+            retire_count_imm[0];
+        for (int o = 0; o < OUTCOMES; o++) begin
+            trap_v_choices[o] = |decision_choices[o].traps;
+            trap_b_choices[o] = decision_choices[o].traps[1];
+        end
+        trap_valid_imm[0] = interrupt_take ||
+            (resp_valid ? trap_v_choices[OUTCOME_NONE_RESP] : trap_v_choices[OUTCOME_NONE_NO_RESP]);
+        trap_valid_imm[1] = interrupt_take || trap_v_choices[OUTCOME_ACCEPTED];
+        trap_valid_imm[2] = interrupt_take || trap_v_choices[OUTCOME_FAULTED];
+        trap_bank_imm[0] = resp_valid ? trap_b_choices[OUTCOME_NONE_RESP] : trap_b_choices[OUTCOME_NONE_NO_RESP];
+        trap_bank_imm[1] = trap_b_choices[OUTCOME_ACCEPTED];
+        trap_bank_imm[2] = trap_b_choices[OUTCOME_FAULTED];
+        trap_valid_fast = imm_valid ?
+            (imm_fault ? trap_valid_imm[2] : trap_valid_imm[1]) : trap_valid_imm[0];
+        trap_bank_fast = imm_valid ?
+            (imm_fault ? trap_bank_imm[2] : trap_bank_imm[1]) : trap_bank_imm[0];
+        trap = record_trap[trap_bank_fast];
+        trap.valid = trap_valid_fast;
         if (interrupt_take) begin
             commits[0] = '0;
             commits[0].valid = 1'b1;
@@ -1380,28 +1734,43 @@ module execute
             commits[0].pc_after = trap_target;
             commits[0].trap = 1'b1;
             commits[0].cause = {1'b1, 23'b0, interrupt_cause};
-            trap.valid = 1'b1;
             trap.interrupt = 1'b1;
             trap.cause = interrupt_cause;
             trap.pc = arch_pc;
             trap.tval = '0;
         end
-        commit_branch_bank = first_bank ^ decision.branches[!first_bank];
-        commit_branch_valid = |decision.branches;
+        for (int o = 0; o < OUTCOMES; o++) begin
+            commit_branch_bank_choices[o] = first_bank ^ decision_choices[o].branches[!first_bank];
+            commit_branch_valid_choices[o] = |decision_choices[o].branches;
+        end
+        commit_branch_bank_no_imm = resp_valid ?
+            commit_branch_bank_choices[OUTCOME_NONE_RESP] : commit_branch_bank_choices[OUTCOME_NONE_NO_RESP];
+        commit_branch_bank_imm_ok = commit_branch_bank_choices[OUTCOME_ACCEPTED];
+        commit_branch_bank_imm_fault = commit_branch_bank_choices[OUTCOME_FAULTED];
+        commit_branch_valid_no_imm = resp_valid ?
+            commit_branch_valid_choices[OUTCOME_NONE_RESP] : commit_branch_valid_choices[OUTCOME_NONE_NO_RESP];
+        commit_branch_valid_imm_ok = commit_branch_valid_choices[OUTCOME_ACCEPTED];
+        commit_branch_valid_imm_fault = commit_branch_valid_choices[OUTCOME_FAULTED];
+        commit_branch_bank = imm_valid ?
+            (imm_fault ? commit_branch_bank_imm_fault : commit_branch_bank_imm_ok) : commit_branch_bank_no_imm;
+        commit_branch_valid = imm_valid ?
+            (imm_fault ? commit_branch_valid_imm_fault : commit_branch_valid_imm_ok) : commit_branch_valid_no_imm;
     end
 
-    assign stream_change_now = interrupt_take || wake_take || decision.changes_stream;
+    assign stream_change_now = interrupt_take || wake_take || changes_stream_sel;
     assign next_stream = stream + stream_t'(stream_change_now);
     assign flush_units = stream_change_now;
 
     assign memory_commit = decision.memory_commit;
     assign memory_discard = decision.memory_discard;
+    assign memory_response_commit = resp_valid && decision_choices[OUTCOME_NONE_RESP].memory_commit;
+    assign memory_response_discard = resp_valid && decision_choices[OUTCOME_NONE_RESP].memory_discard;
 
     // commit_bus carries a committing load's value to the operands still
     // waiting on it; every reader takes tag and value only with valid.
     always_comb begin
         commit_bus.valid = decision.load_retires;
-        commit_bus.tag = memory_immediate.valid ? memory_head.tag : memory_response.tag;
+        commit_bus.tag = imm_valid ? memory_head.tag : memory_response.tag;
         commit_bus.value = access.load_value;
     end
 
@@ -1416,42 +1785,76 @@ module execute
     // A popped lane leaves its unit's front. An access at the memory unit's
     // front pops only with its early issue, which completes that front.
     always_comb begin
-        logic [FU_COUNT-1:0] complete;
-
-        complete = '0;
-        complete_after[0] = '0;
-        for (int n = 0; n < LANES; n++) begin
-            for (int unit = 0; unit < FU_COUNT; unit++) begin
-                complete[unit] = complete[unit] || front_lane[unit][n];
-            end
-            complete_after[n + 1] = complete;
-            barrier_lane[n] = barrier_valid && lane_tag[n] == barrier_tag;
-        end
         for (int n = 0; n <= LANES; n++) begin
+            for (int unit = 0; unit < FU_COUNT; unit++) begin
+                complete_after[n][unit] = unit_stalled[unit] && unit_front_dist[unit] < tag_t'(n);
+            end
             for (int j = 0; j < ISSUE_LIMIT; j++) begin
                 room_after[n][j] = n > j || count < COUNT_W'(DEPTH + n - j);
             end
         end
+        for (int n = 0; n < LANES; n++) begin
+            barrier_lane[n] = barrier_valid && lane_tag[n] == barrier_tag;
+        end
     end
+
+    (* keep = "true" *) logic [2:0][FU_COUNT-1:0] unit_complete_imm; // 0=no_imm, 1=imm_ok, 2=imm_fault
 
     always_comb begin
         for (int unit = 0; unit < FU_COUNT; unit++) begin
-            logic [LANES-1:0] completes;
+            logic mem_early;
 
-            for (int k = 0; k < LANES; k++) begin
-                completes[k] = front_lane[unit][k];
-            end
-            unit_complete[unit] = |(decision.leaves & completes) || (unit == FU_MEM_INDEX && early_issue);
+            mem_early = (unit == FU_MEM_INDEX) && early_issue;
+            unit_complete_imm[0][unit] = complete_after[pop_count_no_imm][unit] || mem_early;
+            unit_complete_imm[1][unit] = complete_after[pop_count_imm_ok][unit] || mem_early;
+            unit_complete_imm[2][unit] = complete_after[pop_count_imm_fault][unit] || mem_early;
+            unit_complete[unit] = imm_valid ?
+                (imm_fault ? unit_complete_imm[2][unit] : unit_complete_imm[1][unit]) :
+                unit_complete_imm[0][unit];
         end
         barrier_popped = |(decision.leaves & barrier_lane);
     end
 
+    (* keep = "true" *) logic [COMMIT_LIMIT-1:0] reg_we_no_imm;
+    (* keep = "true" *) logic [COMMIT_LIMIT-1:0] reg_we_imm_ok;
+    (* keep = "true" *) logic [COMMIT_LIMIT-1:0] reg_we_imm_fault;
+    (* max_fanout = 16 *) logic [COMMIT_LIMIT-1:0] reg_we;
+
     always_comb begin
         for (int port = 0; port < COMMIT_LIMIT; port++) begin
-            registers_if.write_enable[port] = commits[port].valid && !commits[port].trap &&
-                commits[port].write_rd && commits[port].rd != '0;
-            registers_if.write_address[port] = commits[port].rd;
-            registers_if.write_data[port] = commits[port].rd_value;
+            logic bank;
+            logic port_writes_nz;
+            logic [OUTCOMES-1:0] port_we_full;
+            logic port_we_resp;
+            logic port_is_imm_load;
+            logic port_is_csr;
+
+            bank = port == 0 ? first_bank : !first_bank;
+            port_writes_nz = record_meta[bank].write_rd && record_meta[bank].rd_nz;
+            for (int o = 0; o < OUTCOMES; o++) begin
+                port_we_full[o] = decision_choices_full[o].commits[bank] &&
+                    !decision_choices_full[o].traps[bank] && port_writes_nz;
+            end
+            port_we_resp = decision_resp_only.commits[bank] &&
+                !decision_resp_only.traps[bank] && port_writes_nz;
+            reg_we_no_imm[port] = interrupt_take ? 1'b0 :
+                (interrupt_wait ? port_we_resp :
+                    (resp_valid ? port_we_full[OUTCOME_NONE_RESP] : port_we_full[OUTCOME_NONE_NO_RESP]));
+            reg_we_imm_ok[port] = interrupt_take ? 1'b0 :
+                (interrupt_wait ? port_we_resp : port_we_full[OUTCOME_ACCEPTED]);
+            reg_we_imm_fault[port] = interrupt_take ? 1'b0 :
+                (interrupt_wait ? port_we_resp : port_we_full[OUTCOME_FAULTED]);
+            reg_we[port] = imm_valid ?
+                (imm_fault ? reg_we_imm_fault[port] : reg_we_imm_ok[port]) : reg_we_no_imm[port];
+            port_base_rd_value[port] = record_base_rd_value[bank];
+            port_is_imm_load = record_entry[bank].kind == KIND_LOAD && imm_valid;
+            port_is_csr = record_entry[bank].kind == KIND_CSR;
+            // interrupt_take clears reg_we, so address and data come straight
+            // from record_entry and the pre-selected base value.
+            registers_if.write_enable[port] = reg_we[port];
+            registers_if.write_address[port] = record_entry[bank].rd;
+            registers_if.write_data[port] = port_is_imm_load ? memory_immediate.load_value :
+                (port_is_csr ? system_response.value : port_base_rd_value[port]);
         end
     end
 
@@ -1460,7 +1863,7 @@ module execute
     // group behind a current-stream micro-op holds another.
     logic input_flush; // discard every buffered group this cycle
     logic group_in_present;
-    logic [WIDTH-1:0] group_in_current;
+    (* max_fanout = 16 *) logic [WIDTH-1:0] group_in_current;
     buffer_row_t tail_after; // stored_tail after this cycle's arrival
     logic buffer_full; // with group_in
     tag_t [ISSUE_LIMIT-1:0] issue_tag;
@@ -1488,6 +1891,7 @@ module execute
 
     slot_t [UPCOMING-1:0] buffered; // the stored ones; the valid ones come first
     slot_t [UPCOMING-1:0] upcoming;
+    logic [UPCOMING-1:0] stored_micro_ops; // one-hot or zero: the number of valid bits in buffered
 
     function automatic slot_t next_stored(
         input slot_t slot,
@@ -1513,7 +1917,6 @@ module execute
 
     always_comb begin
         slot_t [UPCOMING-1:0] arriving; // group_in's
-        logic [UPCOMING-1:0] stored_micro_ops; // one-hot or zero: the number of valid bits in buffered
 
         arriving = '0;
         arriving[0].valid = |group_in_current;
@@ -1551,6 +1954,44 @@ module execute
         end
     end
 
+    // Compact issue/scoreboard metadata registered alongside stored_slot so
+    // stored_facts and stored_scoreboard_ready read directly from flip-flops
+    // without traversing the wide uop_t input-buffer LUTRAMs.
+    typedef struct packed {
+        logic read_rs1;
+        regidx_t rs1;
+        logic read_rs2;
+        regidx_t rs2;
+        logic writes;
+        regidx_t rd;
+        fu_class_t fu_class;
+        logic no_cost;
+        logic any_unit;
+        logic memory;
+        logic unpredictable;
+        latency_t return_lat;
+        latency_t relative_lat;
+    } issue_meta_t;
+
+    function automatic issue_meta_t extract_meta(input uop_t uop);
+        issue_meta_t meta;
+
+        meta.read_rs1 = uop.read_rs1;
+        meta.rs1 = uop.rs1;
+        meta.read_rs2 = uop.read_rs2;
+        meta.rs2 = uop.rs2;
+        meta.writes = uop.write_rd && !uop.any_unit;
+        meta.rd = uop.rd;
+        meta.fu_class = uop.fu_class;
+        meta.no_cost = uop.no_cost;
+        meta.any_unit = uop.any_unit;
+        meta.memory = memory_kind(uop.kind);
+        meta.unpredictable = memory_kind(uop.kind) && MEM_EXTRA_ASSUMED_LAT == 0;
+        meta.return_lat = uop.no_cost ? '0 : latency_t'(fu_return_lat(uop.fu_class));
+        meta.relative_lat = latency_t'(fu_src_lat(uop.fu_class));
+        return meta;
+    endfunction
+
     // The candidates' micro-ops, each read once in the bank of its tag: bank
     // holds candidate 0 when the parity of tail is bank, else candidate 1. One
     // RAM per input lane keeps the stored groups; a candidate of the arriving
@@ -1558,14 +1999,26 @@ module execute
     uop_t [BANKS-1:0][WIDTH-1:0] stored_uop;
     uop_t [BANKS-1:0] bank_uop;
     uop_t [ISSUE_LIMIT-1:0] candidate; // the same micro-ops in program order
+    issue_meta_t [WIDTH-1:0][ISSUE_LIMIT-1:0] stored_meta_ram; // metadata for buffered[ISSUE_LIMIT..UPCOMING-1]
+    issue_meta_t [ISSUE_LIMIT-1:0] stored_meta_p; // program-order registered metadata mirroring buffered[0..ISSUE_LIMIT-1]
+    logic [ISSUE_LIMIT-1:0] stored_valid_p; // program-order registered valid bits mirroring buffered[0..ISSUE_LIMIT-1]
+    issue_meta_t [BANKS-1:0] bank_meta;
+    issue_meta_t [ISSUE_LIMIT-1:0] candidate_meta;
+    issue_meta_t [ISSUE_LIMIT-1:0] stored_candidate_meta;
 
     for (genvar lane_index = 0; lane_index < WIDTH; lane_index++) begin : input_lanes
         buffer_row_t [BANKS-1:0] read_row;
         uop_t [BANKS-1:0] read_uop;
+        buffer_row_t [ISSUE_LIMIT-1:0] meta_read_row;
+        issue_meta_t [ISSUE_LIMIT-1:0] read_meta;
 
         for (genvar bank = 0; bank < BANKS; bank++) begin : reads
             assign read_row[bank] = stored_slot[bank].row;
             assign stored_uop[bank][lane_index] = read_uop[bank];
+        end
+        for (genvar port = 0; port < ISSUE_LIMIT; port++) begin : meta_reads
+            assign meta_read_row[port] = buffered[ISSUE_LIMIT + port].row;
+            assign stored_meta_ram[lane_index][port] = read_meta[port];
         end
 
         lut_ram #(
@@ -1580,70 +2033,165 @@ module execute
             .read_address(read_row),
             .read_data(read_uop)
         );
+
+        lut_ram #(
+            .WIDTH($bits(issue_meta_t)),
+            .ADDRESS_WIDTH(BUFFER_INDEX_W),
+            .READ_PORTS(ISSUE_LIMIT)
+        ) stored_meta (
+            .clk(clk),
+            .write_enable(group_in_present),
+            .write_address(stored_tail),
+            .write_data(extract_meta(group_in[lane_index])),
+            .read_address(meta_read_row),
+            .read_data(read_meta)
+        );
     end
 
+    // Stored-only micro-ops for BUFFER >= 2 can_reserve decoupling.
+    localparam bit DECOUPLED_RESERVE = BUFFER >= 2;
+
+    issue_meta_t [WIDTH-1:0] group_in_meta;
+
     always_comb begin
+        for (int lane_i = 0; lane_i < WIDTH; lane_i++) begin
+            group_in_meta[lane_i] = extract_meta(group_in[lane_i]);
+        end
         for (int bank = 0; bank < BANKS; bank++) begin
             logic arriving_lane;
 
-            arriving_lane = 1'b0;
-            for (int j = 0; j < ISSUE_LIMIT; j++) begin
-                if (issue_tag[j][0] == 1'(bank)) begin
-                    arriving_lane = upcoming[j].lane;
-                end
-            end
+            // Direct arriving lane selection without walking upcoming[0..3]:
+            // candidate 0 (or candidate 1 when candidate 0 is stored) takes
+            // group_in[!group_in_current[0]]; otherwise candidate 1 takes lane 1.
+            arriving_lane = (WIDTH > 1) ?
+                ((1'(bank) == tail[0] || stored_slot[tail[0]].valid) ? !group_in_current[0] : 1'b1) : 1'b0;
             if (stored_slot[bank].valid) begin
                 bank_uop[bank] = stored_uop[bank][stored_slot[bank].lane && WIDTH > 1];
+                bank_meta[bank] = stored_meta_p[ISSUE_LIMIT > 1 ? (1'(bank) ^ tail[0]) : 0];
             end
             else begin
                 bank_uop[bank] = group_in[arriving_lane && WIDTH > 1];
+                bank_meta[bank] = group_in_meta[arriving_lane && WIDTH > 1];
             end
         end
     end
 
     for (genvar j = 0; j < ISSUE_LIMIT; j++) begin : program_order
         assign candidate[j] = bank_uop[issue_tag[j][0]];
+        assign stored_candidate_meta[j] = stored_meta_p[j];
+    end
+
+    // Direct program-order metadata selection for 2-wide decode/issue using
+    // program-order stored_meta_p[0..1] removes tail[0] from the scoreboard
+    // lookup path and shares one 4-uop register-table lookup across {s0,s1,g0,g1}.
+    localparam bit DUAL_STREAM_QUERY = (ISSUE_LIMIT == 2) && (WIDTH == 2);
+    localparam bit SHARED_4UOP_SB = DUAL_STREAM_QUERY && DECOUPLED_RESERVE;
+    issue_meta_t [ISSUE_LIMIT-1:0] sb_lane_meta;
+
+    if (DUAL_STREAM_QUERY) begin : direct_candidate_meta
+        always_comb begin
+            issue_meta_t arr0_m;
+
+            arr0_m = group_in_current[0] ? group_in_meta[0] : group_in_meta[1];
+            candidate_meta[0] = stored_valid_p[0] ? stored_meta_p[0] : arr0_m;
+            candidate_meta[1] = stored_valid_p[1] ? stored_meta_p[1] :
+                (stored_valid_p[0] ? arr0_m : group_in_meta[1]);
+        end
+    end
+    else begin : banked_candidate_meta
+        for (genvar j = 0; j < ISSUE_LIMIT; j++) begin : lane
+            assign candidate_meta[j] = bank_meta[issue_tag[j][0]];
+        end
+    end
+
+    for (genvar j = 0; j < ISSUE_LIMIT; j++) begin : sb_meta_sel
+        assign sb_lane_meta[j] = SHARED_4UOP_SB ? group_in_meta[j] : candidate_meta[j];
     end
 
     // Scoreboard queries for the candidates; can_issue[j] assumes every
     // earlier candidate issues, which holds whenever candidate j issues.
     logic [ISSUE_LIMIT-1:0][1:0] query_read;
-    regidx_t [ISSUE_LIMIT-1:0][1:0] query_source;
+    (* max_fanout = 24 *) regidx_t [ISSUE_LIMIT-1:0][1:0] query_source;
     latency_t [ISSUE_LIMIT-1:0] query_relative_lat;
     logic [ISSUE_LIMIT-1:0] query_writes;
     regidx_t [ISSUE_LIMIT-1:0] query_rd;
     latency_t [ISSUE_LIMIT-1:0] query_return_lat;
     logic [ISSUE_LIMIT-1:0] query_unpredictable;
+    logic [ISSUE_LIMIT-1:0] mark_writes;
+    regidx_t [ISSUE_LIMIT-1:0] mark_rd;
+    latency_t [ISSUE_LIMIT-1:0] mark_return_lat;
+    logic [ISSUE_LIMIT-1:0] mark_unpredictable;
+    logic [ISSUE_LIMIT-1:0][1:0] stored_query_read;
+    (* max_fanout = 24 *) regidx_t [ISSUE_LIMIT-1:0][1:0] stored_query_source;
+    latency_t [ISSUE_LIMIT-1:0] stored_query_relative_lat;
+    logic [ISSUE_LIMIT-1:0] stored_query_writes;
+    regidx_t [ISSUE_LIMIT-1:0] stored_query_rd;
+    latency_t [ISSUE_LIMIT-1:0] stored_query_return_lat;
+    logic [ISSUE_LIMIT-1:0] stored_query_unpredictable;
     logic [LANES:0][ISSUE_LIMIT-1:0] scoreboard_ready; // [n]: when lanes 0..n-1 pop
+    logic [LANES:0][ISSUE_LIMIT-1:0] stored_scoreboard_ready;
     logic [ISSUE_LIMIT-1:0][1:0] source_pending;
     logic [ISSUE_LIMIT-1:0][1:0] source_live;
     logic [ISSUE_LIMIT-1:0][1:0] source_same_cycle;
     tag_t [ISSUE_LIMIT-1:0][1:0] source_writer;
-    logic [ISSUE_LIMIT-1:0] issued;
+    (* max_fanout = 16 *) logic [ISSUE_LIMIT-1:0] issued;
 
     always_comb begin
         for (int j = 0; j < ISSUE_LIMIT; j++) begin
-            query_read[j][0] = candidate[j].read_rs1;
-            query_read[j][1] = candidate[j].read_rs2;
-            query_source[j][0] = candidate[j].rs1;
-            query_source[j][1] = candidate[j].rs2;
-            query_relative_lat[j] = latency_t'(fu_src_lat(candidate[j].fu_class));
-            query_writes[j] = candidate[j].write_rd && !candidate[j].any_unit;
-            query_rd[j] = candidate[j].rd;
-            query_return_lat[j] = candidate[j].no_cost ? '0 : latency_t'(fu_return_lat(candidate[j].fu_class));
-            query_unpredictable[j] = memory_kind(candidate[j].kind) && MEM_EXTRA_ASSUMED_LAT == 0;
+            query_read[j][0] = sb_lane_meta[j].read_rs1;
+            query_read[j][1] = sb_lane_meta[j].read_rs2;
+            query_source[j][0] = sb_lane_meta[j].rs1;
+            query_source[j][1] = sb_lane_meta[j].rs2;
+            query_relative_lat[j] = sb_lane_meta[j].relative_lat;
+            query_writes[j] = sb_lane_meta[j].writes;
+            query_rd[j] = sb_lane_meta[j].rd;
+            query_return_lat[j] = sb_lane_meta[j].return_lat;
+            query_unpredictable[j] = sb_lane_meta[j].unpredictable;
+
+            mark_writes[j] = candidate_meta[j].writes;
+            mark_rd[j] = candidate_meta[j].rd;
+            mark_return_lat[j] = candidate_meta[j].return_lat;
+            mark_unpredictable[j] = candidate_meta[j].unpredictable;
+
+            stored_query_read[j][0] = stored_candidate_meta[j].read_rs1;
+            stored_query_read[j][1] = stored_candidate_meta[j].read_rs2;
+            stored_query_source[j][0] = stored_candidate_meta[j].rs1;
+            stored_query_source[j][1] = stored_candidate_meta[j].rs2;
+            stored_query_relative_lat[j] = stored_candidate_meta[j].relative_lat;
+            stored_query_writes[j] = stored_candidate_meta[j].writes;
+            stored_query_rd[j] = stored_candidate_meta[j].rd;
+            stored_query_return_lat[j] = stored_candidate_meta[j].return_lat;
+            stored_query_unpredictable[j] = stored_candidate_meta[j].unpredictable;
         end
     end
 
+    localparam bit UNIFORM_SRC_LAT = (INT_SRC_LAT == MUL_SRC_LAT) &&
+        (INT_SRC_LAT == DIV_SRC_LAT) && (INT_SRC_LAT == MEM_SRC_LAT);
+    localparam int SRC_LAT_01 = INT_SRC_LAT > MUL_SRC_LAT ? INT_SRC_LAT : MUL_SRC_LAT;
+    localparam int SRC_LAT_23 = DIV_SRC_LAT > MEM_SRC_LAT ? DIV_SRC_LAT : MEM_SRC_LAT;
+    localparam int MAX_SRC_LAT = SRC_LAT_01 > SRC_LAT_23 ? SRC_LAT_01 : SRC_LAT_23;
+
     scoreboard #(
         .CLEAR_LANES(LANES),
-        .ISSUE_LANES(ISSUE_LIMIT)
+        .ISSUE_LANES(ISSUE_LIMIT),
+        .STORED_QUERY(DECOUPLED_RESERVE),
+        .UNIFORM_SRC_LAT(UNIFORM_SRC_LAT),
+        .UNIFORM_LAT(INT_SRC_LAT),
+        .SHARED_4UOP(SHARED_4UOP_SB),
+        .MAX_REL_LAT(MAX_SRC_LAT),
+        .DIRECT_POP_COUNT(1'b1)
     ) timing_scoreboard (
         .clk(clk),
         .n_rst(n_rst),
         .flush(stream_change_now),
         .head(head),
         .leaves(decision.leaves),
+        .pop_count_in(pop_count_sel),
+        .pop_count_no_imm(pop_count_no_imm),
+        .pop_count_imm_ok(pop_count_imm_ok),
+        .pop_count_imm_fault(pop_count_imm_fault),
+        .imm_valid(imm_valid),
+        .imm_fault(imm_fault),
         .lane_read(query_read),
         .lane_source(query_source),
         .lane_relative_lat(query_relative_lat),
@@ -1654,10 +2202,26 @@ module execute
         .lane_tag(issue_tag),
         .issued(issued),
         .can_issue(scoreboard_ready),
+        .stored_lane_read(stored_query_read),
+        .stored_lane_source(stored_query_source),
+        .stored_lane_relative_lat(stored_query_relative_lat),
+        .stored_lane_writes(stored_query_writes),
+        .stored_lane_rd(stored_query_rd),
+        .stored_lane_return_lat(stored_query_return_lat),
+        .stored_lane_unpredictable(stored_query_unpredictable),
+        .stored_can_issue(stored_scoreboard_ready),
         .source_pending(source_pending),
         .source_live(source_live),
         .source_same_cycle(source_same_cycle),
-        .source_writer(source_writer)
+        .source_writer(source_writer),
+        .s0_valid(stored_valid_p[0]),
+        .s1_valid(ISSUE_LIMIT > 1 ? stored_valid_p[ISSUE_LIMIT-1] : 1'b0),
+        .g0_current(group_in_current[0]),
+        .mark_writes(mark_writes),
+        .mark_rd(mark_rd),
+        .mark_return_lat(mark_return_lat),
+        .mark_unpredictable(mark_unpredictable),
+        .use_mark_ports(SHARED_4UOP_SB)
     );
 
     // In-order issue: each candidate takes the first capable unit that no
@@ -1703,26 +2267,106 @@ module execute
         logic [BANKS-1:0][FU_COUNT-1:0] enters; // one-hot or zero: the unit the bank's candidate enters
     } issue_plan_t;
 
+    localparam bit FAST_STORED_RESERVE = DECOUPLED_RESERVE && (ISSUE_LIMIT == 2) &&
+        (INT_UNITS == 2) && (MUL_UNITS == 1) && (FU_MEM_INDEX - FU_FIRST_DIV == 1);
+    localparam bit FAST_UNIT_MAP = (ISSUE_LIMIT == 2) && (INT_UNITS == 2) &&
+        (MUL_UNITS == 1) && (FU_MEM_INDEX - FU_FIRST_DIV == 1);
+    logic issue_enabled_normal; // issue_enabled without interrupt_take (severed from memory_idle)
     logic issue_enabled; // whatever commit does
     issue_facts_t [ISSUE_LIMIT-1:0] facts;
-    issue_plan_t [LANES:0] plan_after;
+    issue_facts_t [ISSUE_LIMIT-1:0] stored_facts;
+    issue_picks_t [LANES:0] picks_mem0;
+    issue_picks_t [LANES:0] picks_mem1;
+    issue_plan_t [LANES:0] plan_mem0;
+    issue_plan_t [LANES:0] plan_mem1;
+    issue_plan_t [LANES:0] stored_plan_after_mem0;
+    issue_plan_t [LANES:0] stored_plan_after_mem1;
+    logic [LANES:0][ISSUE_LIMIT-1:0] fast_stored_issues_mem0;
+    logic [LANES:0][ISSUE_LIMIT-1:0] fast_stored_issues_mem1;
+    logic [LANES:0] fast_stored_ends_after0_mem0;
+    logic [LANES:0] fast_stored_ends_after0_mem1;
     issue_plan_t plan; // all zero in a cycle that changes stream
 
-    assign issue_enabled = !(interrupt_take || wake_take || flush_pending || halted);
+    assign issue_enabled_normal = !(wake_take || flush_pending || halted);
+    assign issue_enabled = issue_enabled_normal && !interrupt_take;
+
+    // Precompute per-uop capable masks for {s0, s1, g0, g1} before stream_reg
+    // (g0_current) selection so facts.capable adds only one mux after stream_reg.
+    logic [3:0][FU_COUNT-1:0] uop_capable;
 
     always_comb begin
-        for (int j = 0; j < ISSUE_LIMIT; j++) begin
-            facts[j].exists = upcoming[j].valid;
-            facts[j].bank = issue_tag[j][0];
-            facts[j].no_cost = candidate[j].no_cost;
-            facts[j].untimed = candidate[j].no_cost || candidate[j].any_unit;
-            facts[j].memory = memory_kind(candidate[j].kind);
+        issue_meta_t [3:0] raw_meta;
+        logic [FU_COUNT-1:0] arr0_cap;
+
+        raw_meta[0] = stored_meta_p[0];
+        raw_meta[1] = stored_meta_p[ISSUE_LIMIT > 1 ? 1 : 0];
+        raw_meta[2] = group_in_meta[0];
+        raw_meta[3] = group_in_meta[WIDTH > 1 ? 1 : 0];
+        for (int u = 0; u < 4; u++) begin
             for (int unit = 0; unit < FU_COUNT; unit++) begin
-                facts[j].capable[unit] = (candidate[j].any_unit || fu_class_of(unit) == candidate[j].fu_class) &&
-                    unit_insert_ready[unit];
+                uop_capable[u][unit] = (raw_meta[u].any_unit ||
+                    fu_class_of(unit) == raw_meta[u].fu_class) && unit_insert_ready[unit];
+            end
+        end
+        arr0_cap = group_in_current[0] ? uop_capable[2] : uop_capable[3];
+
+        for (int j = 0; j < ISSUE_LIMIT; j++) begin
+            if (ISSUE_LIMIT == 2 && WIDTH == 2) begin
+                if (j == 0) begin
+                    facts[j].exists = stored_valid_p[0] || (|group_in_current);
+                end
+                else begin
+                    facts[j].exists = stored_valid_p[1] ||
+                        (stored_valid_p[0] ? (|group_in_current) : (&group_in_current));
+                end
+            end
+            else begin
+                facts[j].exists = upcoming[j].valid;
+            end
+            facts[j].bank = issue_tag[j][0];
+            facts[j].no_cost = candidate_meta[j].no_cost;
+            facts[j].untimed = candidate_meta[j].no_cost || candidate_meta[j].any_unit;
+            facts[j].memory = candidate_meta[j].memory;
+            stored_facts[j].exists = stored_valid_p[j];
+            stored_facts[j].bank = issue_tag[j][0];
+            stored_facts[j].no_cost = stored_candidate_meta[j].no_cost;
+            stored_facts[j].untimed = stored_candidate_meta[j].no_cost || stored_candidate_meta[j].any_unit;
+            stored_facts[j].memory = stored_candidate_meta[j].memory;
+            if (DUAL_STREAM_QUERY) begin
+                stored_facts[j].capable = uop_capable[j];
+                if (j == 0) begin
+                    facts[j].capable = stored_valid_p[0] ? uop_capable[0] : arr0_cap;
+                end
+                else begin
+                    facts[j].capable = stored_valid_p[1] ? uop_capable[1] :
+                        (stored_valid_p[0] ? arr0_cap : uop_capable[3]);
+                end
+            end
+            else begin
+                for (int unit = 0; unit < FU_COUNT; unit++) begin
+                    facts[j].capable[unit] = (candidate_meta[j].any_unit ||
+                        fu_class_of(unit) == candidate_meta[j].fu_class) && unit_insert_ready[unit];
+                    stored_facts[j].capable[unit] = (stored_candidate_meta[j].any_unit ||
+                        fu_class_of(unit) == stored_candidate_meta[j].fu_class) && unit_insert_ready[unit];
+                end
             end
         end
     end
+
+    // One-hot lowest set bit without a carry chain (1 LUT6 per bit for FU_COUNT <= 6).
+    function automatic logic [FU_COUNT-1:0] first_unit_onehot(input logic [FU_COUNT-1:0] mask);
+        logic [FU_COUNT-1:0] res;
+
+        for (int u = 0; u < FU_COUNT; u++) begin
+            if (u == 0) begin
+                res[u] = mask[0];
+            end
+            else begin
+                res[u] = mask[u] && (mask & ((FU_COUNT'(1) << u) - FU_COUNT'(1))) == '0;
+            end
+        end
+        return res;
+    endfunction
 
     // The first unit is picked as a one-hot priority over the open units, so
     // the search costs a few gates per candidate. What earlier candidates take
@@ -1739,20 +2383,34 @@ module execute
         logic [ISSUE_COUNT_W-1:0] memory_issued;
 
         result = '0;
+        if (FAST_UNIT_MAP) begin
+            localparam int LAST_J = ISSUE_LIMIT - 1;
+            logic [FU_COUNT-1:0] o0;
+            logic [FU_COUNT-1:0] t0;
+            logic [FU_COUNT-1:0] o1;
+            logic [FU_COUNT-1:0] t1;
+
+            o0 = candidates[0].capable & free;
+            t0 = candidates[0].no_cost ? '0 : first_unit_onehot(o0);
+            result.takes[0] = t0;
+            result.passes[0] = enabled && candidates[0].exists && fits[0] && (candidates[0].no_cost || (|o0));
+            result.stops[0] = (MEM_ISSUE_LIMIT == 1 && candidates[0].memory) || t0[FU_COUNT-1];
+
+            o1 = candidates[LAST_J].capable & free & ~t0;
+            t1 = candidates[LAST_J].no_cost ? '0 : first_unit_onehot(o1);
+            result.takes[LAST_J] = t1;
+            result.passes[LAST_J] = enabled && candidates[LAST_J].exists && fits[LAST_J] &&
+                (candidates[LAST_J].no_cost || (|o1));
+            result.stops[LAST_J] = 1'b1;
+            return result;
+        end
         taken = '0;
         memory_issued = '0;
         for (int j = 0; j < ISSUE_LIMIT; j++) begin
             logic [FU_COUNT-1:0] open; // units candidate j may take
 
             open = candidates[j].capable & free & ~taken;
-            for (int unit = 0; unit < FU_COUNT; unit++) begin
-                logic [FU_COUNT-1:0] lower; // open units before this one
-
-                for (int other = 0; other < FU_COUNT; other++) begin
-                    lower[other] = other < unit && open[other];
-                end
-                result.takes[j][unit] = (open[unit] && !candidates[j].no_cost) && !(|lower);
-            end
+            result.takes[j] = candidates[j].no_cost ? '0 : first_unit_onehot(open);
             result.passes[j] = (enabled && candidates[j].exists && fits[j]) && (candidates[j].no_cost || (|open));
             taken = taken | result.takes[j];
             if (candidates[j].memory) begin
@@ -1796,73 +2454,328 @@ module execute
         return result;
     endfunction
 
-    // Whether the memory unit's front leaves is known last among the units, so
-    // the picks are made for both answers.
+    // Fast stored-candidate issue predicate for the standard 2-wide pool
+    // (INT0, INT1, MUL, DIV, MEM, MISC): avoids two full 6-unit priority
+    // encoders on the can_reserve path while matching pick_units + plan_issue.
+    function automatic logic [2:0] fast_stored_pair(
+        input logic enabled,
+        input logic [FU_COUNT-1:0] free,
+        input logic [ISSUE_LIMIT-1:0] fits,
+        input logic [ISSUE_LIMIT-1:0] ready,
+        input issue_facts_t [ISSUE_LIMIT-1:0] cands
+    );
+        localparam int LAST_J = ISSUE_LIMIT - 1;
+        logic [FU_COUNT-1:0] o0;
+        logic [FU_COUNT-1:0] o1;
+        logic [FU_COUNT-1:0] t0;
+        logic c0_passes;
+        logic c0_able;
+        logic c0_stops;
+        logic c1_has_unit;
+        logic c1_able;
+
+        o0 = cands[0].capable & free;
+        o1 = cands[LAST_J].capable & free;
+        t0 = cands[0].no_cost ? '0 : first_unit_onehot(o0);
+        c0_passes = enabled && cands[0].exists && fits[0] && (cands[0].no_cost || (|o0));
+        c0_able = c0_passes && (cands[0].untimed || ready[0]);
+        c0_stops = (MEM_ISSUE_LIMIT == 1 && cands[0].memory) || t0[FU_COUNT-1];
+        c1_has_unit = cands[LAST_J].no_cost || (|(o1 & ~t0));
+        c1_able = c0_able && !c0_stops && enabled && cands[LAST_J].exists && fits[LAST_J] && c1_has_unit &&
+            (cands[LAST_J].untimed || ready[LAST_J]);
+        // Return {ends_after0, issues[1], issues[0]}.
+        return {c0_able && c0_stops, c1_able, c0_able};
+    endfunction
+
+    // One pick_units per popped count n using free_eff; for can_reserve,
+    // both early_enable cases are evaluated from issue_enabled_normal so
+    // memory_request_ready and memory_idle enter only at the final select.
     always_comb begin
         for (int n = 0; n <= LANES; n++) begin
             logic [FU_COUNT-1:0] free;
-            issue_picks_t front_stays;
-            issue_picks_t front_leaves;
+            logic [FU_COUNT-1:0] free_mem1;
+            issue_picks_t stored_stays;
+            issue_picks_t stored_leaves;
+            logic [2:0] pair_mem0;
+            logic [2:0] pair_mem1;
 
             for (int unit = 0; unit < FU_COUNT; unit++) begin
                 free[unit] = !unit_stalled[unit] || complete_after[n][unit];
             end
-            front_stays = pick_units(issue_enabled, free, room_after[n], facts);
-            free[FU_MEM_INDEX] = 1'b1;
-            front_leaves = pick_units(issue_enabled, free, room_after[n], facts);
-            plan_after[n] = plan_issue(early_after[n] ? front_leaves : front_stays, scoreboard_ready[n], facts);
+            free_mem1 = free;
+            free_mem1[FU_MEM_INDEX] = 1'b1;
+            picks_mem0[n] = pick_units(issue_enabled_normal, free, room_after[n], facts);
+            picks_mem1[n] = pick_units(issue_enabled_normal, free_mem1, room_after[n], facts);
+            plan_mem0[n] = plan_issue(picks_mem0[n], scoreboard_ready[n], facts);
+            plan_mem1[n] = plan_issue(picks_mem1[n], scoreboard_ready[n], facts);
+            if (FAST_STORED_RESERVE) begin
+                pair_mem0 = fast_stored_pair(issue_enabled_normal, free, room_after[n],
+                    stored_scoreboard_ready[n], stored_facts);
+                pair_mem1 = fast_stored_pair(issue_enabled_normal, free_mem1, room_after[n],
+                    stored_scoreboard_ready[n], stored_facts);
+                fast_stored_issues_mem0[n] = pair_mem0[1:0];
+                fast_stored_ends_after0_mem0[n] = pair_mem0[2];
+                fast_stored_issues_mem1[n] = pair_mem1[1:0];
+                fast_stored_ends_after0_mem1[n] = pair_mem1[2];
+                stored_plan_after_mem0[n] = '0;
+                stored_plan_after_mem1[n] = '0;
+            end
+            else begin
+                fast_stored_issues_mem0[n] = '0;
+                fast_stored_ends_after0_mem0[n] = 1'b0;
+                fast_stored_issues_mem1[n] = '0;
+                fast_stored_ends_after0_mem1[n] = 1'b0;
+                if (DECOUPLED_RESERVE) begin
+                    stored_stays = pick_units(issue_enabled_normal, free, room_after[n], stored_facts);
+                    stored_leaves = pick_units(issue_enabled_normal, free_mem1, room_after[n], stored_facts);
+                    stored_plan_after_mem0[n] = plan_issue(stored_stays, stored_scoreboard_ready[n], stored_facts);
+                    stored_plan_after_mem1[n] = plan_issue(stored_leaves, stored_scoreboard_ready[n], stored_facts);
+                end
+                else begin
+                    stored_plan_after_mem0[n] = '0;
+                    stored_plan_after_mem1[n] = '0;
+                end
+            end
         end
     end
 
-    // Bit by bit, so the select is one AND-OR over the popped counts.
+    // Fold resp_valid, early_enable, interrupt_take and interrupt_wait into
+    // three effective (no_imm, imm_ok, imm_fault) issue masks split by whether
+    // the memory unit frees early (m0 vs m1). This replaces seven redundant
+    // 7-wide dot products + post-mux layers across issued, next_stored_head,
+    // can_reserve, unit_push and datapath_push with three direct 3-LUT products.
+    logic [2:0][LANES:0] eff_issues_m0;
+    logic [2:0][LANES:0] eff_issues_m1;
+    (* keep = "true" *) logic [2:0][ISSUE_LIMIT-1:0] issued_imm_choices; // 0=no_imm, 1=imm_ok, 2=imm_fault
+    logic [2:0][ISSUE_LIMIT-1:0] ends_at_imm;
+    logic [2:0][ISSUE_LIMIT-1:0] ends_after_imm;
+    logic [2:0][FU_COUNT-1:0] enter0_imm;
+    logic [2:0][FU_COUNT-1:0] enter1_imm;
+    logic use_req_plan;
+
+    assign use_req_plan = imm_valid || early_enable;
+
+    function automatic logic dot_m01(
+        input logic [LANES:0] mask0,
+        input logic [LANES:0] mask1,
+        input logic [LANES:0] val0,
+        input logic [LANES:0] val1
+    );
+        logic [LANES:0] terms;
+
+        for (int n = 0; n <= LANES; n++) begin
+            terms[n] = (mask0[n] && val0[n]) || (mask1[n] && val1[n]);
+        end
+        return |terms;
+    endfunction
+
     always_comb begin
-        for (int index = 0; index < $bits(issue_plan_t); index++) begin
-            logic [LANES:0] choices;
+        logic [2:0][LANES:0] eff_issues_c;
+        logic [2:0][LANES:0] eff_mem_free_c;
+        logic [LANES:0] resp_only_issues;
+
+        resp_only_issues = resp_valid ? decision_resp_only_r1.issues : {{LANES{1'b0}}, 1'b1};
+        eff_issues_c[0] = interrupt_take ? '0 :
+            (interrupt_wait ? resp_only_issues :
+                (resp_valid ? decision_choices_full[OUTCOME_NONE_RESP].issues :
+                    decision_choices_full[OUTCOME_NONE_NO_RESP].issues));
+        eff_issues_c[1] = interrupt_take ? '0 :
+            (interrupt_wait ? resp_only_issues : decision_choices_full[OUTCOME_ACCEPTED].issues);
+        eff_issues_c[2] = interrupt_take ? '0 :
+            (interrupt_wait ? resp_only_issues : decision_choices_full[OUTCOME_FAULTED].issues);
+
+        eff_mem_free_c[0] = early_enable ?
+            (resp_valid ? early_after_no_ready_r1 : early_after_no_ready_r0) : '0;
+        eff_mem_free_c[1] = (!interrupt_take && !interrupt_wait) ? early_after_no_ready_r0 : '0;
+        eff_mem_free_c[2] = (!interrupt_take && !interrupt_wait) ? early_after_no_ready_r0 : '0;
+
+        for (int c = 0; c < 3; c++) begin
+            eff_issues_m0[c] = eff_issues_c[c] & ~eff_mem_free_c[c];
+            eff_issues_m1[c] = eff_issues_c[c] & eff_mem_free_c[c];
+        end
+
+        for (int j = 0; j < ISSUE_LIMIT; j++) begin
+            logic [LANES:0] iss_m0;
+            logic [LANES:0] iss_m1;
+            logic [LANES:0] ea_m0;
+            logic [LANES:0] ea_m1;
+            logic [LANES:0] ef_m0;
+            logic [LANES:0] ef_m1;
 
             for (int n = 0; n <= LANES; n++) begin
-                choices[n] = plan_after[n][index];
+                iss_m0[n] = plan_mem0[n].issues[j];
+                iss_m1[n] = plan_mem1[n].issues[j];
+                ea_m0[n] = plan_mem0[n].ends_at[j];
+                ea_m1[n] = plan_mem1[n].ends_at[j];
+                ef_m0[n] = plan_mem0[n].ends_after[j];
+                ef_m1[n] = plan_mem1[n].ends_after[j];
             end
-            plan[index] = |(decision.issues & choices);
+            for (int c = 0; c < 3; c++) begin
+                issued_imm_choices[c][j] = dot_m01(eff_issues_m0[c], eff_issues_m1[c], iss_m0, iss_m1);
+                ends_at_imm[c][j] = dot_m01(eff_issues_m0[c], eff_issues_m1[c], ea_m0, ea_m1);
+                ends_after_imm[c][j] = dot_m01(eff_issues_m0[c], eff_issues_m1[c], ef_m0, ef_m1);
+            end
         end
+        for (int unit = 0; unit < FU_COUNT; unit++) begin
+            logic [LANES:0] e0_m0;
+            logic [LANES:0] e0_m1;
+            logic [LANES:0] e1_m0;
+            logic [LANES:0] e1_m1;
+
+            for (int n = 0; n <= LANES; n++) begin
+                e0_m0[n] = plan_mem0[n].enters[0][unit];
+                e0_m1[n] = plan_mem1[n].enters[0][unit];
+                e1_m0[n] = plan_mem0[n].enters[1][unit];
+                e1_m1[n] = plan_mem1[n].enters[1][unit];
+            end
+            for (int c = 0; c < 3; c++) begin
+                enter0_imm[c][unit] = dot_m01(eff_issues_m0[c], eff_issues_m1[c], e0_m0, e0_m1);
+                enter1_imm[c][unit] = FAST_UNIT_MAP ? 1'b0 :
+                    dot_m01(eff_issues_m0[c], eff_issues_m1[c], e1_m0, e1_m1);
+            end
+        end
+        plan = '0;
+        plan.enters[0] = imm_valid ? (imm_fault ? enter0_imm[2] : enter0_imm[1]) : enter0_imm[0];
+        plan.enters[1] = imm_valid ? (imm_fault ? enter1_imm[2] : enter1_imm[1]) : enter1_imm[0];
     end
 
-    // Where issue ends decides the input buffer's next head.
+    // Where issue ends decides the input buffer's next head and can_reserve.
+    // Folding resp_valid, early_enable, interrupt_take and interrupt_wait into
+    // three effective issue masks puts late (imm_valid, imm_fault) on one LUT5.
+    (* keep = "true" *) buffer_row_t [2:0] next_stored_head_imm_choices;
+    (* keep = "true" *) logic [2:0] can_reserve_imm_choices;
     buffer_row_t next_stored_head; // meaningful unless the cycle changes stream
-    logic group_leaves;
 
     always_comb begin
         buffer_row_t [ISSUE_LIMIT-1:0] head_at; // next_stored_head when issue ends at candidate j
         buffer_row_t [ISSUE_LIMIT-1:0] head_after; // when it ends after candidate j
         logic [ISSUE_LIMIT-1:0] leaves_at; // a group has left by then
         logic [ISSUE_LIMIT-1:0] leaves_after;
+        slot_t s0;
+        logic s0_at_head;
+        logic head_has_two;
+        logic base_reserve;
+        logic [LANES:0] gl_m0;
+        logic [LANES:0] gl_m1;
+        logic [2:0] cr_always;
+        logic [2:0][LANES:0] cr_m0;
+        logic [2:0][LANES:0] cr_m1;
 
         for (int j = 0; j < ISSUE_LIMIT; j++) begin
             head_at[j] = upcoming[j].valid ? upcoming[j].row : tail_after;
             head_after[j] = upcoming[j].row + buffer_row_t'(upcoming[j].lane == 1'(WIDTH - 1));
         end
-        if (!issue_enabled) begin
+        if (!issue_enabled_normal) begin
             head_at[0] = stored_head;
         end
         for (int j = 0; j < ISSUE_LIMIT; j++) begin
             leaves_at[j] = head_at[j] != stored_head;
             leaves_after[j] = head_after[j] != stored_head;
         end
-        group_leaves = |{plan.ends_at & leaves_at, plan.ends_after & leaves_after};
-        for (int index = 0; index < BUFFER_INDEX_W; index++) begin
-            logic [ISSUE_LIMIT-1:0] bits_at;
-            logic [ISSUE_LIMIT-1:0] bits_after;
-
-            for (int j = 0; j < ISSUE_LIMIT; j++) begin
-                bits_at[j] = head_at[j][index];
-                bits_after[j] = head_after[j][index];
+        s0 = stored_slot[tail[0]];
+        s0_at_head = s0.valid && s0.row == stored_head;
+        head_has_two = (WIDTH > 1) && s0_at_head && !s0.lane && stored_current[stored_head][1];
+        for (int n = 0; n <= LANES; n++) begin
+            if (FAST_STORED_RESERVE) begin
+                if (!issue_enabled_normal) begin
+                    gl_m0[n] = 1'b0;
+                    gl_m1[n] = 1'b0;
+                end
+                else if (!s0_at_head) begin
+                    gl_m0[n] = 1'b1;
+                    gl_m1[n] = 1'b1;
+                end
+                else if (head_has_two) begin
+                    gl_m0[n] = fast_stored_issues_mem0[n][ISSUE_LIMIT - 1];
+                    gl_m1[n] = fast_stored_issues_mem1[n][ISSUE_LIMIT - 1];
+                end
+                else if (WIDTH == 1 || s0.lane == 1'(WIDTH - 1)) begin
+                    gl_m0[n] = fast_stored_issues_mem0[n][0];
+                    gl_m1[n] = fast_stored_issues_mem1[n][0];
+                end
+                else begin
+                    gl_m0[n] = fast_stored_issues_mem0[n][0] && !fast_stored_ends_after0_mem0[n];
+                    gl_m1[n] = fast_stored_issues_mem1[n][0] && !fast_stored_ends_after0_mem1[n];
+                end
             end
-            next_stored_head[index] = |{plan.ends_at & bits_at, plan.ends_after & bits_after};
+            else if (DECOUPLED_RESERVE) begin
+                if (!issue_enabled_normal) begin
+                    gl_m0[n] = 1'b0;
+                    gl_m1[n] = 1'b0;
+                end
+                else if (!s0_at_head) begin
+                    gl_m0[n] = 1'b1;
+                    gl_m1[n] = 1'b1;
+                end
+                else if (head_has_two) begin
+                    gl_m0[n] = (ISSUE_LIMIT > 1) && stored_plan_after_mem0[n].issues[ISSUE_LIMIT - 1];
+                    gl_m1[n] = (ISSUE_LIMIT > 1) && stored_plan_after_mem1[n].issues[ISSUE_LIMIT - 1];
+                end
+                else if (WIDTH == 1 || s0.lane == 1'(WIDTH - 1)) begin
+                    gl_m0[n] = stored_plan_after_mem0[n].issues[0];
+                    gl_m1[n] = stored_plan_after_mem1[n].issues[0];
+                end
+                else begin
+                    gl_m0[n] = stored_plan_after_mem0[n].issues[0] && !stored_plan_after_mem0[n].ends_after[0];
+                    gl_m1[n] = stored_plan_after_mem1[n].issues[0] && !stored_plan_after_mem1[n].ends_after[0];
+                end
+            end
+            else begin
+                gl_m0[n] = |{plan_mem0[n].ends_at & leaves_at, plan_mem0[n].ends_after & leaves_after};
+                gl_m1[n] = |{plan_mem1[n].ends_at & leaves_at, plan_mem1[n].ends_after & leaves_after};
+            end
         end
+
+        base_reserve = flush_pending || halted || !buffer_full;
+        begin : build_cr_masks
+            logic chg_resp;
+            logic chg_no_imm;
+            logic chg_imm_ok;
+            logic chg_imm_fault;
+            logic [LANES:0] wait_m0;
+
+            chg_resp = resp_valid && |(decision_resp_only_r1.popped & changed_resp_only_r1);
+            chg_no_imm = resp_valid ?
+                |(decision_choices_full[OUTCOME_NONE_RESP].popped & changed_by_outcome[OUTCOME_NONE_RESP]) :
+                |(decision_choices_full[OUTCOME_NONE_NO_RESP].popped & changed_by_outcome[OUTCOME_NONE_NO_RESP]);
+            chg_imm_ok = |(decision_choices_full[OUTCOME_ACCEPTED].popped & changed_by_outcome[OUTCOME_ACCEPTED]);
+            chg_imm_fault = |(decision_choices_full[OUTCOME_FAULTED].popped & changed_by_outcome[OUTCOME_FAULTED]);
+            wait_m0 = resp_valid ? decision_resp_only_r1.issues : {{LANES{1'b0}}, 1'b1};
+
+            cr_always[0] = base_reserve || (!interrupt_take && (interrupt_wait ? chg_resp : chg_no_imm));
+            cr_always[1] = base_reserve || (!interrupt_take && (interrupt_wait ? chg_resp : chg_imm_ok));
+            cr_always[2] = base_reserve || (!interrupt_take && (interrupt_wait ? chg_resp : chg_imm_fault));
+            for (int c = 0; c < 3; c++) begin
+                cr_m0[c] = interrupt_take ? '0 : (interrupt_wait ? wait_m0 : eff_issues_m0[c]);
+                cr_m1[c] = (interrupt_take || interrupt_wait) ? '0 : eff_issues_m1[c];
+                can_reserve_imm_choices[c] = cr_always[c] || dot_m01(cr_m0[c], cr_m1[c], gl_m0, gl_m1);
+            end
+        end
+        can_reserve = imm_valid ?
+            (imm_fault ? can_reserve_imm_choices[2] : can_reserve_imm_choices[1]) :
+            can_reserve_imm_choices[0];
+
+        for (int c = 0; c < 3; c++) begin
+            for (int index = 0; index < BUFFER_INDEX_W; index++) begin
+                logic [ISSUE_LIMIT-1:0] bits_at;
+                logic [ISSUE_LIMIT-1:0] bits_after;
+
+                for (int j = 0; j < ISSUE_LIMIT; j++) begin
+                    bits_at[j] = head_at[j][index];
+                    bits_after[j] = head_after[j][index];
+                end
+                next_stored_head_imm_choices[c][index] = interrupt_take ? stored_head[index] :
+                    (|{ends_at_imm[c] & bits_at, ends_after_imm[c] & bits_after});
+            end
+        end
+        next_stored_head = imm_valid ?
+            (imm_fault ? next_stored_head_imm_choices[2] : next_stored_head_imm_choices[1]) :
+            next_stored_head_imm_choices[0];
     end
 
-    assign issued = plan.issues;
-    // With the buffer full, one group has to leave to make room.
-    assign can_reserve = input_flush || !buffer_full || group_leaves;
+    assign issued = imm_valid ?
+        (imm_fault ? issued_imm_choices[2] : issued_imm_choices[1]) :
+        issued_imm_choices[0];
 
     logic [ISSUE_LIMIT:0] issue_count; // one-hot: the number of candidates that issue
 
@@ -1924,41 +2837,155 @@ module execute
         registers_if.read_address[SYSTEM_READ_PORT] = system_entry.rs1;
     end
 
+    // Units entered by candidates 0 and 1 when they write a register (never
+    // any_unit), computed directly from fu_class and int0_free so same-cycle
+    // operand routing and reg_writer_unit bypass scoreboard and issue planning.
+    // Evaluated on decision_choices_full so memory_idle enters only at the end.
+    logic cand0_takes_int0;
+    (* keep = "true" *) logic [2:0] int0_free_imm_choices; // 0=no_imm, 1=imm_ok, 2=imm_fault
+    logic int0_free;
+    logic [FU_COUNT-1:0] unit_free_now;
+    fu_index_t cand0_unit;
+    fu_index_t cand1_unit;
+
+    assign cand0_takes_int0 = !bank_uop[tail[0]].no_cost &&
+        (integer_kind(bank_uop[tail[0]].kind) || bank_uop[tail[0]].any_unit);
+
+    always_comb begin
+        logic [OUTCOMES-1:0] int0_free_full;
+        logic int0_free_resp;
+        logic int0_free_base;
+
+        for (int o = 0; o < OUTCOMES; o++) begin
+            int0_free_full[o] = unit_insert_ready[0] &&
+                (!unit_stalled[0] || |(decision_choices_full[o].leaves & front_lane[0]));
+        end
+        int0_free_resp = unit_insert_ready[0] &&
+            (!unit_stalled[0] || |(decision_resp_only.leaves & front_lane[0]));
+        int0_free_base = unit_insert_ready[0] && !unit_stalled[0];
+        int0_free_imm_choices[0] = interrupt_take ? int0_free_base :
+            (interrupt_wait ? int0_free_resp :
+                (resp_valid ? int0_free_full[OUTCOME_NONE_RESP] : int0_free_full[OUTCOME_NONE_NO_RESP]));
+        int0_free_imm_choices[1] = interrupt_take ? int0_free_base :
+            (interrupt_wait ? int0_free_resp : int0_free_full[OUTCOME_ACCEPTED]);
+        int0_free_imm_choices[2] = interrupt_take ? int0_free_base :
+            (interrupt_wait ? int0_free_resp : int0_free_full[OUTCOME_FAULTED]);
+        int0_free = imm_valid ?
+            (imm_fault ? int0_free_imm_choices[2] : int0_free_imm_choices[1]) :
+            int0_free_imm_choices[0];
+        for (int unit = 0; unit < FU_COUNT; unit++) begin
+            if (unit == 0) begin
+                unit_free_now[unit] = int0_free;
+            end
+            else begin
+                unit_free_now[unit] = unit_insert_ready[unit] &&
+                    (!unit_stalled[unit] || |(decision.leaves & front_lane[unit]));
+            end
+        end
+        cand0_unit = '0;
+        if (!bank_uop[tail[0]].no_cost) begin
+            case (bank_uop[tail[0]].fu_class)
+                FU_INT: begin
+                    cand0_unit = fu_index_t'(INT_UNITS - 1);
+                    for (int unit = INT_UNITS - 1; unit >= 0; unit--) begin
+                        if (unit == INT_UNITS - 1 || unit_free_now[unit]) begin
+                            cand0_unit = fu_index_t'(unit);
+                        end
+                    end
+                end
+
+                FU_MUL: begin
+                    if (MUL_UNITS > 0) begin
+                        cand0_unit = fu_index_t'(FU_FIRST_DIV - 1);
+                        for (int unit = FU_FIRST_DIV - 1; unit >= FU_FIRST_MUL; unit--) begin
+                            if (unit == FU_FIRST_DIV - 1 || unit_free_now[unit]) begin
+                                cand0_unit = fu_index_t'(unit);
+                            end
+                        end
+                    end
+                end
+
+                FU_DIV: begin
+                    if (FU_MEM_INDEX > FU_FIRST_DIV) begin
+                        cand0_unit = fu_index_t'(FU_MEM_INDEX - 1);
+                        for (int unit = FU_MEM_INDEX - 1; unit >= FU_FIRST_DIV; unit--) begin
+                            if (unit == FU_MEM_INDEX - 1 || unit_free_now[unit]) begin
+                                cand0_unit = fu_index_t'(unit);
+                            end
+                        end
+                    end
+                end
+
+                FU_MEM: begin
+                    cand0_unit = fu_index_t'(FU_MEM_INDEX);
+                end
+
+                default: begin
+                    cand0_unit = fu_index_t'(FU_MISC_INDEX);
+                end
+            endcase
+        end
+        cand1_unit = '0;
+        if (FAST_UNIT_MAP && !bank_uop[!tail[0]].no_cost) begin
+            case (bank_uop[!tail[0]].fu_class)
+                FU_INT: begin
+                    cand1_unit = (!cand0_takes_int0 && int0_free) ? fu_index_t'(0) : fu_index_t'(1);
+                end
+
+                FU_MUL: begin
+                    cand1_unit = fu_index_t'(FU_FIRST_MUL);
+                end
+
+                FU_DIV: begin
+                    cand1_unit = fu_index_t'(FU_FIRST_DIV);
+                end
+
+                FU_MEM: begin
+                    cand1_unit = fu_index_t'(FU_MEM_INDEX);
+                end
+
+                default: begin
+                    cand1_unit = fu_index_t'(FU_MISC_INDEX);
+                end
+            endcase
+        end
+    end
+
     always_comb begin
         for (int bank = 0; bank < BANKS; bank++) begin
             for (int source = 0; source < 2; source++) begin
                 logic reads;
                 tag_t writer;
                 fu_index_t writer_unit; // of a writer issued in an earlier cycle
-                word_t [FU_CODES-1:0] computed; // the writer's result if the unit computes it
+                word_t [FU_CODES-1:0] computed; // the writer's stored result if the unit computes it
                 logic done;
-                logic arrives; // the writer's result is on a bus; whether the commit bus carries one settles last
 
                 reads = source == 0 ? bank_uop[bank].read_rs1 : bank_uop[bank].read_rs2;
                 writer = operand_writer[bank][source];
-                writer_unit = unit_read[writer[0]][bank][source];
+                writer_unit = reg_writer_unit[source == 0 ? bank_uop[bank].rs1 : bank_uop[bank].rs2];
                 done = entry_done[writer];
                 for (int code = 0; code < FU_CODES; code++) begin
                     if (code < BUS_COUNT) begin
-                        computed[code] = done ? result_read[bank][source][code] : buses[code].value;
+                        computed[code] = result_read[bank][source][code];
                     end
                     else begin
                         computed[code] = computed[BUS_COUNT - 1];
                     end
                 end
-                arrives = bus_delivers(settled_buses, writer_unit, writer) || (commit_bus.valid &&
-                    (writer_unit == fu_index_t'(FU_MEM_INDEX) && !memory_result.valid && commit_bus.tag == writer));
                 bank_operands[bank][source].tag = writer;
                 // An earlier candidate of this cycle has no result yet, and what
                 // its tag reads of the per-entry state is not its own.
                 if (operand_same_cycle[bank][source]) begin
-                    bank_operands[bank][source].unit = issue_unit[writer[0]];
+                    bank_operands[bank][source].unit = cand0_unit;
                 end
                 else begin
                     bank_operands[bank][source].unit = writer_unit;
                 end
+                // A writer delivering on a bus this cycle is not yet in
+                // entry_done; the operand enters the queue waiting and takes
+                // that value from bus_r in the next cycle.
                 bank_operands[bank][source].ready = !reads || !operand_live[bank][source] ||
-                    (!operand_same_cycle[bank][source] && (done || arrives));
+                    (!operand_same_cycle[bank][source] && done);
                 if (operand_live[bank][source]) begin
                     bank_operands[bank][source].value = computed[writer_unit];
                 end
@@ -1969,12 +2996,24 @@ module execute
         end
     end
 
-    // At most one access enters the memory unit per cycle, and issue is in
-    // order, so it is the first candidate that is a load or store. Its operands
-    // therefore reach the address adder without waiting for the issue decision.
+    // In-order issue assigns candidate 0 (tail[0]) to the first capable unit
+    // before candidate 1 (!tail[0]). For int0, int1, mul, div and mem, the bank
+    // that can enter the unit therefore follows directly from bank_uop[tail[0]],
+    // tail[0] and int0_free without waiting for scoreboard or the issue plan.
     logic access_bank;
+    logic int0_bank;
+    logic int1_bank;
+    logic mul_bank;
+    logic div_bank;
 
-    assign access_bank = tail[0] ^ !memory_kind(bank_uop[tail[0]].kind);
+    assign access_bank = ISSUE_LIMIT > 1 ?
+        (tail[0] ^ !(memory_kind(bank_uop[tail[0]].kind) && !bank_uop[tail[0]].no_cost)) : tail[0];
+    assign int0_bank = ISSUE_LIMIT > 1 ? (tail[0] ^ !cand0_takes_int0) : tail[0];
+    assign int1_bank = ISSUE_LIMIT > 1 ? (tail[0] ^ !(cand0_takes_int0 && !int0_free)) : tail[0];
+    assign mul_bank = ISSUE_LIMIT > 1 ?
+        (tail[0] ^ !(bank_uop[tail[0]].kind == KIND_MUL && !bank_uop[tail[0]].no_cost)) : tail[0];
+    assign div_bank = ISSUE_LIMIT > 1 ?
+        (tail[0] ^ !(bank_uop[tail[0]].kind == KIND_DIV && !bank_uop[tail[0]].no_cost)) : tail[0];
 
     // gem5 instToWaitFor: the youngest in-flight writer of a source of the
     // access, or the youngest FENCE in flight when that is younger. The answer
@@ -2012,7 +3051,7 @@ module execute
         access_wait_valid = |pending;
         access_wait_tag = '0;
         for (int a = 0; a < WAIT_ON; a++) begin
-            logic [WAIT_ON-1:0] younger; // pending ones younger than a
+            logic [WAIT_ON-1:0] younger; // pending[b] is younger than pending[a]
 
             for (int b = 0; b < WAIT_ON; b++) begin
                 younger[b] = pending[b] && tag_offset(pending_tag[b], head) > tag_offset(pending_tag[a], head);
@@ -2023,13 +3062,19 @@ module execute
         end
     end
 
-    // Unit pushes: the token pipeline of every unit a candidate takes, and the
-    // datapath (operand queue) of the unit that computes the micro-op. A
-    // unit's payload and operands are meaningful only with its push, so they
-    // come from bank 1 unless bank 0 pushes.
+    // Unit pushes: fuse bank enters and computes per popped count n and dot
+    // directly with eff_issues_m0/m1 so (imm_valid, imm_fault) drive only one
+    // final LUT5 select on unit_push and datapath_push.
+    (* keep = "true" *) logic [2:0][FU_COUNT-1:0] unit_push_imm_choices;
+    (* keep = "true" *) logic [2:0][FU_COUNT-1:0] datapath_push_imm_choices;
+
     always_comb begin
         for (int unit = 0; unit < FU_COUNT; unit++) begin
             logic [BANKS-1:0] computes; // the unit computes the bank's micro-op
+            logic [LANES:0] u_m0_vec;
+            logic [LANES:0] u_m1_vec;
+            logic [LANES:0] d_m0_vec;
+            logic [LANES:0] d_m1_vec;
             logic from;
             logic operands_from;
             uop_t uop;
@@ -2058,15 +3103,102 @@ module execute
                     end
                 endcase
             end
+            for (int n = 0; n <= LANES; n++) begin
+                if (ISSUE_LIMIT == 2) begin
+                    logic can_u0_m0;
+                    logic can_u1_m0;
+                    logic can_u0_m1;
+                    logic can_u1_m1;
+                    logic r0;
+                    logic r1;
+                    logic comp0;
+                    logic comp1;
+
+                    can_u0_m0 = picks_mem0[n].passes[0] && picks_mem0[n].takes[0][unit];
+                    can_u1_m0 = picks_mem0[n].passes[0] && !picks_mem0[n].stops[0] &&
+                        picks_mem0[n].passes[1] && picks_mem0[n].takes[1][unit];
+                    can_u0_m1 = picks_mem1[n].passes[0] && picks_mem1[n].takes[0][unit];
+                    can_u1_m1 = picks_mem1[n].passes[0] && !picks_mem1[n].stops[0] &&
+                        picks_mem1[n].passes[1] && picks_mem1[n].takes[1][unit];
+                    r0 = facts[0].untimed || scoreboard_ready[n][0];
+                    r1 = facts[1].untimed || scoreboard_ready[n][1];
+                    comp0 = computes[facts[0].bank];
+                    comp1 = computes[facts[1].bank];
+                    u_m0_vec[n] = (can_u0_m0 && r0) || (can_u1_m0 && r0 && r1);
+                    d_m0_vec[n] = (can_u0_m0 && comp0 && r0) || (can_u1_m0 && comp1 && r0 && r1);
+                    u_m1_vec[n] = (can_u0_m1 && r0) || (can_u1_m1 && r0 && r1);
+                    d_m1_vec[n] = (can_u0_m1 && comp0 && r0) || (can_u1_m1 && comp1 && r0 && r1);
+                end
+                else begin
+                    u_m0_vec[n] = plan_mem0[n].enters[0][unit] || plan_mem0[n].enters[1][unit];
+                    d_m0_vec[n] = (plan_mem0[n].enters[0][unit] && computes[0]) ||
+                        (plan_mem0[n].enters[1][unit] && computes[1]);
+                    u_m1_vec[n] = plan_mem1[n].enters[0][unit] || plan_mem1[n].enters[1][unit];
+                    d_m1_vec[n] = (plan_mem1[n].enters[0][unit] && computes[0]) ||
+                        (plan_mem1[n].enters[1][unit] && computes[1]);
+                end
+            end
+            for (int c = 0; c < 3; c++) begin
+                unit_push_imm_choices[c][unit] = dot_m01(eff_issues_m0[c], eff_issues_m1[c], u_m0_vec, u_m1_vec);
+                if (FAST_UNIT_MAP) begin
+                    logic c0_comp;
+                    logic c1_comp;
+
+                    c0_comp = computes[tail[0]] && !bank_uop[tail[0]].no_cost;
+                    c1_comp = computes[!tail[0]] && !bank_uop[!tail[0]].no_cost;
+                    if (unit == 0) begin
+                        datapath_push_imm_choices[c][unit] = int0_free_imm_choices[c] &&
+                            ((issued_imm_choices[c][0] && c0_comp) ||
+                                (issued_imm_choices[c][1] && !cand0_takes_int0 && c1_comp));
+                    end
+                    else if (unit == 1) begin
+                        datapath_push_imm_choices[c][unit] =
+                            (issued_imm_choices[c][0] && !int0_free_imm_choices[c] && c0_comp) ||
+                            (issued_imm_choices[c][1] && (cand0_takes_int0 || !int0_free_imm_choices[c]) && c1_comp);
+                    end
+                    else if (unit == FU_MISC_INDEX) begin
+                        datapath_push_imm_choices[c][unit] = 1'b0;
+                    end
+                    else begin
+                        datapath_push_imm_choices[c][unit] =
+                            (issued_imm_choices[c][0] && c0_comp) ||
+                            (issued_imm_choices[c][1] && c1_comp);
+                    end
+                end
+                else begin
+                    datapath_push_imm_choices[c][unit] = dot_m01(eff_issues_m0[c], eff_issues_m1[c], d_m0_vec, d_m1_vec);
+                end
+            end
             from = !plan.enters[0][unit];
-            uop = bank_uop[from];
-            unit_push[unit] = plan.enters[0][unit] || plan.enters[1][unit];
+            unit_push[unit] = imm_valid ?
+                (imm_fault ? unit_push_imm_choices[2][unit] : unit_push_imm_choices[1][unit]) :
+                unit_push_imm_choices[0][unit];
+            datapath_push[unit] = imm_valid ?
+                (imm_fault ? datapath_push_imm_choices[2][unit] : datapath_push_imm_choices[1][unit]) :
+                datapath_push_imm_choices[0][unit];
             unit_push_tag[unit] = bank_tag[from];
-            datapath_push[unit] = (plan.enters[0][unit] && computes[0]) || (plan.enters[1][unit] && computes[1]);
-            operands_from = unit == FU_MEM_INDEX ? access_bank : from;
+            if (unit == 0) begin
+                operands_from = int0_bank;
+            end
+            else if (unit == 1 && INT_UNITS == 2) begin
+                operands_from = int1_bank;
+            end
+            else if (unit == FU_FIRST_MUL && MUL_UNITS == 1) begin
+                operands_from = mul_bank;
+            end
+            else if (unit == FU_FIRST_DIV && (FU_MEM_INDEX - FU_FIRST_DIV == 1)) begin
+                operands_from = div_bank;
+            end
+            else if (unit == FU_MEM_INDEX) begin
+                operands_from = access_bank;
+            end
+            else begin
+                operands_from = from;
+            end
+            uop = bank_uop[operands_from];
             datapath_operands[unit] = bank_operands[operands_from];
             int_payload[unit] = '{
-                tag: bank_tag[from],
+                tag: bank_tag[operands_from],
                 kind: uop.kind,
                 pc: uop.pc,
                 compressed: uop.compressed,
@@ -2079,11 +3211,11 @@ module execute
                 predicted_target: uop.predicted_target
             };
             mul_payload[unit] = '{
-                tag: bank_tag[from],
+                tag: bank_tag[operands_from],
                 op: uop.mul_op
             };
             div_payload[unit] = '{
-                tag: bank_tag[from],
+                tag: bank_tag[operands_from],
                 op: uop.div_op
             };
         end
@@ -2161,6 +3293,17 @@ module execute
             issue_control[bank].serialize_after = bank_uop[bank].serialize_after;
             issue_control[bank].prediction = bank_uop[bank].prediction;
 
+            issue_record_meta[bank].kind = bank_uop[bank].kind;
+            issue_record_meta[bank].system = system_kind(bank_uop[bank].kind);
+            issue_record_meta[bank].serialize_after = bank_uop[bank].serialize_after;
+            issue_record_meta[bank].predicted_taken = bank_uop[bank].predicted_taken;
+            issue_record_meta[bank].pred_hits_trap = bank_uop[bank].predicted_target == trap_target;
+            issue_record_meta[bank].csr_legal = csr_implemented(bank_uop[bank].csr_address) &&
+                !(bank_uop[bank].csr_write && bank_uop[bank].csr_address[11:10] == 2'b11);
+            issue_record_meta[bank].csr_address = bank_uop[bank].csr_address;
+            issue_record_meta[bank].write_rd = bank_uop[bank].write_rd && !bank_uop[bank].any_unit;
+            issue_record_meta[bank].rd_nz = bank_uop[bank].rd != '0;
+
             issue_entry[bank].pc = bank_uop[bank].pc;
             issue_entry[bank].instruction = bank_uop[bank].instruction;
             issue_entry[bank].compressed = bank_uop[bank].compressed;
@@ -2200,39 +3343,87 @@ module execute
         logic [ISSUE_LIMIT:0][COUNT_W-1:0] count; // [i]: when i candidates issue
         logic [COUNT_W-1:0] wrong_count; // unless the stream changes
         tag_t current_tag; // unless the stream changes
+        bank_row_t [BANKS-1:0] record_row; // first_row(next_cur, bank) unless the stream changes
+        bank_row_t [BANKS-1:0] lane_row; // first_row(head, bank)
     } queue_front_t;
 
     queue_front_t [LANES:0] front_after;
-    queue_front_t next_front;
-    logic [COUNT_W-1:0] next_count;
+    bank_row_t [BANKS-1:0] tail_row;
+    tag_t [2:0] next_head_imm;
+    logic [2:0][COUNT_W-1:0] next_count_imm;
+    logic [2:0][COUNT_W-1:0] next_wrong_imm;
+    tag_t [2:0] next_cur_imm;
+    bank_row_t [2:0][BANKS-1:0] next_rec_row_imm;
+    bank_row_t [2:0][BANKS-1:0] next_lane_row_imm;
+    tag_t [2:0] next_tail_imm;
 
     always_comb begin
+        logic [2:0][POP_COUNT_W-1:0] pop_c;
+        logic [2:0] sc_c;
+
+        for (int bank = 0; bank < BANKS; bank++) begin
+            tail_row[bank] = first_row(tail, bank);
+        end
         for (int n = 0; n <= LANES; n++) begin
-            front_after[n].head = head + tag_t'(n);
+            tag_t head_n;
+            tag_t cur_n;
+
+            head_n = head + tag_t'(n);
+            front_after[n].head = head_n;
             for (int i = 0; i <= ISSUE_LIMIT; i++) begin
                 front_after[n].count[i] = count + COUNT_W'(i - n);
             end
             if (wrong_count > COUNT_W'(n)) begin
                 front_after[n].wrong_count = wrong_count - COUNT_W'(n);
-                front_after[n].current_tag = current_tag;
+                cur_n = current_tag;
             end
             else begin
                 front_after[n].wrong_count = '0;
-                front_after[n].current_tag = head + tag_t'(n);
+                cur_n = head_n;
+            end
+            front_after[n].current_tag = cur_n;
+            for (int bank = 0; bank < BANKS; bank++) begin
+                front_after[n].record_row[bank] = first_row(cur_n, bank);
+                front_after[n].lane_row[bank] = first_row(head_n, bank);
             end
         end
-        for (int index = 0; index < $bits(queue_front_t); index++) begin
-            logic [LANES:0] choices;
+        // Precompute next queue pointers for the three memory_immediate cases
+        // (0=no_imm, 1=imm_ok, 2=imm_fault) so imm_valid/imm_fault select at
+        // the final LUT directly in front of each register.
+        pop_c[0] = pop_count_no_imm;
+        pop_c[1] = pop_count_imm_ok;
+        pop_c[2] = pop_count_imm_fault;
+        sc_c[0] = interrupt_take || wake_take || changes_stream_no_imm;
+        sc_c[1] = interrupt_take || wake_take || changes_stream_imm_ok;
+        sc_c[2] = interrupt_take || wake_take || changes_stream_imm_fault;
+        for (int c = 0; c < 3; c++) begin
+            queue_front_t fc;
+            logic [ISSUE_LIMIT:0] ic;
 
-            for (int n = 0; n <= LANES; n++) begin
-                choices[n] = front_after[n][index];
+            fc = front_after[pop_c[c]];
+            next_head_imm[c] = fc.head;
+            next_wrong_imm[c] = sc_c[c] ? fc.count[0] : fc.wrong_count;
+            next_cur_imm[c] = sc_c[c] ? tail : fc.current_tag;
+            for (int bank = 0; bank < BANKS; bank++) begin
+                next_rec_row_imm[c][bank] = sc_c[c] ? tail_row[bank] : fc.record_row[bank];
+                next_lane_row_imm[c][bank] = fc.lane_row[bank];
             end
-            next_front[index] = |(decision.popped & choices);
-        end
-        next_count = '0;
-        for (int i = 0; i <= ISSUE_LIMIT; i++) begin
-            if (issue_count[i]) begin
-                next_count = next_count | next_front.count[i];
+            ic = '0;
+            for (int i = 0; i <= ISSUE_LIMIT; i++) begin
+                ic[i] = (i == 0 ? 1'b1 : issued_imm_choices[c][i - 1]) &&
+                    (i == ISSUE_LIMIT ? 1'b1 : !issued_imm_choices[c][i]);
+            end
+            next_count_imm[c] = '0;
+            next_tail_imm[c] = tail;
+            for (int i = 0; i <= ISSUE_LIMIT; i++) begin
+                if (ic[i]) begin
+                    next_count_imm[c] = next_count_imm[c] | fc.count[i];
+                end
+            end
+            for (int j = 0; j < ISSUE_LIMIT; j++) begin
+                if (issued_imm_choices[c][j]) begin
+                    next_tail_imm[c] = tail + tag_t'(j + 1);
+                end
             end
         end
     end
@@ -2244,22 +3435,22 @@ module execute
             count <= '0;
             wrong_count <= '0;
             current_tag <= '0;
+            record_row_r <= '0;
+            lane_row_r <= '0;
         end
         else begin
-            head <= next_front.head;
-            count <= next_count;
-            if (stream_change_now) begin
-                wrong_count <= next_front.count[0];
-                current_tag <= tail;
-            end
-            else begin
-                wrong_count <= next_front.wrong_count;
-                current_tag <= next_front.current_tag;
-            end
-            for (int j = 0; j < ISSUE_LIMIT; j++) begin
-                if (issued[j]) begin
-                    tail <= tail + tag_t'(j + 1);
-                end
+            head <= imm_valid ? (imm_fault ? next_head_imm[2] : next_head_imm[1]) : next_head_imm[0];
+            tail <= imm_valid ? (imm_fault ? next_tail_imm[2] : next_tail_imm[1]) : next_tail_imm[0];
+            count <= imm_valid ? (imm_fault ? next_count_imm[2] : next_count_imm[1]) : next_count_imm[0];
+            wrong_count <= imm_valid ? (imm_fault ? next_wrong_imm[2] : next_wrong_imm[1]) : next_wrong_imm[0];
+            current_tag <= imm_valid ? (imm_fault ? next_cur_imm[2] : next_cur_imm[1]) : next_cur_imm[0];
+            for (int bank = 0; bank < BANKS; bank++) begin
+                record_row_r[bank] <= imm_valid ?
+                    (imm_fault ? next_rec_row_imm[2][bank] : next_rec_row_imm[1][bank]) :
+                    next_rec_row_imm[0][bank];
+                lane_row_r[bank] <= imm_valid ?
+                    (imm_fault ? next_lane_row_imm[2][bank] : next_lane_row_imm[1][bank]) :
+                    next_lane_row_imm[0][bank];
             end
         end
     end
@@ -2292,6 +3483,26 @@ module execute
 
     always_ff @(posedge clk or negedge n_rst) begin
         if (!n_rst) begin
+            reg_writer_unit <= '0;
+        end
+        else if (FAST_UNIT_MAP) begin
+            for (int j = 0; j < ISSUE_LIMIT; j++) begin
+                if (issued[j] && mark_writes[j] && mark_rd[j] != '0) begin
+                    reg_writer_unit[mark_rd[j]] <= (j == 0) ? cand0_unit : cand1_unit;
+                end
+            end
+        end
+        else begin
+            for (int j = 0; j < ISSUE_LIMIT; j++) begin
+                if (issued[j] && mark_writes[j] && mark_rd[j] != '0) begin
+                    reg_writer_unit[mark_rd[j]] <= issue_unit[issue_tag[j][0]];
+                end
+            end
+        end
+    end
+
+    always_ff @(posedge clk or negedge n_rst) begin
+        if (!n_rst) begin
             barrier_valid <= 1'b0;
             barrier_tag <= '0;
         end
@@ -2312,8 +3523,36 @@ module execute
     // are the upcoming micro-ops behind those that issue; issuing an odd number
     // swaps the banks. Every slot is empty after a stream change.
     slot_t [BANKS-1:0] next_slot;
+    issue_meta_t [UPCOMING-1:0] upcoming_meta;
+    issue_meta_t [ISSUE_LIMIT-1:0] next_meta_p;
+    logic [ISSUE_LIMIT-1:0] next_valid_p;
 
     always_comb begin
+        issue_meta_t [UPCOMING-1:0] arriving_meta;
+        issue_meta_t [UPCOMING-1:0] buffered_meta;
+
+        arriving_meta = '0;
+        arriving_meta[0] = extract_meta(group_in[!group_in_current[0] && WIDTH > 1]);
+        if (WIDTH > 1) begin
+            arriving_meta[1] = extract_meta(group_in[WIDTH - 1]);
+        end
+        for (int i = 0; i < UPCOMING; i++) begin
+            if (i < ISSUE_LIMIT) begin
+                buffered_meta[i] = stored_meta_p[i];
+            end
+            else begin
+                buffered_meta[i] = stored_meta_ram[buffered[i].lane && WIDTH > 1][i - ISSUE_LIMIT];
+            end
+            upcoming_meta[i] = '0;
+            for (int stored = 0; stored <= i; stored++) begin
+                if (stored_micro_ops[stored]) begin
+                    upcoming_meta[i] = arriving_meta[i - stored];
+                end
+            end
+            if (buffered[i].valid) begin
+                upcoming_meta[i] = buffered_meta[i];
+            end
+        end
         for (int bank = 0; bank < BANKS; bank++) begin
             for (int index = 0; index < $bits(slot_t); index++) begin
                 logic [ISSUE_LIMIT:0] behind; // [i]: when i candidates issue
@@ -2326,27 +3565,191 @@ module execute
                         end
                     end
                 end
-                next_slot[bank][index] = |{plan.ends_at & behind[ISSUE_LIMIT-1:0],
-                    plan.ends_after & behind[ISSUE_LIMIT:1]};
+                if (ISSUE_LIMIT == 2) begin
+                    next_slot[bank][index] = issued[1] ? behind[2] : (issued[0] ? behind[1] : behind[0]);
+                end
+                else begin
+                    next_slot[bank][index] = issued[0] ? behind[1] : behind[0];
+                end
+            end
+        end
+        for (int j = 0; j < ISSUE_LIMIT; j++) begin
+            logic [ISSUE_LIMIT:0] behind_v;
+
+            for (int i = 0; i <= ISSUE_LIMIT; i++) begin
+                behind_v[i] = upcoming[i + j].valid;
+            end
+            if (ISSUE_LIMIT == 2) begin
+                next_valid_p[j] = issued[1] ? behind_v[2] : (issued[0] ? behind_v[1] : behind_v[0]);
+            end
+            else begin
+                next_valid_p[j] = issued[0] ? behind_v[1] : behind_v[0];
+            end
+            for (int index = 0; index < $bits(issue_meta_t); index++) begin
+                logic [ISSUE_LIMIT:0] behind_meta;
+
+                for (int i = 0; i <= ISSUE_LIMIT; i++) begin
+                    behind_meta[i] = upcoming_meta[i + j][index];
+                end
+                if (ISSUE_LIMIT == 2) begin
+                    next_meta_p[j][index] = issued[1] ? behind_meta[2] : (issued[0] ? behind_meta[1] : behind_meta[0]);
+                end
+                else begin
+                    next_meta_p[j][index] = issued[0] ? behind_meta[1] : behind_meta[0];
+                end
+            end
+        end
+    end
+
+    // Precompute next-cycle commit-window control words, in_lsq/done flags,
+    // record metadata and unit/wait distances across the three memory_immediate
+    // cases so imm_valid/imm_fault select at the final LUT before each FF.
+    control_t [2*LANES-1:0] next_win_ctrl;
+    logic [2*LANES-1:0] next_win_in_lsq;
+    logic [2*LANES-1:0] next_win_done;
+    record_meta_t [LANES:0][BANKS-1:0] next_rec_meta_by_pop;
+    tag_t [2:0][FU_COUNT-1:0] next_ufd_imm;
+    tag_t [2:0] next_wait_off_imm;
+    control_t [2:0][LANES-1:0] next_lane_ctrl_imm;
+    logic [2:0][LANES-1:0] next_lane_in_lsq_imm;
+    logic [2:0][LANES-1:0] next_lane_done_imm;
+    record_meta_t [2:0][BANKS-1:0] next_rec_meta_imm;
+
+    always_comb begin
+        logic [2:0][POP_COUNT_W-1:0] pop_c;
+        logic [2:0] sc_c;
+
+        for (int off = 0; off < 2 * LANES; off++) begin
+            tag_t t;
+            logic b;
+            bank_row_t r;
+            logic done_now;
+
+            t = head + tag_t'(off);
+            b = t[0];
+            r = t[TAG_W-1:1];
+            next_win_ctrl[off] = (r == issue_row[b]) ? issue_control[b] : control_ff[b][r];
+            done_now = entry_done[t];
+            for (int unit = 0; unit <= FU_MEM_INDEX; unit++) begin
+                if (unit_result[unit].valid && unit_result[unit].tag == t) begin
+                    done_now = 1'b1;
+                end
+            end
+            if (r == issue_row[b]) begin
+                next_win_in_lsq[off] = 1'b0;
+                next_win_done[off] = !computed_kind(bank_uop[b].kind) || bank_uop[b].any_unit;
+            end
+            else begin
+                next_win_in_lsq[off] = entry_in_lsq[t] || (early_issue && memory_head.tag == t);
+                next_win_done[off] = done_now;
+            end
+        end
+        for (int n = 0; n <= LANES; n++) begin
+            for (int bank = 0; bank < BANKS; bank++) begin
+                bank_row_t r;
+
+                r = front_after[n].record_row[bank];
+                next_rec_meta_by_pop[n][bank] = (r == issue_row[bank]) ?
+                    issue_record_meta[bank] : meta_ff[bank][r];
+            end
+        end
+
+        pop_c[0] = pop_count_no_imm;
+        pop_c[1] = pop_count_imm_ok;
+        pop_c[2] = pop_count_imm_fault;
+        sc_c[0] = interrupt_take || wake_take || changes_stream_no_imm;
+        sc_c[1] = interrupt_take || wake_take || changes_stream_imm_ok;
+        sc_c[2] = interrupt_take || wake_take || changes_stream_imm_fault;
+        for (int c = 0; c < 3; c++) begin
+            for (int u = 0; u < FU_COUNT; u++) begin
+                tag_t base_dist;
+
+                base_dist = (!unit_stalled[u] || unit_complete_imm[c][u]) ?
+                    (unit_next_front[u] - head) : unit_front_dist_r[u];
+                next_ufd_imm[c][u] = base_dist - tag_t'(pop_c[c]);
+            end
+            next_wait_off_imm[c] = (datapath_push_imm_choices[c][FU_MEM_INDEX] ?
+                (access_wait_tag - head) : wait_offset_r) - tag_t'(pop_c[c]);
+            for (int k = 0; k < LANES; k++) begin
+                next_lane_ctrl_imm[c][k] = next_win_ctrl[k + int'(pop_c[c])];
+                next_lane_in_lsq_imm[c][k] = next_win_in_lsq[k + int'(pop_c[c])];
+                next_lane_done_imm[c][k] = next_win_done[k + int'(pop_c[c])];
+            end
+            for (int bank = 0; bank < BANKS; bank++) begin
+                next_rec_meta_imm[c][bank] = sc_c[c] ?
+                    issue_record_meta[bank] : next_rec_meta_by_pop[pop_c[c]][bank];
             end
         end
     end
 
     always_ff @(posedge clk or negedge n_rst) begin
         if (!n_rst) begin
-            stored_head <= '0;
-            stored_tail <= '0;
-            stored_slot <= '0;
-        end
-        else if (input_flush) begin
-            stored_head <= '0;
-            stored_tail <= '0;
-            stored_slot <= '0;
+            unit_front_dist_r <= '0;
+            wait_offset_r <= '0;
+            lane_control_r <= '0;
+            lane_in_lsq_r <= '0;
+            lane_done_r <= '0;
+            record_meta_r <= '0;
         end
         else begin
-            stored_head <= next_stored_head;
-            stored_tail <= tail_after;
-            stored_slot <= next_slot;
+            for (int u = 0; u < FU_COUNT; u++) begin
+                unit_front_dist_r[u] <= imm_valid ?
+                    (imm_fault ? next_ufd_imm[2][u] : next_ufd_imm[1][u]) : next_ufd_imm[0][u];
+            end
+            wait_offset_r <= imm_valid ?
+                (imm_fault ? next_wait_off_imm[2] : next_wait_off_imm[1]) : next_wait_off_imm[0];
+            for (int k = 0; k < LANES; k++) begin
+                lane_control_r[k] <= imm_valid ?
+                    (imm_fault ? next_lane_ctrl_imm[2][k] : next_lane_ctrl_imm[1][k]) : next_lane_ctrl_imm[0][k];
+                lane_in_lsq_r[k] <= imm_valid ?
+                    (imm_fault ? next_lane_in_lsq_imm[2][k] : next_lane_in_lsq_imm[1][k]) : next_lane_in_lsq_imm[0][k];
+                lane_done_r[k] <= imm_valid ?
+                    (imm_fault ? next_lane_done_imm[2][k] : next_lane_done_imm[1][k]) : next_lane_done_imm[0][k];
+            end
+            for (int bank = 0; bank < BANKS; bank++) begin
+                record_meta_r[bank] <= imm_valid ?
+                    (imm_fault ? next_rec_meta_imm[2][bank] : next_rec_meta_imm[1][bank]) : next_rec_meta_imm[0][bank];
+            end
+        end
+    end
+
+    // Keep input_flush off the wide stored_meta_p and stored_slot.{row,lane}
+    // clock enables: valid bits clear to 0 on input_flush, and payload fields
+    // are read only while valid.
+    always_ff @(posedge clk or negedge n_rst) begin
+        if (!n_rst) begin
+            stored_head <= '0;
+            stored_tail <= '0;
+            stored_slot <= '0;
+            stored_meta_p <= '0;
+            stored_valid_p <= '0;
+        end
+        else begin
+            if (!interrupt_take) begin
+                stored_meta_p <= next_meta_p;
+                for (int bank = 0; bank < BANKS; bank++) begin
+                    stored_slot[bank].row <= next_slot[bank].row;
+                    stored_slot[bank].lane <= next_slot[bank].lane;
+                end
+            end
+            if (input_flush) begin
+                stored_head <= '0;
+                stored_tail <= '0;
+                for (int bank = 0; bank < BANKS; bank++) begin
+                    stored_slot[bank].valid <= 1'b0;
+                end
+                stored_valid_p <= '0;
+            end
+            else begin
+                stored_head <= next_stored_head;
+                stored_tail <= tail_after;
+                if (!interrupt_take) begin
+                    for (int bank = 0; bank < BANKS; bank++) begin
+                        stored_slot[bank].valid <= next_slot[bank].valid;
+                    end
+                    stored_valid_p <= next_valid_p;
+                end
+            end
         end
     end
 
@@ -2468,11 +3871,12 @@ module execute
             end
             for (int source = 0; source < 2; source++) begin
                 tag_t writer;
+                fu_index_t w_unit;
 
                 writer = operand_writer[bank][source];
+                w_unit = reg_writer_unit[source == 0 ? bank_uop[bank].rs1 : bank_uop[bank].rs2];
                 if (n_rst && bank_issued[bank] && operand_live[bank][source] && !operand_same_cycle[bank][source] &&
-                        entry_done[writer] &&
-                        !result_written[unit_read[writer[0]][bank][source]][writer]) begin
+                        entry_done[writer] && !result_written[w_unit][writer]) begin
                     $fatal(1, "execute: an operand reads entry %0d's result before its unit wrote it", writer);
                 end
             end
@@ -2490,12 +3894,94 @@ module execute
 
     assign front_access = unit_stalled[FU_MEM_INDEX] && waiting_access[memory_front_tag];
 
+    // Full bank unit index for simulation checks when FAST_UNIT_MAP omits enter1_choices.
+    fu_index_t [BANKS-1:0] sim_issue_unit;
+
+    always_comb begin
+        for (int bank = 0; bank < BANKS; bank++) begin
+            sim_issue_unit[bank] = '0;
+            for (int unit = 0; unit < FU_COUNT; unit++) begin
+                logic [LANES:0] e_bits;
+
+                for (int n = 0; n <= LANES; n++) begin
+                    logic use_m1;
+
+                    use_m1 = use_req_plan && (resp_valid ? early_after_no_ready_r1[n] : early_after_no_ready_r0[n]);
+                    e_bits[n] = use_m1 ? plan_mem1[n].enters[bank][unit] : plan_mem0[n].enters[bank][unit];
+                end
+                if (|(decision.issues & e_bits)) begin
+                    sim_issue_unit[bank] = sim_issue_unit[bank] | fu_index_t'(unit);
+                end
+            end
+        end
+    end
+
+    function automatic logic [LANES:0] first_early_bit(input logic [LANES:0] mask);
+        logic [LANES:0] res;
+
+        for (int k = 0; k <= LANES; k++) begin
+            res[k] = mask[k] && !(|(mask & ~({(LANES + 1){1'b1}} << k)));
+        end
+        return res;
+    endfunction
+
     always @(posedge clk or negedge n_rst) begin
+        logic [LANES:0] early_one_hot;
+
+        early_one_hot = first_early_bit(early_chain.early);
         for (int outcome = 0; outcome < OUTCOMES; outcome++) begin
-            if (n_rst && memory_immediate.valid == (outcome != OUTCOME_NONE) &&
-                    (early_chain.early != request_choices[outcome].early ||
-                    early_chain.early != final_choices[outcome].early)) begin
+            if (n_rst && outcome == int'(outcome_sel) &&
+                    ((early_one_hot & {(LANES + 1){early_possible_alone}}) !=
+                        (first_early_bit(request_choices[outcome].early) & {(LANES + 1){early_possible_alone}}) ||
+                    (early_one_hot & {(LANES + 1){early_possible_alone}}) !=
+                        (first_early_bit(final_choices[outcome].early) & {(LANES + 1){early_possible_alone}}))) begin
                 $fatal(1, "execute: commit chains disagree on the early memory issue");
+            end
+        end
+        if (n_rst && MEM_OP_LAT == 1 && memory_head_valid && memory_head.wait_valid &&
+                wait_offset_r !== tag_offset(memory_head.wait_tag, head)) begin
+            $fatal(1, "execute: wait_offset_r %0d disagrees with wait_tag - head %0d",
+                wait_offset_r, tag_offset(memory_head.wait_tag, head));
+        end
+        for (int bank = 0; bank < BANKS; bank++) begin
+            if (n_rst && (record_row_r[bank] != first_row(current_tag, bank) ||
+                    lane_row_r[bank] != first_row(head, bank))) begin
+                $fatal(1, "execute: registered bank rows disagree with head/current_tag");
+            end
+            if (n_rst && record_written[record_tag[bank]] &&
+                    record_meta_r[bank] !== meta_ff[bank][record_row_r[bank]]) begin
+                $fatal(1, "execute: record_meta_r[%0d] disagrees with meta_ff", bank);
+            end
+            if (n_rst && record_written[record_tag[bank]] && record_meta_r[bank].predicted_taken &&
+                    record_meta_r[bank].pred_hits_trap !== (record_entry[bank].predicted_target == trap_target)) begin
+                $fatal(1, "execute: pred_hits_trap[%0d] disagrees with predicted_target == trap_target", bank);
+            end
+        end
+        for (int k = 0; k < LANES; k++) begin
+            if (n_rst && lane[k].occupied &&
+                    (lane_control_r[k] !== control_ff[lane_tag[k][0]][lane_tag[k][TAG_W-1:1]] ||
+                     lane_in_lsq_r[k] !== entry_in_lsq[lane_tag[k]] ||
+                     lane_done_r[k] !== entry_done[lane_tag[k]])) begin
+                $fatal(1, "execute: registered lane[%0d] state disagrees with per-tag arrays", k);
+            end
+        end
+        for (int u = 0; u < INT_UNITS; u++) begin
+            if (n_rst && unit_stalled[u] && result_written[u][unit_front[u]] &&
+                    (front_has_branch_r[u] !== (front_outcome[u].reason != BRANCH_NONE) ||
+                     front_changes_r[u] !== branch_changes_stream(front_outcome[u].reason))) begin
+                $fatal(1, "execute: registered front outcome flags disagree for int unit %0d", u);
+            end
+        end
+        for (int j = 0; j < ISSUE_LIMIT; j++) begin
+            int bank;
+
+            bank = (BANKS > 1) ? int'(issue_tag[j][0]) : 0;
+            if (n_rst && stored_valid_p[j] != stored_slot[bank].valid) begin
+                $fatal(1, "execute: stored_valid_p[%0d] disagrees with stored_slot[%0d]", j, bank);
+            end
+            if (n_rst && stored_slot[bank].valid &&
+                    stored_meta_p[j] != extract_meta(stored_uop[bank][stored_slot[bank].lane && WIDTH > 1])) begin
+                $fatal(1, "execute: stored_meta_p[%0d] disagrees with stored_uop[%0d]", j, bank);
             end
         end
         if (n_rst && memory_immediate.valid && memory_response.valid) begin
@@ -2525,7 +4011,7 @@ module execute
                         holds = 1'b1;
                     end
                 end
-                if (n_rst && early_chain.early[iteration] && holds) begin
+                if (n_rst && memory_request_ready && early_possible_alone && early_one_hot[iteration] && holds) begin
                     $fatal(1, "execute: access %0d enters the memory unit ahead of entry %0d, which holds it back",
                         memory_head.tag, head + tag_t'(ahead));
                 end
@@ -2539,6 +4025,12 @@ module execute
         if (n_rst && early_possible && !front_access) begin
             $fatal(1, "execute: entry %0d could enter the memory unit without waiting for it", memory_front_tag);
         end
+        for (int u = 0; u < FU_COUNT; u++) begin
+            if (n_rst && unit_stalled[u] && unit_front_dist_r[u] !== tag_t'(unit_front[u] - head)) begin
+                $fatal(1, "execute: unit_front_dist_r[%0d] %0d disagrees with unit_front - head %0d",
+                    u, unit_front_dist_r[u], tag_t'(unit_front[u] - head));
+            end
+        end
         if (n_rst && can_reserve != (input_flush || int'(buffer_row_t'(tail_after - next_stored_head)) < BUFFER)) begin
             $fatal(1, "execute: can_reserve %0d with %0d groups left in the input buffer", can_reserve,
                 buffer_row_t'(tail_after - next_stored_head));
@@ -2550,10 +4042,30 @@ module execute
             $fatal(1, "execute: group_in holds only wrong-stream micro-ops behind a current-stream one");
         end
         for (int bank = 0; bank < BANKS; bank++) begin
+            for (int source = 0; source < 2; source++) begin
+                if (n_rst && bank_issued[bank] && operand_same_cycle[bank][source] &&
+                        cand0_unit != sim_issue_unit[operand_writer[bank][source][0]]) begin
+                    $fatal(1, "execute: cand0_unit %0d disagrees with issue_unit %0d",
+                        cand0_unit, sim_issue_unit[operand_writer[bank][source][0]]);
+                end
+            end
             if (n_rst && decision.commits[bank] && !decision.traps[bank] && record_entry[bank].kind == KIND_CSR &&
                     record_entry[bank].write_rd && !record_entry[bank].serialize_after) begin
                 $fatal(1, "execute: a CSR micro-op without serialize_after has no path to its consumers");
             end
+        end
+        if (n_rst && FAST_UNIT_MAP && issued[0] && query_writes[0] && query_rd[0] != '0 &&
+                cand0_unit != sim_issue_unit[tail[0]]) begin
+            $fatal(1, "execute: cand0_unit %0d disagrees with sim_issue_unit %0d",
+                cand0_unit, sim_issue_unit[tail[0]]);
+        end
+        if (n_rst && FAST_UNIT_MAP && issued[1] && query_writes[1] && query_rd[1] != '0 &&
+                cand1_unit != sim_issue_unit[!tail[0]]) begin
+            $fatal(1, "execute: cand1_unit %0d disagrees with sim_issue_unit %0d",
+                cand1_unit, sim_issue_unit[!tail[0]]);
+        end
+        if (n_rst && INT_UNITS == 2 && datapath_push[1] && int1_bank != !plan.enters[0][1]) begin
+            $fatal(1, "execute: int1_bank %0d disagrees with plan bank %0d", int1_bank, !plan.enters[0][1]);
         end
     end
 `endif

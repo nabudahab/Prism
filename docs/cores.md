@@ -15,7 +15,7 @@ Choose a core for your SoC, then add a NOR instruction to the Base core.
 | --- | --- | --- | --- |
 | Base | Five-stage pipeline, single issue | RV32I or RV32E; optional M, A and C; Zicsr and Zifencei | Several tiles on `atomic_snoop`, or one tile on `direct` |
 | Singlecycle | One instruction at a time | RV32I or RV32E; optional A and C; Zicsr and Zifencei | Like Base |
-| Minor | Four-stage in-order pipeline modelled on gem5's MinorCPU, up to two instructions per cycle | RV32I or RV32E with C; optional M; Zicsr and Zifencei | One tile on `direct` |
+| Minor | Four-stage in-order pipeline modelled on gem5's MinorCPU, up to two instructions per cycle | RV32I or RV32E with C; optional M; Zicsr and Zifencei | Several tiles on `atomic_snoop`, or one tile on `direct` |
 | Hazard3 | Pinned upstream pipelined CPU with PMP and optional U mode | Configurable RV32I/E, M, A, C, B and [Z extensions](hazard3.md#native-cpu-reference) | Like Base |
 | SERV | Pinned upstream bit-serial CPU, 1 or 4 operand bits per clock | RV32I; Zicsr and Zifencei | Like Base |
 
@@ -45,8 +45,8 @@ and two uncached transports, so every tile fetches across the shared fabric and
 throughput depends on the fabric and workload. Account for
 [interrupt-controller capacity and per-hart stacks](configuration.md#3-change-the-tile-count-or-fabric) when sizing an array.
 
-Minor publishes up to two retirement records per cycle. [Use Minor](minor.md) runs its supplied SoC,
-`configs/minor.toml`, and lists its pipeline settings.
+Each Minor hart publishes up to two retirement records per cycle. [Use Minor](minor.md)
+covers the supplied one-tile SoC, a two-hart program and the pipeline settings.
 
 SERV is the smallest supplied core. It takes many clocks per instruction, and its supplied tile
 uses two uncached transports. [Use SERV](serv.md) installs its source and selects its datapath width.

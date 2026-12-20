@@ -106,7 +106,9 @@ module branch_predictor #(
     parameter int COMMIT_WINDOW = 2,
     parameter int BP_COUNTERS = core_uarch_pkg::BP_COUNTERS,
     parameter int BTB_ENTRIES = core_uarch_pkg::BTB_ENTRIES,
-    parameter int RAS_ENTRIES = core_uarch_pkg::RAS_ENTRIES
+    parameter int RAS_ENTRIES = core_uarch_pkg::RAS_ENTRIES,
+    parameter bit BANKED_BTB = 1'b0,
+    parameter bit CONSECUTIVE_LANES = 1'b0
 ) (
     input  logic clk,
     input  logic n_rst,
@@ -119,7 +121,9 @@ module branch_predictor #(
     output pipeline_pkg::predictor_id_t [core_uarch_pkg::DECODE_WIDTH-1:0] predict_id,
     input  logic [core_uarch_pkg::DECODE_WIDTH-1:0] allocate_if_sent,
     input  logic allocate_enable,
-    input  pipeline_pkg::branch_t outcome
+    input  pipeline_pkg::branch_t outcome,
+    input  riscv_pkg::word_t lookup_line0, // start_pc when CONSECUTIVE_LANES is set
+    input  riscv_pkg::word_t lookup_line1 // next 8-byte line address when CONSECUTIVE_LANES is set
 );
     import riscv_pkg::*;
     import core_uarch_pkg::*;
@@ -232,8 +236,8 @@ module branch_predictor #(
     // Counters: words of four, with a valid bit per word standing for the
     // reset value 0, so the table itself needs no reset. One word is written
     // per cycle. Each lookup lane has a read port and the table's update one.
+    localparam bit USE_BANKED_BTB = BANKED_BTB && (BUILT_LANES == 2) && (BTB_INDEX_W >= 4);
     (* ram_style = "distributed" *) counter_word_t counter_words [COUNTER_WORDS];
-    (* ram_style = "distributed" *) btb_entry_t btb [1 << BTB_INDEX_W];
 
     // Valid bits of both tables are in distributed RAM, a group of entries per
     // word. A flip-flop per group says that its word is written since the
@@ -277,7 +281,9 @@ module branch_predictor #(
     record_id_t next_id; // id the next record takes
     counter_index_t [RECORDS-1:0] record_counter; // the counter the record trains
     logic [RECORDS-1:0][1:0] record_value; // its value after the record's update
+    logic [RECORDS-1:0] ras_used_ff; // record pushed or popped the RAS
     logic [RECORDS-1:0] ras_popped;
+    logic [RECORDS-1:0] ras_undo_valid; // popped RAS entry's valid bit
     ras_index_t [RECORDS-1:0] ras_before; // tos when the record was predicted
     logic [RECORDS-1:0] undo_pending; // removed pop whose RAS entry is not restored yet
     slot_t undo_start; // slot of the last squashing record
@@ -311,7 +317,7 @@ module branch_predictor #(
     logic update;
     logic squash_taken; // gem5's actually_taken argument of squash
     logic own_recorded;
-    record_id_t own_id;
+    (* max_fanout = 16 *) record_id_t own_id;
     slot_t own_slot;
     logic own_ras_used; // the record pushed or popped
     logic own_undo; // the record's own RAS operation is undone (not taken)
@@ -319,6 +325,9 @@ module branch_predictor #(
     logic younger_exist;
     logic btb_write;
 
+    record_id_t next_id_m1;
+
+    assign next_id_m1 = next_id - 1'b1;
     assign outcome_usable = outcome.valid_instruction && outcome.tried_predict;
     assign squash = outcome_usable && (outcome.reason == BRANCH_UNPREDICTED ||
         outcome.reason == BRANCH_BAD_PREDICTION || outcome.reason == BRANCH_BAD_TARGET);
@@ -330,10 +339,10 @@ module branch_predictor #(
     assign own_slot = slot_of(own_id);
     assign younger_from = from_head(own_id + 1'b1);
     assign own_undo = squash && own_recorded && !squash_taken && own_ras_used;
-    assign younger_exist = own_id + 1'b1 != next_id;
+    assign younger_exist = own_id != next_id_m1;
     assign btb_write = squash && squash_taken && !outcome.is_return;
 
-    record_id_t done_view; // done after this cycle's update
+    (* max_fanout = 16 *) record_id_t done_view; // done after this cycle's update
     logic [1:0] own_previous; // value of own_id's counter before the record's update
     logic [1:0] own_value; // and after it, with the outcome's direction
 
@@ -342,43 +351,63 @@ module branch_predictor #(
 
     logic [RECORDS-1:0] younger; // records removed by this cycle's squash
 
-    // Ids own_id + 1 up to next_id - 1 as slots; with younger_exist, equal
-    // end points mean all RECORDS slots.
+    // Ids own_id + 1 up to next_id - 1 as slots without adding 1 to late own_id;
+    // with younger_exist, equal end points mean all RECORDS slots.
     always_comb begin : classify
-        slot_t first;
         slot_t last_end;
+        slot_t last_end_m1;
+        logic own_at_top;
+        logic first_lt_end;
         logic after_first;
         logic before_end;
 
-        first = slot_of(own_id + 1'b1);
         last_end = slot_of(next_id);
+        last_end_m1 = slot_of(next_id_m1);
+        own_at_top = own_slot == slot_t'(RECORDS - 1);
+        first_lt_end = (last_end != '0) && (own_at_top || own_slot < last_end_m1);
         for (int slot = 0; slot < RECORDS; slot++) begin
-            after_first = slot_t'(slot) >= first;
+            after_first = own_at_top || slot_t'(slot) > own_slot;
             before_end = slot_t'(slot) < last_end;
             younger[slot] = squash && younger_exist &&
-                (first < last_end ? after_first && before_end : after_first || before_end);
+                (first_lt_end ? (after_first && before_end) : (after_first || before_end));
         end
     end
 
-    // The records that hold counter values: held by slot, [head, next_id), and
-    // committed, [head, done_view). Ids go up with the slot, and those that
-    // wrapped around to the slots below head's are the youngest.
+    // The records that hold counter values: held by slot, [head, next_id),
+    // already committed, [head, done), and newly committed, [done, done_view).
+    // Ids go up with the slot, and those that wrapped around to slots below
+    // head's are the youngest.
     logic [RECORDS-1:0] held;
-    logic [RECORDS-1:0] committed;
-    logic [RECORDS-1:0] wrapped;
+    logic [RECORDS-1:0] already_committed_r;
+    logic [RECORDS-1:0] newly_committed;
+    logic [RECORDS-1:0] wrapped_r;
+    logic [RECORDS-1:0] record_dir; // MSB (direction bit) of each record's counter value
 
     always_comb begin : holders
         logic before_next;
-        logic before_done;
+        logic before_done_reg;
+        logic le_own;
+        logic after_done_reg;
+        logic head_lt_next;
+        logic done_le_own;
+        logic has_new_commits;
+        record_id_t done_minus1;
 
+        head_lt_next = slot_of(head) < slot_of(next_id);
+        done_minus1 = done - 1'b1;
+        done_le_own = slot_of(done) <= own_slot;
+        has_new_commits = update && own_id != done_minus1;
         for (int slot = 0; slot < RECORDS; slot++) begin
-            wrapped[slot] = slot_t'(slot) < slot_of(head);
             before_next = slot_t'(slot) < slot_of(next_id);
-            before_done = slot_t'(slot) < slot_of(done_view);
+            before_done_reg = slot_t'(slot) < slot_of(done);
+            le_own = slot_t'(slot) <= own_slot;
+            after_done_reg = !before_done_reg;
             held[slot] = next_id != head &&
-                (slot_of(head) < slot_of(next_id) ? !wrapped[slot] && before_next : !wrapped[slot] || before_next);
-            committed[slot] = done_view != head &&
-                (slot_of(head) < slot_of(done_view) ? !wrapped[slot] && before_done : !wrapped[slot] || before_done);
+                (head_lt_next ? !wrapped_r[slot] && before_next : !wrapped_r[slot] || before_next);
+            // Equivalent to [done, own_id + 1) without adding 1 to own_id on the lookup path.
+            newly_committed[slot] = has_new_commits &&
+                (done_le_own ? after_done_reg && le_own : after_done_reg || le_own);
+            record_dir[slot] = record_value[slot][1];
         end
     end
 
@@ -386,6 +415,11 @@ module branch_predictor #(
         logic found;
         logic [1:0] value;
     } held_counter_t;
+
+    typedef struct packed {
+        logic found;
+        logic value;
+    } held_dir_t;
 
     // Value of the youngest matching record, from a tree of pairs. The upper
     // half of a node is younger unless only the lower half has wrapped.
@@ -410,12 +444,134 @@ module branch_predictor #(
         return '{found: found[0], value: value[0]};
     endfunction
 
+    // Highest-index matching bit in a flat bit-vector (radix-4 for RECORDS=32).
+    function automatic held_dir_t highest_dir(input logic [RECORDS-1:0] match, input logic [RECORDS-1:0] dirs);
+        if (RECORDS == 32) begin
+            logic [7:0] f1;
+            logic [7:0] d1;
+            logic [1:0] f2;
+            logic [1:0] d2;
+            held_dir_t res;
+
+            for (int g = 0; g < 8; g++) begin
+                logic [3:0] m4;
+                logic [3:0] d4;
+
+                m4 = match[4*g +: 4];
+                d4 = dirs[4*g +: 4];
+                f1[g] = |m4;
+                d1[g] = m4[3] ? d4[3] : (m4[2] ? d4[2] : (m4[1] ? d4[1] : d4[0]));
+            end
+            for (int g = 0; g < 2; g++) begin
+                logic [3:0] m4;
+                logic [3:0] d4;
+
+                m4 = f1[4*g +: 4];
+                d4 = d1[4*g +: 4];
+                f2[g] = |m4;
+                d2[g] = m4[3] ? d4[3] : (m4[2] ? d4[2] : (m4[1] ? d4[1] : d4[0]));
+            end
+            res.found = |f2;
+            res.value = f2[1] ? d2[1] : d2[0];
+            return res;
+        end
+        else if (RECORDS == 16) begin
+            logic [3:0] f1;
+            logic [3:0] d1;
+            held_dir_t res;
+
+            for (int g = 0; g < 4; g++) begin
+                logic [3:0] m4;
+                logic [3:0] d4;
+
+                m4 = match[4*g +: 4];
+                d4 = dirs[4*g +: 4];
+                f1[g] = |m4;
+                d1[g] = m4[3] ? d4[3] : (m4[2] ? d4[2] : (m4[1] ? d4[1] : d4[0]));
+            end
+            res.found = |f1;
+            res.value = f1[3] ? d1[3] : (f1[2] ? d1[2] : (f1[1] ? d1[1] : d1[0]));
+            return res;
+        end
+        else begin
+            logic [RECORDS-1:0] found;
+            logic [RECORDS-1:0] dir;
+
+            found = match;
+            dir = dirs;
+            for (int level = 0; level < SLOT_W; level++) begin
+                for (int node = 0; node < (RECORDS >> (level + 1)); node++) begin
+                    dir[node] = found[2*node+1] ? dir[2*node+1] : dir[2*node];
+                    found[node] = found[2*node] || found[2*node+1];
+                end
+            end
+            return '{found: found[0], value: dir[0]};
+        end
+    endfunction
+
+    // 1-bit variant for direction lookup: splits wrapped and unwrapped slots so
+    // each half reduces with a flat MSB-priority tree without wrap checks.
+    function automatic held_dir_t youngest_dir(input logic [RECORDS-1:0] match, input logic [RECORDS-1:0] after_wrap,
+            input logic [RECORDS-1:0] dirs);
+        held_dir_t lo_res;
+        held_dir_t hi_res;
+
+        lo_res = highest_dir(match & after_wrap, dirs);
+        hi_res = highest_dir(match & ~after_wrap, dirs);
+        return '{found: lo_res.found || hi_res.found, value: lo_res.found ? lo_res.value : hi_res.value};
+    endfunction
+
     // Lookups. Lane state is chained through the RAS view; the counter and
     // BTB reads are independent per lane.
+    localparam bit USE_CONSEC_BTB = CONSECUTIVE_LANES && BANKED_BTB && (LANES == 2) &&
+        (BTB_INDEX_W >= 4) && (PC_ZERO_BITS == 1);
     logic [LANES-1:0] lane_direction; // upper counter bit: a conditional branch is predicted taken
     logic [LANES-1:0][1:0] lane_previous; // the counter after every held record
+    logic [LANES-1:0][BTB_INDEX_W-1:0] lane_btb_set;
     btb_entry_t [LANES-1:0] lane_btb;
     logic [LANES-1:0] lane_btb_valid;
+    logic [LANES-1:0] lane_btb_tag_hit;
+    word_t [3:0] consec_bank_pc;
+    logic [3:0][1:0] consec_bank_stored;
+
+    if (USE_CONSEC_BTB) begin : consec_line_tables
+        logic [1:0] h0;
+        logic [31:3] l0;
+        logic [31:3] l1;
+        word_index_t widx0;
+        word_index_t widx1;
+        counter_word_t cw0;
+        counter_word_t cw1;
+        logic cw0_valid;
+        logic cw1_valid;
+
+        assign h0 = lookup_line0[2:1];
+        assign l0 = lookup_line0[31:3];
+        assign l1 = lookup_line1[31:3];
+        assign consec_bank_pc[0] = {(h0 != 2'd0) ? l1 : l0, 2'd0, 1'b0};
+        assign consec_bank_pc[1] = {(h0 == 2'd3) ? l1 : l0, 2'd1, 1'b0};
+        assign consec_bank_pc[2] = {l0, 2'd2, 1'b0};
+        assign consec_bank_pc[3] = {l0, 2'd3, 1'b0};
+
+        assign widx0 = l0[WORD_INDEX_W+2:3];
+        assign widx1 = l1[WORD_INDEX_W+2:3];
+        assign cw0 = counter_words[widx0];
+        assign cw1 = counter_words[widx1];
+        assign cw0_valid = word_group_written[widx0[WORD_INDEX_W-1:WORD_GROUP_W]] &&
+            word_masks[widx0[WORD_INDEX_W-1:WORD_GROUP_W]][widx0[WORD_GROUP_W-1:0]];
+        assign cw1_valid = word_group_written[widx1[WORD_INDEX_W-1:WORD_GROUP_W]] &&
+            word_masks[widx1[WORD_INDEX_W-1:WORD_GROUP_W]][widx1[WORD_GROUP_W-1:0]];
+
+        assign consec_bank_stored[0] = (h0 != 2'd0) ? (cw1[1:0] & {2{cw1_valid}}) : (cw0[1:0] & {2{cw0_valid}});
+        assign consec_bank_stored[1] = (h0 == 2'd3) ? (cw1[3:2] & {2{cw1_valid}}) : (cw0[3:2] & {2{cw0_valid}});
+        assign consec_bank_stored[2] = cw0[5:4] & {2{cw0_valid}};
+        assign consec_bank_stored[3] = cw0[7:6] & {2{cw0_valid}};
+    end
+    else begin : no_consec_line_tables
+        assign consec_bank_pc = '0;
+        assign consec_bank_stored = '0;
+    end
+
     logic room; // a record is free for next_id
     logic room_for_two; // and one for next_id + 1
     logic [LANES-1:0] lane_recorded;
@@ -432,27 +588,33 @@ module branch_predictor #(
         logic [1:0] stored; // the table's counter
         logic [RECORDS-1:0] match;
         held_counter_t from_held;
-        held_counter_t from_committed;
+        held_dir_t from_old_committed;
+        held_dir_t from_new_committed;
+        logic old_direction;
 
         assign index = counter_index(lookup_pc[lane]);
         assign word_index = index[COUNTER_INDEX_W-1:2];
         assign word = counter_words[word_index];
         assign word_mask = word_masks[word_index[WORD_INDEX_W-1:WORD_GROUP_W]];
-        assign stored = counter_of(word, index) &
-            {2{word_group_written[word_index[WORD_INDEX_W-1:WORD_GROUP_W]] && word_mask[word_index[WORD_GROUP_W-1:0]]}};
+        assign stored = USE_CONSEC_BTB ?
+            consec_bank_stored[lookup_pc[lane][2:1]] :
+            (counter_of(word, index) &
+                {2{word_group_written[word_index[WORD_INDEX_W-1:WORD_GROUP_W]] && word_mask[word_index[WORD_GROUP_W-1:0]]}});
 
         always_comb begin : search
             for (int slot = 0; slot < RECORDS; slot++) begin
                 match[slot] = record_counter[slot] == index;
             end
-            from_held = youngest(match & held, wrapped, record_value);
-            from_committed = youngest(match & committed, wrapped, record_value);
+            from_held = youngest(match & held, wrapped_r, record_value);
+            from_old_committed = youngest_dir(match & already_committed_r, wrapped_r, record_dir);
+            from_new_committed = youngest_dir(match & newly_committed, wrapped_r, record_dir);
             lane_previous[lane] = from_held.found ? from_held.value : stored;
-            lane_direction[lane] = from_committed.found ? from_committed.value[1] : stored[1];
+            old_direction = from_old_committed.found ? from_old_committed.value : stored[1];
+            lane_direction[lane] = from_new_committed.found ? from_new_committed.value : old_direction;
         end
 
         assign set = btb_index(lookup_pc[lane]);
-        assign lane_btb[lane] = btb[set];
+        assign lane_btb_set[lane] = set;
         assign set_mask = btb_masks[set[BTB_INDEX_W-1:BTB_GROUP_W]];
         assign lane_btb_valid[lane] = btb_group_written[set[BTB_INDEX_W-1:BTB_GROUP_W]] &&
             set_mask[set[BTB_GROUP_W-1:0]];
@@ -486,7 +648,9 @@ module branch_predictor #(
             lane_popped[lane] = view_entry;
             lane_push_index[lane] = view_top + 1'b1;
 
-            btb_hit = lane_btb_valid[lane] && lane_btb[lane].tag == btb_tag(lookup_pc[lane]) &&
+            btb_hit = (USE_CONSEC_BTB ?
+                    lane_btb_tag_hit[lane] :
+                    (lane_btb_valid[lane] && lane_btb[lane].tag == btb_tag(lookup_pc[lane]))) &&
                 (!lookup_flags[lane].conditional || lane_direction[lane]);
             ras_hit = returns[lane] && view_entry.valid;
             predict_target[lane] = lookup_fall_through[lane];
@@ -538,10 +702,9 @@ module branch_predictor #(
     logic [1:0][WINDOW_PORTS-1:0][1:0] bank_value;
     logic [1:0][WINDOW_PORTS-1:0] bank_changes;
     logic [1:0][1:0] bank_previous; // at own_id
-    logic [1:0] bank_ras_used; // at own_id
-    ras_undo_t [1:0] bank_undo; // at undo_slot
+    word_t [1:0] bank_undo_address; // at undo_slot
 
-    assign own_ras_used = bank_ras_used[own_id[0]];
+    assign own_ras_used = ras_used_ff[own_slot];
     assign own_previous = bank_previous[own_id[0]];
     assign orphan_due = orphan_pending && orphan_before == head;
 
@@ -608,8 +771,88 @@ module branch_predictor #(
 
     logic [BTB_INDEX_W-1:0] btb_write_set;
     btb_mask_t btb_write_mask;
+    btb_entry_t btb_write_entry;
 
     assign btb_write_set = btb_index(outcome.pc);
+    assign btb_write_entry = '{tag: btb_tag(outcome.pc), target: outcome.target};
+
+    if (USE_BANKED_BTB) begin : banked_btb
+        // Consecutive fetch2 lanes differ by 2 or 4 bytes, so pc[2:1] (the low
+        // two BTB index bits) never collide across lanes. Four 1R1W banks cut
+        // BTB LUTRAM usage in half. With CONSECUTIVE_LANES each bank's address,
+        // valid bit and tag compare come straight from lookup_line0/line1
+        // without waiting for instruction extraction on lane 1.
+        localparam int BTB_BANK_W = BTB_INDEX_W - 2;
+        btb_entry_t [3:0] bank_out;
+        logic [3:0] bank_tag_hit;
+
+        for (genvar bank = 0; bank < 4; bank++) begin : btb_banks
+            (* max_fanout = 16 *) logic [BTB_BANK_W-1:0] bank_raddr;
+            logic [BTB_INDEX_W-1:0] bank_set;
+            btb_mask_t bank_mask;
+            logic bank_valid;
+
+            assign bank_set = btb_index(consec_bank_pc[bank]);
+            assign bank_raddr = USE_CONSEC_BTB ?
+                bank_set[BTB_INDEX_W-1:2] :
+                ((lane_btb_set[0][1:0] == 2'(bank)) ?
+                    lane_btb_set[0][BTB_INDEX_W-1:2] : lane_btb_set[1][BTB_INDEX_W-1:2]);
+            assign bank_mask = btb_masks[bank_set[BTB_INDEX_W-1:BTB_GROUP_W]];
+            assign bank_valid = btb_group_written[bank_set[BTB_INDEX_W-1:BTB_GROUP_W]] &&
+                bank_mask[bank_set[BTB_GROUP_W-1:0]];
+            assign bank_tag_hit[bank] = bank_valid && (bank_out[bank].tag == btb_tag(consec_bank_pc[bank]));
+
+            lut_ram #(
+                .WIDTH($bits(btb_entry_t)),
+                .ADDRESS_WIDTH(BTB_BANK_W),
+                .READ_PORTS(1)
+            ) entries (
+                .clk(clk),
+                .write_enable(btb_write && btb_write_set[1:0] == 2'(bank)),
+                .write_address(btb_write_set[BTB_INDEX_W-1:2]),
+                .write_data(btb_write_entry),
+                .read_address(bank_raddr),
+                .read_data(bank_out[bank])
+            );
+        end
+
+        for (genvar lane = 0; lane < BUILT_LANES; lane++) begin : btb_lane_mux
+            assign lane_btb[lane] = bank_out[lane_btb_set[lane][1:0]];
+            assign lane_btb_tag_hit[lane] = bank_tag_hit[lane_btb_set[lane][1:0]];
+        end
+
+`ifndef SYNTHESIS
+        always @(posedge clk or negedge n_rst) begin
+            if (n_rst && lookup_valid[0] && lookup_valid[1] &&
+                    lane_btb_set[0][1:0] == lane_btb_set[1][1:0]) begin
+                $fatal(1, "branch_predictor: banked BTB collision on pc %h and %h",
+                    lookup_pc[0], lookup_pc[1]);
+            end
+            if (n_rst && USE_CONSEC_BTB) begin
+                for (int lane = 0; lane < BUILT_LANES; lane++) begin
+                    if (lookup_valid[lane] && consec_bank_pc[lookup_pc[lane][2:1]] !== lookup_pc[lane]) begin
+                        $fatal(1, "branch_predictor: consecutive bank PC mismatch lane %0d: %h vs %h",
+                            lane, consec_bank_pc[lookup_pc[lane][2:1]], lookup_pc[lane]);
+                    end
+                end
+            end
+        end
+`endif
+    end
+    else begin : plain_btb
+        (* ram_style = "distributed" *) btb_entry_t btb [1 << BTB_INDEX_W];
+
+        always_ff @(posedge clk) begin
+            if (btb_write) begin
+                btb[btb_write_set] <= btb_write_entry;
+            end
+        end
+
+        for (genvar lane = 0; lane < BUILT_LANES; lane++) begin : btb_lane_read
+            assign lane_btb[lane] = btb[lane_btb_set[lane]];
+            assign lane_btb_tag_hit[lane] = 1'b0;
+        end
+    end
 
     always_comb begin : btb_mask_update
         btb_write_mask = btb_masks[btb_write_set[BTB_INDEX_W-1:BTB_GROUP_W]] &
@@ -623,7 +866,6 @@ module branch_predictor #(
             word_masks[table_index[COUNTER_INDEX_W-1:2+WORD_GROUP_W]] <= table_mask;
         end
         if (btb_write) begin
-            btb[btb_write_set] <= '{tag: btb_tag(outcome.pc), target: outcome.target};
             btb_masks[btb_write_set[BTB_INDEX_W-1:BTB_GROUP_W]] <= btb_write_mask;
         end
     end
@@ -649,32 +891,189 @@ module branch_predictor #(
     logic [RECORDS-1:0] undo_candidates;
     slot_t undo_from;
     logic undo_step;
-    slot_t undo_slot;
+    (* max_fanout = 16 *) slot_t undo_slot;
 
-    // Index of the lowest set bit, from a tree of pairs; meaningless when none
-    // is set.
-    function automatic slot_t lowest(input logic [RECORDS-1:0] bits);
-        logic [RECORDS-1:0] found; // per node of the level: a bit is set below it
-        slot_t [RECORDS-1:0] index; // and the lowest one's index in the node
+    typedef struct packed {
+        logic found;
+        slot_t index;
+        ras_index_t tos;
+        logic valid;
+    } lowest_res_t;
 
-        found = bits;
-        index = '0;
-        for (int level = 0; level < SLOT_W; level++) begin
-            for (int node = 0; node < (RECORDS >> (level + 1)); node++) begin
-                index[node] = found[2*node] ? index[2*node] : index[2*node+1];
-                index[node][level] = !found[2*node];
-                found[node] = found[2*node] || found[2*node+1];
+    // Lowest set bit together with its RAS tos and valid bit (radix-4 for
+    // RECORDS=32), avoiding a 32:1 mux after undo_slot settles.
+    function automatic lowest_res_t lowest_with_found(
+        input logic [RECORDS-1:0] bits,
+        input ras_index_t [RECORDS-1:0] tos_arr,
+        input logic [RECORDS-1:0] val_arr
+    );
+        lowest_res_t res;
+
+        if (RECORDS == 32) begin
+            logic [7:0] f1;
+            logic [7:0][1:0] i1;
+            ras_index_t [7:0] t1;
+            logic [7:0] v1;
+            logic [1:0] f2;
+            logic [1:0][3:0] i2;
+            ras_index_t [1:0] t2;
+            logic [1:0] v2;
+
+            for (int g = 0; g < 8; g++) begin
+                logic [3:0] b4;
+
+                b4 = bits[4*g +: 4];
+                f1[g] = |b4;
+                if (b4[0]) begin
+                    i1[g] = 2'd0;
+                    t1[g] = tos_arr[4*g + 0];
+                    v1[g] = val_arr[4*g + 0];
+                end
+                else if (b4[1]) begin
+                    i1[g] = 2'd1;
+                    t1[g] = tos_arr[4*g + 1];
+                    v1[g] = val_arr[4*g + 1];
+                end
+                else if (b4[2]) begin
+                    i1[g] = 2'd2;
+                    t1[g] = tos_arr[4*g + 2];
+                    v1[g] = val_arr[4*g + 2];
+                end
+                else begin
+                    i1[g] = 2'd3;
+                    t1[g] = tos_arr[4*g + 3];
+                    v1[g] = val_arr[4*g + 3];
+                end
             end
+            for (int g = 0; g < 2; g++) begin
+                logic [3:0] b4;
+
+                b4 = f1[4*g +: 4];
+                f2[g] = |b4;
+                if (b4[0]) begin
+                    i2[g] = {2'd0, i1[4*g + 0]};
+                    t2[g] = t1[4*g + 0];
+                    v2[g] = v1[4*g + 0];
+                end
+                else if (b4[1]) begin
+                    i2[g] = {2'd1, i1[4*g + 1]};
+                    t2[g] = t1[4*g + 1];
+                    v2[g] = v1[4*g + 1];
+                end
+                else if (b4[2]) begin
+                    i2[g] = {2'd2, i1[4*g + 2]};
+                    t2[g] = t1[4*g + 2];
+                    v2[g] = v1[4*g + 2];
+                end
+                else begin
+                    i2[g] = {2'd3, i1[4*g + 3]};
+                    t2[g] = t1[4*g + 3];
+                    v2[g] = v1[4*g + 3];
+                end
+            end
+            res.found = f2[0] || f2[1];
+            res.index = f2[0] ? {1'b0, i2[0]} : {1'b1, i2[1]};
+            res.tos = f2[0] ? t2[0] : t2[1];
+            res.valid = f2[0] ? v2[0] : v2[1];
+            return res;
         end
-        return index[0];
+        else if (RECORDS == 16) begin
+            logic [3:0] f1;
+            logic [3:0][1:0] i1;
+            ras_index_t [3:0] t1;
+            logic [3:0] v1;
+
+            for (int g = 0; g < 4; g++) begin
+                logic [3:0] b4;
+
+                b4 = bits[4*g +: 4];
+                f1[g] = |b4;
+                if (b4[0]) begin
+                    i1[g] = 2'd0;
+                    t1[g] = tos_arr[4*g + 0];
+                    v1[g] = val_arr[4*g + 0];
+                end
+                else if (b4[1]) begin
+                    i1[g] = 2'd1;
+                    t1[g] = tos_arr[4*g + 1];
+                    v1[g] = val_arr[4*g + 1];
+                end
+                else if (b4[2]) begin
+                    i1[g] = 2'd2;
+                    t1[g] = tos_arr[4*g + 2];
+                    v1[g] = val_arr[4*g + 2];
+                end
+                else begin
+                    i1[g] = 2'd3;
+                    t1[g] = tos_arr[4*g + 3];
+                    v1[g] = val_arr[4*g + 3];
+                end
+            end
+            res.found = |f1;
+            if (f1[0]) begin
+                res.index = {2'd0, i1[0]};
+                res.tos = t1[0];
+                res.valid = v1[0];
+            end
+            else if (f1[1]) begin
+                res.index = {2'd1, i1[1]};
+                res.tos = t1[1];
+                res.valid = v1[1];
+            end
+            else if (f1[2]) begin
+                res.index = {2'd2, i1[2]};
+                res.tos = t1[2];
+                res.valid = v1[2];
+            end
+            else begin
+                res.index = {2'd3, i1[3]};
+                res.tos = t1[3];
+                res.valid = v1[3];
+            end
+            return res;
+        end
+        else begin
+            logic [RECORDS-1:0] found; // per node of the level: a bit is set below it
+            slot_t [RECORDS-1:0] index; // and the lowest one's index in the node
+            ras_index_t [RECORDS-1:0] tos;
+            logic [RECORDS-1:0] val;
+
+            found = bits;
+            index = '0;
+            tos = tos_arr;
+            val = val_arr;
+            for (int level = 0; level < SLOT_W; level++) begin
+                for (int node = 0; node < (RECORDS >> (level + 1)); node++) begin
+                    index[node] = found[2*node] ? index[2*node] : index[2*node+1];
+                    index[node][level] = !found[2*node];
+                    tos[node] = found[2*node] ? tos[2*node] : tos[2*node+1];
+                    val[node] = found[2*node] ? val[2*node] : val[2*node+1];
+                    found[node] = found[2*node] || found[2*node+1];
+                end
+            end
+            res.found = found[0];
+            res.index = index[0];
+            res.tos = tos[0];
+            res.valid = val[0];
+            return res;
+        end
     endfunction
+
+    (* max_fanout = 16 *) ras_index_t undo_tos;
+    logic undo_entry_valid;
+    ras_undo_t undo_state;
 
     always_comb begin : find_undo
         logic [RECORDS-1:0] from_start;
+        lowest_res_t from_res;
+        lowest_res_t all_res;
+        logic own_not_taken;
 
-        undo_candidates = undo_pending | (younger & ras_popped);
-        if (own_undo && ras_popped[own_slot]) begin
-            undo_candidates[own_slot] = 1'b1;
+        own_not_taken = squash && own_recorded && !squash_taken;
+        for (int slot = 0; slot < RECORDS; slot++) begin
+            // Per-slot check avoids a 32:1 mux on ras_popped[own_slot].
+            undo_candidates[slot] = undo_pending[slot] ||
+                (ras_popped[slot] && (younger[slot] || (own_not_taken && slot_t'(slot) == own_slot)));
         end
         undo_from = squash ? own_slot : undo_start;
         // The oldest candidate is the first one from undo_from upward, else
@@ -682,15 +1081,20 @@ module branch_predictor #(
         for (int slot = 0; slot < RECORDS; slot++) begin
             from_start[slot] = undo_candidates[slot] && slot_t'(slot) >= undo_from;
         end
-        undo_step = undo_candidates != '0;
-        undo_slot = from_start != '0 ? lowest(from_start) : lowest(undo_candidates);
+        from_res = lowest_with_found(from_start, ras_before, ras_undo_valid);
+        all_res = lowest_with_found(undo_candidates, ras_before, ras_undo_valid);
+        undo_step = all_res.found;
+        undo_slot = from_res.found ? from_res.index : all_res.index;
+        undo_tos = from_res.found ? from_res.tos : all_res.tos;
+        undo_entry_valid = from_res.found ? from_res.valid : all_res.valid;
     end
 
     assign undo_backlog = undo_step;
 
-    ras_undo_t undo_state;
-
-    assign undo_state = bank_undo[undo_slot[0]];
+    assign undo_state = '{
+        tos: undo_tos,
+        entry: '{valid: undo_entry_valid, address: bank_undo_address[undo_slot[0]]}
+    };
 
     // RAS next state: the squash's top index and the undo step's restore,
     // then the allocated lanes' pushes and pops in lane order. A squash cycle
@@ -706,7 +1110,9 @@ module branch_predictor #(
     // not depend on which lanes are allocated.
     ras_index_t ras_top_run;
     logic [LANES-1:0] lane_pushes; // allocated calls, if the group is sent
+    logic [LANES-1:0][1:0] lane_call_bank; // call on lane targets bank, independent of predict_taken
     logic [1:0] bank_pushed; // a push writes the bank, if the group is sent
+    (* max_fanout = 16 *) logic [1:0] ras_bank_we;
     ras_bank_index_t [1:0] bank_push_index;
     word_t [1:0] bank_push_address;
     logic [RAS_ENTRIES-1:0] entry_pushed; // a push writes the entry, if the group is sent
@@ -724,7 +1130,8 @@ module branch_predictor #(
                 ras_top_run = lane_ras_after[lane];
             end
             for (int bank = 0; bank < 2; bank++) begin
-                if (calls[lane] && lane_push_index[lane][0] == 1'(bank)) begin
+                lane_call_bank[lane][bank] = calls[lane] && lane_push_index[lane][0] == 1'(bank);
+                if (lane_call_bank[lane][bank]) begin
                     bank_push_index[bank] = ras_bank_index_t'(lane_push_index[lane] >> 1);
                     bank_push_address[bank] = lookup_fall_through[lane];
                 end
@@ -736,6 +1143,16 @@ module branch_predictor #(
                 if (lane_pushes[lane] && lane_push_index[lane] == ras_index_t'(entry)) begin
                     entry_pushed[entry] = 1'b1;
                 end
+            end
+        end
+        for (int bank = 0; bank < 2; bank++) begin
+            if (LANES == 2) begin
+                ras_bank_we[bank] = allocate_enable &&
+                    ((allocate_if_sent[0] && lane_call_bank[0][bank]) ||
+                     (allocate_if_sent[1] && lane_call_bank[1][bank]));
+            end
+            else begin
+                ras_bank_we[bank] = allocate_enable && bank_pushed[bank];
             end
         end
         for (int entry = 0; entry < RAS_ENTRIES; entry++) begin
@@ -753,7 +1170,7 @@ module branch_predictor #(
             : pushed[ras_bank_index_t'(read_index >> 1)];
 
         always_ff @(posedge clk) begin : write
-            if (allocate_enable && bank_pushed[bank]) begin
+            if (ras_bank_we[bank]) begin
                 pushed[bank_push_index[bank]] <= bank_push_address[bank];
             end
             if (undo_step && undo_state.tos[0] == 1'(bank)) begin
@@ -795,18 +1212,27 @@ module branch_predictor #(
     // values gem5 overwrites with the older one. gem5 restores every undone
     // pop before the next prediction, so a push supersedes each pending
     // restore of the entry it writes.
+    // Precompute per-lane RAS push hits independent of late allocate_if_sent
+    // so predict_taken[0] enters undo_pending through one final LUT.
+    logic [LANES-1:0][RECORDS-1:0] push_hit_slot;
     logic [RECORDS-1:0] undo_held; // still pending after the undo step
     logic [RECORDS-1:0] undo_superseded; // settled by a push, if the group is sent
 
     always_comb begin : step_mask
-        undo_superseded = '0;
-        for (int slot = 0; slot < RECORDS; slot++) begin
-            undo_held[slot] = undo_candidates[slot] && ras_before[slot] != undo_state.tos;
-            for (int lane = 0; lane < LANES; lane++) begin
-                if (lane_pushes[lane] && lane_push_index[lane] == ras_before[slot]) begin
-                    undo_superseded[slot] = 1'b1;
-                end
+        for (int lane = 0; lane < LANES; lane++) begin
+            for (int slot = 0; slot < RECORDS; slot++) begin
+                push_hit_slot[lane][slot] = calls[lane] && lane_push_index[lane] == ras_before[slot];
             end
+        end
+        for (int slot = 0; slot < RECORDS; slot++) begin
+            logic sup;
+
+            undo_held[slot] = undo_candidates[slot] && ras_before[slot] != undo_state.tos;
+            sup = 1'b0;
+            for (int lane = 0; lane < LANES; lane++) begin
+                sup = sup || (allocate_if_sent[lane] && push_hit_slot[lane][slot]);
+            end
+            undo_superseded[slot] = sup;
         end
     end
 
@@ -846,16 +1272,15 @@ module branch_predictor #(
         (* ram_style = "distributed" *) logic [1:0] previous [1 << BANK_W]; // the counter before the record's update
         (* ram_style = "distributed" *) logic [1:0] values [1 << BANK_W]; // and after it
         (* ram_style = "distributed" *) logic changes [1 << BANK_W]; // the two differ
-        (* ram_style = "distributed" *) logic ras_used [1 << BANK_W];
         logic squash_write; // no record is written in a cycle that squashes
         bank_slot_t write_slot;
         bank_slot_t window_base;
-        ras_undo_t new_undo;
+        word_t new_undo_address;
 
         assign squash_write = squash && own_recorded && own_id[0] == 1'(bank);
         assign write_slot = squash ? bank_slot(own_id) : bank_slot(bank_id[bank]);
         assign window_base = bank_slot(bank == 0 ? head + 1'b1 : head);
-        assign new_undo = '{tos: lane_ras_before[bank_lane[bank]], entry: lane_popped[bank_lane[bank]]};
+        assign new_undo_address = lane_popped[bank_lane[bank]].address;
 
         always_ff @(posedge clk) begin : write
             if (squash ? squash_write : bank_write[bank]) begin
@@ -866,23 +1291,19 @@ module branch_predictor #(
             if (bank_write[bank]) begin
                 counters[bank_slot(bank_id[bank])] <= bank_new_counter[bank];
                 previous[bank_slot(bank_id[bank])] <= bank_new_previous[bank];
-                ras_used[bank_slot(bank_id[bank])] <= lookup_flags[bank_lane[bank]].is_call ||
-                    lookup_flags[bank_lane[bank]].is_return;
             end
         end
 
-        // A struct in a generate loop, so it is stored through lut_ram, whose
-        // header gives the reason.
         lut_ram #(
-            .WIDTH($bits(ras_undo_t)),
+            .WIDTH(32),
             .ADDRESS_WIDTH(BANK_W)
         ) undo_states (
             .clk(clk),
             .write_enable(bank_write[bank]),
             .write_address(bank_slot(bank_id[bank])),
-            .write_data(new_undo),
+            .write_data(new_undo_address),
             .read_address(bank_slot(record_id_t'(undo_slot))),
-            .read_data(bank_undo[bank])
+            .read_data(bank_undo_address[bank])
         );
 
         for (genvar port = 0; port < WINDOW_PORTS; port++) begin : window_reads
@@ -891,7 +1312,6 @@ module branch_predictor #(
             assign bank_changes[bank][port] = changes[window_base + bank_slot_t'(port)];
         end
         assign bank_previous[bank] = previous[bank_slot(own_id)];
-        assign bank_ras_used[bank] = ras_used[bank_slot(own_id)];
     end
 
     logic unrecorded_allocation; // an allocated lane predicts without a record
@@ -912,10 +1332,14 @@ module branch_predictor #(
         if (!n_rst) begin
             head <= '0;
             done <= '0;
+            already_committed_r <= '0;
+            wrapped_r <= '0;
             next_id <= '0;
             record_counter <= '0;
             record_value <= '0;
+            ras_used_ff <= '0;
             ras_popped <= '0;
+            ras_undo_valid <= '0;
             ras_before <= '0;
             undo_pending <= '0;
             undo_start <= '0;
@@ -928,6 +1352,18 @@ module branch_predictor #(
         else begin
             head <= head_after;
             done <= done_view;
+            for (int slot = 0; slot < RECORDS; slot++) begin
+                logic next_wrap;
+                logic next_before_done;
+                logic next_head_lt_done;
+
+                next_wrap = slot_t'(slot) < slot_of(head_after);
+                next_before_done = slot_t'(slot) < slot_of(done_view);
+                next_head_lt_done = slot_of(head_after) < slot_of(done_view);
+                wrapped_r[slot] <= next_wrap;
+                already_committed_r[slot] <= (done_view != head_after) &&
+                    (next_head_lt_done ? (!next_wrap && next_before_done) : (!next_wrap || next_before_done));
+            end
             undo_pending <= undo_held & ~(undo_superseded & {RECORDS{allocate_enable}});
             if (squash) begin
                 next_id <= own_id + 1'b1;
@@ -958,8 +1394,11 @@ module branch_predictor #(
             end
             for (int bank = 0; bank < 2; bank++) begin
                 if (bank_write[bank]) begin
+                    ras_used_ff[slot_of(bank_id[bank])] <= lookup_flags[bank_lane[bank]].is_call ||
+                        lookup_flags[bank_lane[bank]].is_return;
                     ras_popped[slot_of(bank_id[bank])] <= !lookup_flags[bank_lane[bank]].is_call &&
                         lookup_flags[bank_lane[bank]].is_return;
+                    ras_undo_valid[slot_of(bank_id[bank])] <= lane_popped[bank_lane[bank]].valid;
                     ras_before[slot_of(bank_id[bank])] <= lane_ras_before[bank_lane[bank]];
                     record_counter[slot_of(bank_id[bank])] <= bank_new_counter[bank];
                     record_value[slot_of(bank_id[bank])] <= bank_new_value[bank];

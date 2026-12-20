@@ -24,6 +24,7 @@ module fu_pipeline #(
     input logic complete,
     output logic stalled, // the front holds an instruction
     output pipeline_pkg::tag_t front_tag,
+    output pipeline_pkg::tag_t next_front_tag, // tag entering front_tag if advance
     output logic insert_ready // gem5 canInsert: issueLat has elapsed
 );
     import pipeline_pkg::*;
@@ -42,6 +43,7 @@ module fu_pipeline #(
 
     assign stalled = slot_valid[OP_LAT-1];
     assign front_tag = slot_tag[OP_LAT-1];
+    assign next_front_tag = (OP_LAT > 1) ? slot_tag[(OP_LAT > 1) ? (OP_LAT - 2) : 0] : push_tag;
     assign insert_ready = insert_wait == '0;
     // gem5 advance(): a stalled pipe keeps every slot, bubbles included.
     assign advance = !stalled || complete;

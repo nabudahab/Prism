@@ -113,7 +113,9 @@ module lsq
     parameter int REQUESTS = LSQ_REQUESTS,
     parameter int TRANSFERS = LSQ_TRANSFERS,
     parameter int BUFFER_SLOTS = STORE_BUFFER,
-    parameter int FORWARD_LAT = LSQ_FORWARD_LAT
+    parameter int FORWARD_LAT = LSQ_FORWARD_LAT,
+    parameter bit SPLIT_RESPONSE_COMMIT = 1'b0,
+    parameter bit HAS_OFFSET = 1'b1
 ) (
     input logic clk,
     input logic n_rst,
@@ -125,7 +127,15 @@ module lsq
     output memory_response_t immediate,
     input logic commit,
     input logic discard,
+    input logic response_commit, // commit decision evaluated with immediate.valid = 0; read when SPLIT_RESPONSE_COMMIT
+    input logic response_discard, // discard decision evaluated with immediate.valid = 0; read when SPLIT_RESPONSE_COMMIT
     output result_t result,
+    output logic bypass_cache_valid, // cache-hit load delivers on result
+    output tag_t bypass_cache_tag, // registered tag of the port load
+    output word_t bypass_cache_value, // cache-hit load value, independent of dcache.hit
+    output word_t bypass_owed_value, // registered owed-load value
+    output logic bypass_owed_valid, // an owed current-stream load exists
+    output tag_t bypass_owed_tag, // tag of that owed load
     input logic head_valid,
     input tag_t head_tag,
     output logic idle,
@@ -237,6 +247,7 @@ module lsq
         logic [BUFFER_SLOTS-1:0] buffer_slot; // one-hot
         word_t address;
         access_size_t size;
+        logic load_unsigned;
         word_t data; // low-packed store data
     } port_t;
 
@@ -324,27 +335,10 @@ module lsq
     function automatic forward_t search_buffer(input logic [BUFFER_SLOTS-1:0] overlaps,
         input logic [BUFFER_SLOTS-1:0] covers, input logic [BUFFER_SLOTS-1:0] wrapped,
         input buffered_store_t [BUFFER_SLOTS-1:0] slots);
-        logic [2*BUFFER_SLOTS-1:0] overlaps_by_age;
-        logic [2*BUFFER_SLOTS-1:0] covers_by_age;
         logic [BUFFER_SLOTS-1:0] younger;
         logic [BUFFER_SLOTS-1:0] youngest; // one-hot or zero: the slot whose store decides
         logic [BUFFER_SLOTS-1:0] supplied; // one bit of the word from each slot
         forward_t found;
-        overlaps_by_age = {overlaps & wrapped, overlaps};
-        covers_by_age = {covers, covers};
-        covers_by_age[0] = covers[0] && overlaps[0];
-        // Each round lets the younger half of every group of 2 * span
-        // positions decide for the group when a store in it overlaps.
-        for (int span = 1; span < 2 * BUFFER_SLOTS; span = span * 2) begin
-            for (int low = 0; low + span < 2 * BUFFER_SLOTS; low = low + 2 * span) begin
-                if (overlaps_by_age[low+span]) begin
-                    covers_by_age[low] = covers_by_age[low+span];
-                end
-                overlaps_by_age[low] = overlaps_by_age[low] || overlaps_by_age[low+span];
-            end
-        end
-        found.overlaps = |overlaps;
-        found.covers = covers_by_age[0];
         for (int slot = 0; slot < BUFFER_SLOTS; slot++) begin
             for (int other = 0; other < BUFFER_SLOTS; other++) begin
                 if (other > slot) begin
@@ -356,6 +350,8 @@ module lsq
             end
             youngest[slot] = overlaps[slot] && (overlaps & younger) == '0;
         end
+        found.overlaps = |overlaps;
+        found.covers = |(youngest & covers);
         for (int index = 0; index < 32; index++) begin
             for (int slot = 0; slot < BUFFER_SLOTS; slot++) begin
                 supplied[slot] = youngest[slot] && slots[slot].word[index];
@@ -579,12 +575,38 @@ module lsq
 
     assign head_request = requests[0];
     assign head_forward = search_buffer(waiting_overlaps[0], waiting_covers[0], wrapped, buffer);
+    // Single-slice truth table for head_forward.covers when BUFFER_SLOTS <= 5
+    // cuts waiting_overlaps[0] -> step_placement -> response.valid depth.
+    logic head_covers_fast;
+
+    if (BUFFER_SLOTS <= 5) begin : fast_head_covers
+        localparam int HEAD_COVER_ENTRIES = 1 << BUFFER_SLOTS;
+        logic [HEAD_COVER_ENTRIES-1:0] head_covers_lut;
+
+        always_comb begin
+            for (int m = 0; m < HEAD_COVER_ENTRIES; m++) begin
+                logic [BUFFER_SLOTS-1:0] ov;
+                logic [BUFFER_SLOTS-1:0] yng;
+
+                ov = BUFFER_SLOTS'(m);
+                for (int slot = 0; slot < BUFFER_SLOTS; slot++) begin
+                    yng[slot] = ov[slot] && (ov & buffer_younger[slot]) == '0;
+                end
+                head_covers_lut[m] = |(yng & waiting_covers[0]);
+            end
+        end
+
+        assign head_covers_fast = head_covers_lut[waiting_overlaps[0]];
+    end
+    else begin : generic_head_covers
+        assign head_covers_fast = head_forward.covers;
+    end
     // A device access also waits for an idle port, so it never queues
     // behind a speculative load.
     assign head_device_start = (head_tag == head_request.tag && all_absorbed) &&
         (!pending_found && (head_valid && !hold && !port.valid));
     assign step_placement = place(head_request, stream, request_valid[0] && !transfer_valid[TRANSFERS-1],
-        store_in_transfers, !two_in_memory, head_forward.overlaps, head_forward.covers, head_device_start);
+        store_in_transfers, !two_in_memory, |waiting_overlaps[0], head_covers_fast, head_device_start);
     assign step_move = step_placement.moves;
     assign step_send = step_placement.sends;
 
@@ -629,7 +651,7 @@ module lsq
     access_t response_access;
     logic response_stores; // the response is a store for the store buffer
 
-    assign head_alone = place(head_request, stream, 1'b1, 1'b0, 1'b0, head_forward.overlaps, head_forward.covers,
+    assign head_alone = place(head_request, stream, 1'b1, 1'b0, 1'b0, |waiting_overlaps[0], head_covers_fast,
         1'b0);
     assign step_access = with_bytes(head_request, head_forward.word);
     assign response_access = transfer_valid[0] ? transfers[0] : step_access;
@@ -649,18 +671,23 @@ module lsq
     assign response_stores = buffer_room && (transfer_valid[0] ? status[0].state == TRANSFER_BUFFERED
         : request_valid[0] && head_alone.stores);
 
-    // The access execute presents.
+    // The access execute presents. When HAS_OFFSET is 0, execute supplies the
+    // resolved byte address directly on request.base without a second adder.
     word_t push_address;
     access_t push_request;
     logic [3:0] push_lanes;
     logic [3:0] response_lanes;
-    logic [BUFFER_SLOTS-1:0] push_overlaps; // with the store buffer at the start of the cycle
+    logic [BUFFER_SLOTS-1:0][BUFFER_SLOTS-1:0] buffer_younger; // [slot][other]: other is younger than slot
+    (* max_fanout = 16 *) logic [BUFFER_SLOTS-1:0] push_overlaps; // with the store buffer at the start of the cycle
     logic [BUFFER_SLOTS-1:0] push_covers;
+    logic [BUFFER_SLOTS-1:0] push_youngest; // one-hot or zero: youngest overlapping buffered store
+    (* keep = "true" *) word_t [BUFFER_SLOTS-1:0] buffer_push_load_val;
+    word_t push_fast_load_value;
     forward_t push_forward;
     relation_t committing_relation; // with the store that response shows
     logic committing_overlaps; // that store can commit now and overlaps
 
-    assign push_address = request.base + request.offset;
+    assign push_address = HAS_OFFSET ? (request.base + request.offset) : request.base;
     assign push_lanes = byte_lanes(push_address[1:0], request.size);
     assign response_lanes = byte_lanes(response_access.address[1:0], response_access.size);
 
@@ -676,30 +703,117 @@ module lsq
         push_request.word = (request.store_data << (8 * push_address[1:0])) & lane_bits(push_lanes);
     end
 
-    for (genvar slot = 0; slot < BUFFER_SLOTS; slot++) begin : push_relation
-        relation_t relation;
-        assign relation = relate(buffer[slot].address, buffer[slot].lanes, push_address, push_lanes);
-        assign push_overlaps[slot] = buffer_valid[slot] && !buffer_lost[slot] && relation.overlaps;
-        assign push_covers[slot] = relation.covers;
+    always_comb begin : precompute_buffer_age
+        for (int slot = 0; slot < BUFFER_SLOTS; slot++) begin
+            for (int other = 0; other < BUFFER_SLOTS; other++) begin
+                if (other > slot) begin
+                    buffer_younger[slot][other] = wrapped[other] || !wrapped[slot];
+                end
+                else begin
+                    buffer_younger[slot][other] = other != slot && wrapped[other] && !wrapped[slot];
+                end
+            end
+        end
     end
 
-    assign push_forward = search_buffer(push_overlaps, push_covers, wrapped, buffer);
-    assign committing_relation = relate(response_access.address, response_lanes, push_address, push_lanes);
-    assign committing_overlaps = response_stores && committing_relation.overlaps;
+    for (genvar slot = 0; slot < BUFFER_SLOTS; slot++) begin : push_relation
+        logic slot_active;
+
+        // Fold valid/lost/byte-lane overlap into the 31-bit equality comparator
+        // so push_overlaps exits straight from the carry chain.
+        assign slot_active = buffer_valid[slot] && !buffer_lost[slot] &&
+            (buffer[slot].lanes & push_lanes) != 4'b0;
+        assign push_overlaps[slot] = {slot_active, push_address[31:2]} == {1'b1, buffer[slot].address[31:2]};
+        assign push_covers[slot] = (push_lanes & ~buffer[slot].lanes) == 4'b0;
+        // Pre-shift and sign/zero-extend each buffered store using only the low
+        // two address bits in parallel with the upper address comparators.
+        assign buffer_push_load_val[slot] = extend_load(buffer[slot].word >> (8 * push_address[1:0]),
+            request.size, request.load_unsigned);
+    end
 
     // immediate needs both queues empty, so the presented access meets no
-    // older access but the buffered stores.
+    // older access but the buffered stores. Keep covers_lut dependent only on
+    // registers and push_lanes so push_covers_fast maps to a single MUXF8 slice
+    // lookup, then combine with kept imm_without_forward and imm_reads_ram in
+    // one LUT3.
     logic queues_empty;
     placement_t push_alone; // the presented access placed into empty queues
+    (* keep = "true" *) logic imm_without_forward;
+    (* keep = "true" *) logic imm_reads_ram;
+    logic push_covers_fast;
+    (* max_fanout = 16 *) logic immediate_valid_fast;
 
     assign queues_empty = !request_valid[0] && !transfer_valid[0];
-    assign push_alone = place(push_request, stream, 1'b1, 1'b0, 1'b0, push_forward.overlaps, push_forward.covers,
-        1'b0);
+    // push_alone reads only skipped/fault/performs/stores, which do not depend
+    // on push_forward; passing zeros keeps push_overlaps off imm_without_forward.
+    assign push_alone = place(push_request, stream, 1'b1, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0);
+    assign imm_without_forward = queues_empty &&
+        (!push_alone.performs || (push_alone.stores && buffer_room));
+    assign imm_reads_ram = (FORWARD_LAT == 0) && queues_empty && push_alone.performs &&
+        !push_request.store && !push_request.device;
+
+    if (BUFFER_SLOTS <= 5) begin : fast_push_covers
+        localparam int COVER_ENTRIES = 1 << BUFFER_SLOTS;
+        logic [COVER_ENTRIES-1:0][3:0] youngest_lanes_lut;
+        logic [3:0] youngest_lanes;
+
+        always_comb begin
+            for (int m = 0; m < COVER_ENTRIES; m++) begin
+                logic [BUFFER_SLOTS-1:0] ov;
+                logic [BUFFER_SLOTS-1:0] yng;
+                logic [3:0] lanes_m;
+
+                ov = BUFFER_SLOTS'(m);
+                lanes_m = 4'b0;
+                for (int slot = 0; slot < BUFFER_SLOTS; slot++) begin
+                    yng[slot] = ov[slot] && (ov & buffer_younger[slot]) == '0;
+                    if (yng[slot]) begin
+                        lanes_m = lanes_m | buffer[slot].lanes;
+                    end
+                end
+                youngest_lanes_lut[m] = lanes_m;
+            end
+        end
+
+        assign youngest_lanes = youngest_lanes_lut[push_overlaps];
+        assign push_covers_fast = (push_lanes & ~youngest_lanes) == 4'b0;
+    end
+    else begin : generic_push_covers
+        assign push_covers_fast = push_forward.covers;
+    end
+
+    assign immediate_valid_fast = imm_without_forward || (imm_reads_ram && push_covers_fast);
+
+    always_comb begin : push_search
+        logic [BUFFER_SLOTS-1:0] supplied;
+        logic [BUFFER_SLOTS-1:0] fast_bits;
+
+        for (int slot = 0; slot < BUFFER_SLOTS; slot++) begin
+            push_youngest[slot] = push_overlaps[slot] && (push_overlaps & buffer_younger[slot]) == '0;
+        end
+        push_forward.overlaps = |push_overlaps;
+        push_forward.covers = |(push_youngest & push_covers);
+        for (int index = 0; index < 32; index++) begin
+            for (int slot = 0; slot < BUFFER_SLOTS; slot++) begin
+                supplied[slot] = push_youngest[slot] && buffer[slot].word[index];
+                fast_bits[slot] = push_youngest[slot] && buffer_push_load_val[slot][index];
+            end
+            push_forward.word[index] = |supplied;
+            push_fast_load_value[index] = |fast_bits;
+        end
+    end
+
+    assign committing_relation = relate(response_access.address, response_lanes, push_address, push_lanes);
+    assign committing_overlaps = response_stores && committing_relation.overlaps;
 
     always_comb begin : immediate_record
         immediate = make_response(with_bytes(push_request, push_forward.word), push_alone.skipped,
             push_alone.fault);
-        immediate.valid = queues_empty && completes(push_alone, buffer_room);
+        // load_value is read only for non-faulting loads, so driving it
+        // unconditionally from pre-extended store-buffer values keeps
+        // push_forward.word -> extend_load off the commit writeback path.
+        immediate.load_value = push_fast_load_value;
+        immediate.valid = immediate_valid_fast;
     end
 
     // Execute's push, placed after lsq.step() as gem5's commit pushes it.
@@ -756,13 +870,21 @@ module lsq
         end
     end
 
+    // response.valid implies !queues_empty, which implies !immediate.valid, so
+    // response-only pop decisions never depend on immediate.
+    logic resp_commit;
+    logic resp_discard;
+
+    assign resp_commit = SPLIT_RESPONSE_COMMIT ? response_commit : commit;
+    assign resp_discard = SPLIT_RESPONSE_COMMIT ? response_discard : discard;
+
     always_comb begin : order_push
         push_view = push_view_plain;
         if (!request_first) begin
-            if (commit) begin
+            if (resp_commit) begin
                 push_view = push_view_committed;
             end
-            else if (discard) begin
+            else if (resp_discard) begin
                 push_view = push_view_discarded;
             end
         end
@@ -776,13 +898,13 @@ module lsq
     logic buffer_insert; // a committed store enters the store buffer
     access_t inserted_store;
 
-    assign popped = (commit || discard) && response.valid;
+    assign popped = (resp_commit || resp_discard) && response.valid;
     // An access execute pops through immediate enters no queue.
     assign push_enters = request.valid && push_view.moves && !((commit || discard) && immediate.valid);
     assign push_waits = request.valid && request_ready && !push_view.moves;
     assign push_sends = request.valid && push_view.sends;
     assign immediate_stores = queues_empty && buffer_room && push_alone.stores;
-    assign buffer_insert = commit && (response_stores || (request.valid && immediate_stores));
+    assign buffer_insert = (resp_commit && response_stores) || (commit && request.valid && immediate_stores);
     assign inserted_store = queues_empty ? push_request : response_access;
 
     // Probe selection, in priority order: the oldest sent transfers entry
@@ -804,7 +926,7 @@ module lsq
     logic use_store; // unless a pushed load takes the probe
     logic use_committing; // the transfers-head store, likewise
     logic use_push_store; // the presented store, if execute pushes it
-    logic use_push_load;
+    (* max_fanout = 16 *) logic use_push_load;
     access_t pending_access;
     buffered_store_t selected_store;
     word_t early_word; // the early choice's store bytes in their lanes
@@ -832,7 +954,34 @@ module lsq
     assign use_committing = !(use_pending || use_step) && !store_found && response_stores && !stores_blocked;
     assign use_push_store = queues_empty && push_request.store && !push_request.misaligned && !store_found &&
         !stores_blocked;
-    assign use_push_load = request.valid && push_view.probes;
+
+    // Factor push_overlaps == '0 out of all three placement views so late
+    // push_overlaps enters use_push_load through one final LUT6 before
+    // dcache.probe_address enters store_queue overlap comparison.
+    logic probe_base;
+    logic can_probe_plain;
+    logic can_probe_comm;
+    logic can_probe_disc;
+    logic can_probe_early;
+
+    assign probe_base = !staged_request_valid[0] && push_port_free && push_memory_slot &&
+        push_alone.performs && !push_request.store && !push_request.device;
+    assign can_probe_plain = probe_base && !staged_valid[TRANSFERS-1] && (staged_stores == '0);
+    assign can_probe_disc = response.valid ? (probe_base && !stores_behind_response) : can_probe_plain;
+    assign can_probe_comm = response.valid ?
+        (probe_base && !stores_behind_response && !committing_overlaps) : can_probe_plain;
+    assign can_probe_early = request.valid &&
+        (request_first ? can_probe_plain :
+            (resp_commit ? can_probe_comm : (resp_discard ? can_probe_disc : can_probe_plain)));
+    assign use_push_load = can_probe_early && (push_overlaps == '0);
+
+`ifndef SYNTHESIS
+    always @(posedge clk or negedge n_rst) begin
+        if (n_rst && use_push_load !== (request.valid && push_view.probes)) begin
+            $fatal(1, "lsq: factored use_push_load disagrees with push_view.probes");
+        end
+    end
+`endif
 
     always_comb begin : choose_early_port
         early_port = '0;
@@ -842,12 +991,14 @@ module lsq
             early_port.write = pending_access.store;
             early_port.address = pending_access.address;
             early_port.size = pending_access.size;
+            early_port.load_unsigned = pending_access.load_unsigned;
             early_word = pending_access.word;
         end
         else if (use_step) begin
             early_port.write = head_request.store;
             early_port.address = head_request.address;
             early_port.size = head_request.size;
+            early_port.load_unsigned = head_request.load_unsigned;
             early_word = head_request.word;
         end
         else if (store_found) begin
@@ -913,18 +1064,77 @@ module lsq
     assign cache_result = port.valid && !port.write && dcache.hit && !head_result;
     assign owed_result = owed_found && !cache_result;
 
+    // Precompute result_value for both values of dcache.hit so late dcache.hit
+    // enters result.value through a single final 2:1 mux, and export a 1-LUT
+    // bypass_cache_valid alongside registered port_access.tag.
+    logic cache_can_bypass;
+    (* max_fanout = 16 *) logic bypass_cache_valid_out;
+    word_t cache_load_value;
+    word_t owed_load_value;
+    logic owed_no_cache;
+    logic owed_if_miss;
+    word_t result_val_if_hit;
+    word_t result_val_if_miss;
+    (* max_fanout = 16 *) word_t result_value_out;
+
+    assign cache_can_bypass = port.valid && !port.write && !head_result && (port_access.stream == stream);
+    assign bypass_cache_valid_out = cache_can_bypass && dcache.hit;
+    assign bypass_cache_valid = bypass_cache_valid_out;
+    assign bypass_cache_tag = port_access.tag;
+
+    // Direct 1-LUT6 per-bit sign/zero extension from registered port.size and
+    // port.load_unsigned avoids a second LUT level on the load-use bypass path.
+    (* max_fanout = 16 *) logic cache_sign7;
+    (* max_fanout = 16 *) logic cache_sign15;
+
+    assign cache_sign7 = dcache.read_data[7];
+    assign cache_sign15 = dcache.read_data[15];
+
+    always_comb begin : extend_cache_load
+        logic ext_byte_signed;
+        logic ext_half_signed;
+        logic is_byte;
+        logic is_half;
+
+        is_byte = port.size == ACCESS_BYTE;
+        is_half = port.size == ACCESS_HALF;
+        ext_byte_signed = !port.load_unsigned && is_byte;
+        ext_half_signed = !port.load_unsigned && is_half;
+        cache_load_value[7:0] = dcache.read_data[7:0];
+        for (int b = 8; b < 16; b++) begin
+            cache_load_value[b] = is_byte ? (ext_byte_signed && cache_sign7) : dcache.read_data[b];
+        end
+        for (int b = 16; b < 32; b++) begin
+            cache_load_value[b] = is_byte ? (ext_byte_signed && cache_sign7) :
+                (is_half ? (ext_half_signed && cache_sign15) : dcache.read_data[b]);
+        end
+    end
+
+    assign owed_load_value = load_value(owed_access);
+    assign owed_no_cache = head_result || (owed_found && !(port.valid && !port.write));
+    assign owed_if_miss = owed_no_cache || owed_found;
+    assign result_val_if_hit = owed_no_cache ? owed_load_value : cache_load_value;
+    assign result_val_if_miss = owed_if_miss ? owed_load_value : cache_load_value;
+    assign result_value_out = dcache.hit ? result_val_if_hit : result_val_if_miss;
+    assign bypass_cache_value = cache_load_value;
+    assign bypass_owed_value = owed_load_value;
+    // Wrong-stream owed transfers hold tags in [head, current_tag) that cannot
+    // match any current-stream waiter in int_unit, so owed_found alone keeps
+    // stream off the load-use bypass select.
+    assign bypass_owed_valid = owed_found;
+    assign bypass_owed_tag = owed_access.tag;
+
     always_comb begin : result_bus
         result = '0;
         if (cache_result) begin
             result.valid = port_access.stream == stream;
             result.tag = port_access.tag;
-            result.value = extend_load(dcache.read_data, port.size, port_access.load_unsigned);
         end
         else if (owed_found) begin
             result.valid = owed_access.stream == stream;
             result.tag = owed_access.tag;
-            result.value = load_value(owed_access);
         end
+        result.value = result_value_out;
     end
 
     logic own_report; // the lost-store report goes out this cycle
@@ -1008,11 +1218,12 @@ module lsq
         end
     end
 
-    // A load that forwards enters after the store that response shows leaves,
-    // so commit alone tells whether that store supplies its bytes.
+    // A load that forwards enters after the store that response shows leaves;
+    // committing_overlaps implies response.valid (!immediate.valid), so
+    // resp_commit selects response_access.word without depending on immediate.
     always_comb begin : fill_push_entry
         push_access = with_bytes(push_request,
-            commit && committing_overlaps ? response_access.word : push_forward.word);
+            resp_commit && committing_overlaps ? response_access.word : push_forward.word);
         push_status = '0;
         push_status.state = placed_state(push_alone.stores, push_view.sends);
         push_status.skipped = push_alone.skipped;
@@ -1173,6 +1384,7 @@ module lsq
                 port_next.buffered = 1'b0;
                 port_next.address = push_address;
                 port_next.size = request.size;
+                port_next.load_unsigned = request.load_unsigned;
                 transfer_slot = push_slot;
             end
         end

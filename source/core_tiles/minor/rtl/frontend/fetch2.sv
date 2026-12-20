@@ -53,7 +53,9 @@
 //
 // n_rst is asynchronous and active low; it empties the buffer, the
 // reservations and the outputs, and the next valid line starts a run.
-module fetch2 (
+module fetch2 #(
+    parameter bit DIRECT_EXEC_RESERVE = 1'b0
+) (
     input  logic clk,
     input  logic n_rst,
     input  pipeline_pkg::fetch_line_t line_in, // fetch1's registered line
@@ -61,7 +63,14 @@ module fetch2 (
     input  logic decode_can_reserve, // late: decode's buffer has a free slot after its pops
     input  logic fetch1_reserve, // fetch1 requested a line this cycle
     input  logic fetch1_discard, // fetch1 dropped a stale response this cycle
+    input  logic exec_can_reserve,
+    input  logic decode_can_reserve_if_exec,
+    input  logic decode_can_reserve_if_held,
+    input  logic fetch1_reserve_if_exec,
+    input  logic fetch1_reserve_if_held,
     output logic can_reserve, // for fetch1: a slot is free after this cycle's pops
+    output logic can_reserve_if_decode, // precomputed can_reserve when decode_can_reserve is high
+    output logic can_reserve_if_held, // precomputed can_reserve when decode_can_reserve is low
     output logic decode_reserve, // a group is sent this cycle
     output pipeline_pkg::fetched_group_t group_out, // registered; a lane holds in the one cycle its valid is high
     output pipeline_pkg::branch_t prediction_out // registered; meaningful when reason is not BRANCH_NONE
@@ -106,8 +115,9 @@ module fetch2 (
     line_t [CAPACITY-1:0] buffer; // the run's lines in age order, buffer[0] the head
     count_t buffer_count;
     count_t used; // reserved slots plus buffered lines, the tail included
-    logic have_pc; // a run is open; high while a line is buffered
+    (* max_fanout = 24 *) logic have_pc; // a run is open; high while a line is buffered
     word_t pc; // next instruction of the open run
+    logic [31:OFFSET_W] pc_next_line_r; // registered pc[31:OFFSET_W] + 1'b1 for second_line_address
     logic mid; // the decoder holds the first half of the 32-bit instruction at pc; low without have_pc
     logic [15:0] mid_parcel;
     stream_t stream; // of the open run
@@ -139,7 +149,7 @@ module fetch2 (
 
     assign flush = branch_changes_stream(execute_branch.reason) || prediction_out.reason == BRANCH_PREDICTION;
 
-    word_t start_pc;
+    (* max_fanout = 24 *) word_t start_pc;
     stream_t start_stream;
     logic [1:0] line_present;
 
@@ -211,9 +221,13 @@ module fetch2 (
 
     // Every address of the group lies in the line of start_pc or in the next
     // one. The held half is the last parcel before line 0, so after it every
-    // position is in the next line.
+    // position is in the next line. Registered pc_next_line_r keeps have_pc
+    // off the 29-bit line-increment carry chain.
     always_comb begin : addresses
-        second_line_address = {start_pc[31:OFFSET_W] + 1'b1, OFFSET_W'(0)};
+        logic [31:OFFSET_W] line_in_next_line;
+
+        line_in_next_line = line_in.pc[31:OFFSET_W] + 1'b1;
+        second_line_address = {have_pc ? pc_next_line_r : line_in_next_line, OFFSET_W'(0)};
         lane_pc[0] = start_pc;
         for (int lane = 1; lane <= LANES; lane++) begin
             lane_pc[lane] = mid || in_line1[lane] ? second_line_address : {start_pc[31:OFFSET_W], OFFSET_W'(0)};
@@ -244,7 +258,7 @@ module fetch2 (
     // Predictions for the extracted lanes.
     logic [LANES-1:0] lookup_valid;
     control_flags_t [LANES-1:0] lookup_flags;
-    logic [LANES-1:0] predict_taken;
+    (* max_fanout = 16 *) logic [LANES-1:0] predict_taken;
     word_t [LANES-1:0] predict_target;
     predictor_id_t [LANES-1:0] predict_id;
     logic [LANES-1:0] allocate_if_sent;
@@ -255,7 +269,12 @@ module fetch2 (
         assign lookup_valid[lane] = lane_valid[lane] && !lane_fault[lane] && lookup_flags[lane].predicted;
     end
 
-    branch_predictor predictor(
+    branch_predictor #(
+        .RECORDS(32),
+        .COMMIT_WINDOW(4),
+        .BANKED_BTB(1'b1),
+        .CONSECUTIVE_LANES(OFFSET_W == 3)
+    ) predictor(
         .clk(clk),
         .n_rst(n_rst),
         .lookup_valid(lookup_valid),
@@ -267,7 +286,9 @@ module fetch2 (
         .predict_id(predict_id),
         .allocate_if_sent(allocate_if_sent),
         .allocate_enable(decode_can_reserve),
-        .outcome(execute_branch)
+        .outcome(execute_branch),
+        .lookup_line0(start_pc),
+        .lookup_line1(second_line_address)
     );
 
     // The first taken lane ends the group.
@@ -287,7 +308,12 @@ module fetch2 (
         end
     end
 
-    assign allocate_if_sent = delivered & lookup_valid;
+    always_comb begin : make_allocate_if_sent
+        allocate_if_sent[0] = lookup_valid[0];
+        if (LANES > 1) begin
+            allocate_if_sent[1] = lookup_valid[1] && !predict_taken[0];
+        end
+    end
     assign send = decode_can_reserve && delivered[0];
     assign decode_reserve = send;
 
@@ -339,6 +365,8 @@ module fetch2 (
     assign free_after_all = used - list_count < count_t'(CAPACITY);
     assign can_reserve_run = run_ends ? free_after_all : pop || free_after_none;
     assign can_reserve_held = flush ? free_after_all : free_after_none;
+    assign can_reserve_if_decode = can_reserve_run;
+    assign can_reserve_if_held = can_reserve_held;
     assign can_reserve = decode_can_reserve ? can_reserve_run : can_reserve_held;
 
     // A select written as AND-OR. Synthesis rewrites a ternary between two
@@ -348,14 +376,46 @@ module fetch2 (
         return ({COUNT_W{select}} & when_high) | ({COUNT_W{!select}} & when_low);
     endfunction
 
+    // The occupancy for one value of (dec_res, f1_res).
+    function automatic count_t next_used_for(
+        input logic dec_res,
+        input logic f1_res,
+        input count_t none,
+        input count_t one,
+        input count_t all
+    );
+        count_t base;
+
+        base = pick(dec_res, pick(run_ends, all, pick(pop, one, none)), pick(flush, all, none));
+        return f1_res ? base + 1'b1 : base;
+    endfunction
+
     // The occupancy for one value of fetch1_reserve.
     function automatic count_t next_used(input count_t none, input count_t one, input count_t all);
         return pick(decode_can_reserve, pick(run_ends, all, pick(pop, one, none)), pick(flush, all, none));
     endfunction
 
     logic shift; // line 0 leaves and the others move up
+    count_t used_if_exec;
+    count_t used_if_held;
+    count_t count_if_run;
+    count_t count_if_hold;
+    count_t count_if_exec;
+    count_t count_if_held;
+    logic shift_if_exec;
+    logic shift_if_held;
 
     assign shift = decode_can_reserve && pop;
+    assign shift_if_exec = decode_can_reserve_if_exec && pop;
+    assign shift_if_held = decode_can_reserve_if_held && pop;
+    assign used_if_exec = next_used_for(decode_can_reserve_if_exec, fetch1_reserve_if_exec,
+        used_after_none, used_after_one, used_after_all);
+    assign used_if_held = next_used_for(decode_can_reserve_if_held, fetch1_reserve_if_held,
+        used_after_none, used_after_one, used_after_all);
+    assign count_if_run = run_ends ? '0 : (pop ? list_count - 1'b1 : list_count);
+    assign count_if_hold = flush ? '0 : list_count;
+    assign count_if_exec = decode_can_reserve_if_exec ? count_if_run : count_if_hold;
+    assign count_if_held = decode_can_reserve_if_held ? count_if_run : count_if_hold;
 
     always_ff @(posedge clk, negedge n_rst) begin : buffer_state
         if (!n_rst) begin
@@ -364,38 +424,97 @@ module fetch2 (
             used <= '0;
         end
         else begin
-            for (int index = 0; index < CAPACITY; index++) begin
-                buffer[index] <= shift ? list[index + 1 < LIST ? index + 1 : index] : list[index];
-            end
-            if (decode_can_reserve ? run_ends : flush) begin
-                buffer_count <= '0;
+            if (DIRECT_EXEC_RESERVE) begin
+                for (int index = 0; index < CAPACITY; index++) begin
+                    line_t next_if_exec;
+                    line_t next_if_held;
+
+                    next_if_exec = shift_if_exec ? list[index + 1 < LIST ? index + 1 : index] : list[index];
+                    next_if_held = shift_if_held ? list[index + 1 < LIST ? index + 1 : index] : list[index];
+                    buffer[index] <= exec_can_reserve ? next_if_exec : next_if_held;
+                end
+                buffer_count <= exec_can_reserve ? count_if_exec : count_if_held;
+                used <= exec_can_reserve ? used_if_exec : used_if_held;
             end
             else begin
-                buffer_count <= shift ? list_count - 1'b1 : list_count;
+                for (int index = 0; index < CAPACITY; index++) begin
+                    buffer[index] <= shift ? list[index + 1 < LIST ? index + 1 : index] : list[index];
+                end
+                if (decode_can_reserve ? run_ends : flush) begin
+                    buffer_count <= '0;
+                end
+                else begin
+                    buffer_count <= shift ? list_count - 1'b1 : list_count;
+                end
+                // fetch1_reserve depends on can_reserve, so it selects last.
+                used <= pick(fetch1_reserve,
+                    next_used(used_after_none + 1'b1, used_after_one + 1'b1, used_after_all + 1'b1),
+                    next_used(used_after_none, used_after_one, used_after_all));
             end
-            // fetch1_reserve depends on can_reserve, so it selects last.
-            used <= pick(fetch1_reserve,
-                next_used(used_after_none + 1'b1, used_after_one + 1'b1, used_after_all + 1'b1),
-                next_used(used_after_none, used_after_one, used_after_all));
         end
     end
+
+    logic have_pc_if_exec;
+    logic have_pc_if_held;
+    word_t pc_if_exec;
+    word_t pc_if_held;
+    logic mid_if_exec;
+    logic mid_if_held;
+    logic [15:0] mid_parcel_if_exec;
+    logic [15:0] mid_parcel_if_held;
+    logic pred_taken_if_exec;
+    logic pred_taken_if_held;
+    prediction_t pred_num_if_exec;
+    prediction_t pred_num_if_held;
+    logic [LANES-1:0] group_valid_if_exec;
+    logic [LANES-1:0] group_valid_if_held;
+
+    assign have_pc_if_exec = (have_pc || line_in.valid) && !(decode_can_reserve_if_exec ? run_ends : flush);
+    assign have_pc_if_held = (have_pc || line_in.valid) && !(decode_can_reserve_if_held ? run_ends : flush);
+    assign pc_if_exec = decode_can_reserve_if_exec ? run_pc : start_pc;
+    assign pc_if_held = decode_can_reserve_if_held ? run_pc : start_pc;
+    assign mid_if_exec = decode_can_reserve_if_exec ? (run_mid && !run_ends) : (mid && !flush);
+    assign mid_if_held = decode_can_reserve_if_held ? (run_mid && !run_ends) : (mid && !flush);
+    assign mid_parcel_if_exec = (holds_half && decode_can_reserve_if_exec) ? parcels[LINE0_LAST] : mid_parcel;
+    assign mid_parcel_if_held = (holds_half && decode_can_reserve_if_held) ? parcels[LINE0_LAST] : mid_parcel;
+    assign pred_taken_if_exec = decode_can_reserve_if_exec && taken;
+    assign pred_taken_if_held = decode_can_reserve_if_held && taken;
+    assign pred_num_if_exec = pred_taken_if_exec ? (prediction_number + 1'b1) : prediction_number;
+    assign pred_num_if_held = pred_taken_if_held ? (prediction_number + 1'b1) : prediction_number;
+    assign group_valid_if_exec = {LANES{decode_can_reserve_if_exec}} & delivered;
+    assign group_valid_if_held = {LANES{decode_can_reserve_if_held}} & delivered;
 
     always_ff @(posedge clk, negedge n_rst) begin : run_state
         if (!n_rst) begin
             have_pc <= 1'b0;
             pc <= '0;
+            pc_next_line_r <= 29'd1;
             mid <= 1'b0;
             mid_parcel <= '0;
             stream <= '0;
         end
         else begin
-            have_pc <= (have_pc || line_in.valid) && !(decode_can_reserve ? run_ends : flush);
-            pc <= decode_can_reserve ? run_pc : start_pc;
-            mid <= decode_can_reserve ? run_mid && !run_ends : mid && !flush;
-            stream <= start_stream;
-            if (decode_can_reserve && holds_half) begin
-                mid_parcel <= parcels[LINE0_LAST];
+            word_t next_pc_val;
+
+            if (DIRECT_EXEC_RESERVE) begin
+                next_pc_val = exec_can_reserve ? pc_if_exec : pc_if_held;
+                have_pc <= exec_can_reserve ? have_pc_if_exec : have_pc_if_held;
+                pc <= next_pc_val;
+                pc_next_line_r <= next_pc_val[31:OFFSET_W] + 1'b1;
+                mid <= exec_can_reserve ? mid_if_exec : mid_if_held;
+                mid_parcel <= exec_can_reserve ? mid_parcel_if_exec : mid_parcel_if_held;
             end
+            else begin
+                next_pc_val = decode_can_reserve ? run_pc : start_pc;
+                have_pc <= (have_pc || line_in.valid) && !(decode_can_reserve ? run_ends : flush);
+                pc <= next_pc_val;
+                pc_next_line_r <= next_pc_val[31:OFFSET_W] + 1'b1;
+                mid <= decode_can_reserve ? run_mid && !run_ends : mid && !flush;
+                if (holds_half && decode_can_reserve) begin
+                    mid_parcel <= parcels[LINE0_LAST];
+                end
+            end
+            stream <= start_stream;
         end
     end
 
@@ -405,15 +524,23 @@ module fetch2 (
             prediction_out <= '0;
         end
         else begin
+            logic take_pred;
+
+            take_pred = DIRECT_EXEC_RESERVE ?
+                (exec_can_reserve ? pred_taken_if_exec : pred_taken_if_held) :
+                (decode_can_reserve && taken);
             prediction_out <= '0;
-            prediction_out.reason <= decode_can_reserve && taken ? BRANCH_PREDICTION : BRANCH_NONE;
+            prediction_out.reason <= take_pred ? BRANCH_PREDICTION : BRANCH_NONE;
             prediction_out.new_stream <= start_stream;
             prediction_out.new_prediction <= prediction_number + 1'b1;
             prediction_out.target <= predict_target[taken_lane];
             prediction_out.pc <= lane_pc[taken_lane];
             prediction_out.compressed <= !lane_long[taken_lane];
             prediction_out.taken <= 1'b1;
-            if (decode_can_reserve && taken) begin
+            if (DIRECT_EXEC_RESERVE) begin
+                prediction_number <= exec_can_reserve ? pred_num_if_exec : pred_num_if_held;
+            end
+            else if (take_pred) begin
                 prediction_number <= prediction_number + 1'b1;
             end
         end
@@ -425,7 +552,9 @@ module fetch2 (
         end
         else begin
             for (int lane = 0; lane < LANES; lane++) begin
-                group_out[lane].valid <= decode_can_reserve && delivered[lane];
+                group_out[lane].valid <= DIRECT_EXEC_RESERVE ?
+                    (exec_can_reserve ? group_valid_if_exec[lane] : group_valid_if_held[lane]) :
+                    (decode_can_reserve && delivered[lane]);
                 group_out[lane].pc <= lane_pc[lane];
                 group_out[lane].instruction <= lane_instruction[lane];
                 group_out[lane].compressed <= !lane_long[lane] && !lane_fault[lane];

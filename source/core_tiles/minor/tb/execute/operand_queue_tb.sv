@@ -2,7 +2,7 @@
 `include "pipeline_pkg.vh"
 `include "execute_pkg.vh"
 
-// operand_queue in seven trials (payload 16 bits), one DUT each, against an
+// operand_queue in nine trials (payload 16 bits), one DUT each, against an
 // in-order queue model: a waiting operand captures the value of its unit's
 // bus in the first cycle after its push in which that bus carries its tag,
 // readiness counts captured operands and, with BYPASS, a head operand whose
@@ -10,7 +10,9 @@
 // includes the push's offset with ADD_OFFSET, pop removes the head, push
 // appends behind the entries that remain, flush empties the queue including a
 // same-cycle push. Trial key (DEPTH, BYPASS, ADD_OFFSET): (1,0,0), (3,0,0),
-// (9,0,0), (1,1,0), (3,1,0), (1,0,1), (3,0,1).
+// (9,0,0), (1,1,0), (3,1,0), (1,0,1), (3,0,1). The last two trials
+// repeat (1,0,1) and (3,0,1) with staged buses. A matching result can
+// supply the address in its arrival cycle even if the head pops then.
 // Stimulus, drawn on the falling edge: every bus and bypass valid with
 // probability 1/2, all tags from 0-3, so buses other than the operand's often
 // carry its tag; pushes with half the operands waiting, one waiting operand
@@ -30,10 +32,10 @@ module operand_queue_tb;
     import pipeline_pkg::*;
     import execute_pkg::*;
 
-    localparam int TRIALS = 7;
-    localparam int DEPTHS [TRIALS] = '{1, 3, 9, 1, 3, 1, 3};
-    localparam bit BYPASSES [TRIALS] = '{1'b0, 1'b0, 1'b0, 1'b1, 1'b1, 1'b0, 1'b0};
-    localparam bit OFFSETS [TRIALS] = '{1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b1, 1'b1};
+    localparam int TRIALS = 9;
+    localparam int DEPTHS [TRIALS] = '{1, 3, 9, 1, 3, 1, 3, 1, 3};
+    localparam bit BYPASSES [TRIALS] = '{1'b0, 1'b0, 1'b0, 1'b1, 1'b1, 1'b0, 1'b0, 1'b0, 1'b0};
+    localparam bit OFFSETS [TRIALS] = '{1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b1, 1'b1, 1'b1, 1'b1};
     localparam int CYCLES = 20000;
 
     typedef logic [15:0] payload_t;
@@ -74,6 +76,7 @@ module operand_queue_tb;
         localparam int DEPTH = DEPTHS[trial];
         localparam bit BYPASS = BYPASSES[trial];
         localparam bit ADD_OFFSET = OFFSETS[trial];
+        localparam bit STAGED = trial >= 7;
 
         logic flush = 1'b0;
         logic push = 1'b0;
@@ -92,7 +95,8 @@ module operand_queue_tb;
             .DEPTH(DEPTH),
             .payload_t(payload_t),
             .BYPASS(BYPASS),
-            .ADD_OFFSET(ADD_OFFSET)
+            .ADD_OFFSET(ADD_OFFSET),
+            .STAGED_BUSES(STAGED)
         ) dut (
             .clk(clk),
             .n_rst(n_rst),
@@ -103,21 +107,39 @@ module operand_queue_tb;
             .push_offset(push_offset),
             .buses(buses),
             .bypass(bypass),
+            .bypass_cache_valid(1'b0),
+            .bypass_cache_tag('0),
+            .bypass_cache_value('0),
+            .bypass_owed_value('0),
+            .bypass_owed_valid(1'b0),
+            .bypass_owed_tag('0),
             .pop(pop),
             .head_valid(head_valid),
             .head_ready(head_ready),
             .head_payload(head_payload),
-            .head_values(head_values)
+            .head_values(head_values),
+            .head_non_cache_values(),
+            .head_use_cache_bypass()
         );
 
         entry_t model [$];
 
-        // The head's operands as the queue shows them while bypass_bus is
-        // on bypass.
+        // A staged result is visible before the model updates its stored entry.
         function automatic operand_t [1:0] model_view(input result_t bypass_bus);
             operand_t [1:0] view;
             view = model.size() != 0 ? model[0].operands : '0;
             for (int source = 0; source < 2; source++) begin
+                if (STAGED && model.size() != 0 && !view[source].ready) begin
+                    for (int bus = 0; bus < BUS_COUNT; bus++) begin
+                        if (bus == int'(view[source].unit) && buses[bus].valid && buses[bus].tag == view[source].tag) begin
+                            view[source].ready = 1'b1;
+                            view[source].value = buses[bus].value;
+                            if (source == 0 && ADD_OFFSET) begin
+                                view[source].value += model[0].offset;
+                            end
+                        end
+                    end
+                end
                 if (BYPASS && !view[source].ready && bypass_bus.valid && bypass_bus.tag == view[source].tag) begin
                     view[source].ready = 1'b1;
                     view[source].value = bypass_bus.value;
@@ -137,6 +159,10 @@ module operand_queue_tb;
             result_t next_bypass;
             next_bypass = random_result();
             bypass <= next_bypass;
+            // Draw this cycle's result buses before choosing a legal pop.
+            for (int bus = 0; bus < BUS_COUNT; bus++) begin
+                buses[bus] = random_result();
+            end
             popping = n_rst && model_ready(next_bypass) && $urandom_range(1) == 0;
             pop <= popping;
             flush <= n_rst && $urandom_range(63) == 0;
@@ -149,9 +175,6 @@ module operand_queue_tb;
                 push_operands[source].unit <= fu_index_t'($urandom_range(31) == 0 ? FU_MISC_INDEX :
                     $urandom_range(BUS_COUNT - 1));
                 push_operands[source].value <= $urandom();
-            end
-            for (int bus = 0; bus < BUS_COUNT; bus++) begin
-                buses[bus] <= random_result();
             end
         end
 

@@ -59,6 +59,7 @@ module fu_pipeline_tb;
             .complete(complete),
             .stalled(stalled),
             .front_tag(front_tag),
+            .next_front_tag(),
             .insert_ready(insert_ready)
         );
 

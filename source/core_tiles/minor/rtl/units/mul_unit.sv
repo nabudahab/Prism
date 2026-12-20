@@ -24,7 +24,8 @@
 module mul_unit #(
     parameter int OP_LAT = core_uarch_pkg::MUL_OP_LAT,
     parameter int SRC_LAT = core_uarch_pkg::MUL_SRC_LAT,
-    parameter bit BYPASS = core_uarch_pkg::LOAD_USE_BYPASS != 0
+    parameter bit BYPASS = core_uarch_pkg::LOAD_USE_BYPASS != 0,
+    parameter bit STAGED_BUSES = 1'b0
 ) (
     input logic clk,
     input logic n_rst,
@@ -61,7 +62,8 @@ module mul_unit #(
     operand_queue #(
         .DEPTH(OP_LAT),
         .payload_t(mul_operation_t),
-        .BYPASS(BYPASS)
+        .BYPASS(BYPASS),
+        .STAGED_BUSES(STAGED_BUSES)
     ) waiting (
         .clk(clk),
         .n_rst(n_rst),
@@ -72,52 +74,82 @@ module mul_unit #(
         .push_offset('0),
         .buses(buses),
         .bypass(load_result),
+        .bypass_cache_valid(1'b0),
+        .bypass_cache_tag('0),
+        .bypass_cache_value('0),
+        .bypass_owed_value('0),
+        .bypass_owed_valid(1'b0),
+        .bypass_owed_tag('0),
         .pop(fire),
         .head_valid(),
         .head_ready(head_ready),
         .head_payload(operation),
-        .head_values(operands)
+        .head_values(operands),
+        .head_non_cache_values(),
+        .head_use_cache_bypass()
     );
 
     assign fire = head_ready;
 
-    // Operands extended to 33 bits with the operation's signedness; the
-    // signed 66-bit product then holds every variant's high word.
+    // Operands extended to 33 bits with the operation's signedness and split
+    // into 17-bit halves (unsigned low + signed high) so each partial product
+    // fits one 25x18 DSP block with no combinational PCIN cascade.
     logic signed [32:0] multiplicand;
     logic signed [32:0] multiplier;
-    logic signed [49:0] low_partial; // multiplicand * multiplier[15:0]
-    logic signed [49:0] high_partial; // multiplicand * multiplier[32:16]
+    logic signed [16:0] a_lo;
+    logic signed [16:0] a_hi;
+    logic signed [16:0] b_lo;
+    logic signed [16:0] b_hi;
+    logic signed [33:0] prod_ll;
+    logic signed [33:0] prod_lh;
+    logic signed [33:0] prod_hl;
+    logic signed [33:0] prod_hh;
 
     always_comb begin
         multiplicand = {(operation.op == MUL_HIGH_SS || operation.op == MUL_HIGH_SU) &&
             operands[0][31], operands[0]};
         multiplier = {operation.op == MUL_HIGH_SS && operands[1][31], operands[1]};
-        low_partial = multiplicand * $signed({1'b0, multiplier[15:0]});
-        high_partial = multiplicand * $signed(multiplier[32:16]);
+        a_lo = $signed({1'b0, multiplicand[15:0]});
+        a_hi = $signed(multiplicand[32:16]);
+        b_lo = $signed({1'b0, multiplier[15:0]});
+        b_hi = $signed(multiplier[32:16]);
+        prod_ll = a_lo * b_lo;
+        prod_lh = a_lo * b_hi;
+        prod_hl = a_hi * b_lo;
+        prod_hh = a_hi * b_hi;
     end
 
     function automatic word_t select_word(input mulop_t op, input logic signed [65:0] product);
         return op == MUL_LOW ? product[31:0] : product[63:32];
     endfunction
 
-    function automatic logic signed [65:0] sum_partials(input logic signed [49:0] low,
-            input logic signed [49:0] high);
-        return 66'(low) + (66'(high) <<< 16);
+    function automatic logic signed [65:0] sum_quad(
+        input logic signed [33:0] ll,
+        input logic signed [33:0] lh,
+        input logic signed [33:0] hl,
+        input logic signed [33:0] hh
+    );
+        logic signed [34:0] mid_sum;
+
+        mid_sum = 35'(lh) + 35'(hl);
+        return 66'(ll) + (66'(mid_sum) <<< 16) + (66'(hh) <<< 32);
     endfunction
 
     if (BUILT_STAGES == 1) begin : one_stage
         always_comb begin
             result.valid = fire;
             result.tag = operation.tag;
-            result.value = select_word(operation.op, sum_partials(low_partial, high_partial));
+            result.value = select_word(operation.op, sum_quad(prod_ll, prod_lh, prod_hl, prod_hh));
         end
     end
     else begin : registered_stages
         logic partial_valid;
-        tag_t partial_tag;
+        (* max_fanout = 24 *) tag_t partial_tag;
         mulop_t partial_op;
-        logic signed [49:0] partial_low;
-        logic signed [49:0] partial_high;
+        logic signed [33:0] partial_ll;
+        logic signed [33:0] partial_lh;
+        logic signed [33:0] partial_hl;
+        logic signed [33:0] partial_hh;
         logic signed [65:0] partial_sum;
 
         always_ff @(posedge clk or negedge n_rst) begin
@@ -125,19 +157,24 @@ module mul_unit #(
                 partial_valid <= 1'b0;
                 partial_tag <= '0;
                 partial_op <= MUL_LOW;
-                partial_low <= '0;
-                partial_high <= '0;
             end
             else begin
                 partial_valid <= fire && !flush;
                 partial_tag <= operation.tag;
                 partial_op <= operation.op;
-                partial_low <= low_partial;
-                partial_high <= high_partial;
             end
         end
 
-        assign partial_sum = sum_partials(partial_low, partial_high);
+        // No async reset on the four partial-product registers so synthesis
+        // packs each directly into its DSP48E1 P register.
+        always_ff @(posedge clk) begin
+            partial_ll <= prod_ll;
+            partial_lh <= prod_lh;
+            partial_hl <= prod_hl;
+            partial_hh <= prod_hh;
+        end
+
+        assign partial_sum = sum_quad(partial_ll, partial_lh, partial_hl, partial_hh);
 
         if (BUILT_STAGES == 2) begin : sum_and_select
             always_comb begin

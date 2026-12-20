@@ -2,7 +2,7 @@ uarch = "rtl/packages/core_uarch_pkg.vh"
 isa = "rv32imc_zicsr_zifencei"
 name = "minor"
 retirement_stream = true
-dependencies = ["../../contracts/coherence.toml", "../../soc/contracts.toml", "../common/register_file/component.toml", "../common/compressed_control/component.toml", "../common/alu.toml", "../../memory_primitives/lut_ram/component.toml"]
+dependencies = ["../../contracts/coherence.toml", "../../soc/contracts.toml", "../common/register_file/component.toml", "../common/compressed_control/component.toml", "../../memory_primitives/lut_ram/component.toml"]
 test_tile = "tile.toml"
 unit_tests = [
   # frontend benches (tb/frontend)

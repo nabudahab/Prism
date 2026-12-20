@@ -42,7 +42,8 @@
 //   backlog (fetch1_tb_backlog.svh): the requests queued behind a long
 //     lookup delay the target of a later redirect, one cycle each
 //   random (fetch1_tb_random.svh): 20000 cycles of random redirects,
-//     predictions, holds, fetch2 credit and latencies
+//     predictions, holds, fetch2 credit and latencies per reservation mode.
+//     The direct mode alternates between advancing and held execute credits.
 // The bench runs with the core's FETCH1_FETCH_LIMIT and FETCH1_LINE_BYTES.
 // Run: make sim source/core_tiles/minor/core.toml BENCH=fetch1_tb
 module fetch1_tb;
@@ -59,12 +60,13 @@ module fetch1_tb;
 
     // Each case has its own DUT and fixture. The cases run one after another,
     // and a fixture's clock runs only in its turn.
-    localparam int CASES = 7;
+    localparam int CASES = 8;
     int turn; // position of the running case
     int failures; // failed cases
 
     for (genvar index = 0; index < CASES; index++) begin : cases
         localparam int TURN = index;
+        localparam bit DIRECT = index == 7;
 
         logic clk;
         logic n_rst;
@@ -76,13 +78,17 @@ module fetch1_tb;
         branch_t execute_branch;
         branch_t prediction;
         logic fetch2_can_reserve;
+        logic exec_can_reserve;
         logic reserve;
         logic discard;
         fetch_line_t line_out;
         logic hold_fetch;
         logic fetch_idle;
 
-        fetch1 #(.RESET_PC(RESET_PC)) dut(
+        fetch1 #(
+            .RESET_PC(RESET_PC),
+            .DIRECT_EXEC_RESERVE(DIRECT)
+        ) dut(
             .clk(clk),
             .n_rst(n_rst),
             .line_request(line_request),
@@ -93,6 +99,10 @@ module fetch1_tb;
             .execute_branch(execute_branch),
             .prediction(prediction),
             .fetch2_can_reserve(fetch2_can_reserve),
+            .exec_can_reserve(exec_can_reserve),
+            .fetch2_can_reserve_if_exec(!exec_can_reserve || fetch2_can_reserve),
+            .fetch2_can_reserve_if_held(!exec_can_reserve && fetch2_can_reserve),
+            .fetch_ready_out(),
             .reserve(reserve),
             .discard(discard),
             .line_out(line_out),
@@ -341,6 +351,7 @@ module fetch1_tb;
             n_rst = 1'b0;
             clear_inputs();
             fetch2_can_reserve = 1'b1;
+            exec_can_reserve = 1'b0;
             hold_fetch = 1'b0;
             latencies.delete();
             latency_max = 0;
@@ -480,13 +491,13 @@ module fetch1_tb;
             end
         end
 
-        if (index == 6) begin : random
+        if (index == 6 || DIRECT) begin : random
             `include "fetch1_tb_random.svh"
 
             initial begin : run
                 wait (turn == TURN);
                 case_random();
-                end_case("random");
+                end_case(DIRECT ? "random_direct" : "random");
             end
         end
     end

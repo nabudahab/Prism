@@ -17,7 +17,8 @@
 //    in fetch2's input buffer (fetch2_can_reserve, after fetch2's own pops
 //    this cycle), request the FETCH1_LINE_BYTES line holding the fetch
 //    address and reserve that slot (reserve). The next request is for the
-//    following line.
+//    following line. With DIRECT_EXEC_RESERVE, exec_can_reserve selects
+//    between fetch2's credits for an advancing or a held execute stage.
 // 3. Response: when the oldest request hits, pop it. A request decided
 //    before a redirect (step 1 of this or an earlier cycle) is dropped and
 //    frees its fetch2 slot (discard); otherwise it becomes line_out for
@@ -34,7 +35,8 @@
 // n_rst is asynchronous and active low; fetching then starts at RESET_PC
 // with no request in flight.
 module fetch1 #(
-    parameter riscv_pkg::word_t RESET_PC = 32'h0
+    parameter riscv_pkg::word_t RESET_PC = 32'h0,
+    parameter bit DIRECT_EXEC_RESERVE = 1'b0
 ) (
     input  logic clk,
     input  logic n_rst,
@@ -46,6 +48,10 @@ module fetch1 #(
     input  pipeline_pkg::branch_t execute_branch, // after BRANCH_DELAY registers
     input  pipeline_pkg::branch_t prediction, // fetch2's registered prediction, BRANCH_NONE when absent
     input  logic fetch2_can_reserve,
+    input  logic exec_can_reserve,
+    input  logic fetch2_can_reserve_if_exec,
+    input  logic fetch2_can_reserve_if_held,
+    output logic fetch_ready_out,
     output logic reserve,
     output logic discard,
     output pipeline_pkg::fetch_line_t line_out, // registered, valid for one cycle
@@ -138,12 +144,24 @@ module fetch1 #(
     // Step 2: fetch decision on the in-flight count at the cycle's start.
     // fetch2_can_reserve arrives late in the cycle and only gates fetch_ready.
     logic fetch_ready; // every condition but fetch2's slot
+    logic res_if_exec;
+    logic res_if_held;
     request_t new_request;
+    word_t next_fetch_addr_res;
+    word_t next_fetch_addr_if_exec;
+    word_t next_fetch_addr_if_held;
 
     assign fetch_ready = request_count < COUNT_W'(LIMIT) && redirected_state == FETCH_RUNNING && !hold_fetch;
-    assign reserve = fetch_ready && fetch2_can_reserve;
+    assign fetch_ready_out = fetch_ready;
+    assign res_if_exec = fetch_ready && fetch2_can_reserve_if_exec;
+    assign res_if_held = fetch_ready && fetch2_can_reserve_if_held;
+    assign reserve = DIRECT_EXEC_RESERVE ? (exec_can_reserve ? res_if_exec : res_if_held) :
+        (fetch_ready && fetch2_can_reserve);
     assign new_request = '{address: {redirected_address[31:3], 3'b000}, pc: redirected_address,
         stream: redirected_stream, prediction: redirected_prediction, stale: 1'b0};
+    assign next_fetch_addr_res = new_request.address + FETCH1_LINE_BYTES;
+    assign next_fetch_addr_if_exec = res_if_exec ? next_fetch_addr_res : redirected_address;
+    assign next_fetch_addr_if_held = res_if_held ? next_fetch_addr_res : redirected_address;
 
     // Step 3: response from the oldest request.
     logic response;
@@ -165,7 +183,9 @@ module fetch1 #(
         end
         else begin
             state <= redirected_state;
-            fetch_address <= reserve ? new_request.address + FETCH1_LINE_BYTES : redirected_address;
+            fetch_address <= DIRECT_EXEC_RESERVE ?
+                (exec_can_reserve ? next_fetch_addr_if_exec : next_fetch_addr_if_held) :
+                (reserve ? next_fetch_addr_res : redirected_address);
             stream <= redirected_stream;
             prediction_number <= redirected_prediction;
             if (response && !stale && line_fault) begin
@@ -174,33 +194,48 @@ module fetch1 #(
         end
     end
 
-    // The queue shifts on a pop; the new request enters behind the
-    // remaining ones. A redirect marks every request already in flight.
+    // Only the first request_count slots are live. Load the first free slot
+    // without waiting for Fetch2 credit. If credit is denied, the count
+    // excludes that slot and the next candidate overwrites it.
+    logic [COUNT_W-1:0] remaining;
+    request_t [LIMIT-1:0] next_requests;
+    logic [COUNT_W-1:0] count_if_exec;
+    logic [COUNT_W-1:0] count_if_held;
+
+    always_comb begin
+        remaining = request_count - COUNT_W'(response);
+        next_requests = requests;
+        if (response) begin
+            for (int index = 0; index < LIMIT - 1; index++) begin
+                next_requests[index] = requests[index + 1];
+            end
+        end
+        for (int index = 0; index < LIMIT; index++) begin
+            if (remaining == COUNT_W'(index)) begin
+                next_requests[index] = new_request;
+            end
+            else if (any_redirect) begin
+                // A redirect invalidates older requests, including a shifted head.
+                next_requests[index].stale = 1'b1;
+            end
+        end
+        count_if_exec = res_if_exec ? remaining + 1'b1 : remaining;
+        count_if_held = res_if_held ? remaining + 1'b1 : remaining;
+    end
+
     always_ff @(posedge clk, negedge n_rst) begin : request_queue
         if (!n_rst) begin
             requests <= '0;
             request_count <= '0;
         end
         else begin
-            logic [COUNT_W-1:0] remaining;
-
-            remaining = request_count - COUNT_W'(response);
-            if (response) begin
-                for (int index = 0; index < LIMIT - 1; index++) begin
-                    requests[index] <= requests[index + 1];
-                    requests[index].stale <= requests[index + 1].stale || any_redirect;
-                end
+            requests <= next_requests;
+            if (DIRECT_EXEC_RESERVE) begin
+                request_count <= exec_can_reserve ? count_if_exec : count_if_held;
             end
             else begin
-                for (int index = 0; index < LIMIT; index++) begin
-                    requests[index].stale <= requests[index].stale || any_redirect;
-                end
+                request_count <= reserve ? remaining + 1'b1 : remaining;
             end
-            // reserve only enables the write and selects the count.
-            if (reserve) begin
-                requests[remaining] <= new_request;
-            end
-            request_count <= reserve ? remaining + 1'b1 : remaining;
         end
     end
 

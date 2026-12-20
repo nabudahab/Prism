@@ -123,6 +123,8 @@ module system_unit #(
     word_t mie;
     logic global_interrupt_enable;
     word_t enabled_pending;
+    logic csr_wake_pending;
+    logic csr_irq_ready;
 
     logic csr_request;
     logic csr_write;
@@ -183,12 +185,14 @@ module system_unit #(
         .mepc(mepc),
         .mie(mie),
         .global_interrupt_enable(global_interrupt_enable),
-        .enabled_pending(enabled_pending)
+        .enabled_pending(enabled_pending),
+        .wake_pending_out(csr_wake_pending),
+        .irq_ready_out(csr_irq_ready)
     );
 
     assign trap_target = mtvec;
-    assign wake_pending = |enabled_pending;
-    assign interrupt_pending = global_interrupt_enable && |enabled_pending &&
+    assign wake_pending = csr_wake_pending;
+    assign interrupt_pending = csr_irq_ready &&
         fence_state == FENCE_IDLE && !halting;
 
     // Priority: write-back error, external, software, timer.

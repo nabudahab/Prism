@@ -191,8 +191,16 @@ module int_unit_tb;
             .push_operands(push_operands),
             .buses(buses),
             .load_result(load_result),
+            .bypass_cache_valid(1'b0),
+            .bypass_cache_tag('0),
+            .bypass_cache_value('0),
+            .bypass_owed_value('0),
+            .bypass_owed_valid(1'b0),
+            .bypass_owed_tag('0),
             .result(result),
-            .outcome(outcome)
+            .outcome(outcome),
+            .outcome_has_branch(),
+            .outcome_changes()
         );
 
         expected_t pending [$];
@@ -283,6 +291,9 @@ module int_unit_tb;
 
                         default: begin
                             operation.kind = KIND_JALR;
+                            // JALR always adds rs1 and the immediate, regardless of ALU controls.
+                            operation.alu_op = ALU_SUB;
+                            operation.alu_a = A_PC;
                         end
                     endcase
                     case (operation.kind)

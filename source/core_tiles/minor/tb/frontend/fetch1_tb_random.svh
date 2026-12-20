@@ -13,13 +13,14 @@ task automatic case_random();
     branch_reason_t reasons [6] = '{BRANCH_UNPREDICTED, BRANCH_BAD_TARGET, BRANCH_BAD_PREDICTION, BRANCH_INTERRUPT,
         BRANCH_SUSPEND, BRANCH_HALT};
 
-    reset_case("random");
+    reset_case(DIRECT ? "random_direct" : "random");
     latency_max = 3;
     long_percent = 3;
     long_latency = 30;
     fault_low = 32'h700;
     fault_high = 32'h740;
     for (int step = 0; step < 20000; step++) begin
+        exec_can_reserve = step[0];
         fetch2_can_reserve = $urandom_range(1, 100) <= 80;
         if ($urandom_range(1, 100) <= 3) begin
             hold_fetch = !hold_fetch;

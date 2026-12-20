@@ -404,7 +404,17 @@ Run the SoC checks. Expect them to pass with two Singlecycle harts and the same
 memories and peripherals. Singlecycle's supplied ISA is `rv32i_zicsr_zifencei`;
 [Choose ISA extensions](#1-choose-isa-extensions) lists the letters it accepts.
 
-Minor has its own one-tile SoC manifest, `configs/minor.toml`; [Use Minor](minor.md) runs it.
+To run two Minor harts, replace the `tile` line in `configs/duo.toml` and keep
+`num_tiles = 2` and the `atomic_snoop` fabric.
+
+```toml
+tile = "../source/core_tiles/minor/tile.toml"
+```
+
+Run `make check configs/duo.toml` and `make lint configs/duo.toml`. Expect both to pass.
+The fabric keeps the data caches coherent. Minor lacks the A extension, so use software
+that can synchronize without atomic instructions. [Use Minor](minor.md) covers the
+one-tile `configs/minor.toml` and a shared-memory check for two harts.
 
 To use Hazard3, [install its source](hazard3.md#1-install-the-pinned-source),
 then set these three lines, because Hazard3 needs one tile on the direct fabric:

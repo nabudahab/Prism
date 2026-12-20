@@ -56,6 +56,29 @@ package execute_pkg;
         return hits[unit];
     endfunction
 
+    // Staged-bus delivery check: buses and unit are both registered, so
+    // selecting the bus first uses one comparator instead of BUS_COUNT.
+    function automatic logic staged_bus_delivers(
+        input result_t [BUS_COUNT-1:0] buses,
+        input fu_index_t unit,
+        input tag_t tag
+    );
+        logic [FU_CODES-1:0] valids;
+        tag_t [FU_CODES-1:0] tags;
+
+        valids = '0;
+        for (int code = 0; code < FU_CODES; code++) begin
+            if (code < BUS_COUNT) begin
+                valids[code] = buses[code].valid;
+                tags[code] = buses[code].tag;
+            end
+            else begin
+                tags[code] = buses[BUS_COUNT - 1].tag;
+            end
+        end
+        return valids[unit] && tags[unit] == tag;
+    endfunction
+
     // Integer unit work: ALU operations, conditional branches, JAL and JALR.
     typedef struct packed {
         tag_t tag;

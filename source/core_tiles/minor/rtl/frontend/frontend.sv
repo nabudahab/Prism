@@ -77,14 +77,41 @@ module frontend #(
 
     fetch_line_t line;
     branch_t prediction;
+    logic fetch1_ready;
     logic fetch1_reserve;
+    logic fetch1_reserve_if_exec;
+    logic fetch1_reserve_if_held;
     logic fetch1_discard;
-    logic fetch2_can_reserve;
+    (* max_fanout = 16 *) logic fetch2_can_reserve;
+    logic fetch2_can_reserve_if_decode;
+    logic fetch2_can_reserve_if_held;
+    logic fetch2_can_reserve_if_exec;
+    logic fetch2_can_reserve_if_exec_held;
     logic fetch2_reserve;
-    logic decode_can_reserve;
+    (* max_fanout = 16 *) logic decode_can_reserve;
+    logic decode_can_reserve_if_exec;
+    logic decode_can_reserve_if_held;
+    (* max_fanout = 16 *) logic exec_can_reserve_buf;
     fetched_group_t fetched;
 
-    fetch1 #(.RESET_PC(RESET_PC)) fetch1_stage(
+    assign exec_can_reserve_buf = execute_can_reserve;
+
+    // Precompute fetch2's reservation and fetch1's reserve for both values of
+    // execute_can_reserve so execute_can_reserve enters decode, fetch2 and
+    // fetch1 through one final select in parallel.
+    assign fetch2_can_reserve_if_exec = decode_can_reserve_if_exec ?
+        fetch2_can_reserve_if_decode : fetch2_can_reserve_if_held;
+    assign fetch2_can_reserve_if_exec_held = decode_can_reserve_if_held ?
+        fetch2_can_reserve_if_decode : fetch2_can_reserve_if_held;
+    assign fetch2_can_reserve = exec_can_reserve_buf ?
+        fetch2_can_reserve_if_exec : fetch2_can_reserve_if_exec_held;
+    assign fetch1_reserve_if_exec = fetch1_ready && fetch2_can_reserve_if_exec;
+    assign fetch1_reserve_if_held = fetch1_ready && fetch2_can_reserve_if_exec_held;
+
+    fetch1 #(
+        .RESET_PC(RESET_PC),
+        .DIRECT_EXEC_RESERVE(1'b1)
+    ) fetch1_stage(
         .clk(clk),
         .n_rst(n_rst),
         .line_request(line_request),
@@ -95,6 +122,10 @@ module frontend #(
         .execute_branch(delayed_branch),
         .prediction(prediction),
         .fetch2_can_reserve(fetch2_can_reserve),
+        .exec_can_reserve(exec_can_reserve_buf),
+        .fetch2_can_reserve_if_exec(fetch2_can_reserve_if_exec),
+        .fetch2_can_reserve_if_held(fetch2_can_reserve_if_exec_held),
+        .fetch_ready_out(fetch1_ready),
         .reserve(fetch1_reserve),
         .discard(fetch1_discard),
         .line_out(line),
@@ -102,7 +133,9 @@ module frontend #(
         .fetch_idle(fetch_idle)
     );
 
-    fetch2 fetch2_stage(
+    fetch2 #(
+        .DIRECT_EXEC_RESERVE(1'b1)
+    ) fetch2_stage(
         .clk(clk),
         .n_rst(n_rst),
         .line_in(line),
@@ -110,7 +143,14 @@ module frontend #(
         .decode_can_reserve(decode_can_reserve),
         .fetch1_reserve(fetch1_reserve),
         .fetch1_discard(fetch1_discard),
-        .can_reserve(fetch2_can_reserve),
+        .exec_can_reserve(exec_can_reserve_buf),
+        .decode_can_reserve_if_exec(decode_can_reserve_if_exec),
+        .decode_can_reserve_if_held(decode_can_reserve_if_held),
+        .fetch1_reserve_if_exec(fetch1_reserve_if_exec),
+        .fetch1_reserve_if_held(fetch1_reserve_if_held),
+        .can_reserve(),
+        .can_reserve_if_decode(fetch2_can_reserve_if_decode),
+        .can_reserve_if_held(fetch2_can_reserve_if_held),
         .decode_reserve(fetch2_reserve),
         .group_out(fetched),
         .prediction_out(prediction)
@@ -123,6 +163,8 @@ module frontend #(
         .fetch2_reserve(fetch2_reserve),
         .execute_can_reserve(execute_can_reserve),
         .can_reserve(decode_can_reserve),
+        .can_reserve_if_exec(decode_can_reserve_if_exec),
+        .can_reserve_if_held(decode_can_reserve_if_held),
         .group_out(group_out)
     );
 endmodule
