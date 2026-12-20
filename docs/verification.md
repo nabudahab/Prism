@@ -424,7 +424,7 @@ The bench counts these from signals inside hart 0's tile, so each count needs a 
 | --- | --- | --- | --- |
 | `PRISM_PROBE_TILE_CHANNELS` | Base, Singlecycle | The tile's `icache_if` instance `fetch` and `dcache_if` instance `data` | Instruction stalls; data stalls without the next define |
 | `PRISM_PROBE_BASE_PIPELINE` | Base | The tile's datapath instance `core` | Data stalls and redirects |
-| `PRISM_PROBE_DCACHE_CAPTURE_MISS` | `probed_data` and `live_data` data caches | `capture_miss` in the data cache instance that the core manifest's `integration.data_cache_instance` names, high on the edge a demand miss captures its line | Load and store misses in Base's counter profile |
+| `PRISM_PROBE_DCACHE_CAPTURE_MISS` | `probed_data`, `nonblocking_data` and `live_data` | `capture_miss` in the data cache instance that the core manifest's `integration.data_cache_instance` names, high on the edge a demand miss captures its line | Load and store misses in Base's counter profile |
 
 When any tile omits retirement records, such as Hazard3, or with `ARGS=--counters`, the command skips Spike and measures hart 0's region with `mcycle` and `minstret` deltas, which include the counter reads.
 It runs each workload once, checks its status word and nonzero counts, and writes `results.json`. Compare counter results only with other counter results.

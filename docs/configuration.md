@@ -61,7 +61,7 @@ Some choices work only together:
 
 - The `live_data` data cache needs one tile on the direct fabric, because it has
   no [coherent bus](interfaces.md#coherent-bus) port.
-- On `atomic_snoop`, each data cache is `probed_data` or the
+- On `atomic_snoop`, each data cache is `probed_data`, `nonblocking_data` or the
   [uncached transport](glossary.md). Slots may use different cores; with A, each
   slot's core must declare `shared_memory_atomics`, as Base, Singlecycle and
   Hazard3 do.
@@ -444,7 +444,26 @@ core. Every SoC with a Base tile reads this tile manifest, so restore it:
 git restore source/core_tiles/base/tile.toml
 ```
 
-The other supplied data cache, `live_data`, has no coherent bus port, so it needs
+To let a load or store hit during a [posted store refill](memory.md#nonblocking-data-cache),
+change `data_cache` in `source/core_tiles/base/tile.toml`.
+
+```toml
+data_cache = "../../caches/nonblocking_data/component.toml"
+```
+
+```sh
+make check configs/duo.toml
+make lint configs/duo.toml
+make sim source/caches/nonblocking_data/component.toml
+```
+
+Expect both checks and both cache benches to pass. Restore the tile manifest.
+
+```sh
+git restore source/core_tiles/base/tile.toml
+```
+
+The `live_data` cache has no coherent bus port, so it needs
 one tile on the direct fabric. Set this line in the tile manifest:
 
 ```toml
@@ -479,8 +498,8 @@ Cache geometry lives in the `[microarchitecture]` table of the cache's own
 | `STORE_QUEUE_SIZE` | `probed_data` [store queue](memory.md#store-queue) entries; `0` removes the queue | 0–2147483647, 4 |
 
 The `I` settings belong to `source/caches/instruction/component.toml` and the `D`
-settings to `source/caches/live_data/component.toml` and
-`source/caches/probed_data/component.toml`. A miss uses the lowest invalid way first.
+settings to the selected data cache's `component.toml` under `source/caches/`.
+A miss uses the lowest invalid way first.
 [Choose a replacement policy](#choose-a-replacement-policy) for full sets. A line moves as `LINE_BYTES / 8` fabric [beats](glossary.md).
 
 `make check` also rejects these combinations:

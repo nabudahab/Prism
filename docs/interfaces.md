@@ -119,9 +119,18 @@ edges, failed-refill handling and lost-writeback reporting.
 
 Every supplied tile exposes the [coherent bus](#coherent-bus) as `coherent`. A
 cache that declares `interfaces.coherent` implements that contract, and its core
-adapter declares the same interface ID. `probed_data` and the `uncached`
-transport declare it. `live_data` drives idle requests and miss answers on the
+adapter declares the same interface ID. `probed_data`, `nonblocking_data` and the
+`uncached` transport declare it. `live_data` drives idle requests and miss answers on the
 sideband without declaring it, so it runs only on the direct fabric.
+
+The [nonblocking data cache](memory.md#nonblocking-data-cache) accepts the
+same hart interface through its tile adapter. A core using the engine directly
+can keep two requests outstanding through
+[nonblocking_data_if.vh](../source/caches/nonblocking_data/rtl/nonblocking_data_if.vh).
+Hold a request through the rising edge with `valid` and `ready`. Assign distinct
+IDs to requests awaiting responses. Consume each `response` on its edge, even
+on acceptance. A later hit can return first. A posted RAM store completes on
+acceptance and reports a subsequent loss through `writeback_failed`.
 
 ## Instruction and data channels
 
