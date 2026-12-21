@@ -13,9 +13,10 @@
 // expansion and micro-op fields.
 //
 // Line port: line_request and line_address come from registers and hold
-// until line_hit; line_hit, line_fault and line_data answer combinationally
-// in the lookup cycle, which matches gem5 with a one-cycle instruction-cache
-// hit. Requests are looked up one at a time in order.
+// until line_hit or line_deferred; line_hit, line_fault and line_data answer
+// combinationally in the lookup cycle, which matches gem5 with a one-cycle
+// instruction-cache hit. Requests are looked up one at a time in order. A
+// deferred one leaves the port to the next and gets its line on line_complete.
 //
 // execute_branch is execute's registered branch record (gem5's eToF1 input).
 // BRANCH_DELAY-1 further registers here give gem5's executeBranchDelay;
@@ -39,6 +40,10 @@ module frontend #(
     input  logic line_hit,
     input  logic line_fault, // with line_hit: instruction access fault for the line
     input  logic [pipeline_pkg::LINE_BITS-1:0] line_data, // meaningful with line_hit
+    input  logic line_deferred, // the lookup completes later
+    input  logic line_complete, // the oldest deferred one does
+    input  logic line_complete_fault,
+    input  logic [pipeline_pkg::LINE_BITS-1:0] line_complete_data,
     input  pipeline_pkg::branch_t execute_branch,
     input  logic execute_can_reserve,
     output pipeline_pkg::uop_group_t group_out,
@@ -119,6 +124,10 @@ module frontend #(
         .line_hit(line_hit),
         .line_fault(line_fault),
         .line_data(line_data),
+        .line_deferred(line_deferred),
+        .line_complete(line_complete),
+        .line_complete_fault(line_complete_fault),
+        .line_complete_data(line_complete_data),
         .execute_branch(delayed_branch),
         .prediction(prediction),
         .fetch2_can_reserve(fetch2_can_reserve),

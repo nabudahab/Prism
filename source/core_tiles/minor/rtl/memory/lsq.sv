@@ -13,27 +13,25 @@
 // transfers queue (TRANSFERS), the store buffer (BUFFER_SLOTS) and at most two
 // accesses in the memory system; lsq.step() (retry the requests head, then
 // send up to two buffered stores) runs before execute's commit, which may push
-// one request that is placed in the same cycle. Answers leave one per cycle,
-// where gem5's commit discards any number of wrong-stream answers in a cycle
-// beside the one it commits.
+// one request that is placed in the same cycle. One answer commits per cycle;
+// finished wrong-stream accesses ahead of it leave in the same cycle.
 //
-// The model sees the cache as gem5 does with a two-cycle hit that returns one
-// response per cycle in send order: a cycle's sends are the requests-head
-// retry, then the buffered stores, then execute's push; the first completes
-// two cycles after its send and the second three. A load sent in G as the
-// first send completes in G+2, and a store the buffer sends in S as the first
-// send frees its slot in S+2. Each access records at its send whether it was
-// second.
+// The model sees the cache as gem5 does with a two-cycle hit: a cycle's sends
+// are the requests-head retry, then the buffered stores, then execute's push,
+// and the cache looks them up in that order, one per cycle. The first send of
+// G is probed in G (from the address adder when execute pushes it that cycle)
+// and enabled in G+1; a load that hits then drives result and shows on response
+// from G+2, and a store that hits frees its slot in G+2. The second send is one
+// cycle behind, as gem5's cache returns one response per cycle.
 //
-// One access at a time uses the cache. A load sent in G is probed in G (from
-// the address adder when execute pushes it that cycle), enabled in G+1, where
-// the hit drives result, and shown on response from G+2, or G+3 as a second
-// send. The probe order may differ from gem5's send order: loads take the
-// probe before buffered stores, which the cache absorbs whenever the port is
-// otherwise free, often before gem5 sends them. When the cache is slower than
-// the model (a miss or a busy port), a load completes in the cycle after its
-// data and a store frees its slot in the cycle after the cache absorbs it,
-// never earlier than gem5.
+// A cache that defers a miss (dcache_if.vh) frees the port for the next send,
+// so two misses, or a miss and the hits sent after it, proceed together. A
+// deferred load completes, and a deferred store frees its slot, in the cycle
+// after its completion. A hit that shares its edge with a completion follows it
+// by one cycle. When one of two sends of a cycle hits and the other misses, the
+// cache answers both at once through next_*, so neither waits for the other's
+// lookup. With a cache that never defers, a miss holds the port and the
+// accesses behind it.
 //
 // A device access (an address outside installed RAM) starts only when its
 // instruction heads the in-flight queue on the current stream and every
@@ -55,39 +53,52 @@
 //   head_tag, which must be execute's registers. Like gem5's findResponse
 //   after lsq.step(), response can show the requests head in the cycle step
 //   places it, when the transfers queue is empty and it completes at once.
+// - squashed counts the finished wrong-stream accesses at the transfers head,
+//   and behind them a wrong-stream requests head that step moves this cycle,
+//   from registers and stream. Execute removes the oldest drop of them in any
+//   cycle, beside the answer behind them. The oldest request_drop of them
+//   precede the request in its commit order; it depends only on registers, and
+//   drop covers it in a cycle that pushes.
 // - Execute takes at most one answer per cycle, from response or immediate,
-//   whether it commits or discards it. An access behind n queued wrong-stream
-//   answers is therefore answered at least n cycles after the first of them.
+//   whether it commits or discards it. It pops response only in a cycle that
+//   also drops every squashed access, because response is the one behind them.
 // - request_first gives the request's place in execute's commit order: high
 //   when it precedes this cycle's commit or discard, so the access is placed
-//   against the queues and store buffer as step left them; low when the pop
-//   comes first, so the placement sees the pop's effect.
+//   against the queues and store buffer as step left them, less request_drop
+//   accesses; low when the pop comes first, so the placement sees the pop's
+//   effect.
 // - immediate tells what would happen if execute pushed the access request
 //   presents now: it depends on registers and request's access fields, never
-//   on request.valid. It is valid only when both queues were empty at the
-//   start of the cycle and that access would be accepted and complete at once:
-//   a store with a free buffer slot, a misaligned access, or a covered load
-//   when FORWARD_LAT is 0. A pushed access without immediate enters the queues
-//   and later completes on response. Both are never valid together; commit or
-//   discard pops response, or immediate in a cycle that pushes, and a
-//   committed store enters the store buffer.
+//   on request.valid. It is valid only when every access in the two queues is
+//   squashed and that access would be accepted and complete at once: with a
+//   free transfers entry after request_drop leave, a store with a free buffer
+//   slot, a misaligned access,
+//   or, when FORWARD_LAT is 0, a covered load with no squashed store left ahead
+//   of it. Execute takes immediate only in a cycle that drops every squashed
+//   access, as gem5's commit loop discards them first. A pushed access
+//   without immediate enters the queues and later completes on response. Both
+//   are never valid together; commit or discard pops response, or immediate in
+//   a cycle that pushes, and a committed store enters the store buffer.
 // - result carries a current-stream load's value at most once, no later than
 //   the cycle execute pops the load: in the cycle the cache hits, or from
-//   registers while the load waits in the transfers queue. A load popped in
-//   the cycle it is placed without a cache access (through immediate, or on
-//   response straight from step) drives no result; its value is the record's
-//   load_value.
+//   registers while the load waits in the transfers queue. With FORWARD_LAT 0 a
+//   covered load that step places drives it in that cycle, from the store
+//   buffer. It drives it earlier, from the requests head, while a store in the
+//   transfers queue holds it there and the youngest such store covers it; that
+//   store commits before the load moves, so both take the same bytes.
+//   A load popped through immediate drives no result; its value is the
+//   record's load_value.
 // - idle is gem5's !accessesInFlight(): no device access is in the memory
 //   system or waiting to be popped, and step starts none this cycle. It
 //   depends only on registers, hold, stream, head_valid and head_tag, so
 //   execute can gate an interrupt on it: a device access that starts is
 //   always popped before an interrupt is taken.
 //
-// System side: hold stops loads and device accesses from starting while
-// committed stores keep draining; drained means the store buffer is empty and
-// no access is enabled. Raise clean or halt only with hold high and drained,
-// and hold through clean_done. clean, clean_done, halt, flushed and the
-// write-back error report pass through dcache_if.
+// System side: hold stops loads and device accesses from being sent while sent
+// accesses finish and committed stores keep draining; drained means the store
+// buffer is empty and the cache has no access. Raise clean or halt only with
+// hold high and drained, and hold through clean_done. clean, clean_done, halt,
+// flushed and the write-back error report pass through dcache_if.
 //
 // Store faults: a store traps in place of retiring when its response or
 // immediate carries a fault. A misaligned store always does. A store outside
@@ -122,15 +133,19 @@ module lsq
     input stream_t stream,
     input memory_fire_t request,
     input logic request_first,
+    input logic [$clog2(TRANSFERS+1)-1:0] request_drop, // at most squashed
     output logic request_ready,
     output memory_response_t response,
     output memory_response_t immediate,
+    output logic [$clog2(TRANSFERS+1)-1:0] squashed,
+    input logic [$clog2(TRANSFERS+1)-1:0] drop, // at most squashed
     input logic commit,
     input logic discard,
     input logic response_commit, // commit decision evaluated with immediate.valid = 0; read when SPLIT_RESPONSE_COMMIT
     input logic response_discard, // discard decision evaluated with immediate.valid = 0; read when SPLIT_RESPONSE_COMMIT
     output result_t result,
     output logic bypass_cache_valid, // cache-hit load delivers on result
+    output logic bypass_cache_live, // the load of bypass_cache_tag can deliver this cycle; before dcache.hit
     output tag_t bypass_cache_tag, // registered tag of the port load
     output word_t bypass_cache_value, // cache-hit load value, independent of dcache.hit
     output word_t bypass_owed_value, // registered owed-load value
@@ -165,8 +180,7 @@ module lsq
         TRANSFER_COMPLETE, // response ready: data, a fault, or skipped without an access
         TRANSFER_BUFFERED, // store to installed RAM waiting for commit (gem5 StoreToStoreBuffer)
         // In the memory system, holding one of its two places until the edge at
-        // which the cache completes it. A second send that the cache completes in
-        // the cycle after its send keeps its place for one more edge (held).
+        // which the cache completes it, or one more edge (held).
         TRANSFER_SENT
     } transfer_state_t;
 
@@ -188,15 +202,11 @@ module lsq
     // Progress of a transfers entry. All zero while the entry is empty.
     typedef struct packed {
         transfer_state_t state;
-        logic probed; // TRANSFER_SENT: the cache has taken its probe
         logic device_sent; // a device access went to memory (gem5 issuedToMemory)
         logic skipped; // wrong stream before any access: no memory effect
         logic fault;
         logic result_due; // covered load whose value has not been on result
-        // gem5 sent another access before this one in its send cycle; set
-        // only in the cycle after the send.
-        logic second_send;
-        logic held; // completed by the cache while second_send; complete from the next edge
+        logic held; // hit beside another access's completion; complete from the next edge
     } status_t;
 
     typedef struct packed {
@@ -238,7 +248,7 @@ module lsq
         logic forwards; // takes its bytes from a buffered store
     } push_view_t;
 
-    // The access enabled on the cache, and the entry its completion updates.
+    // An access on its way to the cache, and the entry its completion updates.
     typedef struct packed {
         logic valid;
         logic write;
@@ -250,6 +260,17 @@ module lsq
         logic load_unsigned;
         word_t data; // low-packed store data
     } port_t;
+
+    // An access the cache deferred.
+    typedef struct packed {
+        logic valid;
+        logic buffered;
+        logic [TRANSFERS-1:0] transfer_slot;
+        logic [BUFFER_SLOTS-1:0] buffer_slot;
+        word_t address;
+        access_size_t size;
+        logic load_unsigned;
+    } missed_t;
 
     function automatic logic [3:0] byte_lanes(input logic [1:0] offset, input access_size_t size);
         case (size)
@@ -316,39 +337,31 @@ module lsq
         return relation;
     endfunction
 
-    // Each slot of the store buffer's ring, moved to the next slot.
-    function automatic logic [BUFFER_SLOTS-1:0] rotate(input logic [BUFFER_SLOTS-1:0] slots);
-        return (slots << 1) | (slots >> (BUFFER_SLOTS - 1));
-    endfunction
-
-    // The oldest slot of slots, a contiguous part of the ring that ends at
-    // its youngest store. Only a full ring can have the insertion slot in it,
-    // and then that slot is the oldest.
+    // The oldest of slots. younger[slot][other] says other is younger.
     function automatic logic [BUFFER_SLOTS-1:0] oldest(input logic [BUFFER_SLOTS-1:0] slots,
-        input logic [BUFFER_SLOTS-1:0] insertion);
-        return slots & (~rotate(slots) | insertion);
+        input logic [BUFFER_SLOTS-1:0][BUFFER_SLOTS-1:0] younger);
+        logic [BUFFER_SLOTS-1:0] found;
+        for (int slot = 0; slot < BUFFER_SLOTS; slot++) begin
+            found[slot] = slots[slot];
+            for (int other = 0; other < BUFFER_SLOTS; other++) begin
+                if (slots[other] && younger[other][slot]) begin
+                    found[slot] = 1'b0;
+                end
+            end
+        end
+        return found;
     endfunction
 
     // gem5 canForwardDataToLoad: the youngest buffered store whose bytes
-    // intersect the load's decides. Slots in wrapped are younger than the
-    // others, and within each group a higher slot is younger.
+    // intersect the load's decides.
     function automatic forward_t search_buffer(input logic [BUFFER_SLOTS-1:0] overlaps,
-        input logic [BUFFER_SLOTS-1:0] covers, input logic [BUFFER_SLOTS-1:0] wrapped,
-        input buffered_store_t [BUFFER_SLOTS-1:0] slots);
-        logic [BUFFER_SLOTS-1:0] younger;
+        input logic [BUFFER_SLOTS-1:0] covers,
+        input logic [BUFFER_SLOTS-1:0][BUFFER_SLOTS-1:0] younger, input buffered_store_t [BUFFER_SLOTS-1:0] slots);
         logic [BUFFER_SLOTS-1:0] youngest; // one-hot or zero: the slot whose store decides
         logic [BUFFER_SLOTS-1:0] supplied; // one bit of the word from each slot
         forward_t found;
         for (int slot = 0; slot < BUFFER_SLOTS; slot++) begin
-            for (int other = 0; other < BUFFER_SLOTS; other++) begin
-                if (other > slot) begin
-                    younger[other] = wrapped[other] || !wrapped[slot];
-                end
-                else begin
-                    younger[other] = other != slot && wrapped[other] && !wrapped[slot];
-                end
-            end
-            youngest[slot] = overlaps[slot] && (overlaps & younger) == '0;
+            youngest[slot] = overlaps[slot] && (overlaps & younger[slot]) == '0;
         end
         found.overlaps = |overlaps;
         found.covers = |(youngest & covers);
@@ -465,21 +478,14 @@ module lsq
     status_t [TRANSFERS-1:0] status;
     logic [TRANSFERS-1:0] transfer_valid;
 
-    // The store buffer is a ring of fixed slots. Stores enter at insert_slot,
-    // and the slots below it (wrapped) hold stores younger than the others.
-    // Stores are sent, absorbed and freed in order, so each of these bits
-    // marks the oldest part of the ring. They are zero in an empty slot.
+    // A store enters the lowest free slot and is sent in age order. Slots free
+    // in any order, because a hit can pass an older miss.
     buffered_store_t [BUFFER_SLOTS-1:0] buffer;
     logic [BUFFER_SLOTS-1:0] buffer_valid;
-    // gem5 has sent the store to memory; its slot frees one edge later once
-    // the cache has absorbed it.
-    logic [BUFFER_SLOTS-1:0] buffer_sent;
-    logic [BUFFER_SLOTS-1:0] buffer_absorbed; // the cache completed the write
-    logic [BUFFER_SLOTS-1:0] buffer_lost; // the cache completed it with access_fault; it no longer forwards
-    // gem5 sent another access before this store in its send cycle; set only
-    // in the cycle after the send.
-    logic [BUFFER_SLOTS-1:0] buffer_second_send;
-    logic [BUFFER_SLOTS-1:0] wrapped;
+    logic [BUFFER_SLOTS-1:0] buffer_sent; // gem5 has sent the store to memory
+    logic [BUFFER_SLOTS-1:0] buffer_held; // it hit beside another access's completion; its slot frees at this edge
+    logic [BUFFER_SLOTS-1:0] buffer_lost; // the cache completed it with a fault; it no longer forwards
+    logic [BUFFER_SLOTS-1:0][BUFFER_SLOTS-1:0] buffer_younger; // [slot][other]: other is younger than slot
     // Buffered stores against each requests entry, so the head's search
     // compares no address. overlaps is zero for an empty slot and a lost store.
     logic [REQUESTS-1:0][BUFFER_SLOTS-1:0] waiting_overlaps;
@@ -489,25 +495,27 @@ module lsq
     // and the sent stores whose slots are not yet free.
     logic one_in_memory; // at least one
     logic two_in_memory;
-    port_t port;
+    port_t port; // enabled on the cache
+    port_t queued; // sent behind it
+    logic port_id; // port's access_id, the index of its missed entry if the cache defers it
+    missed_t [1:0] missed;
     logic lost_pending; // a buffered store was lost and is not yet reported
     word_t lost_line;
-    logic lost_line_shown; // writeback_failed_line shows lost_line, not the cache's line
+    logic lost_behind; // another one was lost before that report
+    word_t lost_behind_line;
+    logic shown_lost; // writeback_failed_line shows shown_line, not the cache's line
+    word_t shown_line;
 
     // Summaries of the registers at the start of the cycle, after the
     // responses that arrive in it (gem5 applies them before its tick).
     // *_first vectors are one-hot or zero.
     logic store_in_transfers; // gem5 numStoresInTransfers != 0
-    logic pending_found; // a sent transfers entry still needs its probe
-    logic [TRANSFERS-1:0] pending_first; // the oldest such entry
     logic owed_found; // a covered load still owes its result
     logic [TRANSFERS-1:0] owed_first; // the oldest such load
     logic device_in_memory; // gem5 numAccessesIssuedToMemory != 0
     logic [BUFFER_SLOTS-1:0] insert_slot; // one-hot, the slot the next committed store takes
     logic buffer_room; // gem5 storeBuffer.canInsert()
-    logic all_absorbed; // the cache holds every committed store
-    logic store_found; // a buffered store still needs its probe
-    logic [BUFFER_SLOTS-1:0] store_first; // the oldest such store
+    logic cache_idle; // the cache has no access of this LSQ
     logic [BUFFER_SLOTS-1:0] buffer_unsent; // stores the buffer has not sent
     logic [BUFFER_SLOTS-1:0] unsent_first;
     logic [BUFFER_SLOTS-1:0] unsent_second;
@@ -515,53 +523,40 @@ module lsq
     always_comb begin : summarize_transfers
         logic [TRANSFERS-1:0] stores;
         logic [TRANSFERS-1:0] devices;
-        logic [TRANSFERS-1:0] pending;
         logic [TRANSFERS-1:0] owing;
         for (int entry = 0; entry < TRANSFERS; entry++) begin
             stores[entry] = transfer_valid[entry] && transfers[entry].store;
             devices[entry] = status[entry].device_sent;
-            pending[entry] = status[entry].state == TRANSFER_SENT && !status[entry].probed;
-            owing[entry] = status[entry].result_due;
+            owing[entry] = status[entry].result_due && transfers[entry].stream == stream;
         end
         store_in_transfers = |stores;
         device_in_memory = |devices;
-        pending_found = |pending;
         owed_found = |owing;
         for (int entry = 0; entry < TRANSFERS; entry++) begin
-            pending_first[entry] = pending[entry] && (pending & ~({TRANSFERS{1'b1}} << entry)) == '0;
             owed_first[entry] = owing[entry] && (owing & ~({TRANSFERS{1'b1}} << entry)) == '0;
         end
     end
 
-    // The store enabled on the port is skipped so the next one can be probed
-    // behind it.
-    always_comb begin : summarize_buffer
-        logic [BUFFER_SLOTS-1:0] unabsorbed;
-        logic [BUFFER_SLOTS-1:0] unprobed;
-        insert_slot = ~wrapped & ((wrapped << 1) | BUFFER_SLOTS'(1));
-        buffer_room = !(&buffer_valid);
-        buffer_unsent = buffer_valid & ~buffer_sent;
-        unsent_first = oldest(buffer_unsent, insert_slot);
-        unsent_second = buffer_unsent & rotate(unsent_first) & ~unsent_first;
-        unabsorbed = buffer_valid & ~buffer_absorbed;
-        unprobed = unabsorbed;
-        if (port.valid && port.buffered) begin
-            unprobed = unabsorbed & ~port.buffer_slot;
-        end
-        all_absorbed = unabsorbed == '0;
-        store_first = oldest(unprobed, insert_slot);
-        store_found = |unprobed;
-    end
+    assign insert_slot = ~buffer_valid & (buffer_valid + BUFFER_SLOTS'(1));
+    assign buffer_room = !(&buffer_valid);
+    assign buffer_unsent = buffer_valid & ~buffer_sent;
+    assign unsent_first = oldest(buffer_unsent, buffer_younger);
+    assign unsent_second = oldest(buffer_unsent & ~unsent_first, buffer_younger);
+    assign cache_idle = !(port.valid || queued.valid || missed[0].valid || missed[1].valid);
 
     logic port_opens; // the port takes a probed access at this edge
-    logic port_done; // the enabled access completes at this edge
-    logic loads_blocked;
-    logic stores_blocked;
+    logic port_done; // an access on the cache, answered, completes at this edge
+    logic queued_leaves; // the cache takes the queued access along with the port's
+    port_t answered; // the port's access, or the queued one that hits beside its miss
+    logic answered_hit;
+    word_t answered_word;
 
-    assign port_opens = !port.valid || dcache.hit;
-    assign port_done = port.valid && (dcache.hit || dcache.access_fault);
-    assign loads_blocked = hold || clean || halt;
-    assign stores_blocked = clean || halt || (lost_pending && dcache.writeback_failed);
+    assign port_opens = !port.valid || dcache.hit || dcache.deferred;
+    assign port_done = dcache.next_hit || (port.valid && (dcache.hit || dcache.access_fault));
+    assign queued_leaves = dcache.next_hit || dcache.next_deferred;
+    assign answered = dcache.next_hit ? queued : port;
+    assign answered_hit = dcache.hit || dcache.next_hit;
+    assign answered_word = dcache.next_hit ? dcache.next_read_data : dcache.read_data;
 
     // gem5 lsq.step(): retry the requests head, then let the store buffer send.
     access_t head_request;
@@ -571,10 +566,11 @@ module lsq
     logic step_move;
     logic step_send; // the requests head goes to the cache this cycle
     logic [BUFFER_SLOTS-1:0] buffer_send; // gem5 storeBuffer.step() sends these slots
-    logic [BUFFER_SLOTS-1:0] buffer_second; // a buffer_send slot that follows another send of this cycle
+    logic sends_one; // step sends at least one access
+    logic sends_two;
 
     assign head_request = requests[0];
-    assign head_forward = search_buffer(waiting_overlaps[0], waiting_covers[0], wrapped, buffer);
+    assign head_forward = search_buffer(waiting_overlaps[0], waiting_covers[0], buffer_younger, buffer);
     // Single-slice truth table for head_forward.covers when BUFFER_SLOTS <= 5
     // cuts waiting_overlaps[0] -> step_placement -> response.valid depth.
     logic head_covers_fast;
@@ -601,32 +597,37 @@ module lsq
     else begin : generic_head_covers
         assign head_covers_fast = head_forward.covers;
     end
-    // A device access also waits for an idle port, so it never queues
-    // behind a speculative load.
-    assign head_device_start = (head_tag == head_request.tag && all_absorbed) &&
-        (!pending_found && (head_valid && !hold && !port.valid));
+    // A device access also waits for an idle cache, so it never queues
+    // behind a speculative load, and follows every committed store.
+    assign head_device_start = (head_tag == head_request.tag && buffer_valid == '0) &&
+        (cache_idle && (head_valid && !hold));
     assign step_placement = place(head_request, stream, request_valid[0] && !transfer_valid[TRANSFERS-1],
-        store_in_transfers, !two_in_memory, |waiting_overlaps[0], head_covers_fast, head_device_start);
+        store_in_transfers, !two_in_memory && !hold, |waiting_overlaps[0], head_covers_fast, head_device_start);
     assign step_move = step_placement.moves;
     assign step_send = step_placement.sends;
 
     // The memory limit of two also keeps the buffer within gem5's
     // executeLSQMaxStoreBufferStoresPerCycle = 2.
-    assign buffer_send = (unsent_first & {BUFFER_SLOTS{!two_in_memory && !(one_in_memory && step_send)}}) |
-        (unsent_second & {BUFFER_SLOTS{!one_in_memory && !step_send}});
-    assign buffer_second = buffer_send & (unsent_second | {BUFFER_SLOTS{step_send}});
+    // A store waits while a lost-store report does, so that the reports of the
+    // accesses already sent fit their two entries.
+    assign buffer_send = ((unsent_first & {BUFFER_SLOTS{!two_in_memory && !(one_in_memory && step_send)}}) |
+        (unsent_second & {BUFFER_SLOTS{!one_in_memory && !step_send}})) & {BUFFER_SLOTS{!lost_pending}};
+    assign sends_one = step_send || buffer_send != '0;
+    assign sends_two = (step_send && buffer_send != '0) || (buffer_send & unsent_second) != '0;
 
     // The queues as step leaves them, before execute's pop and push. The
     // entry step moves follows the transfers entries, so whichever response
     // execute pops, the queue's head or the entry step moved into an empty
     // queue, is staged entry 0 and the pop is a shift by one.
     logic [TRANSFERS:0] step_slot; // one-hot, the first free transfers entry
+    logic head_skipped; // step moves a wrong-stream requests head, which is then finished
     logic [TRANSFERS-1:0] staged_valid;
     logic [TRANSFERS-1:0] staged_stores;
     logic [REQUESTS-1:0] staged_request_valid;
     access_t [REQUESTS-1:0] staged_requests;
 
     assign step_slot = {transfer_valid, 1'b1} & ~{1'b0, transfer_valid};
+    assign head_skipped = request_valid[0] && head_request.stream != stream && !transfer_valid[TRANSFERS-1];
     assign staged_valid = transfer_valid | (step_slot[TRANSFERS-1:0] & {TRANSFERS{step_move}});
     assign staged_request_valid = step_move ? request_valid >> 1 : request_valid;
 
@@ -640,35 +641,95 @@ module lsq
         assign staged_requests[entry] = step_move ? requests[BEHIND] : requests[entry];
     end
 
-    // gem5 findResponse, which runs after lsq.step(): the transfers head
-    // when complete or a store the buffer can take now, or, with the queue
-    // empty, the requests head that step places that way this cycle. An
-    // empty transfers queue has room and no store, and an access that
-    // completes at once needs no memory slot, so that placement leaves out
-    // the rest of step's decision.
-    placement_t head_alone; // the requests head placed into an empty transfers queue
+    logic [TRANSFERS-1:0] squash; // a thermometer code of squashed
+
+    always_comb begin : find_squashed
+        logic leading;
+        leading = 1'b1;
+        squashed = '0;
+        for (int entry = 0; entry < TRANSFERS; entry++) begin
+            leading = leading && ((transfer_valid[entry] && transfers[entry].stream != stream &&
+                (status[entry].state == TRANSFER_COMPLETE ||
+                (status[entry].state == TRANSFER_BUFFERED && buffer_room))) ||
+                (head_skipped && step_slot[entry]));
+            squash[entry] = leading;
+            squashed = squashed + ($clog2(TRANSFERS+1))'(leading);
+        end
+    end
+
+    // gem5 findResponse, which runs after lsq.step(): the first entry behind
+    // the squashed ones when complete or a store the buffer can take now, or,
+    // with none there, the current-stream requests head that step places that
+    // way this cycle.
+    // An access that completes at once needs no memory slot, so that placement
+    // leaves out the rest of step's decision.
+    logic shown_valid; // a transfers entry follows the squashed ones
+    access_t shown;
+    status_t shown_status;
+    placement_t head_alone; // the requests head placed behind the transfers entries
     access_t step_access; // the requests head as it enters the transfers queue
     access_t response_access;
     logic response_stores; // the response is a store for the store buffer
 
-    assign head_alone = place(head_request, stream, 1'b1, 1'b0, 1'b0, |waiting_overlaps[0], head_covers_fast,
-        1'b0);
-    assign step_access = with_bytes(head_request, head_forward.word);
-    assign response_access = transfer_valid[0] ? transfers[0] : step_access;
-
-    always_comb begin : response_record
-        response = make_response(response_access, transfer_valid[0] ? status[0].skipped : head_alone.skipped,
-            transfer_valid[0] ? status[0].fault : head_alone.fault);
-        if (transfer_valid[0]) begin
-            response.valid = status[0].state == TRANSFER_COMPLETE ||
-                (status[0].state == TRANSFER_BUFFERED && buffer_room);
-        end
-        else begin
-            response.valid = request_valid[0] && completes(head_alone, buffer_room);
+    always_comb begin : select_shown
+        shown_valid = 1'b0;
+        shown = '0;
+        shown_status = '0;
+        for (int entry = 0; entry < TRANSFERS; entry++) begin
+            if (transfer_valid[entry] && !squash[entry] && (entry == 0 || squash[entry > 0 ? entry - 1 : 0])) begin
+                shown_valid = 1'b1;
+                shown = shown | transfers[entry];
+                shown_status = shown_status | status[entry];
+            end
         end
     end
 
-    assign response_stores = buffer_room && (transfer_valid[0] ? status[0].state == TRANSFER_BUFFERED
+    assign head_alone = place(head_request, stream, !transfer_valid[TRANSFERS-1], store_in_transfers, 1'b0,
+        |waiting_overlaps[0], head_covers_fast, 1'b0);
+    assign step_access = with_bytes(head_request, head_forward.word);
+
+    // The youngest store in the transfers queue. It is in the store buffer in the
+    // cycle after its commit, when the requests head moves, so a load that it
+    // covers is sure to take its bytes. An older covering store gives no such
+    // promise, because its slot can free first.
+    access_t holding_store;
+    logic store_holds; // it exists on the current stream and commits unless the stream changes
+    relation_t holding_relation; // with the requests head
+    logic head_early; // the requests head is a load sure to take holding_store's bytes
+    logic head_shown; // the requests head has driven result
+
+    always_comb begin : find_holding_store
+        holding_store = transfers[0];
+        store_holds = 1'b0;
+        for (int entry = 0; entry < TRANSFERS; entry++) begin
+            if (transfer_valid[entry] && transfers[entry].store) begin
+                holding_store = transfers[entry];
+                store_holds = status[entry].state == TRANSFER_BUFFERED && transfers[entry].stream == stream;
+            end
+        end
+    end
+
+    assign holding_relation = relate(holding_store.address, byte_lanes(holding_store.address[1:0], holding_store.size),
+        head_request.address, byte_lanes(head_request.address[1:0], head_request.size));
+    assign head_early = store_holds && holding_relation.overlaps && holding_relation.covers &&
+        request_valid[0] && head_request.stream == stream &&
+        !(head_request.store || head_request.device || head_request.misaligned);
+    assign response_access = shown_valid ? shown : step_access;
+
+    always_comb begin : response_record
+        response = make_response(response_access, shown_valid ? shown_status.skipped : head_alone.skipped,
+            shown_valid ? shown_status.fault : head_alone.fault);
+        if (shown_valid) begin
+            response.valid = shown_status.state == TRANSFER_COMPLETE ||
+                (shown_status.state == TRANSFER_BUFFERED && buffer_room);
+        end
+        else begin
+            response.valid = request_valid[0] && !transfer_valid[TRANSFERS-1] && !head_skipped &&
+                completes(head_alone, buffer_room);
+        end
+    end
+
+    assign response_stores = buffer_room && (shown_valid ? shown_status.state == TRANSFER_BUFFERED
         : request_valid[0] && head_alone.stores);
 
     // The access execute presents. When HAS_OFFSET is 0, execute supplies the
@@ -677,7 +738,6 @@ module lsq
     access_t push_request;
     logic [3:0] push_lanes;
     logic [3:0] response_lanes;
-    logic [BUFFER_SLOTS-1:0][BUFFER_SLOTS-1:0] buffer_younger; // [slot][other]: other is younger than slot
     (* max_fanout = 16 *) logic [BUFFER_SLOTS-1:0] push_overlaps; // with the store buffer at the start of the cycle
     logic [BUFFER_SLOTS-1:0] push_covers;
     logic [BUFFER_SLOTS-1:0] push_youngest; // one-hot or zero: youngest overlapping buffered store
@@ -703,19 +763,6 @@ module lsq
         push_request.word = (request.store_data << (8 * push_address[1:0])) & lane_bits(push_lanes);
     end
 
-    always_comb begin : precompute_buffer_age
-        for (int slot = 0; slot < BUFFER_SLOTS; slot++) begin
-            for (int other = 0; other < BUFFER_SLOTS; other++) begin
-                if (other > slot) begin
-                    buffer_younger[slot][other] = wrapped[other] || !wrapped[slot];
-                end
-                else begin
-                    buffer_younger[slot][other] = other != slot && wrapped[other] && !wrapped[slot];
-                end
-            end
-        end
-    end
-
     for (genvar slot = 0; slot < BUFFER_SLOTS; slot++) begin : push_relation
         logic slot_active;
 
@@ -731,26 +778,38 @@ module lsq
             request.size, request.load_unsigned);
     end
 
-    // immediate needs both queues empty, so the presented access meets no
-    // older access but the buffered stores. Keep covers_lut dependent only on
+    // immediate needs both queues empty once the squashed accesses leave, a
+    // squashed requests head among them, so the presented access meets no older access but the buffered stores. Keep covers_lut dependent only on
     // registers and push_lanes so push_covers_fast maps to a single MUXF8 slice
     // lookup, then combine with kept imm_without_forward and imm_reads_ram in
     // one LUT3.
-    logic queues_empty;
+    logic queues_empty; // after the squashed accesses leave
+    logic [TRANSFERS-1:0] ahead; // staged entries that leave before the push: a thermometer code of request_drop
+    logic push_space; // a transfers entry is free once they left
+    logic stores_ahead; // a store stays when they left
     placement_t push_alone; // the presented access placed into empty queues
     (* keep = "true" *) logic imm_without_forward;
     (* keep = "true" *) logic imm_reads_ram;
     logic push_covers_fast;
     (* max_fanout = 16 *) logic immediate_valid_fast;
 
-    assign queues_empty = !request_valid[0] && !transfer_valid[0];
+    always_comb begin : find_ahead
+        for (int entry = 0; entry < TRANSFERS; entry++) begin
+            ahead[entry] = int'(request_drop) > entry;
+        end
+    end
+
+    assign queues_empty = (!request_valid[0] || (head_skipped && (request_valid >> 1) == '0)) &&
+        (transfer_valid & ~squash) == '0;
+    assign push_space = ahead[0] || !staged_valid[TRANSFERS-1];
+    assign stores_ahead = (staged_stores & ~ahead) != '0;
     // push_alone reads only skipped/fault/performs/stores, which do not depend
     // on push_forward; passing zeros keeps push_overlaps off imm_without_forward.
     assign push_alone = place(push_request, stream, 1'b1, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0);
-    assign imm_without_forward = queues_empty &&
+    assign imm_without_forward = queues_empty && push_space &&
         (!push_alone.performs || (push_alone.stores && buffer_room));
-    assign imm_reads_ram = (FORWARD_LAT == 0) && queues_empty && push_alone.performs &&
-        !push_request.store && !push_request.device;
+    assign imm_reads_ram = (FORWARD_LAT == 0) && queues_empty && push_space && !stores_ahead &&
+        push_alone.performs && !push_request.store && !push_request.device;
 
     if (BUFFER_SLOTS <= 5) begin : fast_push_covers
         localparam int COVER_ENTRIES = 1 << BUFFER_SLOTS;
@@ -817,29 +876,27 @@ module lsq
     end
 
     // Execute's push, placed after lsq.step() as gem5's commit pushes it.
-    // gem5's commit loop pops the response before or after the push in the
-    // same cycle. When the pop comes first (request_first low), the placement
-    // sees it: the space it frees, the store it removes, and, on a commit,
-    // that store's entry into the store buffer. When the push comes first, it
-    // is placed without the pop. commit, discard, request_first and
-    // request.valid arrive late in the cycle, so the placement is evaluated
-    // for each order from registers and the presented access, and the late
-    // bits only select one.
-    push_view_t push_view_plain; // no pop before the push
+    // gem5's commit loop pops the response before or after the push in the same
+    // cycle. When the pop comes first (request_first low), so do all squashed
+    // accesses, and the placement sees it: the space it frees, the store it
+    // removes, and, on a commit, that store's entry into the store buffer. When
+    // the push comes first, the oldest request_drop squashed accesses have left
+    // and the others still hold their entries: a load waits for a squashed
+    // store among them. commit, discard, request_first and request.valid arrive
+    // late in the cycle, so the placement is evaluated for each order from
+    // registers and the presented access, and the late bits only select one.
+    push_view_t push_view_first; // after request_drop squashed accesses left
     push_view_t push_view_committed; // after commit popped the response
     push_view_t push_view_discarded; // after discard popped the response
     push_view_t push_view;
     logic push_memory_slot; // the memory system has room for an access after step's sends
-    logic push_second; // a sent push follows a retry or buffered-store send of this cycle
-    logic push_port_free; // no older sent load needs the probe this cycle
+    logic push_port_free; // no older send waits for the port
     logic stores_behind_response;
 
     assign request_ready = !staged_request_valid[REQUESTS-1];
-    assign push_memory_slot = !two_in_memory && !(one_in_memory && (step_send || buffer_unsent != '0)) &&
-        !(step_send && buffer_unsent != '0) && unsent_second == '0;
-    assign push_second = step_send || buffer_unsent != '0;
-    assign push_port_free = !pending_found && !step_send && !loads_blocked;
-    assign stores_behind_response = (staged_stores >> 1) != '0;
+    assign push_memory_slot = !hold && !two_in_memory && !(one_in_memory && sends_one) && !sends_two;
+    assign push_port_free = !queued.valid && !sends_one;
+    assign stores_behind_response = ((staged_stores >> 1) & ~squash) != '0;
 
     function automatic push_view_t view_push(input placement_t placement, input logic heads_requests,
         input logic port_free);
@@ -854,11 +911,11 @@ module lsq
     // A device access is never placed at push: it starts from the requests
     // head in a later step, where head_device_start is decided from registers.
     always_comb begin : place_push
-        push_view_plain = view_push(place(push_request, stream, !staged_valid[TRANSFERS-1], staged_stores != '0,
+        push_view_first = view_push(place(push_request, stream, push_space, stores_ahead,
             push_memory_slot, push_forward.overlaps, push_forward.covers, 1'b0), !staged_request_valid[0],
             push_port_free);
-        push_view_committed = push_view_plain;
-        push_view_discarded = push_view_plain;
+        push_view_committed = push_view_first;
+        push_view_discarded = push_view_first;
         if (response.valid) begin
             push_view_committed = view_push(place(push_request, stream, 1'b1, stores_behind_response,
                 push_memory_slot, committing_overlaps || push_forward.overlaps,
@@ -879,7 +936,7 @@ module lsq
     assign resp_discard = SPLIT_RESPONSE_COMMIT ? response_discard : discard;
 
     always_comb begin : order_push
-        push_view = push_view_plain;
+        push_view = push_view_first;
         if (!request_first) begin
             if (resp_commit) begin
                 push_view = push_view_committed;
@@ -890,7 +947,8 @@ module lsq
         end
     end
 
-    logic popped; // execute pops response: staged transfers entry 0 leaves
+    logic popped; // execute pops response, the staged entry behind the squashed ones
+    logic [$clog2(TRANSFERS+1)-1:0] leaving; // entries that leave the transfers head
     logic push_enters; // the pushed access enters the transfers queue
     logic push_waits; // the pushed access enters the requests queue
     logic push_sends;
@@ -899,80 +957,87 @@ module lsq
     access_t inserted_store;
 
     assign popped = (resp_commit || resp_discard) && response.valid;
+    assign leaving = popped ? drop + 1'b1 : drop;
     // An access execute pops through immediate enters no queue.
     assign push_enters = request.valid && push_view.moves && !((commit || discard) && immediate.valid);
     assign push_waits = request.valid && request_ready && !push_view.moves;
     assign push_sends = request.valid && push_view.sends;
-    assign immediate_stores = queues_empty && buffer_room && push_alone.stores;
+    assign immediate_stores = queues_empty && push_space && buffer_room && push_alone.stores;
     assign buffer_insert = (resp_commit && response_stores) || (commit && request.valid && immediate_stores);
     assign inserted_store = queues_empty ? push_request : response_access;
 
-    // Probe selection, in priority order: the oldest sent transfers entry
-    // still needing its probe; the requests head that step sends; the access
-    // execute pushes; the oldest buffered store the cache has not absorbed;
-    // the store at the transfers head that execute can commit now. A pushed
-    // load takes the probe only when its placement sends it this cycle, so a
-    // forwarded or waiting load never keeps a store from the cache. That
-    // decision is late, so early_port holds the choice without it, and a
-    // pushed load only replaces that choice.
-    // A pushed store and the transfers-head store are probed before commit is
-    // known: the store is enabled next cycle only if it was committed into
-    // the store buffer, and otherwise the probe enables nothing. A store is
-    // probed only behind every older buffered store, so stores reach the
-    // cache in order, and never while a lost-store report waits to be shown,
-    // so the one-entry report cannot be overwritten.
-    logic use_pending;
-    logic use_step;
-    logic use_store; // unless a pushed load takes the probe
-    logic use_committing; // the transfers-head store, likewise
-    logic use_push_store; // the presented store, if execute pushes it
-    (* max_fanout = 16 *) logic use_push_load;
-    access_t pending_access;
-    buffered_store_t selected_store;
-    word_t early_word; // the early choice's store bytes in their lanes
-    port_t early_port; // valid: enabled next cycle whatever execute commits
-    logic [TRANSFERS:0] early_transfer_slot; // its transfers entry before the pop
+    // Sends in gem5's order. The port takes them one per cycle; the memory limit
+    // of two leaves at most one of them waiting, in queued. The pushed load is
+    // known late, so it only fills in behind the sends that registers decide.
+    port_t first_send;
+    port_t second_send;
+    port_t push_send;
+    logic [TRANSFERS:0] push_slot; // one-hot, the first free staged entry, before the pop
+    (* max_fanout = 16 *) logic use_push_load; // the pushed load goes straight to the port
 
-    always_comb begin : select_access
-        pending_access = '0;
-        for (int entry = 0; entry < TRANSFERS; entry++) begin
-            if (pending_first[entry]) begin
-                pending_access = pending_access | transfers[entry];
-            end
-        end
-        selected_store = '0;
+    function automatic port_t send_store(input logic valid, input logic [BUFFER_SLOTS-1:0] slots,
+        input buffered_store_t [BUFFER_SLOTS-1:0] stores);
+        buffered_store_t store;
+        port_t sent;
+        store = '0;
         for (int slot = 0; slot < BUFFER_SLOTS; slot++) begin
-            if (store_first[slot]) begin
-                selected_store = selected_store | buffer[slot];
+            if (slots[slot]) begin
+                store = store | stores[slot];
             end
         end
-    end
+        sent = '0;
+        sent.valid = valid;
+        sent.write = 1'b1;
+        sent.buffered = 1'b1;
+        sent.buffer_slot = slots;
+        sent.address = store.address;
+        sent.size = store.size;
+        sent.data = store.word >> (8 * store.address[1:0]);
+        return sent;
+    endfunction
 
-    assign use_pending = pending_found && !loads_blocked;
-    assign use_step = !pending_found && step_send && !loads_blocked;
-    assign use_store = !(use_pending || use_step) && store_found && !stores_blocked;
-    assign use_committing = !(use_pending || use_step) && !store_found && response_stores && !stores_blocked;
-    assign use_push_store = queues_empty && push_request.store && !push_request.misaligned && !store_found &&
-        !stores_blocked;
+    always_comb begin : order_sends
+        second_send = send_store(sends_two, step_send ? unsent_first : unsent_second, buffer);
+        if (step_send) begin
+            first_send = '0;
+            first_send.valid = 1'b1;
+            first_send.write = head_request.store;
+            first_send.transfer_slot = TRANSFERS'(step_slot >> leaving);
+            first_send.address = head_request.address;
+            first_send.size = head_request.size;
+            first_send.load_unsigned = head_request.load_unsigned;
+            first_send.data = head_request.word >> (8 * head_request.address[1:0]);
+        end
+        else begin
+            first_send = send_store(buffer_send != '0, unsent_first, buffer);
+        end
+
+        push_send = '0;
+        push_send.valid = push_sends;
+        push_send.transfer_slot = TRANSFERS'(push_slot >> leaving);
+        push_send.address = push_address;
+        push_send.size = request.size;
+        push_send.load_unsigned = request.load_unsigned;
+    end
 
     // Factor push_overlaps == '0 out of all three placement views so late
     // push_overlaps enters use_push_load through one final LUT6 before
     // dcache.probe_address enters store_queue overlap comparison.
     logic probe_base;
-    logic can_probe_plain;
+    logic can_probe_first;
     logic can_probe_comm;
     logic can_probe_disc;
     logic can_probe_early;
 
     assign probe_base = !staged_request_valid[0] && push_port_free && push_memory_slot &&
         push_alone.performs && !push_request.store && !push_request.device;
-    assign can_probe_plain = probe_base && !staged_valid[TRANSFERS-1] && (staged_stores == '0);
-    assign can_probe_disc = response.valid ? (probe_base && !stores_behind_response) : can_probe_plain;
+    assign can_probe_first = probe_base && push_space && !stores_ahead;
+    assign can_probe_disc = response.valid ? (probe_base && !stores_behind_response) : can_probe_first;
     assign can_probe_comm = response.valid ?
-        (probe_base && !stores_behind_response && !committing_overlaps) : can_probe_plain;
+        (probe_base && !stores_behind_response && !committing_overlaps) : can_probe_first;
     assign can_probe_early = request.valid &&
-        (request_first ? can_probe_plain :
-            (resp_commit ? can_probe_comm : (resp_discard ? can_probe_disc : can_probe_plain)));
+        (!request_first && resp_commit ? can_probe_comm :
+            (!request_first && resp_discard ? can_probe_disc : can_probe_first));
     assign use_push_load = can_probe_early && (push_overlaps == '0);
 
 `ifndef SYNTHESIS
@@ -983,47 +1048,17 @@ module lsq
     end
 `endif
 
-    always_comb begin : choose_early_port
-        early_port = '0;
-        early_port.valid = use_pending || use_step || use_store;
-        early_transfer_slot = use_pending ? {1'b0, pending_first} : step_slot;
-        if (use_pending) begin
-            early_port.write = pending_access.store;
-            early_port.address = pending_access.address;
-            early_port.size = pending_access.size;
-            early_port.load_unsigned = pending_access.load_unsigned;
-            early_word = pending_access.word;
-        end
-        else if (use_step) begin
-            early_port.write = head_request.store;
-            early_port.address = head_request.address;
-            early_port.size = head_request.size;
-            early_port.load_unsigned = head_request.load_unsigned;
-            early_word = head_request.word;
-        end
-        else if (store_found) begin
-            early_port.write = 1'b1;
-            early_port.buffered = 1'b1;
-            early_port.buffer_slot = store_first;
-            early_port.address = selected_store.address;
-            early_port.size = selected_store.size;
-            early_word = selected_store.word;
-        end
-        else begin
-            early_port.write = 1'b1;
-            early_port.buffered = 1'b1;
-            early_port.buffer_slot = insert_slot;
-            early_port.address = inserted_store.address;
-            early_port.size = inserted_store.size;
-            early_word = inserted_store.word;
-        end
-        early_port.data = early_word >> (8 * early_port.address[1:0]);
-    end
-
-    assign dcache.probe_accept = use_pending || use_step || use_store || use_committing || use_push_load ||
-        (use_push_store && request.valid);
-    assign dcache.probe_address = use_push_load ? push_address : early_port.address;
-    assign dcache.probe_size = use_push_load ? request.size : early_port.size;
+    assign dcache.probe_accept = queued.valid || first_send.valid || use_push_load;
+    assign dcache.probe_address = use_push_load ? push_address :
+        queued.valid ? queued.address : first_send.address;
+    assign dcache.next_enable = queued.valid;
+    assign dcache.next_write = queued.write;
+    assign dcache.next_address = queued.address;
+    assign dcache.next_size = queued.size;
+    assign dcache.next_write_data = queued.data;
+    assign dcache.probe_size = use_push_load ? request.size : queued.valid ? queued.size : first_send.size;
+    assign dcache.defer_ready = 1'b1;
+    assign dcache.access_id = port_id;
 
     assign dcache.read_enable = port.valid && !port.write;
     assign dcache.write_enable = port.valid && port.write;
@@ -1036,38 +1071,69 @@ module lsq
     assign clean_done = dcache.clean_done;
     assign flushed = dcache.flushed;
 
+    missed_t finishing; // the deferred access that completes at this edge
+    logic finishing_load; // it is a load with data
+
+    always_comb begin
+        finishing = missed[dcache.completion_id];
+        finishing.valid = dcache.completion;
+    end
+
+    assign finishing_load = finishing.valid && !finishing.buffered && !dcache.completion_fault &&
+        !cache_access.store;
+
     // result order: a load at the transfers head that still owes its result
-    // (execute may pop it this cycle), then the cache hit, then the oldest
-    // load that owes its result. A cache hit that loses the bus completes
-    // owing its result, so every load popped through response has had its
-    // result by its pop cycle. A head that owes is the oldest that owes.
-    access_t port_access; // the transfers entry on the port
+    // (execute may pop it this cycle), then a deferred load's completion, then
+    // the hit on the port, then the oldest load that owes its result, then the
+    // covered load at the requests head. Data from
+    // the cache that loses the bus completes owing its result, so every load
+    // popped through response has had its result by its pop cycle. A head that
+    // owes is the oldest that owes.
+    access_t cache_access; // the transfers entry whose data the cache returns
     access_t owed_access;
-    logic head_result; // the transfers head drives result this cycle
-    logic cache_result; // the cache hit drives it
-    logic owed_result; // an owed load drives it or is dropped from a wrong stream
+    logic [TRANSFERS-1:0] cache_slot;
+    logic head_result; // the access response shows drives result this cycle
+    logic cache_result; // the cache's data drives it
+    logic port_result; // from the hit on the port
+    logic head_owes; // the requests head is a covered load that has yet to drive it
+    logic due_found; // a load waits to drive it from registers
+    access_t due_access; // that load: the oldest that owes, else the requests head
+    logic head_drives; // the requests head drives it
+    logic owed_result; // due_access drives it
+
+    assign cache_slot = finishing.valid && !finishing.buffered ? finishing.transfer_slot : answered.transfer_slot;
 
     always_comb begin : select_result_entries
-        port_access = '0;
+        cache_access = '0;
         owed_access = '0;
         for (int entry = 0; entry < TRANSFERS; entry++) begin
-            if (port.transfer_slot[entry]) begin
-                port_access = port_access | transfers[entry];
+            if (cache_slot[entry]) begin
+                cache_access = cache_access | transfers[entry];
             end
+
             if (owed_first[entry]) begin
                 owed_access = owed_access | transfers[entry];
             end
         end
     end
 
-    assign head_result = status[0].result_due && transfers[0].stream == stream;
-    assign cache_result = port.valid && !port.write && dcache.hit && !head_result;
-    assign owed_result = owed_found && !cache_result;
+    logic cache_can_bypass; // a load on the port delivers if it hits
+    logic port_load;
+
+    assign port_load = answered.valid && !answered.write && !(finishing.valid && !finishing.buffered);
+    assign head_result = shown_status.result_due && shown.stream == stream;
+    assign port_result = port_load && answered_hit && !head_result;
+    assign cache_result = (finishing_load && !head_result) || port_result;
+    assign head_owes = FORWARD_LAT == 0 && !head_shown && (step_placement.forwards || head_early);
+    assign due_found = owed_found || head_owes;
+    assign due_access = owed_found ? owed_access :
+        with_bytes(head_request, head_early ? holding_store.word : head_forward.word);
+    assign owed_result = due_found && !cache_result;
+    assign head_drives = owed_result && !owed_found;
 
     // Precompute result_value for both values of dcache.hit so late dcache.hit
-    // enters result.value through a single final 2:1 mux, and export a 1-LUT
-    // bypass_cache_valid alongside registered port_access.tag.
-    logic cache_can_bypass;
+    // enters result.value through a single final 2:1 mux, and export a short
+    // bypass_cache_valid alongside the registered tag of cache_access.
     (* max_fanout = 16 *) logic bypass_cache_valid_out;
     word_t cache_load_value;
     word_t owed_load_value;
@@ -1077,18 +1143,26 @@ module lsq
     word_t result_val_if_miss;
     (* max_fanout = 16 *) word_t result_value_out;
 
-    assign cache_can_bypass = port.valid && !port.write && !head_result && (port_access.stream == stream);
-    assign bypass_cache_valid_out = cache_can_bypass && dcache.hit;
+    assign cache_can_bypass = port_load && !head_result && (cache_access.stream == stream);
+    assign bypass_cache_valid_out = (cache_can_bypass && answered_hit) ||
+        (finishing_load && !head_result && cache_access.stream == stream);
     assign bypass_cache_valid = bypass_cache_valid_out;
-    assign bypass_cache_tag = port_access.tag;
+    assign bypass_cache_live = port_load || finishing_load;
+    assign bypass_cache_tag = cache_access.tag;
 
-    // Direct 1-LUT6 per-bit sign/zero extension from registered port.size and
-    // port.load_unsigned avoids a second LUT level on the load-use bypass path.
+    // Direct 1-LUT6 per-bit sign/zero extension from registered sizes avoids a
+    // second LUT level on the load-use bypass path.
+    word_t cache_word;
+    access_size_t cache_size;
+    logic cache_unsigned;
     (* max_fanout = 16 *) logic cache_sign7;
     (* max_fanout = 16 *) logic cache_sign15;
 
-    assign cache_sign7 = dcache.read_data[7];
-    assign cache_sign15 = dcache.read_data[15];
+    assign cache_word = finishing_load ? dcache.completion_data : answered_word;
+    assign cache_size = finishing_load ? finishing.size : answered.size;
+    assign cache_unsigned = finishing_load ? finishing.load_unsigned : answered.load_unsigned;
+    assign cache_sign7 = cache_word[7];
+    assign cache_sign15 = cache_word[15];
 
     always_comb begin : extend_cache_load
         logic ext_byte_signed;
@@ -1096,43 +1170,40 @@ module lsq
         logic is_byte;
         logic is_half;
 
-        is_byte = port.size == ACCESS_BYTE;
-        is_half = port.size == ACCESS_HALF;
-        ext_byte_signed = !port.load_unsigned && is_byte;
-        ext_half_signed = !port.load_unsigned && is_half;
-        cache_load_value[7:0] = dcache.read_data[7:0];
+        is_byte = cache_size == ACCESS_BYTE;
+        is_half = cache_size == ACCESS_HALF;
+        ext_byte_signed = !cache_unsigned && is_byte;
+        ext_half_signed = !cache_unsigned && is_half;
+        cache_load_value[7:0] = cache_word[7:0];
         for (int b = 8; b < 16; b++) begin
-            cache_load_value[b] = is_byte ? (ext_byte_signed && cache_sign7) : dcache.read_data[b];
+            cache_load_value[b] = is_byte ? (ext_byte_signed && cache_sign7) : cache_word[b];
         end
         for (int b = 16; b < 32; b++) begin
             cache_load_value[b] = is_byte ? (ext_byte_signed && cache_sign7) :
-                (is_half ? (ext_half_signed && cache_sign15) : dcache.read_data[b]);
+                (is_half ? (ext_half_signed && cache_sign15) : cache_word[b]);
         end
     end
 
-    assign owed_load_value = load_value(owed_access);
-    assign owed_no_cache = head_result || (owed_found && !(port.valid && !port.write));
-    assign owed_if_miss = owed_no_cache || owed_found;
+    assign owed_load_value = load_value(due_access);
+    assign owed_no_cache = head_result || (due_found && !port_load && !finishing_load);
+    assign owed_if_miss = owed_no_cache || (due_found && !finishing_load);
     assign result_val_if_hit = owed_no_cache ? owed_load_value : cache_load_value;
     assign result_val_if_miss = owed_if_miss ? owed_load_value : cache_load_value;
-    assign result_value_out = dcache.hit ? result_val_if_hit : result_val_if_miss;
+    assign result_value_out = answered_hit ? result_val_if_hit : result_val_if_miss;
     assign bypass_cache_value = cache_load_value;
     assign bypass_owed_value = owed_load_value;
-    // Wrong-stream owed transfers hold tags in [head, current_tag) that cannot
-    // match any current-stream waiter in int_unit, so owed_found alone keeps
-    // stream off the load-use bypass select.
-    assign bypass_owed_valid = owed_found;
-    assign bypass_owed_tag = owed_access.tag;
+    assign bypass_owed_valid = due_found;
+    assign bypass_owed_tag = due_access.tag;
 
     always_comb begin : result_bus
         result = '0;
         if (cache_result) begin
-            result.valid = port_access.stream == stream;
-            result.tag = port_access.tag;
+            result.valid = cache_access.stream == stream;
+            result.tag = cache_access.tag;
         end
-        else if (owed_found) begin
-            result.valid = owed_access.stream == stream;
-            result.tag = owed_access.tag;
+        else if (due_found) begin
+            result.valid = 1'b1;
+            result.tag = due_access.tag;
         end
         result.value = result_value_out;
     end
@@ -1141,18 +1212,17 @@ module lsq
 
     assign own_report = lost_pending && !dcache.writeback_failed;
     assign writeback_failed = dcache.writeback_failed || own_report;
-    assign writeback_failed_line = own_report || (lost_line_shown && !dcache.writeback_failed)
-        ? lost_line : dcache.writeback_failed_line;
+    assign writeback_failed_line = own_report ? lost_line :
+        (shown_lost && !dcache.writeback_failed) ? shown_line : dcache.writeback_failed_line;
 
     // step_placement depends only on registers, stream, head_valid, head_tag and
     // hold, never on this cycle's request, commit or discard.
     assign idle = !(device_in_memory || step_placement.sends_device);
-    assign drained = buffer_valid == '0 && !port.valid;
+    assign drained = buffer_valid == '0 && cache_idle;
 
     // Next transfers queue. Everything but the selects by commit, discard,
     // request.valid and request_first is evaluated beside them, so each late
     // bit passes only through selects and enables.
-    logic [TRANSFERS:0] push_slot; // one-hot, the first free staged entry, before the pop
     access_t push_access; // the pushed access as it enters the transfers queue
     status_t push_status;
     access_t [TRANSFERS-1:0] staged_transfers; // with this cycle's completions and step's entry
@@ -1167,52 +1237,55 @@ module lsq
         staged_transfers = transfers;
         staged_status = status;
         for (int entry = 0; entry < TRANSFERS; entry++) begin
-            staged_status[entry].second_send = 1'b0;
             if (status[entry].held) begin
                 staged_status[entry].state = TRANSFER_COMPLETE;
                 staged_status[entry].held = 1'b0;
-            end
-
-            if (use_pending && port_opens && pending_first[entry]) begin
-                staged_status[entry].probed = 1'b1;
             end
 
             if (owed_result && owed_first[entry]) begin
                 staged_status[entry].result_due = 1'b0;
             end
 
-            if (port.valid && !port.buffered && port.transfer_slot[entry]) begin
+            if (answered.valid && !answered.buffered && answered.transfer_slot[entry]) begin
                 // The word of a load is read only once the load completes
                 // without a fault, so a miss may store any bytes here.
-                if (!port.write) begin
-                    staged_transfers[entry].word = dcache.read_data << (8 * port.address[1:0]);
+                if (!answered.write) begin
+                    staged_transfers[entry].word = answered_word << (8 * answered.address[1:0]);
                 end
 
-                // gem5's cache returns one response per cycle, so a second
-                // send that the cache completes in the cycle after its send
-                // stays in the memory system for one more cycle.
+                // gem5's cache returns one response per cycle, so a hit beside
+                // a completion stays in the memory system for one more cycle.
                 if (port_done) begin
-                    if (status[entry].second_send) begin
+                    if (dcache.completion) begin
                         staged_status[entry].held = 1'b1;
                     end
                     else begin
                         staged_status[entry].state = TRANSFER_COMPLETE;
                     end
                     staged_status[entry].fault = dcache.access_fault;
-                    staged_status[entry].result_due = !port.write && !dcache.access_fault && head_result &&
+                    staged_status[entry].result_due = !answered.write && !dcache.access_fault && !port_result &&
                         transfers[entry].stream == stream;
                 end
+            end
+
+            if (finishing.valid && !finishing.buffered && finishing.transfer_slot[entry]) begin
+                if (!transfers[entry].store) begin
+                    staged_transfers[entry].word = dcache.completion_data << (8 * finishing.address[1:0]);
+                end
+                staged_status[entry].state = TRANSFER_COMPLETE;
+                staged_status[entry].fault = dcache.completion_fault;
+                staged_status[entry].result_due = finishing_load && head_result &&
+                    transfers[entry].stream == stream;
             end
 
             if (step_slot[entry]) begin
                 staged_transfers[entry] = step_access;
                 if (step_move) begin
                     staged_status[entry].state = placed_state(step_placement.stores, step_placement.sends);
-                    staged_status[entry].probed = use_step && port_opens;
                     staged_status[entry].device_sent = step_placement.sends_device;
                     staged_status[entry].skipped = step_placement.skipped;
                     staged_status[entry].fault = step_placement.fault;
-                    staged_status[entry].result_due = step_placement.forwards;
+                    staged_status[entry].result_due = step_placement.forwards && !(head_shown || head_drives);
                 end
             end
         end
@@ -1228,25 +1301,23 @@ module lsq
         push_status.state = placed_state(push_alone.stores, push_view.sends);
         push_status.skipped = push_alone.skipped;
         push_status.fault = push_alone.fault;
-        push_status.probed = push_view.probes && port_opens;
         push_status.result_due = push_view.forwards;
-        push_status.second_send = push_view.sends && push_second;
     end
 
     always_comb begin : next_transfers
-        logic [TRANSFERS-1:0] entry_slot; // push_slot after the pop
+        logic [TRANSFERS-1:0] entry_slot; // push_slot after the pops
         transfers_next = staged_transfers;
         status_next = staged_status;
-        transfer_valid_next = staged_valid;
-        entry_slot = push_slot[TRANSFERS-1:0];
-        if (popped) begin
-            for (int entry = 0; entry + 1 < TRANSFERS; entry++) begin
-                transfers_next[entry] = staged_transfers[entry+1];
+        for (int count = 1; count <= TRANSFERS; count++) begin
+            if (int'(leaving) == count) begin
+                for (int entry = 0; entry + count < TRANSFERS; entry++) begin
+                    transfers_next[entry] = staged_transfers[entry+count];
+                end
+                status_next = staged_status >> (count * $bits(status_t));
             end
-            status_next = staged_status >> $bits(status_t);
-            transfer_valid_next = staged_valid >> 1;
-            entry_slot = push_slot[TRANSFERS:1];
         end
+        transfer_valid_next = staged_valid >> leaving;
+        entry_slot = TRANSFERS'(push_slot >> leaving);
         for (int entry = 0; entry < TRANSFERS; entry++) begin
             if (entry_slot[entry]) begin
                 transfers_next[entry] = push_access;
@@ -1275,41 +1346,43 @@ module lsq
         end
     end
 
-    // A slot frees one edge after gem5 sent its store (the two-cycle write
-    // response), or two edges after when the store was the cycle's second
-    // send, once the cache holds the store. Under hold an absorbed store
-    // frees without its send: loads that hold keeps from the cache may fill
-    // both memory slots, and the store would otherwise never be sent. A cycle's
-    // second send is its youngest, so freed slots are always the oldest.
-    logic [BUFFER_SLOTS-1:0] absorbing; // the cache completes these stores at this edge
-    logic [BUFFER_SLOTS-1:0] losing; // with access_fault
+    // A slot frees at the edge that completes its store, or one edge later when
+    // the store hit beside another access's completion.
+    logic [BUFFER_SLOTS-1:0] port_stores; // the cache completes this store on the port at this edge
+    logic [BUFFER_SLOTS-1:0] finishing_stores; // and this deferred one
+    logic [BUFFER_SLOTS-1:0] losing; // with a fault
     logic [BUFFER_SLOTS-1:0] freed; // slots that free at this edge
     buffered_store_t [BUFFER_SLOTS-1:0] buffer_next;
     logic [BUFFER_SLOTS-1:0] buffer_valid_next;
-    logic [BUFFER_SLOTS-1:0] wrapped_next;
+    logic [BUFFER_SLOTS-1:0][BUFFER_SLOTS-1:0] buffer_younger_next;
 
-    assign absorbing = port.buffer_slot & {BUFFER_SLOTS{port_done && port.buffered}};
-    assign losing = absorbing & {BUFFER_SLOTS{dcache.access_fault}};
-    assign freed = buffer_valid & ((buffer_sent & ~buffer_second_send) | {BUFFER_SLOTS{hold}}) &
-        (buffer_absorbed | absorbing);
+    assign port_stores = answered.buffer_slot & {BUFFER_SLOTS{port_done && answered.buffered}};
+    assign finishing_stores = finishing.buffer_slot & {BUFFER_SLOTS{finishing.valid && finishing.buffered}};
+    assign losing = (port_stores & {BUFFER_SLOTS{dcache.access_fault}}) |
+        (finishing_stores & {BUFFER_SLOTS{dcache.completion_fault}});
+    assign freed = buffer_held | finishing_stores | (port_stores & {BUFFER_SLOTS{!dcache.completion}});
 
     always_comb begin : next_buffer
         buffer_next = buffer;
         buffer_valid_next = buffer_valid & ~freed;
-        wrapped_next = wrapped;
+        buffer_younger_next = buffer_younger;
         for (int slot = 0; slot < BUFFER_SLOTS; slot++) begin
-            if (insert_slot[slot] && !buffer_valid[slot]) begin
+            if (insert_slot[slot]) begin
                 buffer_next[slot] = '{
                     address: inserted_store.address,
                     size: inserted_store.size,
                     lanes: byte_lanes(inserted_store.address[1:0], inserted_store.size),
                     word: inserted_store.word
                 };
+                buffer_younger_next[slot] = '0;
+            end
+            else begin
+                buffer_younger_next[slot] = buffer_younger[slot] | insert_slot;
             end
         end
+
         if (buffer_insert) begin
             buffer_valid_next = (buffer_valid & ~freed) | insert_slot;
-            wrapped_next = insert_slot[BUFFER_SLOTS-1] ? '0 : wrapped | insert_slot;
         end
     end
 
@@ -1369,31 +1442,58 @@ module lsq
         two_stay = |behind_another;
     end
 
-    // transfer_slot in port_next addresses the queue after the pop.
+    // transfer_slot in the next records addresses the queue after the pop.
     port_t port_next;
+    port_t queued_next;
+    missed_t [1:0] missed_next;
+    logic port_id_next;
 
     always_comb begin : next_port
-        logic [TRANSFERS:0] transfer_slot; // before the pop
+        port_t held_port;
+        port_t held_queued;
+        logic queued_stays;
+        queued_stays = queued.valid && !queued_leaves;
+        held_port = port;
+        held_port.transfer_slot = port.transfer_slot >> leaving;
+        held_queued = queued;
+        held_queued.transfer_slot = queued.transfer_slot >> leaving;
         if (port_opens) begin
-            port_next = early_port;
-            port_next.valid = early_port.valid || use_push_load ||
-                (commit && (use_committing || (use_push_store && request.valid && immediate_stores)));
-            transfer_slot = early_transfer_slot;
-            if (use_push_load) begin
-                port_next.write = 1'b0;
-                port_next.buffered = 1'b0;
-                port_next.address = push_address;
-                port_next.size = request.size;
-                port_next.load_unsigned = request.load_unsigned;
-                transfer_slot = push_slot;
+            port_next = queued_stays ? held_queued : first_send.valid ? first_send : push_send;
+            queued_next = second_send.valid ? second_send : push_send;
+            queued_next.valid = queued_stays ? first_send.valid || push_sends :
+                second_send.valid || (first_send.valid && push_sends);
+            if (queued_stays && first_send.valid) begin
+                queued_next = first_send;
             end
         end
         else begin
-            port_next = port;
+            port_next = held_port;
             port_next.valid = !dcache.access_fault;
-            transfer_slot = {1'b0, port.transfer_slot};
+            queued_next = queued.valid ? held_queued : first_send.valid ? first_send : push_send;
         end
-        port_next.transfer_slot = popped ? transfer_slot[TRANSFERS:1] : transfer_slot[TRANSFERS-1:0];
+    end
+
+    always_comb begin : next_missed
+        port_t deferring; // what the cache defers on this edge
+        deferring = dcache.next_deferred ? queued : port;
+        for (int id = 0; id < 2; id++) begin
+            missed_next[id] = missed[id];
+            missed_next[id].transfer_slot = missed[id].transfer_slot >> leaving;
+            if (dcache.completion && dcache.completion_id == 1'(id)) begin
+                missed_next[id].valid = 1'b0;
+            end
+
+            if (port_id == 1'(id) && !missed[id].valid) begin
+                missed_next[id].valid = port.valid && (dcache.deferred || dcache.next_deferred);
+                missed_next[id].buffered = deferring.buffered;
+                missed_next[id].transfer_slot = deferring.transfer_slot >> leaving;
+                missed_next[id].buffer_slot = deferring.buffer_slot;
+                missed_next[id].address = deferring.address;
+                missed_next[id].size = deferring.size;
+                missed_next[id].load_unsigned = deferring.load_unsigned;
+            end
+        end
+        port_id_next = port_opens ? missed_next[0].valid : port_id;
     end
 
     always_ff @(posedge clk or negedge n_rst) begin : state
@@ -1406,59 +1506,106 @@ module lsq
             buffer <= '0;
             buffer_valid <= '0;
             buffer_sent <= '0;
-            buffer_absorbed <= '0;
+            buffer_held <= '0;
             buffer_lost <= '0;
-            buffer_second_send <= '0;
-            wrapped <= '0;
+            buffer_younger <= '0;
             waiting_overlaps <= '0;
             waiting_covers <= '0;
             one_in_memory <= 1'b0;
             two_in_memory <= 1'b0;
             port <= '0;
+            queued <= '0;
+            port_id <= 1'b0;
+            missed <= '0;
+            head_shown <= 1'b0;
         end
         else begin
             requests <= requests_next;
             request_valid <= request_valid_next;
+            head_shown <= !step_move && (head_shown || head_drives);
             transfers <= transfers_next;
             status <= status_next;
             transfer_valid <= transfer_valid_next;
             buffer <= buffer_next;
             buffer_valid <= buffer_valid_next;
             buffer_sent <= (buffer_sent | buffer_send) & ~freed;
-            buffer_absorbed <= (buffer_absorbed | absorbing) & ~freed;
+            buffer_held <= port_stores & ~freed;
             buffer_lost <= (buffer_lost | losing) & ~freed;
-            buffer_second_send <= buffer_second & ~freed;
-            wrapped <= wrapped_next;
+            if (buffer_insert) begin
+                buffer_younger <= buffer_younger_next;
+            end
             waiting_overlaps <= waiting_overlaps_next;
             waiting_covers <= waiting_covers_next;
             one_in_memory <= one_stays || push_sends;
             two_in_memory <= two_stay || (one_stays && push_sends);
             port <= port_next;
+            queued <= queued_next;
+            port_id <= port_id_next;
+            missed <= missed_next;
         end
     end
 
-    // A lost store's report waits while the cache reports its own loss.
+    // A lost store's report waits while the cache reports its own loss. One
+    // edge can lose a deferred store and the one on the port.
     // The shown line holds until the cache reports another.
+    logic port_loses;
+    logic finishing_loses;
+    logic report_first; // the reports that wait after this edge, in order
+    word_t report_first_line;
+    logic report_second;
+    word_t report_second_line;
+
+    assign port_loses = port.valid && port.buffered && dcache.access_fault;
+    assign finishing_loses = finishing.valid && finishing.buffered && dcache.completion_fault;
+
+    always_comb begin : queue_reports
+        report_first = own_report ? lost_behind : lost_pending;
+        report_first_line = own_report ? lost_behind_line : lost_line;
+        report_second = lost_behind && !own_report;
+        report_second_line = lost_behind_line;
+        if (finishing_loses) begin
+            if (report_first) begin
+                report_second = 1'b1;
+                report_second_line = finishing.address & LINE_MASK;
+            end
+            else begin
+                report_first = 1'b1;
+                report_first_line = finishing.address & LINE_MASK;
+            end
+        end
+
+        if (port_loses) begin
+            if (report_first) begin
+                report_second = 1'b1;
+                report_second_line = port.address & LINE_MASK;
+            end
+            else begin
+                report_first = 1'b1;
+                report_first_line = port.address & LINE_MASK;
+            end
+        end
+    end
+
     always_ff @(posedge clk or negedge n_rst) begin : lost_store_report
         if (!n_rst) begin
             lost_pending <= 1'b0;
             lost_line <= '0;
-            lost_line_shown <= 1'b0;
+            lost_behind <= 1'b0;
+            lost_behind_line <= '0;
+            shown_lost <= 1'b0;
+            shown_line <= '0;
         end
         else begin
-            if (losing != '0) begin
-                lost_pending <= 1'b1;
-                lost_line <= port.address & LINE_MASK;
-            end
-            else if (own_report) begin
-                lost_pending <= 1'b0;
-            end
-
+            lost_pending <= report_first;
+            lost_line <= report_first_line;
+            lost_behind <= report_second;
+            lost_behind_line <= report_second_line;
             if (own_report) begin
-                lost_line_shown <= 1'b1;
+                shown_lost <= 1'b1;
+                shown_line <= lost_line;
             end
             else if (dcache.writeback_failed) begin
-                lost_line_shown <= 1'b0;
+                shown_lost <= 1'b0;
             end
         end
     end
@@ -1492,9 +1639,24 @@ module lsq
                 $fatal(1, "lsq: commit or discard without a response");
             end
 
+            assert (drop <= squashed && (!popped || drop == squashed))
+            else begin
+                $fatal(1, "lsq: %0d of %0d squashed accesses dropped, response popped %b", drop, squashed, popped);
+            end
+
+            assert (request_drop <= squashed && !(request.valid && request_first && drop < request_drop))
+            else begin
+                $fatal(1, "lsq: a push behind %0d squashed accesses, %0d dropped of %0d", request_drop, drop, squashed);
+            end
+
             assert (!(response.valid && immediate.valid))
             else begin
                 $fatal(1, "lsq: response and immediate together");
+            end
+
+            assert (!((commit || discard) && request.valid && immediate.valid) || drop == squashed)
+            else begin
+                $fatal(1, "lsq: immediate taken with %0d of %0d squashed accesses dropped", drop, squashed);
             end
 
             assert (!(request.valid && request_ready && request.stream != stream))
@@ -1510,14 +1672,19 @@ module lsq
             end
 
             assert ((request_valid & (request_valid + 1'b1)) == '0 &&
-                (transfer_valid & (transfer_valid + 1'b1)) == '0 && $onehot0(oldest(buffer_valid, insert_slot)))
+                (transfer_valid & (transfer_valid + 1'b1)) == '0 && $onehot0(oldest(buffer_valid, buffer_younger)))
             else begin
                 $fatal(1, "lsq: a queue has a gap");
             end
 
-            assert ((freed & ~(oldest(buffer_valid, insert_slot) | rotate(freed))) == '0)
+            assert ((freed & ~(buffer_valid & buffer_sent)) == '0)
             else begin
-                $fatal(1, "lsq: a store-buffer slot frees before an older one");
+                $fatal(1, "lsq: a store-buffer slot frees without a sent store");
+            end
+
+            assert (port_opens || !(queued.valid && (first_send.valid || push_sends)) && !second_send.valid)
+            else begin
+                $fatal(1, "lsq: a send finds no room behind the port");
             end
         end
     end

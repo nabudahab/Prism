@@ -27,10 +27,13 @@
 //    this is gem5's number comparison, and a request held across many
 //    redirects stays stale when the numbers wrap.
 //
-// Line port: requests are looked up in order, one at a time; the oldest
-// request in flight drives line_request and line_address from registers and
-// holds them until line_hit. A request decided in cycle c is looked up from
-// c+1, so a hit in c+1 reaches fetch2 in c+2, as gem5 with a one-cycle hit.
+// Line port: requests are looked up in order, one at a time; the oldest one not
+// yet answered drives line_request and line_address from registers and holds
+// them until line_hit or line_deferred. A request decided in cycle c is looked
+// up from c+1, so a hit in c+1 reaches fetch2 in c+2, as gem5 with a one-cycle
+// hit. A deferred request gets its line on line_complete, in lookup order,
+// while the requests behind it are looked up. A line that arrives behind an
+// older request waits in its request.
 //
 // n_rst is asynchronous and active low; fetching then starts at RESET_PC
 // with no request in flight.
@@ -45,6 +48,10 @@ module fetch1 #(
     input  logic line_hit,
     input  logic line_fault, // with line_hit
     input  logic [pipeline_pkg::LINE_BITS-1:0] line_data, // meaningful with line_hit
+    input  logic line_deferred, // the lookup completes later
+    input  logic line_complete, // the oldest deferred one does
+    input  logic line_complete_fault,
+    input  logic [pipeline_pkg::LINE_BITS-1:0] line_complete_data,
     input  pipeline_pkg::branch_t execute_branch, // after BRANCH_DELAY registers
     input  pipeline_pkg::branch_t prediction, // fetch2's registered prediction, BRANCH_NONE when absent
     input  logic fetch2_can_reserve,
@@ -86,13 +93,17 @@ module fetch1 #(
         stream_t stream;
         prediction_t prediction;
         logic stale; // a redirect came after the request was decided
+        logic sent; // it has left the line port
+        logic done; // its line or fault is here
+        logic fault;
+        logic [LINE_BITS-1:0] data;
     } request_t;
 
     fetch_state_t state;
     word_t fetch_address; // gem5 fetchAddr
     stream_t stream;
     prediction_t prediction_number;
-    // Requests in flight in age order; requests[0] is the one looked up.
+    // Requests in flight in age order. The sent ones are the oldest.
     request_t [LIMIT-1:0] requests;
     logic [COUNT_W-1:0] request_count;
 
@@ -158,7 +169,8 @@ module fetch1 #(
     assign reserve = DIRECT_EXEC_RESERVE ? (exec_can_reserve ? res_if_exec : res_if_held) :
         (fetch_ready && fetch2_can_reserve);
     assign new_request = '{address: {redirected_address[31:3], 3'b000}, pc: redirected_address,
-        stream: redirected_stream, prediction: redirected_prediction, stale: 1'b0};
+        stream: redirected_stream, prediction: redirected_prediction, stale: 1'b0, sent: 1'b0, done: 1'b0,
+        fault: 1'b0, data: '0};
     assign next_fetch_addr_res = new_request.address + FETCH1_LINE_BYTES;
     assign next_fetch_addr_if_exec = res_if_exec ? next_fetch_addr_res : redirected_address;
     assign next_fetch_addr_if_held = res_if_held ? next_fetch_addr_res : redirected_address;
@@ -166,11 +178,35 @@ module fetch1 #(
     // Step 3: response from the oldest request.
     logic response;
     logic stale;
+    logic [LIMIT-1:0] live;
+    logic [LIMIT-1:0] looked_up; // one-hot or zero: the request on the line port
+    logic [LIMIT-1:0] completing; // the oldest deferred request, one-hot or zero
+    logic response_fault;
+    logic [LINE_BITS-1:0] response_data;
 
-    assign line_request = request_count != '0;
-    assign line_address = requests[0].address;
+    always_comb begin : select_requests
+        looked_up = '0;
+        completing = '0;
+        line_address = requests[0].address;
+        for (int index = LIMIT - 1; index >= 0; index--) begin
+            live[index] = COUNT_W'(index) < request_count;
+            if (live[index] && !requests[index].sent) begin
+                looked_up = LIMIT'(1) << index;
+                line_address = requests[index].address;
+            end
+
+            if (live[index] && requests[index].sent && !requests[index].done) begin
+                completing = LIMIT'(1) << index;
+            end
+        end
+    end
+
+    assign line_request = looked_up != '0;
     assign fetch_idle = request_count == '0;
-    assign response = line_request && line_hit;
+    assign response = (live[0] && requests[0].done) || (completing[0] && line_complete) ||
+        (looked_up[0] && line_hit);
+    assign response_fault = requests[0].done ? requests[0].fault : completing[0] ? line_complete_fault : line_fault;
+    assign response_data = requests[0].done ? requests[0].data : completing[0] ? line_complete_data : line_data;
     assign stale = requests[0].stale || any_redirect;
     assign discard = response && stale;
 
@@ -188,7 +224,7 @@ module fetch1 #(
                 (reserve ? next_fetch_addr_res : redirected_address);
             stream <= redirected_stream;
             prediction_number <= redirected_prediction;
-            if (response && !stale && line_fault) begin
+            if (response && !stale && response_fault) begin
                 state <= FETCH_WAITING;
             end
         end
@@ -198,16 +234,32 @@ module fetch1 #(
     // without waiting for Fetch2 credit. If credit is denied, the count
     // excludes that slot and the next candidate overwrites it.
     logic [COUNT_W-1:0] remaining;
+    request_t [LIMIT-1:0] answered_requests; // with this cycle's answers
     request_t [LIMIT-1:0] next_requests;
     logic [COUNT_W-1:0] count_if_exec;
     logic [COUNT_W-1:0] count_if_held;
 
     always_comb begin
         remaining = request_count - COUNT_W'(response);
-        next_requests = requests;
+        answered_requests = requests;
+        for (int index = 0; index < LIMIT; index++) begin
+            if (looked_up[index]) begin
+                answered_requests[index].sent = line_hit || line_deferred;
+                answered_requests[index].done = line_hit;
+                answered_requests[index].fault = line_fault;
+                answered_requests[index].data = line_data;
+            end
+            else if (completing[index]) begin
+                answered_requests[index].done = line_complete;
+                answered_requests[index].fault = line_complete_fault;
+                answered_requests[index].data = line_complete_data;
+            end
+        end
+
+        next_requests = answered_requests;
         if (response) begin
             for (int index = 0; index < LIMIT - 1; index++) begin
-                next_requests[index] = requests[index + 1];
+                next_requests[index] = answered_requests[index + 1];
             end
         end
         for (int index = 0; index < LIMIT; index++) begin
@@ -251,8 +303,8 @@ module fetch1 #(
                 line_out.prediction <= requests[0].prediction;
                 line_out.line_address <= requests[0].address;
                 line_out.pc <= requests[0].pc;
-                line_out.access_fault <= line_fault;
-                line_out.data <= line_data;
+                line_out.access_fault <= response_fault;
+                line_out.data <= response_data;
             end
         end
     end

@@ -18,10 +18,12 @@
 // Timing fields follow gem5's instruction flags and OpClass
 // (src/arch/riscv/isa/decoder.isa; an instruction without an explicit
 // OpClass is IntAlu, MemRead for a load, MemWrite for a store):
-//   IntAlu  -> FU_INT: OP, OP-IMM, LUI, AUIPC, branches, JAL, JALR, MRET
+//   IntAlu  -> FU_INT: OP, OP-IMM, LUI, AUIPC, branches, JAL, JALR, MRET,
+//     and c.addi4spn with immediate 0, the all-zero parcel among them, which
+//     traps when it executes
 //   IntMult -> FU_MUL; IntDiv -> FU_DIV; MemRead, MemWrite -> FU_MEM
 //   No_OpClass -> no_cost: FENCE, FENCE.I, CSR*, ECALL, EBREAK, WFI, and
-//     illegal encodings
+//     other illegal encodings
 // serialize_after is gem5's IsSerializeAfter or IsSquashAfter: FENCE.I,
 // CSR*, ECALL, EBREAK, c.ebreak, WFI and MRET. is_call and is_return are the
 // predictor's flags (frontend_pkg::control_flags), so MRET is a return; an
@@ -43,6 +45,7 @@ module uop_decoder (
     compressed_pkg::compressed_decode_t parcel;
     control_flags_t flags;
     logic compressed;
+    logic zero_addi4spn; // illegal, with an ALU operation's timing
     regidx_t rd;
     regidx_t rs1;
     regidx_t rs2;
@@ -57,6 +60,7 @@ module uop_decoder (
     assign funct3 = instruction[14:12];
     assign funct7 = instruction[31:25];
     assign flags = control_flags(instruction);
+    assign zero_addi4spn = compressed && instruction[15:5] == '0 && instruction[1:0] == 2'b00;
 
     compressed_control #(.E_EXTENSION(E_EXTENSION)) compressed_control_inst(
         .parcel(instruction[15:0]), .decode(parcel));
@@ -419,7 +423,7 @@ module uop_decoder (
         if (fetched.access_fault || illegal) begin
             uop.kind = KIND_FAULT;
             uop.fu_class = FU_INT;
-            uop.no_cost = !fetched.access_fault;
+            uop.no_cost = !fetched.access_fault && !zero_addi4spn;
             uop.any_unit = fetched.access_fault;
             uop.read_rs1 = 1'b0;
             uop.read_rs2 = 1'b0;

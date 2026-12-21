@@ -1,7 +1,7 @@
 // drain case of lsq_tb, with every cache access hitting but one slow write.
-//   drain under hold: hold rises with two loads sent in gem5's model but kept
-//     from the cache and a committed store waiting for a slow write; drained
-//     still rises, with both loads queued.
+//   drain under hold: hold rises with a committed store waiting for a slow
+//     write and two loads behind it; drained still rises, with neither load
+//     committed.
 // Included by lsq_tb_fixture (lsq_tb.sv) with CASE="drain".
 // Run: make sim source/core_tiles/minor/core.toml BENCH=lsq_tb
 initial begin : run_case
@@ -23,9 +23,7 @@ initial begin : run_case
         #2;
     end
     check(hold && drained, $sformatf("drain under hold: drained low after 40 cycles: %s", queue_state()));
-    if (REQUESTS == 1 && TRANSFERS == 2 && BUFFER_SLOTS >= 2) begin
-        check($countones(dut.transfer_valid) == 2, "drain under hold: the two loads are not both queued");
-    end
+    check(commit_at.exists(84) == 0 && commit_at.exists(85) == 0, "drain under hold: a load committed under hold");
     hold_request = 1'b0;
     slow_write_cycles = 0;
     run_to_drain();

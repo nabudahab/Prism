@@ -8,7 +8,8 @@
 // receives the same groups.
 //
 // WINDOW is the most micro-ops that leave the in-flight queue in a cycle and
-// ANSWERS the most loads that leave with their memory answer. gem5's loop
+// ANSWERS the most loads that leave with their memory answer, besides the
+// wrong-path answers ahead of the first of them, which all leave. gem5's loop
 // bounds neither, only the answers it commits (MEM_COMMIT_LIMIT): WINDOW =
 // INFLIGHT_DEPTH and ANSWERS = LSQ_REQUESTS + LSQ_TRANSFERS stand for it.
 // Where WINDOW alone holds back an answer that gem5's loop takes, an access
@@ -154,8 +155,8 @@ module execute_timing_model #(
 
             wrong = in_flight[0].uop.stream != stream;
             left = 1'b0;
-            // The memory unit shows execute one answer a cycle. At a head whose
-            // answer is beyond ANSWERS the loop therefore goes on as if there
+            // The memory unit shows execute one answer a cycle behind the
+            // wrong-path answers it drops. At a head whose answer is beyond ANSWERS the loop therefore goes on as if there
             // were none: it lets an access enter and ends. The head and the
             // micro-ops behind it leave in a later cycle than in gem5's loop.
             // An access can enter in an earlier one: in this cycle, if the
@@ -165,7 +166,9 @@ module execute_timing_model #(
             if (in_flight[0].in_memory && now >= in_flight[0].response_cycle && committed_answers < MEM_COMMIT_LIMIT &&
                     answers < ANSWERS) begin
                 left = leaving < WINDOW;
-                answers++;
+                if (!(wrong && answers == 0)) begin
+                    answers++;
+                end
                 committed_answers += int'(!wrong);
                 if (!left) begin
                     if (wrong || records + 1 < COMMIT_LIMIT) begin

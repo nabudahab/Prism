@@ -82,12 +82,12 @@ these cases too. The `assembly`, `lrsc`, `amo` and `stress` names end with a pro
 | `source/core_tiles/minor/tb/frontend/decode_tb.sv` | Group packing across empty lanes, input-buffer credit, lane index held under backpressure, against a gem5 Decode model | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
 | `source/core_tiles/minor/tb/execute/execute_tb.sv` | Issue, commit, early memory issue, tag reuse, redirects past a busy unit, traps, interrupts, WFI and fences with models of the front end, memory unit and system unit | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
 | `source/core_tiles/minor/tb/execute/fu_pipeline_tb.sv` | Functional-unit pipeline insertion and stall timing for six latency pairs | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
-| `source/core_tiles/minor/tb/execute/operand_queue_tb.sv` | Operand capture from result buses, bypass, pop and flush | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
+| `source/core_tiles/minor/tb/execute/operand_queue_tb.sv` | Operand capture from result buses, bypass, overtaking, pop and flush | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
 | `source/core_tiles/minor/tb/execute/scoreboard_tb.sv` | Register return cycles, unpredictable results and issue eligibility | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
 | `source/core_tiles/minor/tb/units/int_unit_tb.sv` | ALU operations and branch resolution with waiting operands | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
 | `source/core_tiles/minor/tb/units/mul_unit_tb.sv` | Product halves over multiplier stage counts | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
 | `source/core_tiles/minor/tb/units/div_unit_tb.sv` | Quotients and remainders, division by zero and overflow, over quotient bits per cycle | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
-| `source/core_tiles/minor/tb/memory/lsq_tb.sv` | Load/store queues, forwarding, store buffer, device accesses and commit-order timing | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
+| `source/core_tiles/minor/tb/memory/lsq_tb.sv` | Load/store queues, forwarding, store buffer, device accesses, deferred cache misses, squashed accesses and commit-order timing | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
 | `source/core_tiles/minor/tb/system/csr_file_tb.sv` | CSR reset values and WARL rules, counters with several retirements per cycle, trap entry, MRET, MWBERR | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
 | `source/core_tiles/minor/tb/system/system_unit_tb.sv` | Interrupt selection, WFI, FENCE and FENCE.I sequences, terminal stop | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
 | `source/core_tiles/minor/tb/observation/retirement_reporter_tb.sv` | Retirement record lanes, order numbers, normalization and halt | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
@@ -108,7 +108,7 @@ A cache manifest's `test_tile` key supplies the tile its benches run in.
 | Bench | Checks | Run with | Guide |
 | --- | --- | --- | --- |
 | `source/caches/replacement/tb/cache_replacement_tb.sv` | True LRU, tree shapes, FIFO, seeded random, invalid ways and parallel lookups | `source/caches/replacement/component.toml` | [Replacement order](memory.md#replacement-order) |
-| `source/caches/instruction/tb/icache_tb.sv` | Hits, faults, invalidation, reset; sets, ways and line sizes | `source/caches/instruction/component.toml` | [Change caches](configuration.md#change-caches) |
+| `source/caches/instruction/tb/icache_tb.sv` | Hits, faults, deferred lookups, invalidation, reset; sets, ways and line sizes | `source/caches/instruction/component.toml` | [Change caches](configuration.md#change-caches) |
 | `source/caches/live_data/tb/dcache_tb.sv` | Sets, ways, line sizes, replacement, dirty evictions, MMIO, errors, locks, snoops, clean and halt | `source/caches/live_data/component.toml` | [Change caches](configuration.md#change-caches) |
 | `source/caches/nonblocking_data/tb/nonblocking_cache_tb.sv` | Two IDs, hits during refill and just after install, merged misses, write buffers, MMIO and faults | `source/caches/nonblocking_data/component.toml` | [Nonblocking data cache](memory.md#nonblocking-data-cache) |
 | `source/caches/nonblocking_data/tb/nonblocking_data_tb.sv` | Posted stores, deferred accesses, peer transfers, locks, dirty eviction and clean | `source/caches/nonblocking_data/component.toml` | [Nonblocking data cache](memory.md#nonblocking-data-cache) |

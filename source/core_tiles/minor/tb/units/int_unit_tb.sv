@@ -192,6 +192,7 @@ module int_unit_tb;
             .buses(buses),
             .load_result(load_result),
             .bypass_cache_valid(1'b0),
+            .bypass_cache_live(1'b0),
             .bypass_cache_tag('0),
             .bypass_cache_value('0),
             .bypass_owed_value('0),

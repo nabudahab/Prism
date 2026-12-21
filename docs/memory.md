@@ -785,8 +785,8 @@ later, hits at once.
 A hart that raises `defer_ready` on the
 [tile interface](interfaces.md#core-and-cache-channels) gets each miss back as a
 completion and can send its next access meanwhile, so a hit can finish while an
-older load waits. A hart that keeps `defer_ready` low holds a demand load on the
-port through its completion.
+older load waits. The Minor core does this. A hart that keeps `defer_ready` low
+holds a demand load on the port through its completion.
 
 ### Replacement order
 

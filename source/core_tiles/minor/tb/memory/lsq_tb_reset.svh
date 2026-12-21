@@ -3,7 +3,9 @@
 //     and a partly covered load, every access hitting. Run first after the
 //     initial reset for reference cycles.
 //   interrupted program: a store the cache loses while it reports its own
-//     losses, so the LSQ's report and the next store wait; a slow ALU
+//     losses, so the LSQ's report waits, and stores behind it that wait: with
+//     one buffer slot, one store; with more, two, as the first goes to the
+//     cache behind the lost one; a slow ALU
 //     micro-op, which lets execute push the loads behind it; a load with a
 //     long read on the port; loads that wait for the buffered store. Reset
 //     falls between clock edges with all of these waiting.
@@ -49,6 +51,9 @@ initial begin : run_case
     slow_read_cycles = 1000;
     pending_ops.push_back(make_op(OP_STORE, -1, FAULT_LINE + 32'd0, ACCESS_WORD, 1'b0, 32'h35363738, 0, -1));
     pending_ops.push_back(make_op(OP_STORE, -1, RAM + 32'd0, ACCESS_BYTE, 1'b0, 32'(~ref_ram[0]), 0, -1));
+    if (BUFFER_SLOTS >= 2) begin
+        pending_ops.push_back(make_op(OP_STORE, -1, RAM + 32'd0, ACCESS_BYTE, 1'b0, 32'(~ref_ram[0]), 0, -1));
+    end
     pending_ops.push_back(make_op(OP_ALU, -1, '0, ACCESS_WORD, 1'b0, '0, 1000, -1));
     pending_ops.push_back(make_op(OP_LOAD, -1, RAM + 32'd4, ACCESS_WORD, 1'b0, '0, 0, -1));
     for (int k = 0; k < 3; k++) begin

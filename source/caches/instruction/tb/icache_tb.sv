@@ -5,7 +5,8 @@
 
 // Independent icache instances use address-derived memory models. The adjacent
 // icache_tb_<case>.svh files implement directed, a direct-mapped eight-byte-line
-// fixture, and geometry, parameterised trials of associativity and line size.
+// fixture; geometry, parameterised trials of associativity and line size; and
+// defer, lookups that leave the port with defer_ready high.
 // The final PASS line names the cases and geometry trials that ran.
 // Run: make sim source/caches/instruction/component.toml BENCH=icache_tb
 module icache_tb;
@@ -94,9 +95,13 @@ module icache_tb;
         `include "icache_tb_geometry.svh"
     end
 
+    if (1) begin : defer
+        `include "icache_tb_defer.svh"
+    end
+
     initial begin
-        wait (directed.done && geometry.done);
-        $display("PASS: icache_tb ran directed and geometry %s", geometry.trials);
+        wait (directed.done && geometry.done && defer.done);
+        $display("PASS: icache_tb ran directed, defer and geometry %s", geometry.trials);
         $finish;
     end
 endmodule

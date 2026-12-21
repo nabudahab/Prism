@@ -10,9 +10,10 @@
 // x0 rule, register indices, immediate, ALU operation and operand selects,
 // memory size and signedness, multiply/divide operation and CSR fields.
 // Reserved and unsupported encodings decode to KIND_FAULT with cause 2,
-// no_cost and the encoding as mtval; a fetch fault decodes to KIND_FAULT with
-// cause 1, any_unit and the mtval fetch2 supplies. pc, stream, prediction
-// and predictor fields pass through.
+// no_cost and the encoding as mtval, except that c.addi4spn with immediate 0
+// has an ALU operation's unit in place of no_cost; a fetch fault decodes to
+// KIND_FAULT with cause 1, any_unit and the mtval fetch2 supplies. pc, stream,
+// prediction and predictor fields pass through.
 // Cases, each a named block with its own DUT:
 //   integer, memory, control, system (uop_decoder_tb_integer.svh,
 //     uop_decoder_tb_memory.svh, uop_decoder_tb_control.svh,
@@ -186,12 +187,13 @@ module uop_decoder_tb;
 
         // An illegal encoding: cause 2, mtval the encoding, no_cost and no
         // operands. One that gem5 decodes as a call, a return or a serializing
-        // instruction keeps those flags.
+        // instruction keeps those flags, and one that it times as an ALU
+        // operation (timed) uses an integer unit in place of no_cost.
         task automatic expect_illegal(input logic is_call = 1'b0, input logic is_return = 1'b0,
-            input logic serialize_after = 1'b0);
+            input logic serialize_after = 1'b0, input logic timed = 1'b0);
             if (uop.kind !== KIND_FAULT || uop.fault_cause !== trap_causes_pkg::ILLEGAL_INSTRUCTION[7:0] ||
-                uop.imm !== fetched.instruction || uop.no_cost !== 1'b1 || uop.any_unit !== 1'b0 ||
-                uop.read_rs1 !== 1'b0 || uop.read_rs2 !== 1'b0 ||
+                uop.imm !== fetched.instruction || uop.no_cost !== !timed || uop.any_unit !== 1'b0 ||
+                (timed && uop.fu_class !== FU_INT) || uop.read_rs1 !== 1'b0 || uop.read_rs2 !== 1'b0 ||
                 uop.write_rd !== 1'b0 || uop.csr_read !== 1'b0 || uop.csr_write !== 1'b0) begin
                 fail($sformatf("expected an illegal-instruction fault: kind %s cause %0d imm %h no_cost %b", uop.kind.name(),
                     uop.fault_cause, uop.imm, uop.no_cost));

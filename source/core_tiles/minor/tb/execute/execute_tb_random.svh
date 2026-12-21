@@ -5,15 +5,15 @@
 // loads and stores of every size (mostly through BASE_REGISTER, an address
 // inside the bench RAM; some through any register, which faults or aliases),
 // branches and JAL with random correct, wrong-target or missing predictions,
-// mscratch CSR accesses, FENCE, FENCE.I, ECALL and illegal micro-ops. Each
-// program draws its D-cache latency (1-4), request_ready drop rate, front-end
-// gap rate and, for every other program, an interrupt cycle. Half the programs
-// keep the offsets from BASE_REGISTER below 16, so stores and loads of the same
-// word meet often and exercise store-to-load forwarding. Up to RANDOM_MOST
-// programs run until together they have committed BESIDE_GOAL loads in the cycle
-// memory_result carries another load and WITHOUT_GOAL loads whose value it never
-// carries. At least one of each must occur, the first kind only with
-// HOLDS_LOADS.
+// mscratch CSR accesses, FENCE, FENCE.I, ECALL and illegal micro-ops, with
+// and without a functional unit. Each program draws its D-cache latency (1-4),
+// request_ready drop rate, front-end gap rate and, for every other program, an
+// interrupt cycle. Half the programs keep the offsets from BASE_REGISTER below
+// 16, so stores and loads of the same word meet often and exercise
+// store-to-load forwarding. Up to RANDOM_MOST programs run until together they
+// have committed BESIDE_GOAL loads in the cycle memory_result carries another
+// load and WITHOUT_GOAL loads whose value it never carries. At least one of each
+// must occur, the first kind only with HOLDS_LOADS.
 // Run: make sim source/core_tiles/minor/core.toml BENCH=execute_tb
 localparam int RANDOM_LEAST = 32;
 localparam int RANDOM_MOST = 160;
@@ -96,7 +96,10 @@ function automatic uop_t random_uop(input int index, input int length);
         return no_cost(KIND_ECALL);
     end
     else if (choice == 96) begin
-        return illegal($urandom());
+        uop_t op;
+        op = illegal($urandom());
+        op.no_cost = $urandom_range(1) == 0;
+        return op;
     end
     return alu_ri(ALU_ADD, rd, rs1, word_t'($urandom_range(15)));
 endfunction
@@ -104,9 +107,13 @@ endfunction
 task automatic run_random();
     int beside;
     int without;
+    int dropped;
+    int dropped_together;
     int program_index;
     beside = 0;
     without = 0;
+    dropped = 0;
+    dropped_together = 0;
     program_index = 0;
     while (program_index < RANDOM_LEAST ||
             (program_index < RANDOM_MOST && (beside < BESIDE_GOAL || without < WITHOUT_GOAL))) begin
@@ -132,15 +139,17 @@ task automatic run_random();
         run_until(pc_at(RANDOM_LENGTH), $sformatf("random program %0d", program_index));
         beside += pops_beside_result;
         without += pops_without_result;
+        dropped += squashed_drops;
+        dropped_together += bulk_drops;
         program_index++;
     end
-    $display("execute_tb: random programs: %0d loads committed beside another load's result, %0d without a result, in %0d programs",
-        beside, without, program_index);
+    $display("execute_tb: random programs: %0d loads committed beside another load's result, %0d without a result, %0d squashed accesses dropped (%0d cycles with two or more), in %0d programs",
+        beside, without, dropped, dropped_together, program_index);
     if (beside == 0 && !HOLDS_LOADS) begin
         $display("SKIP execute_tb random, a load committed beside another load's result: needs a unit whose latency is at least MEM_OP_LAT + 3");
     end
-    if (without == 0 || (beside == 0 && HOLDS_LOADS)) begin
-        $error("execute_tb: the random programs lack load-result coverage: expected at least one of each");
+    if (without == 0 || (beside == 0 && HOLDS_LOADS) || dropped == 0) begin
+        $error("execute_tb: the random programs lack load-result or squash coverage: expected at least one of each");
         errors++;
     end
 endtask

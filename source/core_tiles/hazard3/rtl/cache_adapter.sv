@@ -81,6 +81,7 @@ module cache_adapter #(
     // The AHB bridge selects a word from a 64-bit beat. Replication preserves
     // that selection while the instruction cache supplies the addressed word.
     assign fetch.read_enable = pending.instruction_read;
+    assign fetch.defer_ready = 1'b0;
     assign fetch.address = pending.instruction_address | (fetch_mask[4] || fetch_mask[6] ? 32'd4 : 32'd0);
     assign pending.instruction_data = {2{fetch.read_data}};
     assign pending.instruction_wait = !(fetch.hit || fetch.access_fault);

@@ -60,6 +60,8 @@
 // cycles (rounded down) after the oldest. gem5's loop removes wrong-path
 // micro-ops without a bound: when it removes more than LANES micro-ops in one
 // cycle, the ones past the window leave later here.
+// A wrong-path access that has entered the memory unit leaves as soon as the
+// loop reaches it and memory_squashed counts it, without memory_response.
 // The loop is evaluated three times with growing inputs so that no output
 // depends on the input it feeds: early_chain (memory_response only) decides
 // the early memory issue and memory_request; request_decision (adds
@@ -99,15 +101,19 @@ module execute
     output stream_t stream, // current stream number
     output memory_fire_t memory_request,
     output logic memory_request_first, // the request precedes this cycle's response pop in commit order
+    output logic [$clog2(LSQ_TRANSFERS+1)-1:0] memory_request_drop, // squashed accesses that leave before the request
     input logic memory_request_ready,
     input memory_response_t memory_response,
     input memory_response_t memory_immediate,
+    input logic [$clog2(LSQ_TRANSFERS+1)-1:0] memory_squashed, // finished wrong-stream accesses ahead of memory_response
+    output logic [$clog2(LSQ_TRANSFERS+1)-1:0] memory_drop, // the oldest of them, which leave this cycle
     output logic memory_commit,
     output logic memory_discard,
     output logic memory_response_commit, // commit evaluated with memory_immediate.valid = 0
     output logic memory_response_discard, // discard evaluated with memory_immediate.valid = 0
     input result_t memory_result,
     input logic memory_bypass_cache_valid,
+    input logic memory_bypass_cache_live,
     input tag_t memory_bypass_cache_tag,
     input word_t memory_bypass_cache_value,
     input word_t memory_bypass_owed_value,
@@ -459,6 +465,7 @@ module execute
                 .buses(bus_r),
                 .load_result(memory_result),
                 .bypass_cache_valid(memory_bypass_cache_valid),
+                .bypass_cache_live(memory_bypass_cache_live),
                 .bypass_cache_tag(memory_bypass_cache_tag),
                 .bypass_cache_value(memory_bypass_cache_value),
                 .bypass_owed_value(memory_bypass_owed_value),
@@ -537,6 +544,7 @@ module execute
         .buses(bus_r),
         .bypass('0),
         .bypass_cache_valid(1'b0),
+        .bypass_cache_live(1'b0),
         .bypass_cache_tag('0),
         .bypass_cache_value('0),
         .bypass_owed_value('0),
@@ -774,6 +782,7 @@ module execute
     tag_t [LANES-1:0] lane_tag;
     control_t [LANES-1:0] lane_control;
     lane_t [LANES-1:0] lane;
+    logic [LANES-1:0] lane_squashed; // a finished wrong-path access that leaves without memory_response
     logic [LANES-1:0] oldest_current; // one-hot: lane wrong_count, if it is in the window
     tag_t [FU_COUNT-1:0] unit_front_dist_r; // registered unit_front[u] - head; keeps head off front_lane/complete_after
     tag_t [FU_COUNT-1:0] unit_front_dist;
@@ -811,6 +820,8 @@ module execute
         early_possible = early_possible_alone && memory_request_ready;
     end
 
+    // Holds a count of lanes or of memory-unit accesses.
+    localparam int POP_W = $clog2((LANES > LSQ_TRANSFERS ? LANES : LSQ_TRANSFERS) + 1);
     logic [LANES-1:0] lane_resp_match; // tag match without memory_response.valid
     (* max_fanout = 24 *) logic resp_valid;
 
@@ -823,6 +834,7 @@ module execute
         for (int k = 0; k < LANES; k++) begin
             control_t control;
             logic [FU_COUNT-1:0] fronts;
+            logic [POP_W-1:0] in_memory_before; // older lanes in the memory unit
             logic leaves; // no-cost or at its unit's front, and not in the memory unit
             logic has_branch; // committing without a trap sends branch information
             logic [INT_UNITS-1:0] branches; // the outcome of the integer unit it fronts
@@ -843,7 +855,14 @@ module execute
             // Whether the micro-op leaves is the late part of each class.
             leaves = !lane[k].in_memory && (control.no_cost || (|fronts));
             lane[k].access = leaves && (!lane[k].wrong && control.memory);
-            lane[k].discard = leaves && lane[k].wrong;
+            // Accesses enter the memory unit in order, so the lanes in it
+            // name its oldest entries.
+            in_memory_before = '0;
+            for (int older = 0; older < k; older++) begin
+                in_memory_before = in_memory_before + POP_W'(lane_in_lsq_r[older]);
+            end
+            lane_squashed[k] = lane[k].occupied && lane[k].in_memory && in_memory_before < POP_W'(memory_squashed);
+            lane[k].discard = (leaves && lane[k].wrong) || lane_squashed[k];
             lane[k].fault = leaves && (!lane[k].wrong && control.fault);
             lane[k].system = leaves && (!lane[k].wrong && control.system);
             lane[k].done = leaves && ((!lane[k].wrong && lane_done_r[k]) &&
@@ -886,19 +905,30 @@ module execute
     // early issue after a system micro-op of the same cycle is not taken:
     // every such micro-op ends the loop, makes younger accesses wrong-path, or
     // (FENCE) holds younger accesses through their barrier wait.
+    //
+    // gem5 retires a micro-op whose operand came late as soon as the operand is
+    // there; here it waits for its unit. When the access behind it is in the
+    // memory unit, gem5's head is by then that access, and commit does not run
+    // until it has its response, so no early issue happens either.
+    logic behind_waits_r; // the micro-op at head is late in this way, and the one behind it is in the memory unit
+
     always_comb begin
         tag_t wait_offset;
         logic writer_gone; // the awaited writer is not in flight ahead of the access
+        logic behind_answered; // memory_response is for the access behind the head
 
+        behind_answered = memory_response.tag == head + tag_t'(1);
         wait_offset = (MEM_OP_LAT == 1) ? wait_offset_r : tag_offset(memory_head.wait_tag, head);
         writer_gone = !memory_head.wait_valid || wait_offset >= unit_front_dist[FU_MEM_INDEX];
         for (int k = 0; k < LANES; k++) begin
-            open_alone[k] = (lane[k].occupied && !lane[k].system_before) && (writer_gone || wait_offset < tag_t'(k));
-            open_r1[k] = open_alone[k] && !lane_resp_match[k];
+            open_alone[k] = (lane[k].occupied && !lane[k].system_before) && !lane_squashed[k] && (writer_gone || wait_offset < tag_t'(k));
+            open_r1[k] = open_alone[k] && !lane_resp_match[k] && !(behind_waits_r && !behind_answered);
+            open_alone[k] = open_alone[k] && !behind_waits_r;
         end
         open_alone[LANES] = int'(count) > LANES && (writer_gone || int'(wait_offset) < LANES) &&
             !(lane[LANES-1].system_before || (!lane[LANES-1].wrong && lane_control[LANES-1].system));
-        open_r1[LANES] = open_alone[LANES] && !next_ends_r1;
+        open_r1[LANES] = open_alone[LANES] && !next_ends_r1 && !(behind_waits_r && !behind_answered);
+        open_alone[LANES] = open_alone[LANES] && !behind_waits_r;
     end
 
     typedef struct packed {
@@ -1037,9 +1067,10 @@ module execute
     // not run while the head waits in the memory unit for its response.
     assign full_loop = !interrupt_pending || (memory_idle && !pc_known);
     assign interrupt_wait = interrupt_pending && !memory_idle && !halted && !wake_take;
-    assign normal_enabled_r0 = !(wake_take || halted) && !(lane[0].occupied && lane[0].in_memory);
+    assign normal_enabled_r0 = !(wake_take || halted) &&
+        !(lane[0].occupied && lane[0].in_memory && !lane_squashed[0]);
     assign normal_enabled_r1 = !(wake_take || halted) &&
-        !(lane[0].occupied && lane[0].in_memory && !lane_resp_match[0]);
+        !(lane[0].occupied && lane[0].in_memory && !lane_squashed[0] && !lane_resp_match[0]);
     assign normal_enabled = resp_valid ? normal_enabled_r1 : normal_enabled_r0;
     assign loop_enabled = normal_enabled && !interrupt_take;
 
@@ -1194,6 +1225,20 @@ module execute
             end
         end
         memory_request_first = any_resp ? early_before_resp : (|early_chain.early);
+    end
+
+    // The early issue takes the first open lane, so the squashed accesses ahead
+    // of that lane are gone when the request is placed, and one behind a
+    // wrong-path micro-op of another unit still holds its place.
+    always_comb begin
+        logic opened;
+
+        opened = 1'b0;
+        memory_request_drop = '0;
+        for (int k = 0; k < LANES; k++) begin
+            opened = opened || open_alone[k];
+            memory_request_drop = memory_request_drop + ($clog2(LSQ_TRANSFERS+1))'(lane_squashed[k] && !opened);
+        end
     end
 
     // The current-stream lanes are consecutive, so the records of a cycle come
@@ -1763,6 +1808,18 @@ module execute
 
     assign memory_commit = decision.memory_commit;
     assign memory_discard = decision.memory_discard;
+
+    // Squashed accesses are older than the access memory_response or
+    // memory_immediate shows, so the pops ahead of that access, which every
+    // outcome shares, decide the drop.
+    always_comb begin
+        memory_drop = '0;
+        for (int k = 0; k < LANES; k++) begin
+            memory_drop = memory_drop +
+                ($clog2(LSQ_TRANSFERS+1))'(final_choices[OUTCOME_NONE_NO_RESP].pop[k] && lane_squashed[k]);
+        end
+    end
+
     assign memory_response_commit = resp_valid && decision_choices[OUTCOME_NONE_RESP].memory_commit;
     assign memory_response_discard = resp_valid && decision_choices[OUTCOME_NONE_RESP].memory_discard;
 
@@ -3614,6 +3671,26 @@ module execute
     logic [2:0][LANES-1:0] next_lane_in_lsq_imm;
     logic [2:0][LANES-1:0] next_lane_done_imm;
     record_meta_t [2:0][BANKS-1:0] next_rec_meta_imm;
+    logic [LANES:0] stops_overdue; // [n]: when n lanes pop, gem5 also retires lane n, which has no result here yet
+    logic [2:0] next_behind_waits_imm;
+
+    // The loop stops at the lane behind the ones that pop, unless COMMIT_LIMIT
+    // ended it before that lane.
+    always_comb begin
+        stops_overdue = '0;
+        for (int n = 0; n < LANES; n++) begin
+            logic reached;
+            logic fronts;
+
+            reached = n == 0 || lane[n > 0 ? n - 1 : 0].wrong || !lane[n > 0 ? n - 1 : 0].last_record;
+            fronts = 1'b0;
+            for (int unit = 0; unit < FU_COUNT; unit++) begin
+                fronts = fronts || front_lane[unit][n];
+            end
+            stops_overdue[n] = (lane[n].occupied && reached && fronts) && !(|{lane[n].wrong, lane[n].in_memory,
+                lane_done_r[n], lane_control[n].memory, lane_control[n].fault, lane_control[n].system});
+        end
+    end
 
     always_comb begin
         logic [2:0][POP_COUNT_W-1:0] pop_c;
@@ -3661,6 +3738,7 @@ module execute
         sc_c[1] = interrupt_take || wake_take || changes_stream_imm_ok;
         sc_c[2] = interrupt_take || wake_take || changes_stream_imm_fault;
         for (int c = 0; c < 3; c++) begin
+            next_behind_waits_imm[c] = !sc_c[c] && stops_overdue[pop_c[c]] && next_win_in_lsq[int'(pop_c[c]) + 1];
             for (int u = 0; u < FU_COUNT; u++) begin
                 tag_t base_dist;
 
@@ -3689,6 +3767,7 @@ module execute
             lane_control_r <= '0;
             lane_in_lsq_r <= '0;
             lane_done_r <= '0;
+            behind_waits_r <= 1'b0;
             record_meta_r <= '0;
         end
         else begin
@@ -3696,6 +3775,8 @@ module execute
                 unit_front_dist_r[u] <= imm_valid ?
                     (imm_fault ? next_ufd_imm[2][u] : next_ufd_imm[1][u]) : next_ufd_imm[0][u];
             end
+            behind_waits_r <= imm_valid ?
+                (imm_fault ? next_behind_waits_imm[2] : next_behind_waits_imm[1]) : next_behind_waits_imm[0];
             wait_offset_r <= imm_valid ?
                 (imm_fault ? next_wait_off_imm[2] : next_wait_off_imm[1]) : next_wait_off_imm[0];
             for (int k = 0; k < LANES; k++) begin

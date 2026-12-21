@@ -4,7 +4,8 @@
 // the target arrives. Two bounds of execute change what happens behind a wrong
 // path, where gem5's commit loop has neither: at most COMMIT_LANES micro-ops
 // leave the in-flight queue in a cycle, and at most one of them with a memory
-// answer. execute_timing_model describes both effects.
+// answer besides the wrong-path answers ahead of it, which all leave.
+// execute_timing_model describes both effects.
 //
 // Sweep: for lead = 1 a RAM load, whose response holds the commit of the
 // branch; then a taken branch without a prediction, beside it a DIV or a RAM
@@ -23,38 +24,23 @@
 // the others CSR reads. The target is records ADDIs and two loads. Answers
 // wait behind the DIV. With waits, the second target load takes its base from
 // the last ADDI, or for records = 0 from the last ADDI or DIV of the wrong path,
-// so it can enter the memory unit only once that one has left. Two meetings
-// are counted:
-//   behind the lanes: the first target load's answer makes the cycle's
-//     COMMIT_LIMIT-th record in gem5's loop, but lies just behind the window.
-//     The second load still stays at the memory unit's front.
-//   behind an answer: a wrong-path answer takes the cycle in which gem5's
-//     loop takes the target's too.
+// so it can enter the memory unit only once that one has left. Counted
+// behind the lanes: the first target load's answer makes the cycle's
+// COMMIT_LIMIT-th record in gem5's loop, but lies just behind the window. The
+// second load still stays at the memory unit's front.
 // Checked in every cycle: the micro-ops that issue, by pc and stream, the
 // entries into the memory unit and the micro-ops that commit are the ones
 // execute_timing_model gives for the bounds of execute. The case reports how
 // many programs commit a target later than gem5's loop does, and how many
 // commit one earlier, each target compared with the same one in gem5's loop.
-// Three further programs must commit their last load a known number of cycles
-// before gem5's loop does. In each, a DIV at the head of the wrong path leaves
-// in cycle x:
+// Three further programs must commit their last load in the cycle gem5's loop
+// does. In each, a DIV at the head of the wrong path leaves in cycle x and the
+// wrong-path answers behind it leave with it:
 //   two answers: the load pair with one load behind the DIV and a second target
-//     load that waits. In x, gem5's loop takes the answers of the wrong-path
-//     load and of the first target load, whose record is the COMMIT_LIMIT-th.
-//     The loop ends, and the second load enters the memory unit at x+1. Execute
-//     takes the first answer, does not see the other and lets the second load
-//     enter at x.
-//   two discarded answers: two loads behind the DIV, then two target loads. The
-//     first one enters at x, and the second one can at x+1. gem5's loop empties
-//     the wrong path in x, and its head then waits in the memory unit, which
-//     keeps commit from running until the first target load answers. Execute
-//     takes the second discarded answer at x+1 and lets the second target load
-//     enter in that cycle.
-//   eight loads: the same with eight target loads of two cycles. With
-//     COMMIT_LIMIT 2 each answer lets the next load enter, so execute, which
-//     has two loads in the memory unit, commits one load a cycle, and gem5's
-//     loop, which has one there, one every two cycles. With COMMIT_LIMIT 1 the
-//     first commit ends the cycle's loop, and the lead does not grow.
+//     load that waits. In x the loop takes the answers of the wrong-path load
+//     and of the first target load, whose record is the COMMIT_LIMIT-th.
+//   two discarded answers: two loads behind the DIV, then two target loads.
+//   eight loads: the same with eight target loads of two cycles.
 // With the supplied timing and COMMIT_LIMIT 2 the target's commit is also
 // checked in three programs. The first two have a DIV as the holder and three
 // FENCEs; t is the cycle the branch issues:
@@ -401,7 +387,7 @@ task automatic run_early_loads();
     if (M_EXTENSION && PAIR_ISSUED >= 2 && latency >= 2 && MEM_OP_LAT == 1 &&
             (COMMIT_LIMIT > 1 || MEM_OP_LAT <= MEM_SRC_LAT) && LSQ_CAPACITY >= 3 && COMMIT_LANES > COMMIT_LIMIT) begin
         pair_program(2, 1, COMMIT_LIMIT - 1, 1'b1, latency);
-        expect_earlier("window, two answers", 1);
+        expect_earlier("window, two answers", 0);
     end
     else begin
         $display("SKIP execute_tb window, two answers: needs a DIV that outlasts the target's first load, MEM_OP_LAT 1, a base that arrives in time, three memory-queue entries and more than COMMIT_LIMIT lanes");
@@ -418,9 +404,7 @@ task automatic run_early_loads();
         arrive_at[pc_at(WINDOW_TARGET)] = arrives;
         mem_latency = 6; // both wrong-path loads answer by the cycle the DIV leaves
         window_run("window, two discarded answers", pc_at(WINDOW_TARGET), 2, 1'b0);
-        // In gem5's loop the second load enters as the first one commits or,
-        // with COMMIT_LIMIT = 1, a cycle later, since that commit ends the loop.
-        expect_earlier("window, two discarded answers", COMMIT_LIMIT > 1 ? mem_latency - 1 : mem_latency);
+        expect_earlier("window, two discarded answers", 0);
         for (int i = 2; i < 8; i++) begin
             targets.push_back(window_load(i));
         end
@@ -428,7 +412,7 @@ task automatic run_early_loads();
         arrive_at[pc_at(WINDOW_TARGET)] = arrives;
         mem_latency = 2;
         window_run("window, eight loads", pc_at(WINDOW_TARGET), 8, 1'b0);
-        expect_earlier("window, eight loads", COMMIT_LIMIT > 1 ? 7 : 2);
+        expect_earlier("window, eight loads", 0);
     end
     else begin
         $display("SKIP execute_tb window, two discarded answers and eight loads: needs a branch that commits after two loads behind it have entered the memory unit, a DIV that outlasts the target's way there, three memory-queue entries and two lanes");
@@ -478,9 +462,6 @@ task automatic run_window();
         M_EXTENSION && PAIR_ISSUED >= PAIR_EDGE && pair_cycle(PAIR_EDGE) >= PAIR_READY && LSQ_CAPACITY >= 2 &&
             (COMMIT_LIMIT > 1 || PAIR_EDGE > 1 || MEM_OP_LAT <= MEM_SRC_LAT),
         "a DIV, with COMMIT_LANES micro-ops issued behind it before the redirect, that outlasts the target's first load");
-    expect_coverage("window, commits behind an answer", answers_delayed[0] + answers_delayed[1],
-        M_EXTENSION && PAIR_ISSUED >= 2 && pair_cycle(2) >= PAIR_READY && LSQ_CAPACITY >= 3 && MEM_OP_LAT == 1,
-        "a DIV that outlasts the target's first load, MEM_OP_LAT 1 and three memory-queue entries");
     for (int kind = 0; kind < 2; kind++) begin
         $display("execute_tb: window: %0d lanes, %0s a wrong-path FENCE or CSR read: of %0d programs %0d commit a target later than gem5's loop because of the window, %0d because of the one memory answer a cycle, and %0d commit one earlier",
             COMMIT_LANES, kind == 0 ? "without" : "with", window_programs[kind], window_delayed[kind],

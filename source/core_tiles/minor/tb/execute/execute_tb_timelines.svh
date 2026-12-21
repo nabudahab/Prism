@@ -77,6 +77,11 @@
 //   load to div: a load with a 20-cycle D-cache and a div using it [3]: the
 //     load at t+21, the div at t+28 (gem5 t+21; t+29 without
 //     LOAD_USE_BYPASS).
+//   store behind a late mul: a load with an 8-cycle D-cache, a mul using it, a
+//     second load and a store. gem5 commits the mul with the first load, so the
+//     second load is its head and no access enters the memory unit until that
+//     load commits. The mul commits a cycle later here, and the store still
+//     enters no earlier than the second load's commit.
 // Run: make sim source/core_tiles/minor/core.toml BENCH=execute_tb
 
 // The expected value for this build's COMMIT_LIMIT.
@@ -271,4 +276,10 @@ task automatic run_timelines();
     staged_program("load to div", ops, '{1, 3}, 20);
     expect_commit("load to div L", pc_at(0), pc_at(0), 21);
     expect_commit("load to div D", pc_at(1), pc_at(0), LOAD_USE_BYPASS != 0 ? 28 : 29);
+
+    ops = '{load(ACCESS_WORD, 1'b0, 6, 0, 32'd8), multiply(MUL_LOW, 7, 6, 6), load(ACCESS_WORD, 1'b0, 8, 0, 32'd12),
+        store(ACCESS_WORD, 0, 0, 32'd68)};
+    timeline_program("store behind a late mul", ops, 8);
+    expect_commit("store behind a late mul M", pc_at(1), pc_at(0), LOAD_USE_BYPASS != 0 ? 10 : 11);
+    expect_request_after("store behind a late mul", 32'd68, pc_at(2));
 endtask

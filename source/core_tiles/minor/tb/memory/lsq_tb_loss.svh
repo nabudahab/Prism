@@ -15,11 +15,12 @@ initial begin : run_case
     repeat (4) @(posedge clk);
 
     pending_ops.push_back(make_op(OP_STORE, 112, FAULT_LINE + 32'd8, ACCESS_WORD, 1'b0, 32'h1d1e1f20, 0, -1));
-    pending_ops.push_back(make_op(OP_ALU, 113, '0, ACCESS_WORD, 1'b0, '0, 1, -1));
-    pending_ops.push_back(make_op(OP_LOAD, 114, FAULT_LINE + 32'd8, ACCESS_WORD, 1'b0, '0, 0, -1));
+    // With one commit per cycle the ALU micro-op leaves a cycle later.
+    pending_ops.push_back(make_op(OP_ALU, 113, '0, ACCESS_WORD, 1'b0, '0, COMMITS == 1 ? 2 : 3, -1));
+    pending_ops.push_back(make_op(OP_LOAD, 114, FAULT_LINE + 32'd8, ACCESS_WORD, 1'b0, '0, 0, 1));
     run_to_drain();
-    check(push_at[114] == commit_at[112] + 2, $sformatf("lost store forwarding: load pushed %0d, store committed %0d",
-        push_at[114], commit_at[112]));
+    check(push_at[114] == report_at, $sformatf("lost store forwarding: load pushed %0d, loss reported %0d",
+        push_at[114], report_at));
     pending_ops.push_back(make_op(OP_STORE, 115, FAULT_LINE + 32'd9, ACCESS_BYTE, 1'b0, 32'h21, 0, -1));
     pending_ops.push_back(make_op(OP_ALU, 116, '0, ACCESS_WORD, 1'b0, '0, 1, -1));
     pending_ops.push_back(make_op(OP_LOAD, 117, FAULT_LINE + 32'd8, ACCESS_WORD, 1'b0, '0, 0, -1));

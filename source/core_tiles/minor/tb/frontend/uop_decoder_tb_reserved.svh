@@ -1,12 +1,12 @@
 // uop_decoder_tb case reserved: reserved and unsupported RV32C parcels are illegal instructions; the one gem5
-// decodes as a call keeps the call flag.
+// decodes as a call keeps the call flag, and c.addi4spn with immediate 0 has an ALU operation's timing.
 // Run: make sim source/core_tiles/minor/core.toml BENCH=uop_decoder_tb
 
 task automatic check_reserved();
     decode("reserved: all-zero parcel", 16'h0000);
-    expect_illegal();
+    expect_illegal(.timed(1'b1));
     decode("reserved: c.addi4spn with nzuimm 0", 16'h0004);
-    expect_illegal();
+    expect_illegal(.timed(1'b1));
     decode("reserved: c.addi16sp with nzimm 0", 16'h6101);
     expect_illegal();
     decode("reserved: c.lui x15 with nzimm 0", 16'h6781);

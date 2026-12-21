@@ -1,13 +1,20 @@
-// random case of lsq_tb: RANDOM_COMMITS committed micro-ops drawn from ALU
+// random case of lsq_tb: at least RANDOM_COMMITS committed micro-ops drawn from ALU
 // micro-ops, mispredicted branches, loads and stores of every size and
 // alignment (RAM words shared enough to forward and overlap partly, the
 // faulting line, device registers, uninstalled RAM, misaligned addresses)
 // and fences that hold, drain and clean the cache. One RAM access in five
 // waits up to six cycles. The case then drains, compares memory, and ends
-// with the terminal halt.
+// with the terminal halt. With two transfers entries or more, commits go on, up
+// to RANDOM_COMMITS_MOST, until two squashed accesses have left together and an
+// access was pushed ahead of a squashed one's discard, and the case fails if
+// either never happens. It also fails if no access was answered at once in a
+// cycle that dropped squashed accesses. With DEFERS it also fails unless two
+// accesses were deferred at once, a completion shared its edge with a hit and,
+// when an access can wait behind the port, next_* gave both kinds of answer.
 // Included by lsq_tb_fixture (lsq_tb.sv) with CASE="random".
 // Run: make sim source/core_tiles/minor/core.toml BENCH=lsq_tb
 localparam int RANDOM_COMMITS = 4000;
+localparam int RANDOM_COMMITS_MOST = 16000;
 
 function automatic op_t random_op();
     int pick;
@@ -90,17 +97,18 @@ function automatic op_t random_op();
 endfunction
 
 initial begin : run_case
-    int target;
+    int start;
     int seen;
     int seen_at;
 
     start_case(400000);
     miss_percent = 20;
     miss_delay = 6;
-    target = committed_ops + RANDOM_COMMITS;
+    start = committed_ops;
     seen = committed_ops;
     seen_at = cycle;
-    while (committed_ops < target) begin
+    while (committed_ops < start + RANDOM_COMMITS || ((bulk_drops == 0 || pushes_between == 0) && TRANSFERS > 1 &&
+            committed_ops < start + RANDOM_COMMITS_MOST)) begin
         // Issue takes at most one micro-op per cycle, so one waiting
         // micro-op keeps it supplied.
         if (pending_ops.size() == 0) begin
@@ -124,5 +132,15 @@ initial begin : run_case
     while (!flushed) begin
         @(posedge clk);
     end
+    if (DEFERS) begin
+        check(deferred_pairs != 0 && shared_edges != 0 && next_hits != 0 && next_deferrals != 0,
+            $sformatf("not reached: deferred pairs %0d, shared edges %0d, next hits %0d, next deferrals %0d",
+            deferred_pairs, shared_edges, next_hits, next_deferrals));
+    end
+    check(bulk_drops != 0 || TRANSFERS == 1, "two squashed accesses never left together");
+    check(immediate_drops != 0, "no access answered at once beside dropped squashed accesses");
+    check(pushes_between != 0 || TRANSFERS == 1, "no access was pushed ahead of a squashed one's discard");
+    $display("lsq_tb trial %0d random: %0d drops of two, %0d immediate answers beside a drop, %0d pushes ahead of a discard",
+        TRIAL, bulk_drops, immediate_drops, pushes_between);
     end_case();
 end

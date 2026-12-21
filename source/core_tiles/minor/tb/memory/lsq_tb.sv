@@ -10,37 +10,47 @@
 // memories and reset:
 //   timing (lsq_tb_timing.svh): gem5 timelines with N=2 and all hits
 //   drain (lsq_tb_drain.svh): drained under hold with loads queued
+//   defer (lsq_tb_defer.svh): accesses beside deferred misses
 //   loss (lsq_tb_loss.svh): committed stores the cache faults, loss reports
 //   device (lsq_tb_device.svh): device accesses and wrong-path micro-ops
-//   squash (lsq_tb_squash.svh): a second-send load dropped before its reply
-//   wrap (lsq_tb_wrap.svh): two buffered stores sent in one cycle; only the
-//     trials with WRAP_SLOTS buffer slots or more
+//   squash (lsq_tb_squash.svh): wrong-stream loads on their way to the cache
+//     and waiting for execute
+//   pair (lsq_tb_pair.svh): two buffered stores sent in one cycle; only the
+//     trials with PAIR_SLOTS buffer slots or more
 //   reset (lsq_tb_reset.svh): reset with every queue occupied, then a program
-//   random (lsq_tb_random.svh): random micro-op mixes with misses and faults
+//   random (lsq_tb_random.svh): random micro-op mixes with misses and faults,
+//     with a cache that holds each miss on the port and with one that defers
 // The fixture has an execute model that issues one micro-op per cycle,
 // pushes memory micro-ops from a one-slot memory unit and commits or
 // discards in gem5's commit-loop order (commit gate, response before early
 // issue, stream change at a mispredicted branch or a trap), popping at most
-// one answer per cycle; a behavioural D-cache that follows dcache_if.vh (probe
-// one edge before each access, hits, misses with random waits, access faults,
-// device latency); a reference memory written at commit; and a device register
+// one answer per cycle beside the squashed accesses it drops; a behavioural
+// D-cache that follows dcache_if.vh (probe one edge before each access, hits,
+// misses with random waits, access faults, device latency and, with DEFERS,
+// deferred misses that complete in any order across lines and pairs answered
+// through next_*); a reference memory written at commit; and a device register
 // file.
 // Checks: every committed load's value, fault, masks and raw bytes against the
 // reference; the cache completes exactly the committed RAM stores, in commit
-// order, each within STORE_AGE_LIMIT cycles, with none left when a device
+// order (with DEFERS, in commit order per word), each within STORE_AGE_LIMIT
+// cycles, with none left when a device
 // access starts or drained is high; each device access, with its write data,
 // is performed once, at the in-flight head, before its commit;
 // probes precede accesses and accesses hold their fields; no probe during
-// maintenance and no load or device access from a probe taken under hold;
+// maintenance, and only the one load that can wait behind the port when hold
+// rises starts under it;
 // result at most once per load, equal to the committed value, and present by
-// the pop of every load with FORWARD_LAT 1 and of every load popped from the
-// transfers queue (a check of this implementation's queue state); immediate
+// the pop of every load with FORWARD_LAT 1 and of every load popped through
+// response; the value
+// bypass_owed_* offers for a load equal to the committed value; immediate
 // equal before and after request.valid rises, the model presenting the
 // waiting access from the start of each cycle; drained
 // means the cache holds every committed store; lost stores are reported once
 // with their line, after the cache's own reports pass through; idle is low
 // from the cycle a device access starts until execute pops it.
-// request_first follows the model's commit-loop order.
+// request_first and request_drop follow the model's commit-loop order: a
+// wrong-path ALU micro-op or branch between squashed accesses lets the push in
+// ahead of the ones behind it.
 // A watchdog fails a case that exceeds its cycle budget or makes no progress
 // for PROGRESS_LIMIT cycles, and prints the queue state. Timing checks read
 // the LSQ's queue counts. A trial whose parameters rule out a directed program
@@ -62,7 +72,7 @@ module lsq_tb;
     localparam int BUFFER_SLOTS[TRIALS] = '{STORE_BUFFER, STORE_BUFFER, 2, 1, 3, 5, COUNT_MOST, STORE_BUFFER};
     localparam int FORWARD_LAT[TRIALS] = '{0, 1, 0, 0, 1, 0, 1, 0};
     localparam int COMMITS[TRIALS] = '{COMMIT_LIMIT, COMMIT_LIMIT, 2, 2, 2, 2, 2, 1};
-    localparam int WRAP_SLOTS = 5; // stores the wrap case holds in the buffer at once
+    localparam int PAIR_SLOTS = 4; // stores the pair case holds in the buffer at once
 
     logic [TRIALS-1:0] done;
 
@@ -77,29 +87,35 @@ module lsq_tb;
             .BUFFER_SLOTS(BUFFER_SLOTS[trial]), .FORWARD_LAT(FORWARD_LAT[trial]), .COMMITS(COMMITS[trial])) device ();
         lsq_tb_fixture #(.CASE("random"), .TRIAL(trial), .REQUESTS(REQUESTS[trial]), .TRANSFERS(TRANSFERS[trial]),
             .BUFFER_SLOTS(BUFFER_SLOTS[trial]), .FORWARD_LAT(FORWARD_LAT[trial]), .COMMITS(COMMITS[trial])) random ();
+        lsq_tb_fixture #(.CASE("random"), .DEFERS(1'b1), .TRIAL(trial), .REQUESTS(REQUESTS[trial]),
+            .TRANSFERS(TRANSFERS[trial]), .BUFFER_SLOTS(BUFFER_SLOTS[trial]), .FORWARD_LAT(FORWARD_LAT[trial]),
+            .COMMITS(COMMITS[trial])) random_deferring ();
+        lsq_tb_fixture #(.CASE("defer"), .DEFERS(1'b1), .TRIAL(trial), .REQUESTS(REQUESTS[trial]),
+            .TRANSFERS(TRANSFERS[trial]), .BUFFER_SLOTS(BUFFER_SLOTS[trial]), .FORWARD_LAT(FORWARD_LAT[trial]),
+            .COMMITS(COMMITS[trial])) defer ();
         lsq_tb_fixture #(.CASE("squash"), .TRIAL(trial), .REQUESTS(REQUESTS[trial]), .TRANSFERS(TRANSFERS[trial]),
             .BUFFER_SLOTS(BUFFER_SLOTS[trial]), .FORWARD_LAT(FORWARD_LAT[trial]), .COMMITS(COMMITS[trial])) squash ();
         lsq_tb_fixture #(.CASE("reset"), .TRIAL(trial), .REQUESTS(REQUESTS[trial]), .TRANSFERS(TRANSFERS[trial]),
             .BUFFER_SLOTS(BUFFER_SLOTS[trial]), .FORWARD_LAT(FORWARD_LAT[trial]), .COMMITS(COMMITS[trial])) reset ();
 
-        logic wrap_done;
+        logic pair_done;
 
-        if (BUFFER_SLOTS[trial] >= WRAP_SLOTS) begin : wrap_trial
-            lsq_tb_fixture #(.CASE("wrap"), .TRIAL(trial), .REQUESTS(REQUESTS[trial]), .TRANSFERS(TRANSFERS[trial]),
-                .BUFFER_SLOTS(BUFFER_SLOTS[trial]), .FORWARD_LAT(FORWARD_LAT[trial]), .COMMITS(COMMITS[trial])) wrap ();
-            assign wrap_done = wrap.done;
+        if (BUFFER_SLOTS[trial] >= PAIR_SLOTS) begin : pair_trial
+            lsq_tb_fixture #(.CASE("pair"), .TRIAL(trial), .REQUESTS(REQUESTS[trial]), .TRANSFERS(TRANSFERS[trial]),
+                .BUFFER_SLOTS(BUFFER_SLOTS[trial]), .FORWARD_LAT(FORWARD_LAT[trial]), .COMMITS(COMMITS[trial])) pair ();
+            assign pair_done = pair.done;
         end
-        else begin : wrap_skipped
+        else begin : pair_skipped
             initial begin
-                $display("SKIP lsq_tb trial %0d wrap: needs BUFFER_SLOTS >= %0d, has %0d", trial, WRAP_SLOTS,
+                $display("SKIP lsq_tb trial %0d pair: needs BUFFER_SLOTS >= %0d, has %0d", trial, PAIR_SLOTS,
                     BUFFER_SLOTS[trial]);
             end
 
-            assign wrap_done = 1'b1;
+            assign pair_done = 1'b1;
         end
 
         assign done[trial] = timing.done && drain.done && loss.done && device.done && random.done && squash.done &&
-            reset.done && wrap_done;
+            random_deferring.done && defer.done && reset.done && pair_done;
     end
 
     initial begin
@@ -118,6 +134,7 @@ endmodule
 // their checks and the case file CASE names.
 module lsq_tb_fixture #(
     parameter string CASE = "", // the case file this instance runs
+    parameter bit DEFERS = 1'b0, // the cache model defers misses
     parameter int TRIAL = 0,
     parameter int REQUESTS = 1,
     parameter int TRANSFERS = 2,
@@ -152,12 +169,18 @@ module lsq_tb_fixture #(
     stream_t stream;
     memory_fire_t request;
     logic request_first;
+    logic [$clog2(TRANSFERS+1)-1:0] request_drop;
     logic request_ready;
     memory_response_t response;
     memory_response_t immediate;
+    logic [$clog2(TRANSFERS+1)-1:0] squashed;
+    logic [$clog2(TRANSFERS+1)-1:0] drop;
     logic commit;
     logic discard;
     result_t result;
+    word_t owed_value;
+    logic owed_valid;
+    tag_t owed_tag;
     logic head_valid;
     tag_t head_tag;
     logic idle;
@@ -173,10 +196,12 @@ module lsq_tb_fixture #(
 
     lsq #(.REQUESTS(REQUESTS), .TRANSFERS(TRANSFERS), .BUFFER_SLOTS(BUFFER_SLOTS), .FORWARD_LAT(FORWARD_LAT)) dut (
         .clk(clk), .n_rst(n_rst), .stream(stream), .request(request), .request_first(request_first),
+        .request_drop(request_drop),
         .request_ready(request_ready),
-        .response(response), .immediate(immediate), .commit(commit), .discard(discard),
+        .response(response), .immediate(immediate), .squashed(squashed), .drop(drop), .commit(commit), .discard(discard),
         .response_commit(commit), .response_discard(discard), .result(result),
-        .bypass_cache_valid(), .bypass_cache_tag(), .bypass_cache_value(), .bypass_owed_value(), .bypass_owed_valid(), .bypass_owed_tag(),
+        .bypass_cache_valid(), .bypass_cache_live(), .bypass_cache_tag(), .bypass_cache_value(),
+        .bypass_owed_value(owed_value), .bypass_owed_valid(owed_valid), .bypass_owed_tag(owed_tag),
         .head_valid(head_valid), .head_tag(head_tag), .idle(idle), .drained(drained), .hold(hold),
         .clean(clean), .clean_done(clean_done), .halt(halt), .flushed(flushed),
         .writeback_failed(writeback_failed), .writeback_failed_line(writeback_failed_line), .dcache(dcache)
@@ -313,7 +338,8 @@ module lsq_tb_fixture #(
 
     // D-cache model. A RAM access completes in its first enabled cycle or,
     // with miss_percent, after up to miss_delay more; a device access after
-    // one to three. write_hold leaves writes waiting.
+    // one to three. write_hold leaves writes waiting. With DEFERS, a RAM access
+    // that would wait is deferred, as is one to a deferred access's line.
     int miss_percent;
     int miss_delay;
     logic write_hold;
@@ -327,6 +353,7 @@ module lsq_tb_fixture #(
     int cache_reports_left;
     int cache_reports_wanted; // a case asks for this many reports from the next cycle
     int reports_after_fault;
+    int report_at; // cycle of the LSQ's last lost-store report
     int cache_reports_made;
     int cache_reports_seen;
     logic probe_ready; // a probe was taken at the last edge
@@ -341,6 +368,8 @@ module lsq_tb_fixture #(
     access_size_t held_size;
     word_t held_data;
     logic hold_before; // hold in the previous cycle
+    int loads_under_hold; // loads and device accesses that started since hold rose
+    logic unprobed; // the last edge answered the access behind the port, so the next one has no probe
     logic idle_before; // idle in the previous cycle
     logic device_idle_at_start [word_t]; // idle in the cycle each device access started, per address
     logic active;
@@ -359,9 +388,46 @@ module lsq_tb_fixture #(
     } device_access_t;
     device_access_t device_log [$]; // device accesses performed and not yet committed
 
+    // Accesses the cache model deferred, by access_id. One completes per
+    // cycle; ones to the same line complete in the order they came.
+    typedef struct packed {
+        logic valid;
+        logic write;
+        logic fault;
+        logic second; // behind the other one on its line
+        word_t address;
+        access_size_t size;
+        word_t data;
+        int wait_left;
+    } deferral_t;
+    deferral_t [1:0] deferrals;
+    logic completing; // deferrals[completing_id] completes in this cycle
+    logic completing_id;
+    logic pair_draw; // this cycle may answer the access behind the port
+    logic can_defer;
+    logic would_wait; // the port's access cannot hit in its first cycle
+    logic next_can_hit;
+    logic pairable;
+    int deferred_pairs; // coverage: both deferrals in use
+    int shared_edges; // a completion beside a hit
+    int next_hits;
+    int next_deferrals;
+    int bulk_drops; // two squashed accesses left in one cycle
+    int immediate_drops; // immediate taken in a cycle that dropped squashed accesses
+    int pushes_between; // an access was pushed ahead of a squashed one's discard
+
+    function automatic logic same_line(input word_t a, input word_t b);
+        return a[31:4] == b[31:4];
+    endfunction
+
+    function automatic logic line_deferred(input word_t address);
+        return (deferrals[0].valid && same_line(deferrals[0].address, address)) ||
+            (deferrals[1].valid && same_line(deferrals[1].address, address));
+    endfunction
+
     // Committed stores to installed RAM in commit order. The cache must
-    // complete exactly these writes, in this order, each within
-    // STORE_AGE_LIMIT cycles of its commit.
+    // complete exactly these writes, in this order (per word with DEFERS), each
+    // within STORE_AGE_LIMIT cycles of its commit.
     typedef struct packed {
         word_t address;
         access_size_t size;
@@ -389,11 +455,28 @@ module lsq_tb_fixture #(
         else if (first && dcache.read_enable && dcache.address == slow_read_address) begin
             remaining = slow_read_cycles;
         end
+        can_defer = DEFERS && first && dcache.defer_ready && memory_map_pkg::is_reservable(dcache.address) &&
+            !dcache.clean && !dcache.halt;
+        would_wait = remaining != 0 || line_deferred(dcache.address) || (write_hold && dcache.write_enable);
+        dcache.deferred = can_defer && would_wait;
         faulting = in_device_fault(dcache.address) || in_absent(dcache.address) || in_fault_line(dcache.address);
         dcache.hit = active && remaining == 0 && !faulting && !(write_hold && dcache.write_enable) &&
-            !dcache.clean && !dcache.halt;
-        dcache.access_fault = active && remaining == 0 && faulting && !dcache.clean && !dcache.halt;
+            !dcache.deferred && !dcache.clean && !dcache.halt;
+        dcache.access_fault = active && remaining == 0 && faulting && !dcache.deferred && !dcache.clean &&
+            !dcache.halt;
         dcache.read_data = cache_view(dcache.address, dcache.size);
+        pairable = DEFERS && pair_draw && first && dcache.next_enable &&
+            memory_map_pkg::is_reservable(dcache.address) && memory_map_pkg::is_reservable(dcache.next_address) &&
+            !same_line(dcache.address, dcache.next_address);
+        next_can_hit = !line_deferred(dcache.next_address) && !in_fault_line(dcache.next_address) &&
+            !in_absent(dcache.next_address);
+        dcache.next_hit = pairable && dcache.deferred && next_can_hit;
+        dcache.next_deferred = pairable && dcache.hit && !in_absent(dcache.next_address);
+        dcache.next_read_data = cache_view(dcache.next_address, dcache.next_size);
+        dcache.completion = completing;
+        dcache.completion_id = completing_id;
+        dcache.completion_fault = completing && deferrals[completing_id].fault;
+        dcache.completion_data = cache_view(deferrals[completing_id].address, deferrals[completing_id].size);
     end
 
     assign dcache.clean_done = dcache.clean && clean_cycles >= 2;
@@ -431,6 +514,8 @@ module lsq_tb_fixture #(
         word_t data;
         logic result_seen;
         word_t result_value;
+        logic owed_seen; // offered on bypass_owed_*
+        word_t owed_value;
     } op_t;
 
     // Micro-ops the execute model holds: one for every tag.
@@ -457,6 +542,7 @@ module lsq_tb_fixture #(
     int committed_ops;
     int discarded_ops;
     int results_seen;
+    int owed_waits; // a load owed its result while result carried another
     int push_at [int]; // per directed label
     int commit_at [int];
     int discard_at [int];
@@ -469,15 +555,113 @@ module lsq_tb_fixture #(
     logic idle_at [int]; // directed cases: idle in each cycle
     memory_response_t presented_immediate; // immediate before the commit loop, with request.valid low
 
+    // The cache completes a write: the next committed store, and with DEFERS
+    // the next one to its word.
+    task automatic finish_write(input word_t address, input access_size_t size, input word_t data, input logic fault);
+        int index;
+        index = 0;
+        if (memory_map_pkg::is_reservable(address)) begin
+            while (DEFERS && index < expected_writes.size() &&
+                    expected_writes[index].address[31:2] != address[31:2]) begin
+                index++;
+            end
+            check(index < expected_writes.size() && expected_writes[index].address == address &&
+                expected_writes[index].size == size && expected_writes[index].data == (data & size_mask(size)),
+                $sformatf("cache write %08x size %0d data %08x is not the next committed store", address, size, data));
+            expected_writes.delete(index);
+        end
+
+        for (int b = 0; b < size_bytes(size); b++) begin
+            if (!fault && in_ram(address + word_t'(b))) begin
+                cache_ram[address + word_t'(b) - RAM] = data[8*b +: 8];
+            end
+            else if (!fault && in_device(address + word_t'(b))) begin
+                device_regs[address + word_t'(b) - DEVICE] = data[8*b +: 8];
+            end
+        end
+    endtask
+
+    // Deferred accesses and answers on next_* for one edge.
+    task automatic deferral_step();
+        deferral_t [1:0] held;
+        deferral_t arriving;
+        logic [1:0] ready;
+        held = deferrals;
+        check(!(dcache.clean || dcache.halt || drained) || !(held[0].valid || held[1].valid),
+            "maintenance or drained with an access deferred");
+        check(!(dcache.read_enable || dcache.write_enable) || !held[dcache.access_id].valid,
+            "access_id of a deferred access used again");
+        deferred_pairs += int'(held[0].valid && held[1].valid);
+        shared_edges += int'(completing && dcache.hit);
+        if (completing) begin
+            if (held[completing_id].write) begin
+                finish_write(held[completing_id].address, held[completing_id].size, held[completing_id].data,
+                    held[completing_id].fault);
+            end
+            held[completing_id].valid = 1'b0;
+            held[!completing_id].second = 1'b0;
+            last_progress_cycle = cycle;
+        end
+
+        if (dcache.next_hit) begin
+            next_hits++;
+            check(!misaligned(dcache.next_address, dcache.next_size), "misaligned access behind the port");
+            if (dcache.next_write) begin
+                finish_write(dcache.next_address, dcache.next_size, dcache.next_write_data, 1'b0);
+                first_write_at[dcache.next_address] = cycle;
+            end
+            else begin
+                first_read_at[dcache.next_address] = cycle;
+            end
+        end
+
+        if (dcache.deferred || dcache.next_deferred) begin
+            next_deferrals += int'(dcache.next_deferred);
+            arriving.valid = 1'b1;
+            arriving.write = dcache.next_deferred ? dcache.next_write : dcache.write_enable;
+            arriving.address = dcache.next_deferred ? dcache.next_address : dcache.address;
+            arriving.size = dcache.next_deferred ? dcache.next_size : dcache.size;
+            arriving.data = dcache.next_deferred ? dcache.next_write_data : dcache.write_data;
+            arriving.fault = in_fault_line(arriving.address) || in_absent(arriving.address);
+            arriving.second = held[!dcache.access_id].valid &&
+                same_line(held[!dcache.access_id].address, arriving.address);
+            arriving.wait_left = dcache.next_deferred || remaining == 0 ? $urandom_range(miss_delay) : remaining;
+            if (dcache.next_deferred && arriving.write) begin
+                first_write_at[arriving.address] = cycle;
+            end
+            else if (dcache.next_deferred) begin
+                first_read_at[arriving.address] = cycle;
+            end
+            held[dcache.access_id] = arriving;
+        end
+
+        for (int id = 0; id < 2; id++) begin
+            ready[id] = held[id].valid && !held[id].second && held[id].wait_left == 0;
+            if (held[id].wait_left > 0 && !held[id].second) begin
+                held[id].wait_left--;
+            end
+        end
+        completing <= |ready;
+        completing_id <= &ready ? 1'($urandom) : ready[1];
+        pair_draw <= 1'($urandom);
+        deferrals <= held;
+    endtask
+
     always @(posedge clk) begin : cache_model
         if (!n_rst) begin
             cache_reports_left <= 0;
             ongoing <= 1'b0;
             probe_ready <= 1'b0;
+            unprobed <= 1'b0;
             clean_cycles <= 0;
             halt_cycles <= 0;
+            deferrals <= '0;
+            completing <= 1'b0;
+            completing_id <= 1'b0;
+            pair_draw <= 1'b0;
         end
         else begin
+            deferral_step();
             if (dcache.probe_accept) begin
                 check(!dcache.clean && !dcache.halt, "probe during maintenance");
             end
@@ -506,10 +690,12 @@ module lsq_tb_fixture #(
                 check(!dcache.clean && !dcache.halt, "access enabled during maintenance");
                 check(!(dcache.read_enable && dcache.write_enable), "read and write enabled together");
                 if (first) begin
-                    check(probe_ready && dcache.address == probe_address_held && dcache.size == probe_size_held,
+                    check(unprobed || probe_ready && dcache.address == probe_address_held && dcache.size == probe_size_held,
                         $sformatf("access at %08x without its probe one edge earlier", dcache.address));
                     if (dcache.read_enable || !memory_map_pkg::is_reservable(dcache.address)) begin
-                        check(!hold_before, "load or device access probed under hold");
+                        check(!hold_before || (memory_map_pkg::is_reservable(dcache.address) && loads_under_hold == 0),
+                            "load or device access sent under hold");
+                        loads_under_hold = hold_before ? loads_under_hold + 1 : 0;
                     end
 
                     if (!memory_map_pkg::is_reservable(dcache.address)) begin
@@ -537,28 +723,15 @@ module lsq_tb_fixture #(
                         "access fields changed before completion");
                 end
 
-                if (dcache.hit || dcache.access_fault) begin
+                if (dcache.deferred) begin
                     ongoing <= 1'b0;
                     last_progress_cycle = cycle;
-                    if (dcache.write_enable && memory_map_pkg::is_reservable(dcache.address)) begin
-                        check(expected_writes.size() != 0 && expected_writes[0].address == dcache.address &&
-                            expected_writes[0].size == dcache.size &&
-                            expected_writes[0].data == (dcache.write_data & size_mask(dcache.size)),
-                            $sformatf("cache write %08x size %0d data %08x, expected the store to %08x data %08x",
-                            dcache.address, dcache.size, dcache.write_data, expected_writes[0].address,
-                            expected_writes[0].data));
-                        void'(expected_writes.pop_front());
-                    end
-
-                    if (dcache.hit && dcache.write_enable) begin
-                        for (int b = 0; b < size_bytes(dcache.size); b++) begin
-                            if (in_ram(dcache.address + word_t'(b))) begin
-                                cache_ram[dcache.address + word_t'(b) - RAM] = dcache.write_data[8*b +: 8];
-                            end
-                            else if (in_device(dcache.address + word_t'(b))) begin
-                                device_regs[dcache.address + word_t'(b) - DEVICE] = dcache.write_data[8*b +: 8];
-                            end
-                        end
+                end
+                else if (dcache.hit || dcache.access_fault) begin
+                    ongoing <= 1'b0;
+                    last_progress_cycle = cycle;
+                    if (dcache.write_enable) begin
+                        finish_write(dcache.address, dcache.size, dcache.write_data, dcache.access_fault);
                     end
 
                     if (!memory_map_pkg::is_reservable(dcache.address)) begin
@@ -581,7 +754,8 @@ module lsq_tb_fixture #(
                 end
             end
 
-            probe_ready <= dcache.probe_accept && (!active || dcache.hit);
+            probe_ready <= dcache.probe_accept && (!active || dcache.hit || dcache.deferred);
+            unprobed <= dcache.next_hit || dcache.next_deferred;
             probe_address_held <= dcache.probe_address;
             probe_size_held <= dcache.probe_size;
             miss_draw <= miss_percent > 0 && $urandom_range(99) < miss_percent ? 1 + $urandom_range(miss_delay - 1) : 0;
@@ -592,7 +766,8 @@ module lsq_tb_fixture #(
                 cache_reports_made++;
             end
 
-            if (active && dcache.write_enable && dcache.access_fault) begin
+            if ((active && dcache.write_enable && dcache.access_fault) ||
+                (dcache.completion_fault && deferrals[dcache.completion_id].write)) begin
                 cache_reports_left <= reports_after_fault;
             end
             else if (cache_reports_wanted > 0) begin
@@ -615,10 +790,16 @@ module lsq_tb_fixture #(
             cache_reports_seen++;
         end
         else if (n_rst && writeback_failed) begin
-            check(lost_expected.size() != 0, "writeback_failed without a lost store");
-            check(writeback_failed_line == (lost_expected[0] & ~word_t'(15)), $sformatf(
-                "lost store reported with line %08x, expected %08x", writeback_failed_line, lost_expected[0]));
-            void'(lost_expected.pop_front());
+            int index;
+            report_at = cycle;
+            index = 0;
+            while (DEFERS && index < lost_expected.size() &&
+                    !same_line(lost_expected[index], writeback_failed_line)) begin
+                index++;
+            end
+            check(index < lost_expected.size() && writeback_failed_line == (lost_expected[index] & ~word_t'(15)),
+                $sformatf("lost store reported with line %08x", writeback_failed_line));
+            lost_expected.delete(index);
         end
     end
 
@@ -629,6 +810,8 @@ module lsq_tb_fixture #(
     initial begin : execute_process
         request = '0;
         request_first = 1'b0;
+        request_drop = '0;
+        drop = '0;
         commit = 1'b0;
         discard = 1'b0;
         stream = '0;
@@ -647,6 +830,8 @@ module lsq_tb_fixture #(
                 present_access(memory_unit);
             end
             request_first = 1'b0;
+            request_drop = '0;
+            drop = '0;
             commit = 1'b0;
             discard = 1'b0;
             stream = stream_now;
@@ -666,6 +851,10 @@ module lsq_tb_fixture #(
             end
 
             if (n_rst && model_on) begin
+                if (memory_unit >= 0) begin
+                    request_drop = squashed_ahead(memory_unit);
+                    #1;
+                end
                 presented_immediate = immediate;
                 observe_result();
                 commit_begin();
@@ -701,6 +890,16 @@ module lsq_tb_fixture #(
                 result_at[ops[tag].label] = cycle;
             end
         end
+        if (owed_valid) begin
+            int owing;
+            owing = int'(owed_tag);
+            check(count != 0 && ops[owing].kind == OP_LOAD && ops[owing].in_lsq &&
+                ops[owing].stream == stream_now, $sformatf("tag %0d owes a result, not a current load", owing));
+            check(!ops[owing].owed_seen || ops[owing].owed_value == owed_value, "an owed value changed");
+            ops[owing].owed_seen = 1'b1;
+            ops[owing].owed_value = owed_value;
+            owed_waits += int'(result.valid && result.tag != owed_tag);
+        end
     endtask
 
     function automatic logic in_flight_older(input longint seq);
@@ -720,6 +919,22 @@ module lsq_tb_fixture #(
             end
         end
         return 1'b0;
+    endfunction
+
+    // Squashed accesses the commit loop drops before it can push tag: those
+    // ahead of the first other micro-op younger than the one tag waits for.
+    function automatic logic [$clog2(TRANSFERS+1)-1:0] squashed_ahead(input int tag);
+        logic [$clog2(TRANSFERS+1)-1:0] found;
+        found = '0;
+        for (int k = 0; k < count; k++) begin
+            if (ops[(head + k) % MODEL_DEPTH].in_lsq && found != squashed) begin
+                found = found + 1'b1;
+            end
+            else if (ops[(head + k) % MODEL_DEPTH].seq > ops[tag].wait_seq) begin
+                return found;
+            end
+        end
+        return found;
     endfunction
 
     task automatic retire(input logic counted);
@@ -793,18 +1008,17 @@ module lsq_tb_fixture #(
             check(record.read_mask == lanes && record.write_mask == 4'b0, "load byte masks");
             check(record.read_value == (expected << (8 * address[1:0])),
                 $sformatf("load at %08x raw bytes %08x", address, record.read_value));
-            // Only a load that completes in the cycle it is placed may leave
-            // without a result, and no load does with FORWARD_LAT 1.
+            // Only a load popped through immediate may leave without a result,
+            // and no load does with FORWARD_LAT 1.
             check(FORWARD_LAT == 0 || op.result_seen,
                 $sformatf("load at %08x, tag %0d, popped without its result", address, record.tag));
-            // This implementation with FORWARD_LAT 0: transfer_valid[0] is low
-            // for a load popped on response straight from the requests queue.
-            check(from_immediate || !dut.transfer_valid[0] || op.result_seen,
-                $sformatf("load at %08x, tag %0d, popped from the transfers queue without its result", address,
-                record.tag));
+            check(from_immediate || op.result_seen,
+                $sformatf("load at %08x, tag %0d, popped on response without its result", address, record.tag));
             if (op.result_seen) begin
                 check(op.result_value == record.load_value, "result value differs from the committed value");
             end
+            check(!op.owed_seen || op.owed_value == record.load_value,
+                $sformatf("load at %08x owed %08x, committed %08x", address, op.owed_value, record.load_value));
             if (op.label >= 0) begin
                 value_at[op.label] = record.load_value;
             end
@@ -843,8 +1057,8 @@ module lsq_tb_fixture #(
         retire(1'b1);
     endtask
 
-    // gem5 Execute::commit for one cycle, with the LSQ's limit of one pop for a
-    // commit or a discard: up to COMMITS counted commits and one push,
+    // gem5 Execute::commit for one cycle, with one pop of response or immediate
+    // beside the squashed accesses: up to COMMITS counted commits and one push,
     // stopping at a stream change. execute_process runs commit_iteration until
     // loop_stop; after a push it lets immediate settle and calls commit_settle.
     int loop_counted;
@@ -855,13 +1069,13 @@ module lsq_tb_fixture #(
     int pushed_tag; // pushed in this iteration, waiting for immediate to settle; -1 otherwise
 
     // Commit gate (gem5 getCommittingThread): a head that waits in the LSQ
-    // without its response stops the whole loop.
+    // without its response, and is not squashed, stops the whole loop.
     task automatic commit_begin();
         loop_counted = 0;
         loop_iterations = 0;
         loop_popped = 1'b0;
         loop_pushed = 1'b0;
-        loop_stop = count != 0 && ops[head].in_lsq && !(response.valid && int'(response.tag) == head);
+        loop_stop = count != 0 && ops[head].in_lsq && squashed == '0 && !(response.valid && int'(response.tag) == head);
         pushed_tag = -1;
     endtask
 
@@ -874,7 +1088,14 @@ module lsq_tb_fixture #(
         end
         loop_iterations++;
         completed = 1'b0;
-        if (ops[head].in_lsq && !loop_popped && response.valid && int'(response.tag) == head) begin
+        if (ops[head].in_lsq && drop != squashed) begin
+            check(ops[head].stream != stream_now, "current-stream access counted as squashed");
+            drop = drop + 1'b1;
+            bulk_drops += int'(int'(drop) == 2);
+            retire(1'b0);
+            completed = 1'b1;
+        end
+        else if (ops[head].in_lsq && !loop_popped && response.valid && int'(response.tag) == head) begin
             take_response(response, 1'b0, trapped);
             loop_popped = 1'b1;
             completed = 1'b1;
@@ -892,6 +1113,9 @@ module lsq_tb_fixture #(
             // gem5 places the push where it falls in the commit loop: after a
             // response popped in an earlier iteration, before one popped later.
             request_first = !loop_popped;
+            check(loop_popped || drop == request_drop,
+                $sformatf("the model pushes behind %0d squashed accesses, presented %0d", drop, request_drop));
+            pushes_between += int'(!loop_popped && drop != squashed);
             ops[pushed_tag].in_lsq = 1'b1;
             memory_unit = -1;
             loop_pushed = 1'b1;
@@ -955,6 +1179,7 @@ module lsq_tb_fixture #(
         if (immediate.valid) begin
             check(int'(immediate.tag) == pushed_tag, "immediate for another tag");
             if (pushed_tag == head && !loop_popped) begin
+                immediate_drops += int'(drop != '0);
                 take_response(immediate, 1'b1, trapped);
                 loop_popped = 1'b1;
                 if (commit) begin
@@ -1032,6 +1257,7 @@ module lsq_tb_fixture #(
         op.front_cycle = cycle + 1;
         op.in_lsq = 1'b0;
         op.result_seen = 1'b0;
+        op.owed_seen = 1'b0;
         ops[tail] = op;
         if (op.kind == OP_LOAD || op.kind == OP_STORE) begin
             memory_unit = tail;
@@ -1063,7 +1289,9 @@ module lsq_tb_fixture #(
         op.offset = word_t'(split);
         op.data = data;
         op.result_seen = 1'b0;
+        op.owed_seen = 1'b0;
         op.result_value = '0;
+        op.owed_value = '0;
         return op;
     endfunction
 
@@ -1112,6 +1340,7 @@ module lsq_tb_fixture #(
         hold_request = 1'b0;
         clean_request = 1'b0;
         halt_request = 1'b0;
+        loads_under_hold = 0;
         miss_percent = 0;
         miss_delay = 1;
         write_hold = 1'b0;
@@ -1215,8 +1444,9 @@ module lsq_tb_fixture #(
 
     task automatic end_case();
         $display("lsq_tb trial %0d %s (REQUESTS=%0d TRANSFERS=%0d BUFFER_SLOTS=%0d FORWARD_LAT=%0d COMMITS=%0d):",
-            TRIAL, CASE, REQUESTS, TRANSFERS, BUFFER_SLOTS, FORWARD_LAT, COMMITS);
-        $display("    %0d committed, %0d discarded, %0d results", committed_ops, discarded_ops, results_seen);
+            TRIAL, {CASE, DEFERS ? " deferring" : ""}, REQUESTS, TRANSFERS, BUFFER_SLOTS, FORWARD_LAT, COMMITS);
+        $display("    %0d committed, %0d discarded, %0d results, %0d owed waits", committed_ops, discarded_ops, results_seen,
+            owed_waits);
         done = 1'b1;
     endtask
 
@@ -1241,8 +1471,11 @@ module lsq_tb_fixture #(
     else if (CASE == "squash") begin : squash
         `include "lsq_tb_squash.svh"
     end
-    else if (CASE == "wrap") begin : wrap
-        `include "lsq_tb_wrap.svh"
+    else if (CASE == "pair") begin : pair
+        `include "lsq_tb_pair.svh"
+    end
+    else if (CASE == "defer") begin : defer
+        `include "lsq_tb_defer.svh"
     end
     else if (CASE == "reset") begin : reset
         `include "lsq_tb_reset.svh"

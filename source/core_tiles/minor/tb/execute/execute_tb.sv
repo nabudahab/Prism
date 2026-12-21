@@ -45,8 +45,11 @@
 //   memory_immediate answers the access memory_request presents whether or
 //   not its valid is high, as the lsq does. A request that
 //   memory_request_first places before this cycle's response pop still sees a
-//   popped store and is sent a cycle later; otherwise the pop comes first.
-//   memory_idle is always high.
+//   popped store, and a squashed one behind the first memory_request_drop, and
+//   is sent a cycle later; otherwise the pop comes first.
+//   memory_idle is always high. Finished wrong-stream accesses ahead of
+//   memory_response, at most LSQ_TRANSFERS, are counted on memory_squashed;
+//   memory_drop removes them, and a pop is legal only with all of them dropped.
 // - System: mscratch, mtvec, mepc, mcause, mtval and mstatus.MIE; CSR access
 //   (illegal address traps with cause 2), ECALL and EBREAK (mtval 0), MRET, WFI
 //   (suspend, or halt when terminal_wfi), FENCE and FENCE.I done after
@@ -126,11 +129,14 @@ module execute_tb;
     stream_t stream;
     memory_fire_t memory_request;
     logic memory_request_first;
+    logic [$clog2(LSQ_TRANSFERS+1)-1:0] memory_request_drop;
     logic memory_request_ready;
     memory_response_t memory_response;
     memory_response_t memory_immediate;
     logic memory_commit;
     logic memory_discard;
+    logic [$clog2(LSQ_TRANSFERS+1)-1:0] memory_squashed;
+    logic [$clog2(LSQ_TRANSFERS+1)-1:0] memory_drop;
     result_t memory_result;
     logic head_valid;
     tag_t head_tag;
@@ -155,15 +161,19 @@ module execute_tb;
         .stream(stream),
         .memory_request(memory_request),
         .memory_request_first(memory_request_first),
+        .memory_request_drop(memory_request_drop),
         .memory_request_ready(memory_request_ready),
         .memory_response(memory_response),
         .memory_immediate(memory_immediate),
         .memory_commit(memory_commit),
         .memory_discard(memory_discard),
+        .memory_squashed(memory_squashed),
+        .memory_drop(memory_drop),
         .memory_response_commit(),
         .memory_response_discard(),
         .memory_result(memory_result),
         .memory_bypass_cache_valid(1'b0),
+        .memory_bypass_cache_live(1'b0),
         .memory_bypass_cache_tag('0),
         .memory_bypass_cache_value('0),
         .memory_bypass_owed_value('0),
@@ -608,8 +618,16 @@ module execute_tb;
 
         memory_response = '0;
         memory_result = '0;
-        if (access_count > 0 && accesses[0].sent && cycle >= accesses[0].ready_cycle) begin
-            memory_response = accesses[0].record;
+        memory_squashed = '0;
+        for (int i = 0; i < LSQ_TRANSFERS; i++) begin
+            if (int'(memory_squashed) == i && i < access_count && accesses[i].sent &&
+                    cycle >= accesses[i].ready_cycle && accesses[i].request.stream != stream) begin
+                memory_squashed = memory_squashed + 1'b1;
+            end
+        end
+        if (int'(memory_squashed) < access_count && accesses[memory_squashed].sent &&
+                cycle >= accesses[memory_squashed].ready_cycle) begin
+            memory_response = accesses[memory_squashed].record;
         end
         owing = -1;
         arriving = -1;
@@ -667,6 +685,28 @@ module execute_tb;
             store_left = 1'b0;
             started = 1'b0;
             immediate_popped = memory_request.valid && memory_immediate.valid && (memory_commit || memory_discard);
+            if (memory_drop > memory_squashed ||
+                    (memory_drop != memory_squashed && (memory_commit || memory_discard) && !immediate_popped)) begin
+                $error("execute_tb: cycle %0d: memory_drop %0d of %0d squashed beside a pop %0d", cycle, memory_drop,
+                    memory_squashed, memory_commit || memory_discard);
+                errors++;
+            end
+            squashed_drops += int'(memory_drop);
+            bulk_drops += int'(memory_drop >= 2);
+            for (int gone = int'(memory_request_drop); gone < int'(memory_drop); gone++) begin
+                store_left = store_left || queue[gone].request.store;
+            end
+            if (memory_request.valid && memory_request_first && memory_request_drop > memory_drop) begin
+                $error("execute_tb: cycle %0d: a request behind %0d squashed accesses, %0d dropped", cycle,
+                    memory_request_drop, memory_drop);
+                errors++;
+            end
+            for (int gone = 0; gone < int'(memory_drop); gone++) begin
+                for (int i = 0; i + 1 < LSQ_CAPACITY; i++) begin
+                    queue[i] = queue[i + 1];
+                end
+                queued--;
+            end
             if (immediate_popped) begin
                 popped_valid = memory_commit;
                 popped = memory_immediate;
@@ -678,7 +718,7 @@ module execute_tb;
                 end
                 popped_valid = memory_commit;
                 popped = queue[0].record;
-                store_left = queue[0].request.store;
+                store_left = store_left || queue[0].request.store;
                 for (int i = 0; i + 1 < LSQ_CAPACITY; i++) begin
                     queue[i] = queue[i + 1];
                 end
@@ -779,6 +819,8 @@ module execute_tb;
 
     // How committed loads met memory_result, since the last clear_program.
     int pops_without_result; // the value never was on memory_result
+    int squashed_drops; // accesses that left through memory_drop
+    int bulk_drops; // cycles in which two or more did
     int pops_beside_result; // delivered earlier, popped while it carried another load
     int results_after_pop; // another load's result the cycle after a pop without one
     logic [(1 << TAG_W)-1:0] delivered; // this holder of the tag has been on memory_result
@@ -1471,6 +1513,8 @@ module execute_tb;
         irq_wake_at = -1;
         most_in_flight = 0;
         pops_without_result = 0;
+        squashed_drops = 0;
+        bulk_drops = 0;
         pops_beside_result = 0;
         results_after_pop = 0;
     endtask

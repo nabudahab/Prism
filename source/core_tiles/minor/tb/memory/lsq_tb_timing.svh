@@ -9,11 +9,15 @@
 //     cycle G, enabled and on result in G+1, committed in G+2, and the next
 //     load is pushed in that commit cycle.
 //   store-load: a store then a load of the same word: the store commits
-//     through immediate in its push cycle and is written to the cache in the
-//     next; the load is pushed one cycle later and commits in its push cycle
+//     through immediate in its push cycle s, the buffer sends it in s+1 (gem5's
+//     store buffer steps before commit) and it is written in s+2; the load is pushed one cycle later and commits in its push cycle
 //     (FORWARD_LAT 0) or the next (1) with the store's data, which is on
 //     result in that commit cycle for FORWARD_LAT 1 only; the store's slot
 //     frees, and drained rises, three cycles after the store commits.
+//   waiting load: the same pair behind a slow ALU micro-op. The load waits in
+//     the requests queue until the store commits in s; step places it in s+1,
+//     where it commits (FORWARD_LAT 0), or a cycle later (1). Its value is on
+//     result in the first cycle of its wait (0), or in its commit cycle (1).
 //   store burst: BUFFER_SLOTS+3 stores to separate words, one push per cycle:
 //     with three or more slots each commits in its push cycle; with fewer, a
 //     store waits for gem5's slot release three cycles after its commit
@@ -85,7 +89,8 @@ initial begin : run_case
     pending_ops.push_back(make_op(OP_LOAD, 4, RAM + 32'd16, ACCESS_WORD, 1'b0, '0, 0, -1));
     run_to_drain();
     check(immediate_at[3] && commit_at[3] == push_at[3], "store-load: store does not commit in its push cycle");
-    check(first_write_at[RAM + 32'd16] == push_at[3] + 1, "store-load: store not written the cycle after commit");
+    check(first_write_at[RAM + 32'd16] == push_at[3] + 2, $sformatf("store-load: store committed %0d, written %0d",
+        push_at[3], first_write_at[RAM + 32'd16]));
     check(push_at[4] == push_at[3] + 1, "store-load: load not pushed the cycle after the store");
     check(commit_at[4] == push_at[4] + FORWARD_LAT && immediate_at[4] == (FORWARD_LAT == 0),
         $sformatf("store-load: load pushed %0d committed %0d", push_at[4], commit_at[4]));
@@ -97,6 +102,16 @@ initial begin : run_case
     end
     check(drained_since == commit_at[3] + 3, $sformatf("store-load: store committed %0d, slot free %0d",
         commit_at[3], drained_since));
+
+    pending_ops.push_back(make_op(OP_ALU, -1, '0, ACCESS_WORD, 1'b0, '0, 8, -1));
+    pending_ops.push_back(make_op(OP_STORE, 5, RAM + 32'd20, ACCESS_WORD, 1'b0, 32'h76543210, 0, -1));
+    pending_ops.push_back(make_op(OP_LOAD, 6, RAM + 32'd20, ACCESS_WORD, 1'b0, '0, 0, -1));
+    run_to_drain();
+    check(push_at[6] < commit_at[5] && commit_at[6] == commit_at[5] + 1 + FORWARD_LAT &&
+        value_at[6] == 32'h76543210, $sformatf("waiting load: pushed %0d, store committed %0d, load %0d with %08x",
+        push_at[6], commit_at[5], commit_at[6], value_at[6]));
+    check(result_at.exists(6) != 0 && result_at[6] == (FORWARD_LAT == 0 ? push_at[6] + 1 : commit_at[6]),
+        $sformatf("waiting load: pushed %0d, committed %0d, on result %0d", push_at[6], commit_at[6], result_at[6]));
 
     burst = BUFFER_SLOTS + 3;
     for (int k = 0; k < burst; k++) begin
@@ -162,9 +177,9 @@ initial begin : run_case
     pending_ops.push_back(make_op(OP_STORE, 64, RAM + 32'd28, ACCESS_WORD, 1'b0, 32'h05060708, 0, -1));
     pending_ops.push_back(make_op(OP_LOAD, 65, RAM + 32'd12, ACCESS_WORD, 1'b0, '0, 0, -1));
     run_to_drain();
-    // With one commit per cycle the store's write is the first send of the
-    // load's push cycle, so the load is the second and commits a cycle later.
-    check(push_at[65] == commit_at[64] + SCALAR && first_read_at[RAM + 32'd12] == push_at[65] + 1 &&
+    // With one commit per cycle the store is the first send of the load's push
+    // cycle, so the load is the second and reads and commits a cycle later.
+    check(push_at[65] == commit_at[64] + SCALAR && first_read_at[RAM + 32'd12] == push_at[65] + 1 + SCALAR &&
         commit_at[65] == push_at[65] + 2 + SCALAR,
         $sformatf("push order: load pushed after the store's pop at %0d, enabled %0d, committed %0d", push_at[65],
         first_read_at[RAM + 32'd12], commit_at[65]));

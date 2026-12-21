@@ -8,13 +8,20 @@
 // A matching bus makes the head ready on the next cycle. STAGED_BUSES lets
 // the head use registered bus data in the matching cycle. BYPASS also lets
 // the head consume a matching load immediately. SPLIT_BYPASS selects between
-// a pending load and live cache data before the cache signals completion.
+// an owed load, whose value waits in registers for the result bus, and live
+// cache data before the cache signals completion. The head takes an owed value
+// also in a cycle in which bypass carries another load.
+// OVERTAKE, with STAGED_BUSES, presents the oldest younger entry that has both
+// operands captured in any cycle in which the head waits for a value that no
+// bus or load offers. The head outputs and pop then belong to that entry, and
+// the head keeps its place.
 //
 // With ADD_OFFSET, operand 0 supplies the base address and BYPASS must be 0.
 // Staged queues add the offset after selecting the base so all entries and
 // buses share one adder. Other queues add the offset on push or capture.
 //
-// A pop frees space for a push on the same edge. The caller prevents overflow
+// A pop of the head frees space for a push on the same edge. An entry that
+// overtook the head frees its place when the head leaves. The caller prevents overflow
 // and resolves results that arrive on the push cycle, as the entry starts
 // capturing on the following cycle. Flush discards all entries including a
 // concurrent push. Read head_payload with head_valid and values with head_ready.
@@ -25,7 +32,8 @@ module operand_queue #(
     parameter bit BYPASS = 1'b0,
     parameter bit ADD_OFFSET = 1'b0,
     parameter bit STAGED_BUSES = 1'b0,
-    parameter bit SPLIT_BYPASS = 1'b0
+    parameter bit SPLIT_BYPASS = 1'b0,
+    parameter bit OVERTAKE = 1'b0
 ) (
     input logic clk,
     input logic n_rst,
@@ -37,6 +45,7 @@ module operand_queue #(
     input pipeline_pkg::result_t [execute_pkg::BUS_COUNT-1:0] buses,
     input pipeline_pkg::result_t bypass, // read only with BYPASS
     input logic bypass_cache_valid, // read only with BYPASS && SPLIT_BYPASS
+    input logic bypass_cache_live, // the load of bypass_cache_tag can deliver this cycle; read only with OVERTAKE
     input pipeline_pkg::tag_t bypass_cache_tag, // read only with BYPASS && SPLIT_BYPASS
     input riscv_pkg::word_t bypass_cache_value, // read only with BYPASS && SPLIT_BYPASS
     input riscv_pkg::word_t bypass_owed_value,
@@ -63,19 +72,30 @@ module operand_queue #(
         $fatal(1, "operand_queue: ADD_OFFSET holds sums, which bypass does not carry");
     end
 
+    if (OVERTAKE && (!STAGED_BUSES || ADD_OFFSET)) begin : illegal_overtake
+        $fatal(1, "operand_queue: OVERTAKE needs STAGED_BUSES and no ADD_OFFSET");
+    end
+
     typedef logic [INDEX_W-1:0] index_t;
 
     index_t head; // the oldest entry
     index_t tail; // the entry the next push takes
-    logic [COUNT_W-1:0] count;
+    logic [COUNT_W-1:0] count; // entries from head to tail, popped overtakers included
     logic [COUNT_W-1:0] kept; // entries that stay
+    logic overtakes; // the head outputs show overtaker
+    logic head_leaves; // pop takes the head
+    index_t overtaker;
+    logic [DEPTH-1:0] spent; // popped ahead of the head
+    logic [COUNT_W-1:0] passed; // entries that leave with the head: itself and the spent ones behind it
+    index_t next_head;
 
     function automatic index_t following(input index_t index);
         return index == index_t'(DEPTH - 1) ? '0 : index + 1'b1;
     endfunction
 
     // push arrives last, so it selects between two counts.
-    assign kept = pop ? count - 1'b1 : count;
+    assign head_leaves = pop && !overtakes;
+    assign kept = head_leaves ? count - passed : count;
 
     always_ff @(posedge clk or negedge n_rst) begin
         if (!n_rst) begin
@@ -89,14 +109,53 @@ module operand_queue #(
             count <= '0;
         end
         else begin
-            if (pop) begin
-                head <= following(head);
+            if (head_leaves) begin
+                head <= next_head;
             end
             if (push) begin
                 tail <= following(tail);
             end
             count <= push ? kept + 1'b1 : kept;
         end
+    end
+
+    if (OVERTAKE && DEPTH > 1) begin : overtaking
+        always_comb begin
+            logic counting;
+            passed = COUNT_W'(1);
+            next_head = following(head);
+            counting = 1'b1;
+            for (int behind = 1; behind < DEPTH; behind++) begin
+                counting = counting && COUNT_W'(behind) < count && spent[next_head];
+                if (counting) begin
+                    passed = passed + 1'b1;
+                    next_head = following(next_head);
+                end
+            end
+        end
+
+        always_ff @(posedge clk or negedge n_rst) begin
+            if (!n_rst) begin
+                spent <= '0;
+            end
+            else if (flush) begin
+                spent <= '0;
+            end
+            else begin
+                if (pop && overtakes) begin
+                    spent[overtaker] <= 1'b1;
+                end
+
+                if (push) begin
+                    spent[tail] <= 1'b0;
+                end
+            end
+        end
+    end
+    else begin : in_order
+        assign passed = COUNT_W'(1);
+        assign next_head = following(head);
+        assign spent = '0;
     end
 
     if (DEPTH == 1) begin : one_payload
@@ -108,7 +167,7 @@ module operand_queue #(
             if (!n_rst) begin
                 payload <= '0;
             end
-            else if (count == '0 || pop) begin
+            else if (count == '0 || head_leaves) begin
                 payload <= push_payload;
             end
         end
@@ -123,12 +182,20 @@ module operand_queue #(
         (* ram_style = "distributed" *) logic [$bits(payload_t)-1:0] payloads [1 << ROW_W];
 
         always_ff @(posedge clk) begin
-            if (count < COUNT_W'(DEPTH) || pop) begin
+            if (count < COUNT_W'(DEPTH) || head_leaves) begin
                 payloads[ROW_W'(tail)] <= push_payload;
             end
         end
 
-        assign head_payload = payload_t'(payloads[ROW_W'(head)]);
+        if (OVERTAKE) begin : either_payload
+            logic [$bits(payload_t)-1:0] overtaker_payload;
+
+            assign overtaker_payload = payloads[ROW_W'(overtaker)];
+            assign head_payload = payload_t'(overtakes ? overtaker_payload : payloads[ROW_W'(head)]);
+        end
+        else begin : head_only
+            assign head_payload = payload_t'(payloads[ROW_W'(head)]);
+        end
     end
 
     logic [DEPTH-1:0][1:0] entry_waiting; // the operand is not captured yet
@@ -147,10 +214,10 @@ module operand_queue #(
         // incoming push operand without waiting for late push.
         logic slot_loads_push;
 
-        assign popped = pop && head == index_t'(entry);
+        assign popped = head_leaves && head == index_t'(entry);
         assign slot_free_no_pop = (tail == index_t'(entry)) && (count < COUNT_W'(DEPTH));
         assign slot_full_head = (tail == index_t'(entry)) && (count == COUNT_W'(DEPTH));
-        assign slot_loads_push = slot_free_no_pop || (slot_full_head && pop);
+        assign slot_loads_push = slot_free_no_pop || (slot_full_head && head_leaves);
 
         for (genvar source = 0; source < 2; source++) begin : operands
             (* max_fanout = 16 *) logic waits; // low in an entry that holds nothing
@@ -172,9 +239,9 @@ module operand_queue #(
             assign bus_word = bus_value(buses, unit);
             // Only a full-queue head popped for a same-cycle push needs pop to
             // suppress capturing; a non-full popped head is dead after this edge.
-            assign capturing = waits && !((BYPASS || STAGED_BUSES) && slot_full_head && pop);
+            assign capturing = waits && !((BYPASS || STAGED_BUSES) && slot_full_head && head_leaves);
             assign value_ce_no_pop = waits || slot_free_no_pop;
-            assign value_ce = value_ce_no_pop || (slot_full_head && pop);
+            assign value_ce = value_ce_no_pop || (slot_full_head && head_leaves);
             assign is_tail = tail == index_t'(entry);
             assign waits_if_push = !flush && !push_operands[source].ready;
             assign waits_if_nopush = !flush && !popped && !delivered && waits;
@@ -256,6 +323,43 @@ module operand_queue #(
     assign held = entry_value[head];
     assign head_valid = count != '0;
 
+    if (OVERTAKE && DEPTH > 1) begin : overtake
+        logic [1:0] offered; // a bus or a load can supply the head's operand this cycle
+        logic found;
+
+        always_comb begin
+            index_t entry;
+            for (int source = 0; source < 2; source++) begin
+                offered[source] = staged_bus_delivers(buses, entry_unit[head][source], entry_tag[head][source]);
+                if (BYPASS && SPLIT_BYPASS) begin
+                    offered[source] = offered[source] ||
+                        (bypass_owed_valid && bypass_owed_tag == entry_tag[head][source]) ||
+                        (bypass_cache_live && bypass_cache_tag == entry_tag[head][source]);
+                end
+                else if (BYPASS) begin
+                    offered[source] = offered[source] || (bypass.valid && bypass.tag == entry_tag[head][source]);
+                end
+            end
+
+            found = 1'b0;
+            overtaker = head;
+            entry = head;
+            for (int behind = 1; behind < DEPTH; behind++) begin
+                entry = following(entry);
+                if (!found && COUNT_W'(behind) < count && !spent[entry] && entry_waiting[entry] == '0) begin
+                    found = 1'b1;
+                    overtaker = entry;
+                end
+            end
+        end
+
+        assign overtakes = found && (head_waiting & ~offered) != '0;
+    end
+    else begin : no_overtake
+        assign overtakes = 1'b0;
+        assign overtaker = '0;
+    end
+
     if (STAGED_BUSES) begin : staged_head
         logic [1:0] bus_arrives;
         logic [1:0] mem_bus_arrives;
@@ -317,7 +421,7 @@ module operand_queue #(
 
 `ifndef SYNTHESIS
         always @(posedge clk or negedge n_rst) begin
-            if (n_rst && SPLIT_BYPASS && BYPASS && pop) begin
+            if (n_rst && SPLIT_BYPASS && BYPASS && pop && !overtakes) begin
                 for (int s = 0; s < 2; s++) begin
                     if (use_bypass[s] && bypass_arrives[s] && bypass_values[s] !== bypass.value) begin
                         $fatal(1, "operand_queue: split bypass mismatch on src %0d: %h vs %h",
@@ -327,7 +431,7 @@ module operand_queue #(
             end
             if (n_rst && SPLIT_BYPASS && BYPASS) begin
                 if ((bypass_cache_valid ? head_ready_cache : head_ready_nocache) !==
-                        (head_valid && (head_waiting & ~arrives) == '0)) begin
+                        (head_valid && (head_waiting & ~(arrives | owed_arrives)) == '0)) begin
                     $fatal(1, "operand_queue: split head_ready mismatch");
                 end
             end
@@ -366,17 +470,19 @@ module operand_queue #(
             assign fast_single_ready = 1'b0;
         end
 
-        assign head_ready = (BYPASS && SPLIT_BYPASS) ?
+        // An overtaken head is never ready in the same cycle.
+        assign head_ready = overtakes || ((BYPASS && SPLIT_BYPASS) ?
             (bypass_cache_valid ? head_ready_cache : head_ready_nocache) :
-            (FAST_SINGLE_STAGED ? fast_single_ready : (head_valid && (head_waiting & ~arrives) == '0));
-        assign head_non_cache_values = (BYPASS && SPLIT_BYPASS && !ADD_OFFSET) ? non_cache_values : head_values;
-        assign head_use_cache_bypass = (BYPASS && SPLIT_BYPASS && !ADD_OFFSET) ? use_cache_bypass : '0;
+            (FAST_SINGLE_STAGED ? fast_single_ready : (head_valid && (head_waiting & ~arrives) == '0)));
+        assign head_non_cache_values = (BYPASS && SPLIT_BYPASS && !ADD_OFFSET) ?
+            (overtakes ? entry_value[overtaker] : non_cache_values) : head_values;
+        assign head_use_cache_bypass = (BYPASS && SPLIT_BYPASS && !ADD_OFFSET && !overtakes) ? use_cache_bypass : '0;
         if (ADD_OFFSET) begin : head_sum
             assign head_values[0] = non_bypass_values[0] + entry_offset[head];
             assign head_values[1] = raw_values[1];
         end
         else begin : head_plain
-            assign head_values = raw_values;
+            assign head_values = overtakes ? entry_value[overtaker] : raw_values;
         end
     end
     else if (BYPASS) begin : bypassed
@@ -405,7 +511,7 @@ module operand_queue #(
 
 `ifndef SYNTHESIS
     always @(posedge clk or negedge n_rst) begin
-        if (n_rst && !flush && push && !pop && count == COUNT_W'(DEPTH)) begin
+        if (n_rst && !flush && push && !head_leaves && count == COUNT_W'(DEPTH)) begin
             $fatal(1, "operand_queue: push into a full queue of %0d entries", DEPTH);
         end
         if (n_rst && pop && !head_ready) begin

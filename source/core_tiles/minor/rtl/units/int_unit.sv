@@ -7,7 +7,9 @@
 // One integer functional unit's datapath: ALU operations, conditional
 // branches, JAL and JALR. Issued operations wait in an operand queue of
 // INT_OP_LAT entries and fire oldest first once both operands are captured,
-// or with BYPASS in the cycle load_result carries the last missing one;
+// or with BYPASS in the cycle load_result carries the last missing one.
+// While the oldest waits for a load that is not delivering, the next one with
+// both operands fires, so work behind a missed load is done when it returns;
 // the result and the branch outcome are combinational in the firing cycle,
 // on result and outcome, and execute registers them into the completion
 // buffer. The unit's fu_pipeline in execute decides when the operation may
@@ -32,6 +34,7 @@ module int_unit #(
     input pipeline_pkg::result_t [execute_pkg::BUS_COUNT-1:0] buses,
     input pipeline_pkg::result_t load_result, // memory_result, the load data bus; read only with BYPASS
     input logic bypass_cache_valid,
+    input logic bypass_cache_live,
     input pipeline_pkg::tag_t bypass_cache_tag,
     input riscv_pkg::word_t bypass_cache_value,
     input riscv_pkg::word_t bypass_owed_value,
@@ -64,7 +67,8 @@ module int_unit #(
         .payload_t(int_operation_t),
         .BYPASS(BYPASS),
         .STAGED_BUSES(STAGED_BUSES),
-        .SPLIT_BYPASS(SPLIT_BYPASS)
+        .SPLIT_BYPASS(SPLIT_BYPASS),
+        .OVERTAKE(BYPASS && STAGED_BUSES)
     ) waiting (
         .clk(clk),
         .n_rst(n_rst),
@@ -76,6 +80,7 @@ module int_unit #(
         .buses(buses),
         .bypass(load_result),
         .bypass_cache_valid(bypass_cache_valid),
+        .bypass_cache_live(bypass_cache_live),
         .bypass_cache_tag(bypass_cache_tag),
         .bypass_cache_value(bypass_cache_value),
         .bypass_owed_value(bypass_owed_value),

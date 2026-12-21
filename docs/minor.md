@@ -226,22 +226,18 @@ Use these rules when you compare a Minor run with a gem5 run of the same program
 - **A divide that waits for a load.** gem5 computes a result when the instruction retires. Minor's divider starts
   when its operands arrive. A divide whose operand comes from a load that is later than the scoreboard assumed
   therefore retires no earlier than the divider's cycles after the data. A multiply follows the same rule with its own cycles.
-- **An instruction behind a forwarded load.** A load that finds all its bytes in the store buffer takes them from there. With the supplied settings,
-  an integer instruction that uses the data retires at the earliest two cycles after the cycle in which the load takes the bytes, and a multiply three cycles after it.
-  gem5 computes a result when the instruction retires, so it can retire the load and either of them in the same cycle.
+  A larger `DIV_BITS` shortens the wait at the cost of a longer path in the divider.
 
-  Minor is later only when the load also retires at once. A load can take bytes from a store only after the store has retired, so this is usual when the store is directly ahead of the load.
-  In `div`, `sw`, `lw`, `addi`, where `lw` reads the word of `sw` and `addi` uses the loaded value, the divide holds back the other three while `addi` waits in
-  its unit. `lw` then retires in the cycle it takes the bytes, and `addi` retires two cycles later than in gem5. With a multiply in place of `addi` the loss is three cycles.
-  These are the losses when the instruction issues three or more cycles before `lw` retires. Each cycle of later issue takes one cycle off the loss, because the instruction needs
-  its three cycles in the unit in gem5 too. With `COMMIT_LIMIT = 1` gem5 also needs a cycle between the two, and the loss is one cycle smaller. Nothing is lost when an unfinished
-  instruction between the store and the load, such as a divide, holds the load back after it has taken the bytes.
-
-  A load whose address comes from such a load, one that retires as it takes the bytes, can also retire one cycle later than in gem5.
-  A store whose address or data comes from it retires in the same cycle as in gem5, but enters the load/store queue one cycle later, which delays the
-  instructions behind it. With the supplied settings, a load directly behind that store retires two cycles later than in gem5.
-  A store directly behind it retires in gem5's cycle, and the instruction after that store retires one cycle later than in gem5.
-  With `COMMIT_LIMIT = 1`, the instructions behind it retire in the same cycles as in gem5.
+  gem5 sends no load or store while the oldest instruction waits for its own load data. If the instruction behind the late divide is such a load, Minor also holds
+  the accesses behind that load, so the delay does not change their order at the cache.
+- **A chain of integer instructions behind a late load.** When a load is later than the scoreboard assumed, the instructions that use its data wait at the
+  ends of their units. gem5 can then retire two dependent instructions, such as `add` and a `slli` of its result, in one cycle. Minor computes one
+  link of the chain per cycle, and each integer unit computes one result per cycle, so the later instruction can retire one cycle later than in gem5.
+  The difference disappears when the code behind the chain waits for something else, such as the next cache miss.
+- **An instruction behind a forwarded load.** A load that finds all its bytes in the store buffer takes them from there. An instruction that uses the data
+  normally retires in the same cycle as in gem5: with `LSQ_FORWARD_LAT = 0` the load/store queue sends the value ahead when an older instruction, such as a divide, still holds the store back.
+  It does so only when the last store in front of the load supplies all the bytes. In `div`, `sw`, `sw`, `lw`, `addi`, where `lw` reads the word of the first `sw`,
+  the second `sw` holds the load and `addi` retires one cycle later than in gem5. With a multiply in place of `addi` the loss is two cycles.
 - **An instruction behind a long wrong path.** After a mispredicted branch or a trap, Execute discards the
   wrong-path instructions that issued. gem5 discards every one that is ready to leave in the same cycle. Minor can need more cycles, because at most
   `COMMIT_LANES` instructions leave in a cycle, the retiring ones included. Until it leaves, each one that has reached the end of its
@@ -257,25 +253,6 @@ Use these rules when you compare a Minor run with a gem5 run of the same program
   In the extra cycle, a younger load can enter the load/store queue. The CSR access makes Execute discard that load, but the instructions fetched
   after the CSR access retire only when the load's answer has arrived. If the load misses the data cache, they wait for the miss. gem5 has the same wait in a run where
   the load enters before the CSR access retires, so a delay of one cycle can change the length of a pass by much more than one cycle.
-- **An instruction behind wrong-path memory answers.** Minor's load/store queue gives Execute one answer per cycle, and
-  discarding the answer of a wrong-path access uses that cycle. gem5 can discard several in one cycle. A larger `COMMIT_LANES` does not
-  change this limit. A mispredicted branch therefore retires, and an instruction that traps enters its trap, up to one cycle later than in gem5 for each
-  wrong-path answer still queued ahead of it, and the correct path starts that much later. Those answers stay queued when an older wrong-path instruction, such as a divide
-  or a load that misses the cache, is still unfinished.
-
-  In each of these extra cycles, a wrong-path instruction that gem5 discards before it issues can still issue, because its unit may be free and the
-  stream has not changed yet. Execute discards it only when it reaches the end of its unit, and the instructions after the redirect retire only after that.
-  For a divide this is up to the divider's latency, so the end of the program can come much more than one cycle per answer later. In `div`, `sw`, `lw` on the
-  wrong path ahead of a mispredicted `jr`, with a second wrong-path `div` waiting for the divider, gem5 discards the three and retires `jr` in the cycle
-  the first divide reaches the end of the divider. Minor discards the `lw` and retires `jr` one cycle later, and the second divide issues into the divider
-  as the first leaves it; the correct path then waits until the second leaves. Any delay in this section that falls on a mispredicted branch or on an
-  instruction that traps can grow the same way.
-
-  A load can also retire earlier than in gem5. While the oldest instruction in Execute is an access that waits for its answer, gem5 lets no new
-  access enter the load/store queue. If Minor is still discarding a wrong-path answer in that cycle, the next load on the correct path enters, and can retire one cycle earlier.
-  When independent loads that hit the data cache follow each other, Minor can then retire them one cycle apart and gem5 two cycles apart, so the lead grows
-  over these loads. This needs two wrong-path answers queued behind an unfinished instruction, such as a divide, or one directly ahead of the
-  answer of a load on the correct path. It also depends on the cycle in which the loads reach Execute: in other alignments both retire them in the same cycles.
 - **A device access.** Both start a device access only when its instruction is the oldest one in Execute and the queues and the memory system have room. gem5 can do so
   in the cycle the access enters the load/store queue, and of the older stores it waits only for a buffered one that overlaps the access. Minor starts it in
   the next cycle at the earliest, and only when the data cache has completed every older store and no other access is using the data port or waiting for it.
@@ -317,7 +294,20 @@ first pass has filled them. Minor fixes these settings, so give them to gem5 bes
 The two latencies of a cache count from the cycle that sends the request, with the cache's `sequential_access` off. They apply to hits while no other access holds the cache;
 `response_latency` applies to misses.
 
-These differences remain:
+For a comparison that includes misses, select the [nonblocking data cache](memory.md#nonblocking-data-cache) in the tile manifest:
+`data_cache = "../../caches/nonblocking_data/component.toml"`. Minor raises `defer_ready`, so each miss, store misses included, completes when its
+line arrives while later accesses hit, as in gem5. Give gem5's data cache the cache's line size (`DLINE_BYTES`), sets, ways and `write_buffers` equal to
+its `WRITE_BUFFERS`; both caches stop taking requests while a victim fills the last free write buffer. Of the rows below, only the last then remains.
+
+Two small differences remain with that cache:
+
+- **An access that the cache refuses.** While a line that takes the last free write buffer installs, gem5's load/store queue holds the refused access where it is
+  and moves nothing else until the cache accepts it. Minor learns of the refusal one cycle later, so another load or store can enter the queue or retire
+  in those cycles.
+- **Several eviction notices.** Both caches send two waiting notices in one cycle. gem5 can also send them in the cycle in which it requests a line, and
+  Minor starts with the next one, so a later miss can meet a shorter queue in gem5.
+
+With the supplied `probed_data` cache these differences remain:
 
 | Subject | Prism | Effect on a comparison |
 | --- | --- | --- |

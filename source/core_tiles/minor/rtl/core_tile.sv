@@ -62,8 +62,9 @@ module core_tile #(
 
     // Outstanding I refills must drain as well as dirty D writebacks. The
     // front end keeps up to FETCH1_FETCH_LIMIT line requests queued after the
-    // halt; fetch.read_enable stays high until the cache has answered them all,
-    // which covers a queued request whose refill has yet to start.
+    // halt. fetch.read_enable is high while one waits to be looked up, and
+    // instruction_read stays high from the edge that defers a miss until the
+    // last refill ends.
     assign flushed = data.flushed && !fetch.read_enable && !cache_bus.instruction_read && !cache_bus.data_read &&
         !cache_bus.data_write && coherent.request == coherence_pkg::COHERENT_NONE;
 endmodule

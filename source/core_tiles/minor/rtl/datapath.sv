@@ -24,7 +24,8 @@
 // The frontend's line port maps onto one icache_if lookup: line_address is
 // the fetch beat's address and read_beat supplies all FETCH1_LINE_BYTES = 8
 // bytes with the combinational hit (icache_if.vh). A retained fetch fault
-// answers the lookup as a faulted line.
+// answers the lookup as a faulted line. A lookup that the cache defers
+// completes later on line_complete, while the next one uses the port.
 // report carries RETIREMENT_LANES records per cycle, lane 0 oldest; the
 // connected datapath_report_if needs at least that many lanes. A build that
 // defines SYNTHESIS ties every lane to zero.
@@ -71,15 +72,19 @@ module datapath #(
 
     memory_fire_t memory_request;
     logic memory_request_first;
+    logic [$clog2(LSQ_TRANSFERS+1)-1:0] memory_request_drop;
     logic memory_request_ready;
     memory_response_t memory_response;
     memory_response_t memory_immediate; // the access accepted this cycle completes in this cycle
+    logic [$clog2(LSQ_TRANSFERS+1)-1:0] memory_squashed; // finished wrong-path accesses at the head of memory
+    logic [$clog2(LSQ_TRANSFERS+1)-1:0] memory_drop; // those that leave this cycle
     logic memory_commit;
     logic memory_discard;
     logic memory_response_commit;
     logic memory_response_discard;
     result_t memory_result;
     logic memory_bypass_cache_valid;
+    logic memory_bypass_cache_live;
     tag_t memory_bypass_cache_tag;
     word_t memory_bypass_cache_value;
     word_t memory_bypass_owed_value;
@@ -113,6 +118,7 @@ module datapath #(
     assign icache.read_enable = line_request;
     assign icache.address = line_address;
     assign line_data = icache.read_beat;
+    assign icache.defer_ready = 1'b1;
 
     frontend #(
         .RESET_PC(RESET_PC)
@@ -124,6 +130,10 @@ module datapath #(
         .line_hit(icache.hit || icache.access_fault),
         .line_fault(icache.access_fault),
         .line_data(line_data),
+        .line_deferred(icache.deferred),
+        .line_complete(icache.completion),
+        .line_complete_fault(icache.completion_fault),
+        .line_complete_data(icache.completion_beat),
         .execute_branch(execute_branch),
         .execute_can_reserve(execute_can_reserve),
         .group_out(decoded_group),
@@ -142,15 +152,19 @@ module datapath #(
         .stream(execute_stream),
         .memory_request(memory_request),
         .memory_request_first(memory_request_first),
+        .memory_request_drop(memory_request_drop),
         .memory_request_ready(memory_request_ready),
         .memory_response(memory_response),
         .memory_immediate(memory_immediate),
+        .memory_squashed(memory_squashed),
+        .memory_drop(memory_drop),
         .memory_commit(memory_commit),
         .memory_discard(memory_discard),
         .memory_response_commit(memory_response_commit),
         .memory_response_discard(memory_response_discard),
         .memory_result(memory_result),
         .memory_bypass_cache_valid(memory_bypass_cache_valid),
+        .memory_bypass_cache_live(memory_bypass_cache_live),
         .memory_bypass_cache_tag(memory_bypass_cache_tag),
         .memory_bypass_cache_value(memory_bypass_cache_value),
         .memory_bypass_owed_value(memory_bypass_owed_value),
@@ -180,15 +194,19 @@ module datapath #(
         .stream(execute_stream),
         .request(memory_request),
         .request_first(memory_request_first),
+        .request_drop(memory_request_drop),
         .request_ready(memory_request_ready),
         .response(memory_response),
         .immediate(memory_immediate),
+        .squashed(memory_squashed),
+        .drop(memory_drop),
         .commit(memory_commit),
         .discard(memory_discard),
         .response_commit(memory_response_commit),
         .response_discard(memory_response_discard),
         .result(memory_result),
         .bypass_cache_valid(memory_bypass_cache_valid),
+        .bypass_cache_live(memory_bypass_cache_live),
         .bypass_cache_tag(memory_bypass_cache_tag),
         .bypass_cache_value(memory_bypass_cache_value),
         .bypass_owed_value(memory_bypass_owed_value),
