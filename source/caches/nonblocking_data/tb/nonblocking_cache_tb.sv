@@ -18,7 +18,8 @@
 // without a fabric write. A store and a posted store that meet the install of
 // their line complete at once; a load is answered three cycles later while
 // younger requests hit, also when the next refill fails. A load that arrives a
-// cycle later hits. With LRU, two hits in one set from a pair, the higher way on
+// cycle later hits. With one write buffer, a request that meets an install waits
+// for one cycle and then hits. With LRU, two hits in one set from a pair, the higher way on
 // the port and the lower behind it, leave the lower way older, so the next miss
 // in the set evicts it.
 // Run: make sim source/caches/nonblocking_data/component.toml BENCH=nonblocking_cache_tb
@@ -379,10 +380,27 @@ module nonblocking_cache_tb;
         submit(A, 0, 0, 0, 0);
         submit(B, 1, 0, 0, 0);
 
-        join_install(1'b0, 1'b0, 1'b0);
-        join_install(1'b1, 1'b0, 1'b0);
-        join_install(1'b1, 1'b1, 1'b0);
-        join_install(1'b0, 1'b0, 1'b1);
+        if (WRITE_BUFFERS >= 2) begin
+            join_install(1'b0, 1'b0, 1'b0);
+            join_install(1'b1, 1'b0, 1'b0);
+            join_install(1'b1, 1'b1, 1'b0);
+            join_install(1'b0, 1'b0, 1'b1);
+        end
+        else begin
+            reset_cache();
+            submit(A, 0, 0, 0, 0);
+            refill(A, 0);
+            port.valid = 1;
+            port.address = A + 4;
+            port.id = 1;
+            @(posedge clk);
+            assert (!port.ready && port.response && port.response_id == 0)
+            else begin
+                $fatal(1, "Install with one write buffer: ready %b response %b", port.ready, port.response);
+            end
+            @(negedge clk);
+            submit(A + 4, 1, 0, PATTERN + 32'd4, 1);
+        end
 
         reset_cache();
         if (NUM_SETS >= 3) begin
