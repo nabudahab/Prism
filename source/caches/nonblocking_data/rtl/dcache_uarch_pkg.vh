@@ -6,5 +6,6 @@
 `include "dcache_config.vh"
 package dcache_uarch_pkg;
 `include "coherent_dcache_types.vh"
+    parameter int WRITE_BUFFERS = `PRISM_DCACHE_WRITE_BUFFERS; // Waiting victims: dirty lines and clean-eviction notices.
 endpackage
 `endif

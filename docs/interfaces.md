@@ -89,6 +89,17 @@ tile cache key names the component on the other side, as
 An instruction lookup takes a word-aligned byte address and returns the 32-bit
 word. For a PC at byte offset 2, request the word containing that halfword.
 
+A core that can finish a data miss later raises `defer_ready`. The cache may then
+answer an access with `deferred` instead of holding it: the access leaves the
+port, the core can enable its next access on the next cycle, and the deferred one
+finishes on a later edge with `completion`. Up to two accesses are deferred at
+once. The core gives each access a one-bit `access_id`, and completions can arrive
+in any order except that accesses to one line finish in order. The cache can also
+answer the access waiting behind the port in the same cycle, through the `next_*`
+signals. Enable maintenance only with no access deferred. A core that keeps
+`defer_ready` low sees only `hit` and `access_fault`, and every supplied cache
+works with it.
+
 Give each data access a probe on the preceding rising edge. Raise `probe_accept`
 with maintenance inactive and use the same byte address and size for the probe
 and access. The core may present the next probe early. While an access is

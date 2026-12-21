@@ -1291,6 +1291,13 @@ module datapath #(
     assign locked_access_ready = !dcache.lock_wait && !atomic_written;
     assign atomic_hold = atomic_locked && !(atomic_written && dcache.lock_wait);
     assign dcache.lock = atomic_locked;
+    assign dcache.defer_ready = 1'b0;
+    assign dcache.access_id = 1'b0;
+    assign dcache.next_enable = 1'b0;
+    assign dcache.next_write = 1'b0;
+    assign dcache.next_address = '0;
+    assign dcache.next_size = core_memory_pkg::ACCESS_WORD;
+    assign dcache.next_write_data = '0;
     assign dcache.read_enable = memory_enable && exmem_r.control.memory.read &&
         (!amo || (locked_access_ready && !amo_read_done));
     assign dcache.write_enable = memory_enable && exmem_r.control.memory.write &&

@@ -616,9 +616,22 @@ first finishes. Requests for the same missing line share the refill and see
 stores in request order. A failed refill faults each waiting request that needs
 a response and reports a lost posted store once.
 
-The [tile interface](interfaces.md#core-and-cache-channels) holds a demand load
-through completion. Only a requester connected to the two-ID engine can issue
-a younger access while a demand load waits.
+A dirty victim waits in one of `WRITE_BUFFERS` write buffers, set in the cache's
+[component manifest](manifests.md#cache-and-fabric-settings) (1 to 8, default 2),
+and returns to memory when no miss needs the fabric. A clean victim also takes a
+buffer, as an eviction notice that leaves without a transfer, so size
+`WRITE_BUFFERS` for both kinds of victim. Requests wait while a line installs
+with one buffer free. A request that waited there can wait one more cycle when
+the victim takes that buffer. A load that first reaches the cache in the
+cycle its own line installs gets its data three cycles later, while other
+requests proceed. A store in that cycle, and any request that arrives a cycle
+later, hits at once.
+
+A hart that raises `defer_ready` on the
+[tile interface](interfaces.md#core-and-cache-channels) gets each miss back as a
+completion and can send its next access meanwhile, so a hit can finish while an
+older load waits. A hart that keeps `defer_ready` low holds a demand load on the
+port through its completion.
 
 ### Replacement order
 

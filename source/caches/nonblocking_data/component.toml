@@ -18,6 +18,7 @@ COHERENCE_PROTOCOL = "MESI"
 DIDX_W = 3
 DWAYS = 2
 DLINE_BYTES = 16
+WRITE_BUFFERS = 2
 
 [microarchitecture_options.REPLACEMENT_POLICY]
 values = ["TREE_PLRU", "LRU", "FIFO", "RANDOM"]
@@ -40,6 +41,9 @@ values = [1, 2, 4, 8]
 
 [microarchitecture_options.DLINE_BYTES]
 values = [8, 16, 32, 64]
+
+[microarchitecture_options.WRITE_BUFFERS]
+range = [1, 8]
 
 [entrypoints.data_cache]
 dependencies = ["../../contracts/coherence.toml", "../common/component.toml", "../replacement/component.toml"]

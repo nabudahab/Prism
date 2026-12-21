@@ -7,7 +7,20 @@
 
 // A two-ID requester drives the cache against a paused fabric. The bench
 // controls every response beat and checks bypass, coalescing, full slots,
-// subword stores, fault fanout, posted losses, uncached IO and reset.
+// subword stores, fault fanout, posted losses, uncached IO, reset and, with
+// three or more sets, the request behind the port: a hit beside a missing
+// request behind it takes both, the miss under the hit's id, and a miss beside
+// a hit behind it answers the hit at once. With two ways and two write
+// buffers, two dirty victims of one set wait while a second miss holds the
+// fabric: requests pause in the install cycle that takes the last buffer and,
+// if one waited in it, in the cycle after, and the victims return to memory in
+// eviction order. A clean victim's eviction notice leaves its buffer once,
+// without a fabric write. A store and a posted store that meet the install of
+// their line complete at once; a load is answered three cycles later while
+// younger requests hit, also when the next refill fails. A load that arrives a
+// cycle later hits. With LRU, two hits in one set from a pair, the higher way on
+// the port and the lower behind it, leave the lower way older, so the next miss
+// in the set evicts it.
 // Run: make sim source/caches/nonblocking_data/component.toml BENCH=nonblocking_cache_tb
 module nonblocking_cache_tb;
     import riscv_pkg::*;
@@ -48,29 +61,55 @@ module nonblocking_cache_tb;
         do begin
             @(posedge clk);
         end while (!port.ready);
-        assert (port.response == immediate && !port.fault &&
-            (!immediate || (port.response_id == id && (write || port.read_data == data))))
+        assert (port.hit == immediate && !port.hit_fault && (!immediate || write || port.hit_data == data))
         else begin
-            $fatal(1, "Address %h expected immediate=%b id=%b data=%h, got %b %b %h",
-                address, immediate, id, data, port.response, port.response_id, port.read_data);
+            $fatal(1, "Address %h expected hit=%b data=%h, got %b %h", address, immediate, data, port.hit,
+                port.hit_data);
         end
         @(negedge clk);
         port.valid = 0;
         port.posted = 0;
     endtask
 
+    // A load on the port with a load of another line behind it. With
+    // port_hits, the port's load returns data and the one behind it misses
+    // under id; otherwise the one behind returns data and the port's misses.
+    task automatic pair(input word_t address, input bit id, input word_t behind_address, input bit port_hits,
+        input word_t data);
+        port.valid = 1;
+        port.address = address;
+        port.id = id;
+        port.write = 0;
+        port.size = ACCESS_WORD;
+        port.behind = 1;
+        port.behind_address = behind_address;
+        port.behind_write = 0;
+        port.behind_size = ACCESS_WORD;
+        @(posedge clk);
+        assert (port.ready && port.hit == port_hits && port.behind_queued == port_hits &&
+            port.behind_hit == !port_hits && (port_hits ? port.hit_data : port.behind_data) == data)
+        else begin
+            $fatal(1, "Pair %h behind %h: hit %b queued %b behind hit %b data %h %h", address, behind_address,
+                port.hit, port.behind_queued, port.behind_hit, port.hit_data, port.behind_data);
+        end
+        @(negedge clk);
+        port.valid = 0;
+        port.behind = 0;
+    endtask
+
     task automatic reply(input bit id, input word_t data, input bit fault = 0, input bit write = 0);
         @(posedge clk);
-        assert (port.response && port.response_id == id && port.fault == fault &&
-            (fault || write || port.read_data == data))
+        assert (port.response && port.response_id == id && port.response_fault == fault &&
+            (fault || write || port.response_data == data))
         else begin
             $fatal(1, "Expected id=%b data=%h fault=%b, got valid=%b id=%b data=%h fault=%b",
-                id, data, fault, port.response, port.response_id, port.read_data, port.fault);
+                id, data, fault, port.response, port.response_id, port.response_data, port.response_fault);
         end
         @(negedge clk);
     endtask
 
-    task automatic refill(input word_t address, input bit exclusive, input bit fail = 0);
+    // overlap allows the previous miss's response on the first beat.
+    task automatic refill(input word_t address, input bit exclusive, input bit fail = 0, input bit overlap = 0);
         while (!bus.data_read) begin
             @(negedge clk);
         end
@@ -80,7 +119,8 @@ module nonblocking_cache_tb;
             bus.data_error = fail && beat == LINE_BEATS - 1;
             @(posedge clk);
             assert (bus.data_read && !bus.data_write && bus.data_address == address + 8 * beat &&
-                peer.request == (exclusive ? COHERENT_READ_EXCLUSIVE : COHERENT_READ) && !port.response)
+                peer.request == (exclusive ? COHERENT_READ_EXCLUSIVE : COHERENT_READ) &&
+                (!port.response || (overlap && beat == 0)))
             else begin
                 $fatal(1, "Refill %h beat %0d got address %h request %s", address, beat,
                     bus.data_address, peer.request.name());
@@ -103,6 +143,11 @@ module nonblocking_cache_tb;
         port.write_data = 0;
         port.size = ACCESS_WORD;
         port.id = 0;
+        port.behind = 0;
+        port.behind_write = 0;
+        port.behind_address = A;
+        port.behind_size = ACCESS_WORD;
+        port.behind_write_data = 0;
         bus.data_wait = 1;
         bus.data_error = 0;
         bus.data_read_data = 0;
@@ -119,6 +164,118 @@ module nonblocking_cache_tb;
             $fatal(1, "Reset left a transaction active");
         end
         n_rst = 1;
+    endtask
+
+    logic watching = 0;
+    int install_ready [$]; // port.ready in each install cycle while watching
+    int notices; // notices sent while watching
+    int writes; // fabric write beats while watching
+    always @(posedge clk) begin
+        if (watching && dut.installing) begin
+            install_ready.push_back(int'(port.ready));
+        end
+        if (watching && dut.notice_sent) begin
+            notices++;
+        end
+        if (watching && bus.data_write) begin
+            writes++;
+        end
+    end
+
+    // Two dirty victims of one set take both write buffers. waits holds a
+    // request at the port while the second one leaves the cache.
+    task automatic last_buffer(input bit waits);
+        reset_cache();
+        install_ready.delete();
+        for (int tag = 0; tag < 2; tag++) begin
+            submit(A + tag * NUM_SETS * DLINE_BYTES, 0, 1, PATTERN, 0);
+            refill(A + tag * NUM_SETS * DLINE_BYTES, 1);
+            reply(0, 0, 0, 1);
+        end
+        submit(B, 0, 0, 0, 0);
+        refill(B, 0);
+        reply(0, PATTERN);
+        submit(A + 2 * NUM_SETS * DLINE_BYTES, 0, 0, 0, 0);
+        submit(A + 3 * NUM_SETS * DLINE_BYTES, 1, 0, 0, 0);
+        port.valid = waits;
+        port.address = B;
+        port.id = 0;
+        port.write = 0;
+        watching = 1;
+        refill(A + 2 * NUM_SETS * DLINE_BYTES, 0);
+        refill(A + 3 * NUM_SETS * DLINE_BYTES, 0, 0, 1);
+        // The fill installs in the cycle after its last beat.
+        for (int cycle = 0; cycle < 3; cycle++) begin
+            assert (port.ready == (cycle == 2 || (cycle == 1 && !waits)))
+            else begin
+                $fatal(1, "Last write buffer, request waiting %b: ready %b %0d cycles after the last beat", waits,
+                    port.ready, cycle + 1);
+            end
+            @(negedge clk);
+        end
+        watching = 0;
+        assert (install_ready.size() == 2 && install_ready[1] == 0)
+        else begin
+            $fatal(1, "Last write buffer: ready %p at the installs", install_ready);
+        end
+        port.valid = 0;
+        for (int victim = 0; victim < 2; victim++) begin
+            for (int beat = 0; beat < LINE_BEATS; beat++) begin
+                bus.data_wait = 0;
+                @(posedge clk);
+                assert (bus.data_write && bus.data_address == A + victim * NUM_SETS * DLINE_BYTES + 8 * beat)
+                else begin
+                    $fatal(1, "Write-back %0d beat %0d at %h", victim, beat, bus.data_address);
+                end
+                @(negedge clk);
+            end
+        end
+        bus.data_wait = 1;
+    endtask
+
+    // A request for A + 4 meets the install of A. In the next cycles a load of
+    // the same word hits and, with fails, a load of B misses and its refill fails.
+    task automatic join_install(input bit write, input bit posted, input bit fails);
+        word_t data;
+        data = write ? 32'h89ab_cdef : PATTERN + 32'd4;
+        reset_cache();
+        submit(A, 0, write, 32'h1234_5678, 0);
+        refill(A, write);
+        port.valid = 1;
+        port.address = A + 4;
+        port.id = 1;
+        port.write = write;
+        port.write_data = data;
+        port.posted = posted;
+        for (int cycle = 0; cycle < 5; cycle++) begin
+            @(posedge clk);
+            if (cycle < 2) begin
+                assert (port.ready && port.hit == ((cycle == 1 && !fails) || (cycle == 0 && write && !posted)) &&
+                    (!port.hit || cycle == 0 || port.hit_data == data))
+                else begin
+                    $fatal(1, "Joined install, cycle %0d: ready %b hit %b data %h", cycle, port.ready, port.hit,
+                        port.hit_data);
+                end
+            end
+            // The failed refill moves the joined response a cycle forward and follows it.
+            assert (port.response == (cycle == 0 || (!write && cycle == (fails ? 2 : 3)) || (fails && cycle == 3)) &&
+                (!port.response || (port.response_id == (cycle == (fails ? 2 : 3)) &&
+                port.response_fault == (fails && cycle == 3) &&
+                (write || cycle == 0 || port.response_fault || port.response_data == data))))
+            else begin
+                $fatal(1, "Joined install, cycle %0d: response %b id %b fault %b data %h", cycle, port.response,
+                    port.response_id, port.response_fault, port.response_data);
+            end
+            @(negedge clk);
+            port.valid = cycle == 0;
+            port.address = fails ? B : A + 4;
+            port.id = 0;
+            port.write = 0;
+            port.posted = 0;
+            bus.data_wait = !(fails && cycle == 1);
+            bus.data_error = fails && cycle == 1;
+        end
+        submit(A + 4, 0, 0, data, 1);
     endtask
 
     initial begin
@@ -212,7 +369,7 @@ module nonblocking_cache_tb;
             port.size = ACCESS_WORD;
             port.address = A + `PRISM_RAM_BYTES;
             @(posedge clk);
-            assert (port.ready && port.response && port.fault && !bus.data_read && !bus.data_write)
+            assert (port.ready && port.hit && port.hit_fault && !bus.data_read && !bus.data_write)
             else begin
                 $fatal(1, "Store beyond installed RAM did not fault at acceptance");
             end
@@ -221,6 +378,110 @@ module nonblocking_cache_tb;
         end
         submit(A, 0, 0, 0, 0);
         submit(B, 1, 0, 0, 0);
+
+        join_install(1'b0, 1'b0, 1'b0);
+        join_install(1'b1, 1'b0, 1'b0);
+        join_install(1'b1, 1'b1, 1'b0);
+        join_install(1'b0, 1'b0, 1'b1);
+
+        reset_cache();
+        if (NUM_SETS >= 3) begin
+            submit(A, 0, 1, PATTERN, 0);
+            refill(A, 1);
+            reply(0, 0, 0, 1);
+            pair(A, 0, B, 1'b1, PATTERN);
+            refill(B, 0);
+            reply(0, PATTERN);
+            pair(C, 1, A + 4, 1'b0, PATTERN + 32'd4);
+            refill(C, 0);
+            reply(1, PATTERN);
+        end
+        else begin
+            $display("SKIP nonblocking_cache_tb pair: needs three sets, has %0d", NUM_SETS);
+        end
+        if (DWAYS == 2 && WRITE_BUFFERS == 2 && 4 * NUM_SETS * DLINE_BYTES <= `PRISM_RAM_BYTES) begin
+            last_buffer(1'b1);
+            last_buffer(1'b0);
+        end
+        else begin
+            $display("SKIP nonblocking_cache_tb write buffers: needs two ways, two write buffers and four tags per set");
+        end
+
+        reset_cache();
+        if (DWAYS == 2 && 3 * NUM_SETS * DLINE_BYTES <= `PRISM_RAM_BYTES) begin
+            for (int tag = 0; tag < 2; tag++) begin
+                submit(A + tag * NUM_SETS * DLINE_BYTES, 0, 0, 0, 0);
+                refill(A + tag * NUM_SETS * DLINE_BYTES, 0);
+                reply(0, PATTERN);
+            end
+            notices = 0;
+            writes = 0;
+            watching = 1;
+            submit(A + 2 * NUM_SETS * DLINE_BYTES, 0, 0, 0, 0);
+            refill(A + 2 * NUM_SETS * DLINE_BYTES, 0);
+            reply(0, PATTERN);
+            repeat (4) begin
+                @(negedge clk);
+            end
+            watching = 0;
+            assert (notices == 1 && writes == 0 && !dut.victims[0].valid)
+            else begin
+                $fatal(1, "Clean eviction: %0d notices, %0d write beats, buffer 0 valid %b", notices, writes,
+                    dut.victims[0].valid);
+            end
+        end
+        else begin
+            $display("SKIP nonblocking_cache_tb notice: needs two ways and three tags per set");
+        end
+
+        reset_cache();
+        if (POLICY == cache_replacement_pkg::LRU && DWAYS == 2 && 3 * NUM_SETS * DLINE_BYTES <= `PRISM_RAM_BYTES) begin
+            word_t low;
+            word_t high;
+            for (int tag = 0; tag < 2; tag++) begin
+                submit(A + tag * NUM_SETS * DLINE_BYTES, 0, 0, 0, 0);
+                refill(A + tag * NUM_SETS * DLINE_BYTES, 0);
+                reply(0, PATTERN);
+            end
+            port.address = A;
+            #1;
+            low = dut.matched_way == 0 ? A : A + NUM_SETS * DLINE_BYTES;
+            high = low == A ? A + NUM_SETS * DLINE_BYTES : A;
+            port.valid = 1;
+            port.id = 0;
+            port.write = 0;
+            port.size = ACCESS_WORD;
+            port.address = high;
+            port.behind = 1;
+            port.behind_address = low;
+            port.behind_write = 0;
+            port.behind_size = ACCESS_WORD;
+            @(posedge clk);
+            assert (port.ready && port.hit && !port.behind_queued && !port.behind_hit)
+            else begin
+                $fatal(1, "Hit pair: hit %b queued %b behind hit %b", port.hit, port.behind_queued, port.behind_hit);
+            end
+            @(negedge clk);
+            port.address = low;
+            port.behind = 0;
+            @(posedge clk);
+            assert (port.ready && port.hit)
+            else begin
+                $fatal(1, "Hit pair: the access behind the port did not hit next");
+            end
+            @(negedge clk);
+            port.valid = 0;
+            submit(A + 2 * NUM_SETS * DLINE_BYTES, 0, 0, 0, 0);
+            refill(A + 2 * NUM_SETS * DLINE_BYTES, 0);
+            reply(0, PATTERN);
+            submit(high, 0, 0, PATTERN, 1);
+            submit(low, 0, 0, 0, 0);
+            refill(low, 0);
+            reply(0, PATTERN);
+        end
+        else begin
+            $display("SKIP nonblocking_cache_tb hit pair order: needs LRU, two ways and three tags per set");
+        end
         reset_cache();
         $display("PASS nonblocking_cache_tb");
         $finish;

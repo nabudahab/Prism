@@ -12,6 +12,7 @@
 // Two nonblocking_data adapters share a coherent fabric and a masked master.
 // Trial 0 uses clean data from memory, trial 1 from the peer. Both check
 // posted stores, ownership, locks, snoops, dirty victims and refill faults.
+// The defer case checks a hart that takes completions out of order.
 // Run: make sim source/caches/nonblocking_data/component.toml BENCH=nonblocking_data_tb
 module nonblocking_data_tb;
     import riscv_pkg::*;
@@ -28,8 +29,12 @@ module nonblocking_data_tb;
     `include "dcache_tb_geometry.svh"
     `undef PRISM_GEOMETRY_CACHE
 
+    if (1) begin : defer
+        `include "nonblocking_data_tb_defer.svh"
+    end
+
     initial begin
-        wait (&geometry_done);
+        wait (&geometry_done && defer.done);
         $display("PASS nonblocking_data_tb");
         $finish;
     end

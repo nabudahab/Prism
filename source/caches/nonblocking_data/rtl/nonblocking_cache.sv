@@ -4,12 +4,30 @@
 `include "coherent_bus_if.vh"
 `include "nonblocking_data_if.vh"
 
-// Two outstanding requests share one registered coherent fabric channel.
-// The oldest miss owns the line transfer. A younger hit can finish during
-// refill, except on the incoming line or its victim. A second miss waits
-// in the other slot and looks up the installed state before allocating.
-// capture_miss counts accepted cache misses. See nonblocking_data_if.vh
-// for response timing. Rising clk, asynchronous active-low reset.
+// Two outstanding requests share one registered coherent fabric channel,
+// timed like gem5's classic cache with one line transfer at a time.
+// - A hit completes on its acceptance edge, also while a line transfers.
+// - A miss requests its line on the next cycle when the fabric is free, or in
+//   the cycle after the transfer ahead of it. One accepted in the last cycle of
+//   a transfer starts a cycle later unless a victim already waits. Misses
+//   transfer in acceptance order. A second request for a line in transfer
+//   waits and then uses the installed line.
+// - The victim is chosen when the line arrives. A dirty victim moves to one
+//   of WRITE_BUFFERS buffers and returns to memory when no miss wants the
+//   fabric, except that a full set of buffers or a miss on a buffered line
+//   makes it go first. A clean victim's eviction notice holds a buffer until
+//   it is sent, without a transfer. Requests pause while a victim takes the
+//   last buffer.
+// - A hit and a miss accepted in one cycle, the port's request and the one
+//   behind it, proceed together. The second lookup shares the snoop's reads.
+//   Two hits take consecutive cycles; with LRU, the lower way of a pair in
+//   one set counts as the older.
+// In the cycle that installs a line, a request waits if it stores to the way
+// being written. One for the arriving line joins the install: a store hits, and
+// a load gets its response three cycles later, as gem5 answers a load from a line
+// that arrived a cycle earlier; other requests proceed meanwhile. capture_miss
+// counts accepted cache misses. See nonblocking_data_if.vh for completion. Rising clk,
+// asynchronous active-low reset.
 module nonblocking_cache (
     input logic clk,
     input logic n_rst,
@@ -27,6 +45,8 @@ module nonblocking_cache (
 
     typedef logic [DIDX_W-1:0] index_t;
     typedef word_t [(1 << DBLK_W)-1:0] line_t;
+    typedef logic [(WRITE_BUFFERS > 1 ? $clog2(WRITE_BUFFERS) : 1)-1:0] buffer_index_t;
+    typedef logic [$clog2(WRITE_BUFFERS+1)-1:0] buffer_count_t;
     localparam line_beat_t LAST = line_beat_t'(LINE_BEATS - 1);
     localparam cache_state_t CLEAN = COHERENCE_PROTOCOL == MESI ? EXCLUSIVE : SHARED;
     localparam dcache_state_t FILL = LINE_BEATS == 1 ? DCACHE_FILL_HIGH : DCACHE_FILL_LOW;
@@ -106,17 +126,36 @@ module nonblocking_cache (
         return result;
     endfunction
 
+    // An accepted request that did not complete at once.
+    typedef struct packed {
+        request_t access;
+        logic retry; // look up again: uncached, an upgrade or behind a miss on its line
+        logic launched; // its fabric transaction has started
+    } slot_t;
+
+    // A dirty line on its way to memory, or a notice that a clean line left.
+    typedef struct packed {
+        logic valid;
+        logic notice; // a clean line's eviction: no transfer, and no data to supply
+        logic kept; // a clean copy stays in way of the line's set
+        way_t way;
+        logic [31:LINE_OFFSET_W] line;
+        beat_t [LINE_BEATS-1:0] data;
+    } victim_t;
+
     request_t incoming;
-    request_t head;
-    request_t tail;
-    logic occupied;
-    logic full;
+    slot_t head; // the older request
+    slot_t tail;
+    logic occupied; // head is valid
+    logic full; // head and tail are valid
     logic merged_fault;
     dcache_state_t state;
     logic filling;
     logic writing_back;
     logic flushing;
-    logic installing;
+    logic fill_waits; // transfer holds head's complete line
+    logic installing; // and it enters the cache in this cycle
+    logic granted; // head's upgrade completed on the last edge
     logic io_pending;
     logic io_done;
     word_t io_data;
@@ -124,10 +163,9 @@ module nonblocking_cache (
     logic shared_fill;
     line_beat_t beat;
     index_t scan;
-    index_t victim_set;
-    way_t victim;
-    // Write-back and refill never overlap on the bus, so they share a line buffer.
-    beat_t [LINE_BEATS-1:0] transfer;
+    beat_t [LINE_BEATS-1:0] transfer; // the line being filled
+    victim_t [WRITE_BUFFERS-1:0] victims; // oldest first, without gaps
+    buffer_index_t outgoing; // the buffer that state WB transfers
     logic maintenance;
     logic locked;
     logic lock_granted;
@@ -144,9 +182,10 @@ module nonblocking_cache (
     logic snooping;
     logic answered;
     logic lookup;
-    logic snoop_hit;
+    logic snoop_hit; // probe_hit, meaningful while a snoop command is present
     way_t snoop_way;
     logic snoop_failure;
+    logic [WRITE_BUFFERS-1:0] snoop_victim; // the buffer that holds the snooped line
     logic abort_request;
     logic snoop_busy;
 
@@ -160,22 +199,40 @@ module nonblocking_cache (
     assign port.snooped = snooping;
     assign port.snooped_address = snoop_addr;
 
+    // One lookup serves the snoop or, without one, the request behind the port.
+    request_t behind;
+    daddr_t probe_addr;
+    logic probe_hit;
+    way_t probe_way;
+    line_t probe_line;
+
+    assign behind = '{addr: daddr_t'(port.behind_address), size: port.behind_size, data: port.behind_write_data,
+        write: port.behind_write, posted: 1'b0, id: port.id};
+    assign probe_addr = snoop_busy ? snoop_addr : behind.addr;
+    assign probe_line = lines[probe_addr.idx][probe_way];
+    assign snoop_hit = probe_hit;
+    assign snoop_way = probe_way;
+
     always_comb begin
-        snoop_way = '0;
-        snoop_hit = 1'b0;
+        probe_way = '0;
+        probe_hit = 1'b0;
         for (int way = 0; way < DWAYS; way++) begin
-            if (states[snoop_addr.idx][way] != INVALID && tags[snoop_addr.idx][way] == snoop_addr.tag) begin
-                snoop_way = way_t'(way);
-                snoop_hit = 1'b1;
+            if (states[probe_addr.idx][way] != INVALID && tags[probe_addr.idx][way] == probe_addr.tag) begin
+                probe_way = way_t'(way);
+                probe_hit = 1'b1;
             end
         end
     end
 
-    // Another requester can win before the first beat. Reconsider an
-    // interrupted victim or upgrade using the peer's resulting line state.
-    assign abort_request = (lookup || snoop_failure) && snoop_hit &&
-        (writing_back || state == DCACHE_UPGRADE) &&
-        snoop_addr.idx == victim_set && snoop_way == victim;
+    for (genvar entry = 0; entry < WRITE_BUFFERS; entry++) begin : snooped_victims
+        assign snoop_victim[entry] = victims[entry].valid && !victims[entry].notice &&
+            victims[entry].line == snoop_addr[31:LINE_OFFSET_W];
+    end
+
+    // Another requester can win before the first beat. The peer's fabric takes
+    // a buffered line over, and an upgrade needs a fresh lookup.
+    assign abort_request = lookup && ((writing_back && snoop_victim != '0) ||
+        (state == DCACHE_UPGRADE && snoop_hit && snoop_addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W]));
 
     always_ff @(posedge clk or negedge n_rst) begin
         if (!n_rst) begin
@@ -193,129 +250,224 @@ module nonblocking_cache (
                 coherence.snoop_response <= SNOOP_PENDING;
             end
             else if (lookup) begin
-                coherence.snoop_line <= lines[snoop_addr.idx][snoop_way];
-                if (!snoop_hit) begin
-                    coherence.snoop_response <= SNOOP_MISS;
-                end
-                else if (states[snoop_addr.idx][snoop_way] == MODIFIED) begin
+                coherence.snoop_line <= probe_line;
+                if (snoop_hit && states[snoop_addr.idx][snoop_way] == MODIFIED) begin
                     coherence.snoop_response <= SNOOP_DIRTY;
                 end
-                else begin
+                else if (snoop_hit) begin
                     coherence.snoop_response <= SNOOP_CLEAN;
+                end
+                else begin
+                    coherence.snoop_response <= SNOOP_MISS;
+                end
+
+                for (int entry = 0; entry < WRITE_BUFFERS; entry++) begin
+                    if (snoop_victim[entry]) begin
+                        coherence.snoop_line <= victims[entry].data;
+                        coherence.snoop_response <= SNOOP_DIRTY;
+                    end
                 end
             end
         end
     end
 
-    request_t access;
+    request_t access; // the request looked up this cycle
     index_t set_index;
     logic [DWAYS-1:0] valid_ways;
     way_t replacement_way;
     way_t matched_way;
-    way_t dirty_way;
     logic resident;
-    logic dirty;
     logic usable;
     logic cached;
     logic absent_store;
     logic running;
-    logic replay;
+    logic service; // head looks up again
     logic accepted;
     logic immediate;
     logic enqueue;
-    logic finish;
-    logic service;
+    logic finish; // head completes
     logic local_hit;
-    logic complete;
-    logic write_line;
-    way_t write_way;
-    line_t result_line;
-    update_t update_kind;
+    logic behind_resident;
+    logic behind_usable;
+    logic behind_waits; // it cannot be taken in this cycle
+    request_t missing; // the accepted request that misses
+    logic missing_resident;
+    logic missing_evicted; // it hit the line that leaves in this cycle
+    request_t touching; // the request that hits
+    way_t touching_way;
+    slot_t arrival; // missing as it enters a slot
+    logic arrival_merges; // an older request is for the same line
+    logic arrival_evicted; // it hit the line that leaves in this cycle
+    logic install_conflict;
+    logic open; // the port takes a request that has no conflict with the install
+    logic joins; // the accepted request is for the arriving line
+    logic joined; // the response of such a load is due
+    logic joined_id;
+    word_t joined_data;
+    logic [1:0] joined_wait; // cycles until that response
+    logic joined_done; // before a failed refill reports a younger request
+    logic pause_held; // an access met the pause on the last edge
+    logic filled_late; // the line to install came on a late transfer
+    logic buffer_pause;
+
+    // The line that leaves the cache: head's victim, or a dirty way of the
+    // scanned set.
+    index_t evict_set;
+    way_t evict_way;
+    way_t dirty_way;
+    logic scan_dirty;
+    logic evict; // it is dirty and enters the write buffers
+    logic clean_evict; // it is clean and its notice enters the write buffers
+    victim_t evicted;
 
     assign incoming = '{addr: daddr_t'(port.address), size: port.size, data: port.write_data,
         write: port.write, posted: port.posted, id: port.id};
-    assign replay = state == DCACHE_IDLE && occupied;
-    assign access = replay ? head : incoming;
-    assign set_index = state == DCACHE_FLUSH ? scan : access.addr.idx;
+    assign service = occupied && head.retry && !head.launched && !snoop_busy && !failed;
+    assign access = service ? head.access : incoming;
+    assign set_index = access.addr.idx;
     assign cached = memory_map_pkg::is_cacheable(access.addr);
     assign absent_store = cached && access.write && !memory_map_pkg::is_reservable(access.addr);
+
+    // No access is accepted in the cycle in which a line may take the last
+    // buffer. gem5 refuses one until its next write-back leaves, and an access
+    // it refused returns a cycle later, or at once when the line came on a late
+    // transfer, whose write-back leaves before the next edge.
+    assign buffer_pause = pause_held ||
+        (installing && (WRITE_BUFFERS == 1 || victims[WRITE_BUFFERS > 1 ? WRITE_BUFFERS - 2 : 0].valid));
 
     always_ff @(posedge clk or negedge n_rst) begin
         if (!n_rst) begin
             running <= 1'b0;
+            joined <= 1'b0;
+            joined_id <= 1'b0;
+            joined_data <= '0;
+            joined_wait <= '0;
         end
         else begin
             running <= 1'b1;
+            if (joins && !port.write) begin
+                joined <= 1'b1;
+                joined_id <= port.id;
+                joined_data <= load_data(installed[incoming.addr.woff], incoming);
+                joined_wait <= 2'd2;
+            end
+            else begin
+                joined_wait <= joined_wait == '0 ? '0 : joined_wait - 1'b1;
+                joined <= joined && !joined_done;
+            end
         end
     end
 
     always_comb begin
         resident = 1'b0;
-        dirty = 1'b0;
         matched_way = '0;
-        dirty_way = '0;
         for (int way = 0; way < DWAYS; way++) begin
-            valid_ways[way] = states[set_index][way] != INVALID;
-            if (valid_ways[way] && tags[set_index][way] == access.addr.tag) begin
+            if (states[set_index][way] != INVALID && tags[set_index][way] == access.addr.tag) begin
                 matched_way = way_t'(way);
                 resident = 1'b1;
             end
-            if (states[set_index][way] == MODIFIED) begin
+        end
+    end
+
+    always_comb begin
+        dirty_way = '0;
+        scan_dirty = 1'b0;
+        for (int way = 0; way < DWAYS; way++) begin
+            valid_ways[way] = states[evict_set][way] != INVALID;
+            if (states[scan][way] == MODIFIED) begin
                 dirty_way = way_t'(way);
-                dirty = 1'b1;
+                scan_dirty = 1'b1;
             end
         end
     end
 
-    // An upgrade, same-line access or reference to the outgoing victim
-    // waits for a fresh lookup. Other ways of this set remain usable.
-    assign usable = resident && (!access.write || states[set_index][matched_way] != SHARED) &&
-        !(filling && set_index == victim_set && matched_way == victim);
-    assign port.ready = running && !snoop_busy && !maintenance && (!port.lock || !port.lock_wait) &&
-        ((state == DCACHE_IDLE && !occupied) ||
-         (filling && !full && !port.lock && cached && (port.posted || head.posted || port.id != head.id)));
+    assign evict_set = state == DCACHE_FLUSH ? scan : head.access.addr.idx;
+    assign evict_way = state == DCACHE_FLUSH ? dirty_way : replacement_way;
+    assign evict = states[evict_set][evict_way] == MODIFIED &&
+        (installing || (state == DCACHE_FLUSH && !snoop_busy));
+    assign clean_evict = installing && states[evict_set][evict_way] != MODIFIED &&
+        states[evict_set][evict_way] != INVALID;
+    assign evicted = '{
+        valid: 1'b1,
+        notice: !evict,
+        kept: state == DCACHE_FLUSH,
+        way: evict_way,
+        line: {tags[evict_set][evict_way], evict_set},
+        data: lines[evict_set][evict_way]
+    };
+
+    // The installed line replaces its victim for every lookup from the next
+    // cycle on, so a hit on the victim in this cycle is a miss.
+    assign arrival_evicted = installing && resident && set_index == evict_set && matched_way == evict_way;
+    assign usable = resident && !arrival_evicted &&
+        (!access.write || states[set_index][matched_way] != SHARED || (service && granted));
+    assign install_conflict = installing && (incoming.addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W] ||
+        (port.write && resident && matched_way == evict_way && set_index != evict_set));
+    assign open = running && !snoop_busy && !maintenance && !service && !full && !buffer_pause && (!occupied || (cached && !port.lock && (!head.retry || head.launched) && !io_pending &&
+        !io_done && (port.posted || head.access.posted || port.id != head.access.id))) &&
+        (port.posted || !joined || port.id != joined_id) && (!port.lock || !port.lock_wait);
+    // A store to a line that arrives shared needs ownership first.
+    assign joins = port.valid && open && installing && !port.lock && !absent_store &&
+        incoming.addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W] &&
+        (!port.write || head.access.write || !shared_fill);
+    assign joined_done = joined && (joined_wait == '0 || fill_error);
+    assign port.ready = open && (!install_conflict || joins);
     assign accepted = port.valid && port.ready;
     assign immediate = accepted && cached && (usable || absent_store);
-    assign enqueue = accepted && !immediate;
-    assign capture_miss = enqueue && cached && !resident;
+
+    // The request behind the port joins when its outcome differs.
+    assign behind_resident = probe_hit &&
+        !(installing && behind.addr.idx == evict_set && probe_way == evict_way);
+    assign behind_usable = behind_resident && (!behind.write || states[behind.addr.idx][probe_way] != SHARED);
+    assign behind_waits = !port.behind || !cached || port.lock || port.posted ||
+        (installing && (behind.addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W] ||
+        (behind.write && probe_hit && probe_way == evict_way && behind.addr.idx != evict_set)));
+    assign port.behind_hit = accepted && !immediate && !(joins && port.write) && behind_usable && !behind_waits;
+    assign port.behind_queued = immediate && !absent_store && !behind_usable && !behind_waits;
+    assign port.behind_data = load_data(probe_line[behind.addr.woff], behind);
+
+    assign enqueue = (accepted && !immediate && !joins) || port.behind_queued;
+    assign missing = port.behind_queued ? behind : incoming;
+    assign missing_resident = port.behind_queued ? behind_resident : resident && !arrival_evicted;
+    assign missing_evicted = port.behind_queued ? probe_hit && !behind_resident : arrival_evicted;
+    assign capture_miss = enqueue && memory_map_pkg::is_cacheable(missing.addr) && !missing_resident;
+    assign arrival_merges = occupied && !failed &&
+        missing.addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W];
+    assign arrival = '{
+        access: missing,
+        retry: !memory_map_pkg::is_cacheable(missing.addr) || arrival_merges || missing_resident,
+        launched: 1'b0
+    };
 
     // A fill, upgrade or IO result crosses a register before reaching the core.
-    assign service = replay && !snoop_busy && !installing && !failed && !io_done && !io_pending;
-    assign local_hit = (immediate && !absent_store) || (service && cached && usable);
+    assign local_hit = (immediate && !absent_store) || (service && cached && usable) || port.behind_hit;
+    assign touching = port.behind_hit ? behind : access;
+    assign touching_way = port.behind_hit ? probe_way : matched_way;
     assign finish = installing || failed || io_done || (service && cached && usable);
-    assign complete = immediate || finish;
-    assign port.response = complete && !access.posted;
-    assign port.response_id = access.id;
-    assign port.fault = (failed && !head.posted) || (immediate && absent_store);
-    assign result_line = installing ? line_t'(transfer) : lines[set_index][matched_way];
-    assign port.read_data = load_data(io_done ? io_data : result_line[access.addr.woff], access);
+    assign port.hit = (immediate || (joins && port.write)) && !port.posted;
+    assign port.hit_fault = absent_store;
+    assign port.hit_data = load_data(lines[set_index][matched_way][access.addr.woff], access);
+    assign port.response = (finish && !head.access.posted) || joined_done;
+    assign port.response_id = joined_done ? joined_id : head.access.id;
+    assign port.response_fault = failed;
 
-    // A second target for this line uses the installed data, including the
-    // first store's bytes. A failed refill faults both targets without retry.
-    always_ff @(posedge clk or negedge n_rst) begin
-        if (!n_rst) begin
-            occupied <= 1'b0;
-            full <= 1'b0;
-            head <= '0;
-            tail <= '0;
+    line_t installed; // the arriving line with head's store merged
+    line_t written; // and with that of a request that joins
+    word_t response_word;
+
+    assign installed = head.access.write ? merge(line_t'(transfer), head.access) : line_t'(transfer);
+    assign written = joins && incoming.write ? merge(installed, incoming) : installed;
+
+    always_comb begin
+        response_word = lines[set_index][matched_way][head.access.addr.woff];
+        if (installing) begin
+            response_word = line_t'(transfer) >> (32 * head.access.addr.woff);
         end
-        else if (finish) begin
-            occupied <= full;
-            head <= tail;
-            full <= 1'b0;
-        end
-        else if (enqueue) begin
-            if (occupied) begin
-                tail <= incoming;
-                full <= 1'b1;
-            end
-            else begin
-                head <= incoming;
-                occupied <= 1'b1;
-            end
+        else if (io_done) begin
+            response_word = io_data;
         end
     end
-    assign merged_fault = failed && full && line_base(head.addr) == line_base(tail.addr);
+    assign port.response_data = joined_done ? joined_data : load_data(response_word, head.access);
 
     // Locks follow all earlier stores into the cache. The bus sees a low
     // cycle between locks even when the hart immediately starts another.
@@ -331,7 +483,8 @@ module nonblocking_cache (
         end
         else begin
             lock_granted <= locked && !release_lock && !coherence.lock_wait;
-            lock_done <= locked && port.lock && complete && access.write;
+            lock_done <= locked && port.lock &&
+                ((accepted && immediate && incoming.write) || (finish && head.access.write));
             if (locked) begin
                 if (release_lock) begin
                     locked <= 1'b0;
@@ -344,15 +497,63 @@ module nonblocking_cache (
         end
     end
 
-    assign write_line = installing || (local_hit && access.write);
-    assign write_way = installing ? victim : matched_way;
+    // Replacement takes one update per cycle. A hit in the cycle that installs
+    // a line updates it afterwards, as the younger event. gem5 stamps both
+    // accesses of a pair with one tick, and its LRU evicts the lower way of a
+    // tie. So when the access behind a port hit will hit a lower way of the
+    // same set, that way is touched first and the port's way on the next
+    // edge, in place of the paired access's own touch.
+    logic touch_waits;
+    index_t touch_set;
+    way_t touch_way;
+    logic pair_lower; // the access behind this port hit will hit a lower way of its set
+    logic touched_early; // the access behind the port was touched on the last edge
+    index_t early_set;
+    way_t early_way;
+    logic early_match; // this hit is the access touched on the last edge
+    update_t update_kind;
+    index_t update_set;
+    way_t update_way;
+
+    assign pair_lower = POLICY == LRU && immediate && !absent_store && behind_usable && !behind_waits &&
+        !snoop_busy && !installing && !touch_waits && behind.addr.idx == set_index && probe_way < matched_way;
+    assign early_match = touched_early && local_hit && touching.addr.idx == early_set && touching_way == early_way;
+
     always_comb begin
         update_kind = IDLE;
-        if (installing && !resident) begin
+        update_set = touching.addr.idx;
+        update_way = pair_lower ? probe_way : touching_way;
+        if (installing) begin
             update_kind = INSERT;
+            update_set = evict_set;
+            update_way = evict_way;
         end
-        else if (installing || local_hit) begin
+        else if (touch_waits) begin
             update_kind = TOUCH;
+            update_set = touch_set;
+            update_way = touch_way;
+        end
+        else if (local_hit) begin
+            update_kind = TOUCH;
+        end
+    end
+
+    always_ff @(posedge clk or negedge n_rst) begin
+        if (!n_rst) begin
+            touch_waits <= 1'b0;
+            touch_set <= '0;
+            touch_way <= '0;
+            touched_early <= 1'b0;
+            early_set <= '0;
+            early_way <= '0;
+        end
+        else begin
+            touch_waits <= pair_lower || (local_hit && !early_match && (installing || touch_waits));
+            touch_set <= touching.addr.idx;
+            touch_way <= touching_way;
+            touched_early <= pair_lower;
+            early_set <= set_index;
+            early_way <= probe_way;
         end
     end
 
@@ -366,32 +567,27 @@ module nonblocking_cache (
     ) replacement (
         .clk(clk),
         .n_rst(n_rst),
-        .lookup_set(set_index),
+        .lookup_set(evict_set),
         .valid_ways(valid_ways),
         .victim_way(replacement_way),
         .update_kind(update_kind),
-        .update_set(set_index),
-        .update_way(write_way)
+        .update_set(update_set),
+        .update_way(update_way)
     );
 
     logic wb_error;
     logic wb_done;
     logic fill_error;
+    logic fill_done; // the last beat of a successful fill
     logic lost_store;
-    logic launch_wb;
-    logic launch_fill;
-    logic launch_upgrade;
-    way_t target_way;
-    word_t target_address;
-    beat_t [LINE_BEATS-1:0] target_data;
-    line_beat_t next_beat;
 
     assign wb_error = writing_back && !cache_bus.data_wait && cache_bus.data_error;
     assign wb_done = wb_error || (state == DCACHE_WB_HIGH && !cache_bus.data_wait);
     assign fill_error = filling && !cache_bus.data_wait && cache_bus.data_error;
-    assign lost_store = fill_error && (head.posted ||
-        (full && tail.posted && line_base(tail.addr) == line_base(head.addr)) ||
-        (enqueue && incoming.posted && line_base(incoming.addr) == line_base(head.addr)));
+    assign fill_done = state == DCACHE_FILL_HIGH && !cache_bus.data_wait && !cache_bus.data_error;
+    assign lost_store = fill_error && (head.access.posted ||
+        (full && tail.access.posted && tail.access.addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W]) ||
+        (enqueue && missing.posted && arrival_merges));
 
     always_ff @(posedge clk or negedge n_rst) begin
         if (!n_rst) begin
@@ -409,15 +605,248 @@ module nonblocking_cache (
         end
     end
 
-    // The line buffer keeps a partial fill invisible, even after an error.
-    // A successful write-back leaves a clean copy until replacement.
-    for (genvar way = 0; way < DWAYS; way++) begin : ways
-        always_ff @(posedge clk) begin
-            if (write_line && write_way == way_t'(way)) begin
-                tags[set_index][way] <= access.addr.tag;
-                lines[set_index][way] <= access.write ? merge(result_line, access) : result_line;
+    // Write buffers, shared in order by dirty victims and clean eviction
+    // notices as in gem5's write queue. Entries leave when their transfer ends,
+    // a snoop takes the line or, for a notice, when it is sent, and a new entry
+    // follows the ones that stay. A launch reads this list, so a victim can
+    // start its transfer on the edge it arrives.
+    victim_t [WRITE_BUFFERS-1:0] victims_next;
+    buffer_count_t victims_left;
+    logic dirty_waits; // a dirty victim stays or arrives on this edge
+    logic notice_sent;
+    buffer_index_t notice_entry;
+    logic pair_sent; // the entry behind it leaves too
+
+    always_comb begin : next_victims
+        victims_next = '0;
+        victims_left = '0;
+        for (int entry = 0; entry < WRITE_BUFFERS; entry++) begin
+            if (victims[entry].valid && !(wb_done && outgoing == buffer_index_t'(entry)) &&
+                    !(lookup && snoop_victim[entry]) && !(notice_sent && notice_entry == buffer_index_t'(entry)) &&
+                    !(pair_sent && entry == int'(notice_entry) + 1)) begin
+                victims_next[buffer_index_t'(victims_left)] = victims[entry];
+                victims_left = victims_left + 1'b1;
             end
         end
+
+        if (evict || clean_evict) begin
+            victims_next[buffer_index_t'(victims_left)] = evicted;
+            victims_left = victims_left + 1'b1;
+        end
+    end
+
+    always_comb begin
+        dirty_waits = evict;
+        for (int entry = 0; entry < WRITE_BUFFERS; entry++) begin
+            if (victims[entry].valid && !victims[entry].notice && !(wb_done && outgoing == buffer_index_t'(entry)) &&
+                    !(lookup && snoop_victim[entry])) begin
+                dirty_waits = 1'b1;
+            end
+        end
+    end
+
+    // Fabric arbitration on every edge that leaves the channel free. A miss
+    // needs a free buffer for the victim it will find.
+    logic fabric_free;
+    logic head_waits; // a known miss that has not started
+    logic tail_waits;
+    logic arrival_left; // a miss accepted in this cycle that no older one precedes
+    logic arrival_waits;
+    logic wanted; // a miss wants the fabric
+    request_t wanted_access;
+    logic conflict; // its line is in a write buffer
+    buffer_index_t conflict_entry;
+    logic notice_conflict; // its line has a notice waiting
+    logic notice_needed; // that notice is sent
+    buffer_index_t notice_conflict_entry;
+    logic buffers_full;
+    logic fill_victim; // the arriving line displaces a valid one
+    buffer_index_t launch_entry;
+    logic buffer_free;
+    logic launch_wb;
+    logic launch_fill;
+    logic launch_direct; // head's uncached access or upgrade
+    logic channel_late; // gem5 sent the transfer on the channel after its cycle's edge
+    logic notice_took_channel; // a notice held back a launch on the last edge
+    logic wanted_before; // a miss was left waiting for the fabric on the last edge
+    logic starting; // the first cycle of a write-back
+    logic refused; // gem5's memory turned a request away earlier in this transfer
+    logic dirty_first; // a dirty victim is the oldest entry to send
+    logic victim_refused; // it asked for the channel during this transfer, before any miss left waiting
+    logic victim_refused_r;
+    logic transfer_ends;
+    logic notice_ahead; // a notice takes the edge an on-time transfer ends on
+    logic late_end; // a late transfer ends on this edge, and no notice is sent
+    logic newcomer; // the miss became ready on the edge a late transfer ends, behind a waiting victim
+
+    assign fabric_free = !snoop_busy && ((state == DCACHE_IDLE && !io_pending) || fill_done || fill_error ||
+        (wb_done && !flushing) || state == DCACHE_FLUSH);
+    assign head_waits = occupied && !head.retry && !head.launched;
+    assign tail_waits = full && head.launched && !tail.retry && !tail.launched;
+    // A miss accepted on the edge a transfer ends is in time for it when a dirty
+    // victim already waits for the channel, or behind a late transfer.
+    assign arrival_left = enqueue && !arrival.retry && (!occupied || head.launched);
+    assign arrival_waits = (state == DCACHE_IDLE || dirty_waits || channel_late) && arrival_left && !missing_evicted;
+    assign wanted = head_waits || tail_waits || arrival_waits;
+
+    always_comb begin
+        wanted_access = missing;
+        if (head_waits) begin
+            wanted_access = head.access;
+        end
+        else if (tail_waits) begin
+            wanted_access = tail.access;
+        end
+    end
+
+    // A miss on a line with a waiting notice sends the notice first, in the
+    // same cycle unless the channel is busy and has refused a dirty victim:
+    // gem5's queue then sends nothing until the transfer ends. Full buffers send
+    // their oldest entry instead, whatever line the miss needs. The oldest
+    // entry, not counting a victim already on the channel, is sent when it is a
+    // notice and no miss accepted on an earlier edge waits, or when the buffers
+    // are full and the channel is free. gem5 frees a victim's buffer as it sends
+    // the line, and finds a new miss ready only after its lookup.
+    logic [WRITE_BUFFERS > 1 ? $clog2(WRITE_BUFFERS) : 1:0] oldest_waiting;
+    victim_t oldest_entry;
+    victim_t second_entry;
+
+    assign oldest_waiting = writing_back && outgoing == '0 ? 1 : 0;
+    assign oldest_entry = oldest_waiting < WRITE_BUFFERS ? victims[oldest_waiting] : '0;
+    assign second_entry = int'(oldest_waiting) + 1 < WRITE_BUFFERS ? victims[int'(oldest_waiting) + 1] : '0;
+    always_comb begin
+        notice_conflict = 1'b0;
+        notice_conflict_entry = '0;
+        for (int entry = 0; entry < WRITE_BUFFERS; entry++) begin
+            if (victims[entry].valid && victims[entry].notice &&
+                    victims[entry].line == wanted_access.addr[31:LINE_OFFSET_W]) begin
+                notice_conflict = 1'b1;
+                notice_conflict_entry = buffer_index_t'(entry);
+            end
+        end
+    end
+
+    // A dirty victim asks for the channel once the older notices have left. In
+    // the first cycle of an on-time write-back its data holds gem5's crossbar,
+    // so memory refuses no request before the next cycle.
+    assign dirty_first = oldest_entry.valid && !oldest_entry.notice;
+    assign victim_refused = victim_refused_r ||
+        (!(starting && !channel_late) && dirty_first && (!wanted_before || buffers_full));
+
+    // gem5 counts a fill's victim from the cycle its line arrives, and drops
+    // a victim's buffer as it sends the line.
+    assign fill_victim = fill_done && states[head.access.addr.idx][replacement_way] != INVALID;
+    assign buffers_full = (victims[WRITE_BUFFERS-1].valid && !writing_back) ||
+        (fill_victim && (WRITE_BUFFERS == 1 || victims[WRITE_BUFFERS > 1 ? WRITE_BUFFERS - 2 : 0].valid));
+    assign newcomer = channel_late && (fill_done || wb_done) && !wanted_before && dirty_first;
+    assign notice_needed = wanted && !newcomer && notice_conflict && (fabric_free ? !buffers_full : !victim_refused);
+    assign notice_sent = notice_needed || (oldest_entry.valid && oldest_entry.notice &&
+        (!(head_waits || tail_waits) || (buffers_full && fabric_free)));
+    // gem5's crossbar takes one notice on the clock edge and one after it. A miss
+    // that becomes ready on that edge goes ahead of the second.
+    assign pair_sent = notice_sent && !notice_needed && second_entry.valid && second_entry.notice &&
+        !(head_waits || tail_waits || arrival_left);
+    assign notice_entry = notice_needed ? notice_conflict_entry : buffer_index_t'(oldest_waiting);
+
+    always_comb begin
+        conflict = 1'b0;
+        conflict_entry = '0;
+        for (int entry = 0; entry < WRITE_BUFFERS; entry++) begin
+            if (victims_next[entry].valid && !victims_next[entry].notice &&
+                    victims_next[entry].line == wanted_access.addr[31:LINE_OFFSET_W]) begin
+                conflict = 1'b1;
+                conflict_entry = buffer_index_t'(entry);
+            end
+        end
+    end
+
+    assign buffer_free = victims_left + buffer_count_t'(fill_done) < buffer_count_t'(WRITE_BUFFERS);
+    assign launch_direct = service && fabric_free && state == DCACHE_IDLE && (!cached || (resident && !usable));
+    // gem5 sends one packet per tick, so a transfer that follows a notice on
+    // the edge a transfer ends leaves after the edge, and memory frees after
+    // the edge when it ends. Each such transfer here starts a cycle later
+    // instead. A miss on an idle channel starts a cycle ahead of gem5's send,
+    // so a notice beside it already precedes it. At the end of a late
+    // transfer only requests that waited on the last edge compete, so a
+    // waiting dirty victim goes before a miss that became ready on this edge,
+    // the oldest one also when that miss needs a line further back.
+    // A notice sent there keeps gem5's crossbar busy only up to the next edge,
+    // where every request competes and the transfer is on time. A request that
+    // memory first refuses in the late transfer's last cycle does the same.
+    assign transfer_ends = fill_done || fill_error || wb_done;
+    assign late_end = channel_late && !notice_sent && (fill_done || wb_done);
+    assign notice_ahead = notice_sent && transfer_ends && !(channel_late && (fill_done || wb_done));
+    assign launch_fill = fabric_free && !notice_ahead && wanted && !conflict && buffer_free && !newcomer;
+    assign launch_wb = fabric_free && !notice_ahead && !launch_direct && !launch_fill && victims_left != '0 &&
+        !victims_next[launch_entry].notice;
+    // A notice sent on this edge leaves the buffers with room for one more.
+    assign launch_entry = wanted && conflict && !newcomer && (!buffers_full || notice_sent) ? conflict_entry : '0;
+
+    // Slots. finish removes head; a launch marks the slot it serves.
+    slot_t head_marked;
+    slot_t tail_marked;
+    slot_t arrival_marked;
+
+    always_comb begin : mark_slots
+        head_marked = head;
+        tail_marked = tail;
+        arrival_marked = arrival;
+        if (launch_direct || (launch_fill && head_waits)) begin
+            head_marked.launched = 1'b1;
+        end
+        else if (state == DCACHE_UPGRADE && (abort_request || !coherence.upgrade_wait)) begin
+            head_marked.launched = 1'b0;
+        end
+        else if (service && cached && !resident) begin
+            head_marked.retry = 1'b0;
+        end
+        tail_marked.launched = tail.launched || (launch_fill && !head_waits && tail_waits);
+        arrival_marked.launched = launch_fill && !head_waits && !tail_waits;
+    end
+
+    always_ff @(posedge clk or negedge n_rst) begin
+        if (!n_rst) begin
+            occupied <= 1'b0;
+            full <= 1'b0;
+            head <= '0;
+            tail <= '0;
+        end
+        else if (finish) begin
+            occupied <= full || enqueue;
+            full <= 1'b0;
+            head <= full ? tail_marked : arrival_marked;
+        end
+        else begin
+            head <= occupied ? head_marked : arrival_marked;
+            tail <= full ? tail_marked : arrival_marked;
+            occupied <= occupied || enqueue;
+            full <= full || (occupied && enqueue);
+        end
+    end
+
+    // A failed refill faults a second request for its line without a retry.
+    assign merged_fault = failed && full &&
+        tail.access.addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W];
+
+    // transfer keeps a partial fill invisible, even after an error. A clean
+    // copy that its write-back loses becomes invalid.
+    for (genvar way = 0; way < DWAYS; way++) begin : ways
+        logic installs;
+        logic stores;
+
+        assign installs = installing && evict_way == way_t'(way);
+        assign stores = local_hit && touching.write && touching_way == way_t'(way);
+
+        always_ff @(posedge clk) begin
+            if (installs) begin
+                tags[evict_set][way] <= head.access.addr.tag;
+                lines[evict_set][way] <= written;
+            end
+            else if (stores) begin
+                lines[touching.addr.idx][way] <= merge(lines[touching.addr.idx][way], touching);
+            end
+        end
+
         for (genvar idx = 0; idx < NUM_SETS; idx++) begin : sets
             always_ff @(posedge clk or negedge n_rst) begin
                 if (!n_rst) begin
@@ -427,38 +856,32 @@ module nonblocking_cache (
                     snoop_addr.idx == index_t'(idx) && snoop_way == way_t'(way)) begin
                     states[idx][way] <= command == SNOOP_READ ? SHARED : INVALID;
                 end
-                else if (wb_done && victim_set == index_t'(idx) && victim == way_t'(way)) begin
-                    states[idx][way] <= wb_error ? INVALID : CLEAN;
-                end
-                else if (write_line && set_index == index_t'(idx) && write_way == way_t'(way)) begin
-                    if (access.write) begin
+                else if (installs && evict_set == index_t'(idx)) begin
+                    if (head.access.write || (joins && incoming.write)) begin
                         states[idx][way] <= MODIFIED;
                     end
                     else begin
                         states[idx][way] <= shared_fill ? SHARED : CLEAN;
                     end
                 end
+                else if (stores && touching.addr.idx == index_t'(idx)) begin
+                    states[idx][way] <= MODIFIED;
+                end
+                else if (evict && evicted.kept && evict_set == index_t'(idx) && evict_way == way_t'(way)) begin
+                    states[idx][way] <= CLEAN;
+                end
+                else if (wb_error && victims[outgoing].kept && index_t'(victims[outgoing].line) == index_t'(idx) &&
+                    victims[outgoing].way == way_t'(way)) begin
+                    states[idx][way] <= INVALID;
+                end
             end
         end
     end
 
-    always_comb begin
-        target_way = replacement_way;
-        if (state == DCACHE_FLUSH) begin
-            target_way = dirty_way;
-        end
-        else if (resident) begin
-            target_way = matched_way;
-        end
-    end
-    assign target_data = lines[set_index][target_way];
-    assign target_address = {tags[set_index][target_way], set_index, {LINE_OFFSET_W{1'b0}}};
-    assign launch_wb = (state == DCACHE_FLUSH && !snoop_busy && dirty) ||
-        (service && cached && !resident && states[set_index][target_way] == MODIFIED);
-    assign launch_fill = service && cached && !resident && !launch_wb;
-    assign launch_upgrade = service && cached && resident && !usable;
-    assign next_beat = beat + 1'b1;
+    line_beat_t next_beat;
 
+    assign next_beat = beat + 1'b1;
+    assign installing = fill_waits && !snoop_busy;
     assign cache_bus.data_read = memory_request_r.read;
     assign cache_bus.data_write = memory_request_r.write;
     assign cache_bus.data_address = {memory_request_r.address, 3'b0};
@@ -468,19 +891,29 @@ module nonblocking_cache (
     assign port.flushed = state == DCACHE_CLEAN && port.halt;
     assign port.clean_done = state == DCACHE_CLEAN && port.clean && !port.halt;
 
-    // IDLE replays the oldest slot after eviction or snoop withdrawal.
-    // WB and FILL hold a beat through wait. HIGH denotes the last beat.
-    // FLUSH revisits the same set until every modified way is clean.
+    // IDLE leaves the channel free or runs an uncached beat (io_pending). WB
+    // and FILL hold a beat through wait, HIGH the last one; their last edge can
+    // launch the next transfer. UPGRADE waits for ownership and returns head to
+    // its lookup. FLUSH revisits a set until every modified way is clean.
     always_ff @(posedge clk or negedge n_rst) begin
         if (!n_rst) begin
             state <= DCACHE_IDLE;
             memory_request_r <= '0;
             beat <= '0;
-            victim <= '0;
-            victim_set <= '0;
+            victims <= '0;
+            pause_held <= 1'b0;
+            filled_late <= 1'b0;
+            outgoing <= '0;
+            channel_late <= 1'b0;
+            notice_took_channel <= 1'b0;
+            victim_refused_r <= 1'b0;
+            refused <= 1'b0;
+            starting <= 1'b0;
+            wanted_before <= 1'b0;
             transfer <= '0;
             shared_fill <= 1'b0;
-            installing <= 1'b0;
+            fill_waits <= 1'b0;
+            granted <= 1'b0;
             failed <= 1'b0;
             io_pending <= 1'b0;
             io_done <= 1'b0;
@@ -489,37 +922,72 @@ module nonblocking_cache (
             scan <= '0;
         end
         else begin
-            installing <= 1'b0;
+            victims <= victims_next;
+            pause_held <= (evict || clean_evict) && port.valid && !filled_late &&
+                victims_left == buffer_count_t'(WRITE_BUFFERS);
+            if (fill_done) begin
+                filled_late <= channel_late;
+            end
+            notice_took_channel <= notice_ahead && !pair_sent && (wanted || dirty_waits);
+            if (launch_fill) begin
+                wanted_before <= head_waits && (full ? !tail.retry : enqueue && !arrival.retry);
+            end
+            else begin
+                wanted_before <= wanted || arrival_left;
+            end
+            starting <= launch_wb;
+            victim_refused_r <= !fabric_free && victim_refused;
+            refused <= !fabric_free && (refused || ((wanted_before || dirty_first) && !notice_sent));
+            if (launch_fill || launch_wb) begin
+                channel_late <= notice_took_channel || (late_end && refused);
+            end
+            if (notice_sent && notice_entry < outgoing) begin
+                outgoing <= pair_sent ? outgoing - buffer_index_t'(2) : outgoing - 1'b1;
+            end
+            fill_waits <= fill_done || (fill_waits && !installing);
+            granted <= state == DCACHE_UPGRADE && !coherence.upgrade_wait && !abort_request;
             io_done <= 1'b0;
-            failed <= merged_fault;
+            failed <= merged_fault || fill_error;
+            if (filling && !cache_bus.data_wait) begin
+                transfer[beat] <= cache_bus.data_read_data;
+                shared_fill <= coherence.shared;
+            end
+
             if (abort_request) begin
                 memory_request_r <= '0;
                 state <= flushing ? DCACHE_FLUSH : DCACHE_IDLE;
             end
-            else if (launch_wb || launch_fill || launch_upgrade) begin
-                victim <= target_way;
-                victim_set <= set_index;
-                transfer <= target_data;
+            else if (launch_fill) begin
+                state <= FILL;
                 beat <= '0;
+                memory_request_r.read <= 1'b1;
+                memory_request_r.write <= 1'b0;
+                memory_request_r.kind <= wanted_access.write ? COHERENT_READ_EXCLUSIVE : COHERENT_READ;
+                memory_request_r.address <= cache_beat_address_t'(line_base(wanted_access.addr) >> 3);
                 memory_request_r.mask <= '1;
-                memory_request_r.read <= launch_fill;
-                memory_request_r.write <= launch_wb;
-                memory_request_r.data <= target_data[0];
-                if (launch_wb) begin
-                    state <= WRITEBACK;
-                    memory_request_r.kind <= COHERENT_WRITEBACK;
-                    memory_request_r.address <= target_address[31:3];
-                end
-                else begin
-                    memory_request_r.address <= cache_beat_address_t'(line_base(head.addr) >> 3);
-                    if (launch_upgrade) begin
-                        state <= DCACHE_UPGRADE;
-                        memory_request_r.kind <= COHERENT_UPGRADE;
-                    end
-                    else begin
-                        state <= FILL;
-                        memory_request_r.kind <= head.write ? COHERENT_READ_EXCLUSIVE : COHERENT_READ;
-                    end
+            end
+            else if (launch_wb) begin
+                state <= WRITEBACK;
+                beat <= '0;
+                outgoing <= launch_entry;
+                memory_request_r.read <= 1'b0;
+                memory_request_r.write <= 1'b1;
+                memory_request_r.kind <= COHERENT_WRITEBACK;
+                memory_request_r.address <= cache_beat_address_t'({victims_next[launch_entry].line,
+                    {LINE_OFFSET_W{1'b0}}} >> 3);
+                memory_request_r.mask <= '1;
+                memory_request_r.data <= victims_next[launch_entry].data[0];
+            end
+            else if (launch_direct) begin
+                memory_request_r.read <= !cached && !head.access.write;
+                memory_request_r.write <= !cached && head.access.write;
+                memory_request_r.kind <= cached ? COHERENT_UPGRADE : COHERENT_NONE;
+                memory_request_r.address <= head.access.addr[31:3];
+                memory_request_r.mask <= access_mask(head.access);
+                memory_request_r.data <= beat_t'(head.access.data) << (8 * head.access.addr[2:0]);
+                io_pending <= !cached;
+                if (cached) begin
+                    state <= DCACHE_UPGRADE;
                 end
             end
             else begin
@@ -530,18 +998,9 @@ module nonblocking_cache (
                             io_pending <= 1'b0;
                             io_done <= 1'b1;
                             failed <= cache_bus.data_error;
-                            io_data <= cache_bus.data_read_data[head.addr.woff[0]*32 +: 32];
+                            io_data <= cache_bus.data_read_data[head.access.addr.woff[0]*32 +: 32];
                         end
-                        else if (service && !cached) begin
-                            io_pending <= 1'b1;
-                            memory_request_r.kind <= COHERENT_NONE;
-                            memory_request_r.read <= !head.write;
-                            memory_request_r.write <= head.write;
-                            memory_request_r.address <= head.addr[31:3];
-                            memory_request_r.mask <= access_mask(head);
-                            memory_request_r.data <= beat_t'(head.data) << (8 * head.addr[2:0]);
-                        end
-                        else if (!occupied && maintenance) begin
+                        else if (!occupied && maintenance && victims_left == '0) begin
                             state <= DCACHE_FLUSH;
                             flushing <= 1'b1;
                             scan <= '0;
@@ -551,7 +1010,6 @@ module nonblocking_cache (
                     DCACHE_UPGRADE: begin
                         if (!coherence.upgrade_wait) begin
                             state <= DCACHE_IDLE;
-                            installing <= 1'b1;
                             memory_request_r <= '0;
                         end
                     end
@@ -564,7 +1022,7 @@ module nonblocking_cache (
                         else if (!cache_bus.data_wait) begin
                             beat <= next_beat;
                             memory_request_r.address <= memory_request_r.address + 1'b1;
-                            memory_request_r.data <= transfer[next_beat];
+                            memory_request_r.data <= victims[outgoing].data[next_beat];
                             if (next_beat == LAST) begin
                                 state <= DCACHE_WB_HIGH;
                             end
@@ -572,27 +1030,21 @@ module nonblocking_cache (
                     end
 
                     DCACHE_FILL_LOW, DCACHE_FILL_HIGH: begin
-                        if (!cache_bus.data_wait) begin
-                            transfer[beat] <= cache_bus.data_read_data;
-                            if (fill_error || state == DCACHE_FILL_HIGH) begin
-                                state <= DCACHE_IDLE;
-                                memory_request_r <= '0;
-                                failed <= fill_error;
-                                installing <= !fill_error;
-                                shared_fill <= coherence.shared;
-                            end
-                            else begin
-                                beat <= next_beat;
-                                memory_request_r.address <= memory_request_r.address + 1'b1;
-                                if (next_beat == LAST) begin
-                                    state <= DCACHE_FILL_HIGH;
-                                end
+                        if (fill_done || fill_error) begin
+                            state <= DCACHE_IDLE;
+                            memory_request_r <= '0;
+                        end
+                        else if (!cache_bus.data_wait) begin
+                            beat <= next_beat;
+                            memory_request_r.address <= memory_request_r.address + 1'b1;
+                            if (next_beat == LAST) begin
+                                state <= DCACHE_FILL_HIGH;
                             end
                         end
                     end
 
                     DCACHE_FLUSH: begin
-                        if (!snoop_busy && !dirty) begin
+                        if (!snoop_busy && !scan_dirty) begin
                             if (&scan) begin
                                 state <= DCACHE_CLEAN;
                             end
@@ -626,6 +1078,12 @@ module nonblocking_cache (
     end
 
     always @(posedge clk) begin
+        if (n_rst) begin
+            assert (!(joined_done && finish))
+            else begin
+                $fatal(1, "Two responses in one cycle");
+            end
+        end
         if (n_rst && accepted && port.posted) begin
             assert (port.write && !port.lock && memory_map_pkg::is_reservable(port.address))
             else begin
