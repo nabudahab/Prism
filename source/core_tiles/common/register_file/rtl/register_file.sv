@@ -11,7 +11,7 @@
 // and RESET_MODE="none".
 // BANKED_RAM keeps the words in RAM without a reset for any number of write
 // ports and any RESET_MODE: one bank per write port, with one copy of the bank
-// per read port, so each array has one write and one asynchronous read.
+// per read port, so each RAM has one write and one unclocked read.
 // WRITE_PORTS flip-flops per register mark the bank that holds its last write;
 // the clear modes clear the marks, not the words. Constants occupy the first
 // bank, so INIT_RAM_CONSTANTS does not combine with it.
@@ -182,29 +182,27 @@ module register_file #(
                 !CONSTANT_MASK[INDEX_WIDTH'(rfif.write_address[port_index])];
 
             for (genvar reader = 0; reader < READ_PORTS; reader++) begin : read_copy
-                logic [DATA_WIDTH-1:0] storage [REGISTER_COUNT-1:0];
-
                 // A write during reset may reach the RAM; the cleared holder hides it.
-                always_ff @(posedge clk) begin
-                    if (write_allowed[port_index]) begin
-                        storage[INDEX_WIDTH'(rfif.write_address[port_index])] <= rfif.write_data[port_index];
-                    end
-                end
-
-                // Constants are never written, so bank 0 keeps these values. The holder
-                // hides every other word until its first write.
-                for (genvar index = 0; index < REGISTER_COUNT; index++) begin : initial_word
-                    if (port_index == 0 && CONSTANT_MASK[index]) begin : constant
-                        initial storage[index] = constant_value(index);
-                    end
-                end
-
-                assign bank_read[reader][port_index] = storage[INDEX_WIDTH'(rfif.read_address[reader])];
+                // Constants are never written, so bank 0 keeps its initial values of
+                // them. The holder hides every other word until its first write.
+                lut_ram #(
+                    .WIDTH(DATA_WIDTH),
+                    .ADDRESS_WIDTH(INDEX_WIDTH),
+                    .INITIAL_COUNT(REGISTER_COUNT),
+                    .INITIAL_WORDS(initial_words())
+                ) words (
+                    .clk(clk),
+                    .write_enable(write_allowed[port_index]),
+                    .write_address(INDEX_WIDTH'(rfif.write_address[port_index])),
+                    .write_data(rfif.write_data[port_index]),
+                    .read_address(INDEX_WIDTH'(rfif.read_address[reader])),
+                    .read_data(bank_read[reader][port_index])
+                );
             end
 
 `ifndef SYNTHESIS
             for (genvar index = 0; index < REGISTER_COUNT; index++) begin : word_view
-                assign bank_words[index][port_index] = read_copy[0].storage[index];
+                assign bank_words[index][port_index] = read_copy[0].words.storage[index];
             end
 `endif
         end

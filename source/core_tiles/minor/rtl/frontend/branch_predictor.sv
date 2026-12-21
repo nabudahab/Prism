@@ -53,7 +53,7 @@
 // gem5 bounds no record count: a correctly predicted fall-through branch gets
 // no outcome and stays until a younger branch's outcome commits it.
 //
-// Record fields read by slot are in distributed RAM, in two banks by the low
+// Record fields read by slot are in LUT RAM, in two banks by the low
 // id bit, so a group's two consecutive records write one slot of each bank;
 // the fields that every slot compares at once are in flip-flops.
 //
@@ -136,7 +136,6 @@ module branch_predictor #(
     localparam int ID_W = PREDICTOR_ID_W - 1;
     localparam int COUNTER_INDEX_W = $clog2(BP_COUNTERS) - PC_ZERO_BITS;
     localparam int COUNTERS_PER_WORD = 4;
-    localparam int COUNTER_WORDS = (BP_COUNTERS >> PC_ZERO_BITS) / COUNTERS_PER_WORD;
     localparam int BTB_SET_BITS = $clog2(BTB_ENTRIES);
     localparam int BTB_INDEX_W = BTB_SET_BITS - PC_ZERO_BITS;
     localparam int BTB_TAG_W = 16;
@@ -237,18 +236,18 @@ module branch_predictor #(
     // reset value 0, so the table itself needs no reset. One word is written
     // per cycle. Each lookup lane has a read port and the table's update one.
     localparam bit USE_BANKED_BTB = BANKED_BTB && (BUILT_LANES == 2) && (BTB_INDEX_W >= 4);
-    (* ram_style = "distributed" *) counter_word_t counter_words [COUNTER_WORDS];
+    counter_word_t table_stored_word; // the word of table_index, meaningful once written
 
-    // Valid bits of both tables are in distributed RAM, a group of entries per
+    // Valid bits of both tables are in LUT RAM, a group of entries per
     // word. A flip-flop per group says that its word is written since the
     // reset; until then the word is read as zero. A table write therefore
     // writes the group's whole word.
-    (* ram_style = "distributed" *) word_mask_t word_masks [1 << (WORD_INDEX_W - WORD_GROUP_W)];
-    (* ram_style = "distributed" *) btb_mask_t btb_masks [1 << (BTB_INDEX_W - BTB_GROUP_W)];
+    word_mask_t table_stored_mask; // the mask of table_index's group
+    btb_mask_t btb_stored_mask; // the mask of the written BTB entry's group
     logic [(1 << (WORD_INDEX_W - WORD_GROUP_W))-1:0] word_group_written;
     logic [(1 << (BTB_INDEX_W - BTB_GROUP_W))-1:0] btb_group_written;
 
-    // RAS addresses are in distributed RAM, in two banks by the low index
+    // RAS addresses are in LUT RAM, in two banks by the low index
     // bit. A cycle can push two consecutive entries, one per bank, and
     // restore a third entry of either bank, so pushes and restores write
     // separate memories and ras_restored says which one holds an entry.
@@ -533,6 +532,21 @@ module branch_predictor #(
     logic [LANES-1:0] lane_btb_tag_hit;
     word_t [3:0] consec_bank_pc;
     logic [3:0][1:0] consec_bank_stored;
+    word_index_t [1:0] consec_word_index; // counter words of lookup_line0 and lookup_line1
+    word_index_t [1:0] lookup_word_index; // the counter words read for lookups
+    counter_word_t [1:0] lookup_word;
+    word_mask_t [1:0] lookup_word_mask;
+    btb_mask_t [1:0] lookup_btb_mask; // mask of each lane's BTB entry
+
+    // Consecutive lanes read the words of their two lines, other lanes their own.
+    always_comb begin
+        lookup_word_index = consec_word_index;
+        if (!USE_CONSEC_BTB) begin
+            for (int lane = 0; lane < BUILT_LANES; lane++) begin
+                lookup_word_index[lane] = word_index_t'(counter_index(lookup_pc[lane]) >> 2);
+            end
+        end
+    end
 
     if (USE_CONSEC_BTB) begin : consec_line_tables
         logic [1:0] h0;
@@ -555,12 +569,13 @@ module branch_predictor #(
 
         assign widx0 = l0[WORD_INDEX_W+2:3];
         assign widx1 = l1[WORD_INDEX_W+2:3];
-        assign cw0 = counter_words[widx0];
-        assign cw1 = counter_words[widx1];
+        assign consec_word_index = {widx1, widx0};
+        assign cw0 = lookup_word[0];
+        assign cw1 = lookup_word[1];
         assign cw0_valid = word_group_written[widx0[WORD_INDEX_W-1:WORD_GROUP_W]] &&
-            word_masks[widx0[WORD_INDEX_W-1:WORD_GROUP_W]][widx0[WORD_GROUP_W-1:0]];
+            lookup_word_mask[0][widx0[WORD_GROUP_W-1:0]];
         assign cw1_valid = word_group_written[widx1[WORD_INDEX_W-1:WORD_GROUP_W]] &&
-            word_masks[widx1[WORD_INDEX_W-1:WORD_GROUP_W]][widx1[WORD_GROUP_W-1:0]];
+            lookup_word_mask[1][widx1[WORD_GROUP_W-1:0]];
 
         assign consec_bank_stored[0] = (h0 != 2'd0) ? (cw1[1:0] & {2{cw1_valid}}) : (cw0[1:0] & {2{cw0_valid}});
         assign consec_bank_stored[1] = (h0 == 2'd3) ? (cw1[3:2] & {2{cw1_valid}}) : (cw0[3:2] & {2{cw0_valid}});
@@ -570,6 +585,7 @@ module branch_predictor #(
     else begin : no_consec_line_tables
         assign consec_bank_pc = '0;
         assign consec_bank_stored = '0;
+        assign consec_word_index = '0;
     end
 
     logic room; // a record is free for next_id
@@ -594,8 +610,8 @@ module branch_predictor #(
 
         assign index = counter_index(lookup_pc[lane]);
         assign word_index = index[COUNTER_INDEX_W-1:2];
-        assign word = counter_words[word_index];
-        assign word_mask = word_masks[word_index[WORD_INDEX_W-1:WORD_GROUP_W]];
+        assign word = lookup_word[lane];
+        assign word_mask = lookup_word_mask[lane];
         assign stored = USE_CONSEC_BTB ?
             consec_bank_stored[lookup_pc[lane][2:1]] :
             (counter_of(word, index) &
@@ -615,7 +631,7 @@ module branch_predictor #(
 
         assign set = btb_index(lookup_pc[lane]);
         assign lane_btb_set[lane] = set;
-        assign set_mask = btb_masks[set[BTB_INDEX_W-1:BTB_GROUP_W]];
+        assign set_mask = lookup_btb_mask[lane];
         assign lane_btb_valid[lane] = btb_group_written[set[BTB_INDEX_W-1:BTB_GROUP_W]] &&
             set_mask[set[BTB_GROUP_W-1:0]];
     end
@@ -725,22 +741,20 @@ module branch_predictor #(
 
     logic table_write;
     counter_index_t table_index;
-    logic [1:0] table_value;
-    counter_word_t table_word; // the word of table_index with table_value in it
+    logic [1:0] window_value; // the trained window entry's counter, 0 without one
+    counter_word_t table_word; // the word of table_index with its trained counter
     word_mask_t table_mask;
 
     always_comb begin : train
         record_id_t id;
         logic changes; // this entry's counter changes
         logic stopped; // an earlier entry ends the batch
-        logic word_written;
-        logic group_written;
 
         stopped = 1'b0;
         head_after = head;
         table_write = orphan_due;
         table_index = orphan_index & {COUNTER_INDEX_W{orphan_due}};
-        table_value = '0;
+        window_value = '0;
         for (int entry = 0; entry < WINDOW; entry++) begin
             id = head + record_id_t'(entry);
             changes = window_valid[entry] && bank_changes[id[0]][entry / 2];
@@ -750,15 +764,23 @@ module branch_predictor #(
             if (changes && !stopped) begin
                 table_write = 1'b1;
                 table_index = table_index | bank_counter[id[0]][entry / 2];
-                table_value = table_value | bank_value[id[0]][entry / 2];
+                window_value = window_value | bank_value[id[0]][entry / 2];
             end
             stopped = stopped || changes;
         end
+    end
+
+    always_comb begin : trained_word
+        logic word_written;
+        logic group_written;
+        logic [1:0] table_value;
+
         group_written = word_group_written[table_index[COUNTER_INDEX_W-1:2+WORD_GROUP_W]];
-        table_mask = word_masks[table_index[COUNTER_INDEX_W-1:2+WORD_GROUP_W]] & {(1 << WORD_GROUP_W){group_written}};
+        table_mask = table_stored_mask & {(1 << WORD_GROUP_W){group_written}};
         word_written = table_mask[table_index[2 +: WORD_GROUP_W]];
         table_mask[table_index[2 +: WORD_GROUP_W]] = 1'b1;
-        table_word = counter_words[table_index[COUNTER_INDEX_W-1:2]] & {(2*COUNTERS_PER_WORD){word_written}};
+        table_word = table_stored_word & {(2*COUNTERS_PER_WORD){word_written}};
+        table_value = window_value;
         if (orphan_due) begin
             table_value = saturate(counter_of(table_word, table_index), orphan_taken);
         end
@@ -785,6 +807,21 @@ module branch_predictor #(
         localparam int BTB_BANK_W = BTB_INDEX_W - 2;
         btb_entry_t [3:0] bank_out;
         logic [3:0] bank_tag_hit;
+        logic [3:0][BTB_INDEX_W-BTB_GROUP_W-1:0] bank_group;
+        btb_mask_t [3:0] bank_masks;
+
+        lut_ram #(
+            .WIDTH(1 << BTB_GROUP_W),
+            .ADDRESS_WIDTH(BTB_INDEX_W - BTB_GROUP_W),
+            .READ_PORTS(4)
+        ) masks (
+            .clk(clk),
+            .write_enable(btb_write),
+            .write_address(btb_write_set[BTB_INDEX_W-1:BTB_GROUP_W]),
+            .write_data(btb_write_mask),
+            .read_address(bank_group),
+            .read_data(bank_masks)
+        );
 
         for (genvar bank = 0; bank < 4; bank++) begin : btb_banks
             (* max_fanout = 16 *) logic [BTB_BANK_W-1:0] bank_raddr;
@@ -797,7 +834,8 @@ module branch_predictor #(
                 bank_set[BTB_INDEX_W-1:2] :
                 ((lane_btb_set[0][1:0] == 2'(bank)) ?
                     lane_btb_set[0][BTB_INDEX_W-1:2] : lane_btb_set[1][BTB_INDEX_W-1:2]);
-            assign bank_mask = btb_masks[bank_set[BTB_INDEX_W-1:BTB_GROUP_W]];
+            assign bank_group[bank] = bank_set[BTB_INDEX_W-1:BTB_GROUP_W];
+            assign bank_mask = bank_masks[bank];
             assign bank_valid = btb_group_written[bank_set[BTB_INDEX_W-1:BTB_GROUP_W]] &&
                 bank_mask[bank_set[BTB_GROUP_W-1:0]];
             assign bank_tag_hit[bank] = bank_valid && (bank_out[bank].tag == btb_tag(consec_bank_pc[bank]));
@@ -840,35 +878,77 @@ module branch_predictor #(
 `endif
     end
     else begin : plain_btb
-        (* ram_style = "distributed" *) btb_entry_t btb [1 << BTB_INDEX_W];
-
-        always_ff @(posedge clk) begin
-            if (btb_write) begin
-                btb[btb_write_set] <= btb_write_entry;
-            end
-        end
-
         for (genvar lane = 0; lane < BUILT_LANES; lane++) begin : btb_lane_read
-            assign lane_btb[lane] = btb[lane_btb_set[lane]];
+            lut_ram #(
+                .WIDTH($bits(btb_entry_t)),
+                .ADDRESS_WIDTH(BTB_INDEX_W)
+            ) entries (
+                .clk(clk),
+                .write_enable(btb_write),
+                .write_address(btb_write_set),
+                .write_data(btb_write_entry),
+                .read_address(lane_btb_set[lane]),
+                .read_data(lane_btb[lane])
+            );
+
             assign lane_btb_tag_hit[lane] = 1'b0;
         end
     end
 
     always_comb begin : btb_mask_update
-        btb_write_mask = btb_masks[btb_write_set[BTB_INDEX_W-1:BTB_GROUP_W]] &
+        btb_write_mask = btb_stored_mask &
             {(1 << BTB_GROUP_W){btb_group_written[btb_write_set[BTB_INDEX_W-1:BTB_GROUP_W]]}};
         btb_write_mask[btb_write_set[BTB_GROUP_W-1:0]] = 1'b1;
     end
 
-    always_ff @(posedge clk) begin : tables
-        if (table_write) begin
-            counter_words[table_index[COUNTER_INDEX_W-1:2]] <= table_word;
-            word_masks[table_index[COUNTER_INDEX_W-1:2+WORD_GROUP_W]] <= table_mask;
-        end
-        if (btb_write) begin
-            btb_masks[btb_write_set[BTB_INDEX_W-1:BTB_GROUP_W]] <= btb_write_mask;
+    lut_ram #(
+        .WIDTH(2 * COUNTERS_PER_WORD),
+        .ADDRESS_WIDTH(WORD_INDEX_W),
+        .READ_PORTS(3)
+    ) counter_words (
+        .clk(clk),
+        .write_enable(table_write),
+        .write_address(table_index[COUNTER_INDEX_W-1:2]),
+        .write_data(table_word),
+        .read_address({table_index[COUNTER_INDEX_W-1:2], lookup_word_index}),
+        .read_data({table_stored_word, lookup_word})
+    );
+
+    lut_ram #(
+        .WIDTH(1 << WORD_GROUP_W),
+        .ADDRESS_WIDTH(WORD_INDEX_W - WORD_GROUP_W),
+        .READ_PORTS(3)
+    ) word_masks (
+        .clk(clk),
+        .write_enable(table_write),
+        .write_address(table_index[COUNTER_INDEX_W-1:2+WORD_GROUP_W]),
+        .write_data(table_mask),
+        .read_address({table_index[COUNTER_INDEX_W-1:2+WORD_GROUP_W],
+            lookup_word_index[1][WORD_INDEX_W-1:WORD_GROUP_W], lookup_word_index[0][WORD_INDEX_W-1:WORD_GROUP_W]}),
+        .read_data({table_stored_mask, lookup_word_mask})
+    );
+
+    logic [1:0][BTB_INDEX_W-BTB_GROUP_W-1:0] lookup_btb_group;
+
+    always_comb begin
+        lookup_btb_group = '0;
+        for (int lane = 0; lane < BUILT_LANES; lane++) begin
+            lookup_btb_group[lane] = lane_btb_set[lane][BTB_INDEX_W-1:BTB_GROUP_W];
         end
     end
+
+    lut_ram #(
+        .WIDTH(1 << BTB_GROUP_W),
+        .ADDRESS_WIDTH(BTB_INDEX_W - BTB_GROUP_W),
+        .READ_PORTS(3)
+    ) btb_masks (
+        .clk(clk),
+        .write_enable(btb_write),
+        .write_address(btb_write_set[BTB_INDEX_W-1:BTB_GROUP_W]),
+        .write_data(btb_write_mask),
+        .read_address({btb_write_set[BTB_INDEX_W-1:BTB_GROUP_W], lookup_btb_group}),
+        .read_data({btb_stored_mask, lookup_btb_mask})
+    );
 
     always_ff @(posedge clk, negedge n_rst) begin : table_groups
         if (!n_rst) begin
@@ -1161,22 +1241,36 @@ module branch_predictor #(
     end
 
     for (genvar bank = 0; bank < 2; bank++) begin : ras_banks
-        (* ram_style = "distributed" *) word_t pushed [1 << RAS_BANK_W];
-        (* ram_style = "distributed" *) word_t restored [1 << RAS_BANK_W];
         ras_index_t read_index;
+        word_t pushed_address;
+        word_t restored_address;
 
         assign read_index = ras_top[0] == 1'(bank) ? ras_top : ras_below;
-        assign ras_bank_address[bank] = ras_restored[read_index] ? restored[ras_bank_index_t'(read_index >> 1)]
-            : pushed[ras_bank_index_t'(read_index >> 1)];
+        assign ras_bank_address[bank] = ras_restored[read_index] ? restored_address : pushed_address;
 
-        always_ff @(posedge clk) begin : write
-            if (ras_bank_we[bank]) begin
-                pushed[bank_push_index[bank]] <= bank_push_address[bank];
-            end
-            if (undo_step && undo_state.tos[0] == 1'(bank)) begin
-                restored[ras_bank_index_t'(undo_state.tos >> 1)] <= undo_state.entry.address;
-            end
-        end
+        lut_ram #(
+            .WIDTH(32),
+            .ADDRESS_WIDTH(RAS_BANK_W)
+        ) pushed (
+            .clk(clk),
+            .write_enable(ras_bank_we[bank]),
+            .write_address(bank_push_index[bank]),
+            .write_data(bank_push_address[bank]),
+            .read_address(ras_bank_index_t'(read_index >> 1)),
+            .read_data(pushed_address)
+        );
+
+        lut_ram #(
+            .WIDTH(32),
+            .ADDRESS_WIDTH(RAS_BANK_W)
+        ) restored (
+            .clk(clk),
+            .write_enable(undo_step && undo_state.tos[0] == 1'(bank)),
+            .write_address(ras_bank_index_t'(undo_state.tos >> 1)),
+            .write_data(undo_state.entry.address),
+            .read_address(ras_bank_index_t'(read_index >> 1)),
+            .read_data(restored_address)
+        );
     end
 
     always_ff @(posedge clk, negedge n_rst) begin : ras_state
@@ -1268,10 +1362,10 @@ module branch_predictor #(
     end
 
     for (genvar bank = 0; bank < 2; bank++) begin : record_banks
-        (* ram_style = "distributed" *) counter_index_t counters [1 << BANK_W];
-        (* ram_style = "distributed" *) logic [1:0] previous [1 << BANK_W]; // the counter before the record's update
-        (* ram_style = "distributed" *) logic [1:0] values [1 << BANK_W]; // and after it
-        (* ram_style = "distributed" *) logic changes [1 << BANK_W]; // the two differ
+        localparam int COPY_READS = 4; // the most readers of one lut_ram
+        logic [1:0] written_value; // the counter after the record's update
+        logic written_change; // that differs from the counter before it
+        bank_slot_t [WINDOW_PORTS-1:0] window_slot;
         logic squash_write; // no record is written in a cycle that squashes
         bank_slot_t write_slot;
         bank_slot_t window_base;
@@ -1282,17 +1376,22 @@ module branch_predictor #(
         assign window_base = bank_slot(bank == 0 ? head + 1'b1 : head);
         assign new_undo_address = lane_popped[bank_lane[bank]].address;
 
-        always_ff @(posedge clk) begin : write
-            if (squash ? squash_write : bank_write[bank]) begin
-                values[write_slot] <= squash ? own_value : bank_new_value[bank];
-                changes[write_slot] <= squash ? own_value != own_previous :
-                    bank_new_value[bank] != bank_new_previous[bank];
-            end
-            if (bank_write[bank]) begin
-                counters[bank_slot(bank_id[bank])] <= bank_new_counter[bank];
-                previous[bank_slot(bank_id[bank])] <= bank_new_previous[bank];
-            end
-        end
+        assign written_value = squash ? own_value : bank_new_value[bank];
+        assign written_change = squash ? own_value != own_previous :
+            bank_new_value[bank] != bank_new_previous[bank];
+
+        // The counter before the record's update.
+        lut_ram #(
+            .WIDTH(2),
+            .ADDRESS_WIDTH(BANK_W)
+        ) previous (
+            .clk(clk),
+            .write_enable(bank_write[bank]),
+            .write_address(bank_slot(bank_id[bank])),
+            .write_data(bank_new_previous[bank]),
+            .read_address(bank_slot(own_id)),
+            .read_data(bank_previous[bank])
+        );
 
         lut_ram #(
             .WIDTH(32),
@@ -1307,11 +1406,51 @@ module branch_predictor #(
         );
 
         for (genvar port = 0; port < WINDOW_PORTS; port++) begin : window_reads
-            assign bank_counter[bank][port] = counters[window_base + bank_slot_t'(port)];
-            assign bank_value[bank][port] = values[window_base + bank_slot_t'(port)];
-            assign bank_changes[bank][port] = changes[window_base + bank_slot_t'(port)];
+            assign window_slot[port] = window_base + bank_slot_t'(port);
         end
-        assign bank_previous[bank] = previous[bank_slot(own_id)];
+
+        for (genvar first = 0; first < WINDOW_PORTS; first += COPY_READS) begin : window_copy
+            localparam int PORTS = WINDOW_PORTS - first < COPY_READS ? WINDOW_PORTS - first : COPY_READS;
+
+            lut_ram #(
+                .WIDTH(COUNTER_INDEX_W),
+                .ADDRESS_WIDTH(BANK_W),
+                .READ_PORTS(PORTS)
+            ) counters (
+                .clk(clk),
+                .write_enable(bank_write[bank]),
+                .write_address(bank_slot(bank_id[bank])),
+                .write_data(bank_new_counter[bank]),
+                .read_address(window_slot[first +: PORTS]),
+                .read_data(bank_counter[bank][first +: PORTS])
+            );
+
+            lut_ram #(
+                .WIDTH(2),
+                .ADDRESS_WIDTH(BANK_W),
+                .READ_PORTS(PORTS)
+            ) values (
+                .clk(clk),
+                .write_enable(squash ? squash_write : bank_write[bank]),
+                .write_address(write_slot),
+                .write_data(written_value),
+                .read_address(window_slot[first +: PORTS]),
+                .read_data(bank_value[bank][first +: PORTS])
+            );
+
+            lut_ram #(
+                .WIDTH(1),
+                .ADDRESS_WIDTH(BANK_W),
+                .READ_PORTS(PORTS)
+            ) changes (
+                .clk(clk),
+                .write_enable(squash ? squash_write : bank_write[bank]),
+                .write_address(write_slot),
+                .write_data(written_change),
+                .read_address(window_slot[first +: PORTS]),
+                .read_data(bank_changes[bank][first +: PORTS])
+            );
+        end
     end
 
     logic unrecorded_allocation; // an allocated lane predicts without a record

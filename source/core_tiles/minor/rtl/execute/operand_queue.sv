@@ -175,26 +175,32 @@ module operand_queue #(
         assign head_payload = payload;
     end
     else begin : payload_ring
-        // Store the packed payload as a plain vector so synthesis maps it to
-        // one compact distributed RAM instead of one primitive per struct field.
+        localparam int PAYLOAD_READS = OVERTAKE ? 2 : 1;
+        logic [PAYLOAD_READS-1:0][ROW_W-1:0] payload_row; // the head's, then the overtaker's
+        logic [PAYLOAD_READS-1:0][$bits(payload_t)-1:0] payload_read;
+
         // Entry tail is unused whenever count < DEPTH or a full queue pops, so
-        // writing it without waiting for push keeps late push off RAM WE.
-        (* ram_style = "distributed" *) logic [$bits(payload_t)-1:0] payloads [1 << ROW_W];
+        // writing it without waiting for push keeps late push off the write enable.
+        lut_ram #(
+            .WIDTH($bits(payload_t)),
+            .ADDRESS_WIDTH(ROW_W),
+            .READ_PORTS(PAYLOAD_READS)
+        ) payloads (
+            .clk(clk),
+            .write_enable(count < COUNT_W'(DEPTH) || head_leaves),
+            .write_address(ROW_W'(tail)),
+            .write_data(push_payload),
+            .read_address(payload_row),
+            .read_data(payload_read)
+        );
 
-        always_ff @(posedge clk) begin
-            if (count < COUNT_W'(DEPTH) || head_leaves) begin
-                payloads[ROW_W'(tail)] <= push_payload;
-            end
-        end
-
+        assign payload_row[0] = ROW_W'(head);
         if (OVERTAKE) begin : either_payload
-            logic [$bits(payload_t)-1:0] overtaker_payload;
-
-            assign overtaker_payload = payloads[ROW_W'(overtaker)];
-            assign head_payload = payload_t'(overtakes ? overtaker_payload : payloads[ROW_W'(head)]);
+            assign payload_row[1] = ROW_W'(overtaker);
+            assign head_payload = payload_t'(payload_read[overtakes]);
         end
         else begin : head_only
-            assign head_payload = payload_t'(payloads[ROW_W'(head)]);
+            assign head_payload = payload_t'(payload_read[0]);
         end
     end
 

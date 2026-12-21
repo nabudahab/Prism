@@ -77,7 +77,7 @@ module decode #(
     typedef logic [SLOT_W-1:0] slot_t;
 
     // The buffer is a ring: buffer_count groups from slot head on. The
-    // instructions are in distributed RAM, one lut_ram per lane, written when
+    // instructions are in LUT RAM, one lut_ram per lane, written when
     // fetch2's group arrives; a slot is read only between its write and its
     // pop. execute_can_reserve moves only the pointers.
     slot_t head;

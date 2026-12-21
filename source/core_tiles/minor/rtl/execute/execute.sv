@@ -45,7 +45,7 @@
 // tail: a tag that issues in a cycle belongs to no micro-op in flight at the
 // cycle's start, not even to one that leaves in it. Wrong-path ones are always
 // the oldest, so wrong_count gives each entry's stream. What commit reads of a
-// micro-op lives in distributed RAMs without reset, split in two banks by tag
+// micro-op lives in LUT RAMs without reset, split in two banks by tag
 // parity. Each cycle issue writes the next free row of both; commit reads the
 // control word of every lane of its window and the whole entry of at most one
 // micro-op per bank, the one that can make a record.
@@ -584,8 +584,7 @@ module execute
 
     // Per-entry RAMs. Issue writes the candidate with tag parity bank into that
     // bank's next free row, whether or not it issues; commit reads every lane's
-    // control word and, in each bank, the oldest current-stream entry. Structs
-    // go through lut_ram, whose header says why.
+    // control word and, in each bank, the oldest current-stream entry.
     localparam int LANE_READS = (LANES + BANKS - 1) / BANKS; // window lanes a bank can hold
     localparam int COPY_READS = 4; // the most readers of one lut_ram
     localparam int CONTROL_COPIES = (LANE_READS + COPY_READS - 1) / COPY_READS;
@@ -669,19 +668,31 @@ module execute
         end
         else if (unit_index <= FU_MEM_INDEX) begin : computed
             for (genvar reader = 0; reader < BANKS; reader++) begin : copies
-                (* ram_style = "distributed" *) word_t values [TAGS];
+                localparam bit COMMIT_READS = reader == 0 && unit_index != FU_MEM_INDEX;
+                localparam int VALUE_READS = COMMIT_READS ? 3 : 2; // rs1, rs2, then commit
+                tag_t [VALUE_READS-1:0] value_tag;
+                word_t [VALUE_READS-1:0] value_read;
 
-                always_ff @(posedge clk) begin
-                    if (unit_result[unit_index].valid) begin
-                        values[unit_result[unit_index].tag] <= unit_result[unit_index].value;
-                    end
-                end
+                lut_ram #(
+                    .WIDTH(WORD_W),
+                    .ADDRESS_WIDTH(TAG_W),
+                    .READ_PORTS(VALUE_READS)
+                ) values (
+                    .clk(clk),
+                    .write_enable(unit_result[unit_index].valid),
+                    .write_address(unit_result[unit_index].tag),
+                    .write_data(unit_result[unit_index].value),
+                    .read_address(value_tag),
+                    .read_data(value_read)
+                );
 
                 for (genvar source = 0; source < 2; source++) begin : sources
-                    assign result_read[reader][source][unit_index] = values[operand_writer[reader][source]];
+                    assign value_tag[source] = operand_writer[reader][source];
+                    assign result_read[reader][source][unit_index] = value_read[source];
                 end
-                if (reader == 0 && unit_index != FU_MEM_INDEX) begin : commit_read
-                    assign front_value[unit_index] = values[unit_front[unit_index]];
+                if (COMMIT_READS) begin : commit_read
+                    assign value_tag[2] = unit_front[unit_index];
+                    assign front_value[unit_index] = value_read[2];
                 end
             end
 
