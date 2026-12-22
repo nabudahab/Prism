@@ -92,6 +92,7 @@ def configure(layout):
                 'cpu_release', 'peripheral_release', 'exempt_snapshot', 'watchdog_exempt',
                 'reset_active', 'reset_acknowledge', 'cpu_hold', 'fabric_n_rst', 'bus_n_rst',
                 'ram_n_rst', 'rom_n_rst', 'reset_observed', 'reset_released', 'sequence_n_rst',
+                'sequencer_n_rst', 'sequence_crossing', 'sequence_same_clock',
                 'cpu_observed', 'cpu_released', 'tile_reset', 'fabric_reset', 'bus_reset',
                 'ram_reset', 'rom_reset', 'transport_reset', 'PERIPHERAL_PORTS', 'EXEMPT_WORDS',
                 'tile_clk', 'tile_n_rst', 'ASYNC_TILES', 'CPU_BLOCKS', 'hart_n_rst', 'tile_resets',

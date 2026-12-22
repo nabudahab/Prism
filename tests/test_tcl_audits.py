@@ -440,6 +440,9 @@ proc set_false_path {args} {lappend ::exceptions [lindex $args end]}
         actual = {line.removeprefix('EXCEPTION ').strip('{}') for line in result.stdout.splitlines()
                   if line.startswith('EXCEPTION ')}
         expected = {f'soc/tile_reset/release_sync_reg[{stage}]/CLR' for stage in range(3)}
+        # The witnesses clear with the board reset, which can release on another clock.
+        expected.update(('soc/tile_reset/observed_reg/CLR', 'soc/tile_reset/released_reg/CLR',
+                         'soc/tile_resets[1].tile_domain.tile_reset/observed_reg/CLR'))
         # A tile on its own clock gets its own leaf and controller witness bit.
         expected.update(f'soc/tile_resets[1].tile_domain.tile_reset/release_sync_reg[{stage}]/CLR'
                         for stage in (0, 2))

@@ -60,6 +60,8 @@ prism_false_path_pins {*hart_links[*]*halt_sync[0]|d} 0
 
 # Local reset-synchronizer asynchronous clear pins and reset witness first-stage data pins.
 prism_false_path_pins {*release_sync[*]|clrn} 1
+prism_false_path_pins {*_reset|observed|clrn} 0
+prism_false_path_pins {*_reset|released|clrn} 0
 prism_false_path_pins {*observed_meta*|d} 0
 prism_false_path_pins {*released_meta*|d} 0
 prism_false_path_pins {*_reset|observed|d} 0
