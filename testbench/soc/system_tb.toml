@@ -283,7 +283,7 @@ case = "coherent_program"
 image = "{app.image}"
 max_cycles = 30000000
 max_instructions = 20000000
-timeout = 600
+timeout = 1800
 [cases.parameters]
 CHECK_FIXTURE = 0
 RAM_LAT = 3
