@@ -24,6 +24,9 @@
 // writeback_error_hold from an MWBERR writer's read-capture edge through its
 // commit edge. An older fence must be able to record its losses before that
 // snapshot. Records arriving during the hold wait until it drops.
+// Hold mcycle_hold over the same edges of an instruction that sets or clears
+// bits of MCYCLE or MCYCLEH. MCYCLE pauses, so the half that the instruction
+// writes still belongs to the other one.
 // Asynchronous active-low n_rst clears stored state except the fixed
 // MSTATUS.MPP.
 interface csr_file_if;
@@ -48,6 +51,7 @@ interface csr_file_if;
     logic writeback_error; // A D-cache line was lost; one cycle per line
     word_t writeback_error_line; // That line's byte address
     logic writeback_error_hold; // Defer records through the writer's commit
+    logic mcycle_hold; // Pause MCYCLE through a set or clear's commit
 
     // State exposed directly to pipeline trap/return and interrupt logic.
     word_t mepc_value;
@@ -66,14 +70,14 @@ interface csr_file_if;
     modport rf (
         input   read_request, write_request, trap_enter, mret, events,
                 trap_pc, trap_cause, trap_value, retired, irq_pending,
-                writeback_error, writeback_error_line, writeback_error_hold,
+                writeback_error, writeback_error_line, writeback_error_hold, mcycle_hold,
         output  read_response, mepc_value, mtvec_value, mstatus_value, mie_value, mip_value, interrupt_pending
     );
     modport tb (
         input   read_response, mepc_value, mtvec_value, mstatus_value, mie_value, mip_value, interrupt_pending,
         output  read_request, write_request, trap_enter, mret, events,
                 trap_pc, trap_cause, trap_value, retired, irq_pending,
-                writeback_error, writeback_error_line, writeback_error_hold
+                writeback_error, writeback_error_line, writeback_error_hold, mcycle_hold
     );
 endinterface
 

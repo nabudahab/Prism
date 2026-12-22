@@ -343,10 +343,11 @@ module csr_file #(
             end
         end
 
-        // MCYCLE increments once per rising edge, including stalls and WFI.
+        // MCYCLE increments once per rising edge, including stalls and WFI,
+        // unless an instruction in the pipeline sets or clears its bits.
         // Writing MCYCLE/MCYCLEH replaces that half and suppresses the whole
         // increment for this edge; the other half keeps its old value.
-        if (!writes_mcycle_low && !writes_mcycle_high) begin
+        if (!writes_mcycle_low && !writes_mcycle_high && !csrfif.mcycle_hold) begin
             next_state.mcycle = state.mcycle + 64'd1;
         end
         if (writes_mcycle_low) begin

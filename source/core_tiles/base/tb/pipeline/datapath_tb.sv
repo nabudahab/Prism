@@ -8,8 +8,8 @@
 // Each directed fixture drives its own 10 ns clock and active-low reset.
 // PROGRAM selects the RAM-image harness. Directed case files beside this bench use
 // datapath_tb_<case>.svh. They cover address_alignment, base_interrupt, branch_exception,
-// branch_fault_defer, compressed_execution, control_flow_cancel, divide_pipeline, exception_pipeline,
-// fetch_fault, interrupt_order, mret_pipeline, mtvec_pipeline, multiply_pipeline,
+// branch_fault_defer, compressed_execution, control_flow_cancel, cycle_counter_wrap,
+// divide_pipeline, exception_pipeline, fetch_fault, interrupt_order, mret_pipeline, mtvec_pipeline, multiply_pipeline,
 // mwberr_decode_race, nonblocking_fence, retirement_counter_order, trap_ack, trap_csr_order, wfi.
 // Run: make sim source/core_tiles/base/core.toml BENCH=datapath_tb CASE=directed
 module datapath_tb #(
@@ -46,6 +46,10 @@ module datapath_tb #(
 
         if (1) begin : compressed_execution
             `include "datapath_tb_compressed_execution.svh"
+        end
+
+        if (1) begin : cycle_counter_wrap
+            `include "datapath_tb_cycle_counter_wrap.svh"
         end
 
         for (genvar case_index = 0; case_index < 2; case_index++) begin : divide_pipeline
@@ -107,6 +111,7 @@ module datapath_tb #(
             wait (branch_fault_defer.done);
             wait (compressed_execution.done);
             wait (control_flow_cancel.done);
+            wait (cycle_counter_wrap.done);
             wait (divide_pipeline[0].done);
             wait (divide_pipeline[1].done);
             wait (exception_pipeline.done);
