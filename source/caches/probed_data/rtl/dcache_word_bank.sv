@@ -21,16 +21,18 @@ module dcache_word_bank #(
     output riscv_pkg::word_t read_word
 );
     localparam int RECORD_W = TAG_W + 32;
-    (* ram_style = "block" *) logic [RECORD_W-1:0] records [0:(1 << INDEX_W)-1];
-    logic [RECORD_W-1:0] read_record;
 
-    always_ff @(posedge clk) begin
-        if (write_enable) begin
-            records[write_index] <= {write_tag, write_data};
-        end
-        read_record <= records[read_index];
-    end
-
-    assign {read_tag, read_word} = read_record;
+    block_ram #(
+        .WIDTH(RECORD_W),
+        .WORDS(1 << INDEX_W)
+    ) records (
+        .clk(clk),
+        .write_enable(write_enable),
+        .write_address(write_index),
+        .write_data({write_tag, write_data}),
+        .read_enable(1'b1),
+        .read_address(read_index),
+        .read_data({read_tag, read_word})
+    );
 endmodule
 `endif
