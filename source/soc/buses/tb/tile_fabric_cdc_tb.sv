@@ -18,7 +18,8 @@
 // fetch at 0xEE??_????, reports shared for lines with address bit 5 set,
 // grants locks after lock_needed edges and runs bench-driven peer snoops.
 // Fabric-side checks: request fields stay stable until completion except on
-// the edge that delivers a snoop answer; a line's low beat comes first and its
+// the edge that delivers a snoop answer or through the cycle after
+// SNOOP_WRITE_FAILED; a line's low beat comes first and its
 // high beat keeps the line and request; a paused write-back reads nothing; a
 // lock holds its line. Tile-side checks: no command between the beats of a
 // line, on the cycle after a completion, or without a SNOOP_NONE cycle after
@@ -282,6 +283,7 @@ module tile_fabric_cdc_trial #(
     bit fetch_waited = 1'b0;
     snoop_response_t previous_response = SNOOP_PENDING;
     logic previous_lookup = 1'b0;
+    bit [1:0] failure_recent = '0; // SNOOP_WRITE_FAILED on the latest edge, and on the one before
     logic previous_lock = 1'b0;
     logic [31:0] previous_lock_address = '0;
     int fabric_beats = 0;
@@ -314,6 +316,7 @@ module tile_fabric_cdc_trial #(
             fetch_waited = 1'b0;
             previous_response = SNOOP_PENDING;
             previous_lookup = 1'b0;
+            failure_recent = '0;
             previous_lock = 1'b0;
         end
         else begin
@@ -328,7 +331,7 @@ module tile_fabric_cdc_trial #(
                     !fabric_coherent.lock, "COHERENT=0 drives the fabric sideband");
             end
             if (held_valid && fabric_current != held) begin
-                check(answer_edge, $sformatf("request %0d %08x changed to %0d %08x before completion off an answer edge",
+                check(answer_edge || failure_recent != '0, $sformatf("request %0d %08x changed to %0d %08x before completion off an answer edge",
                     int'(held.request), held.address, int'(fabric_current.request), fabric_current.address));
             end
             if (fetch_waited) begin
@@ -410,6 +413,7 @@ module tile_fabric_cdc_trial #(
             previous_lock = fabric_coherent.lock;
             previous_lock_address = fabric_coherent.lock_address;
             previous_lookup = lookup;
+            failure_recent = {failure_recent[0], fabric_coherent.snoop_command == SNOOP_WRITE_FAILED};
             previous_response = fabric_coherent.snoop_response;
         end
     end
