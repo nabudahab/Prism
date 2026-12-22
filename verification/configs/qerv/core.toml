@@ -1,0 +1,6 @@
+# SERV with its 4-bit datapath, which upstream calls QERV.
+extends = "../../../source/core_tiles/serv/core.toml"
+name = "qerv"
+
+[microarchitecture]
+DATAPATH_BITS = 4

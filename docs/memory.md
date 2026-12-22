@@ -870,6 +870,6 @@ uint32_t take_writeback_error(void)
 ```
 
 Enable `mie` bit 16 and global MIE to receive the interrupt. The boot service's trap handler records the MWBERR value in `last_fault.mtval` and resumes.
-Uncached Singlecycle has the CSR but no write-backs. Hazard3 treats this CSR access
+Uncached Singlecycle and SERV tiles have the CSR but no write-backs. Hazard3 treats this CSR access
 as illegal and loses a rejected write-back without an interrupt; see the
 [Hazard3 reference](hazard3.md#native-cpu-reference) before using a fallible memory target.

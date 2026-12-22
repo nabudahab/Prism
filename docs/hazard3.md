@@ -225,7 +225,7 @@ The Prism tile adds these rules:
   after a fence request starts waits until the fence completes.
 - `mimpid` reports upstream's release version. The tile sets its `eco` field to 0.
 - With a write-back data cache, a write-back that RAM rejects is lost without an
-  interrupt, and MWBERR is an illegal CSR. Base and Singlecycle report the loss
+  interrupt, and MWBERR is an illegal CSR. The other supplied cores report the loss
   through [memory errors](memory.md#memory-errors). The supplied RAM accepts every write-back.
 - An LR/SC reservation covers one [coherence line](configuration.md#change-caches)
   in installed RAM. Another hart's or

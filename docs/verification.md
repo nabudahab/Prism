@@ -43,7 +43,7 @@ make sim configs/duo.toml COVERS=uart
 Expect `PASS uart_tb`, then a `PASS` line for each SoC case tagged `uart`, such as `PASS system_tb case=uart_loader_25`, then `Summary: 0 skipped, 0 coverage warnings` and `PASS sim` with the manifest's path.
 [Simulation modes](build-system.md#simulation-modes) lists the tags, how they select cases, and when a tag stops the command.
 
-A bench or [runner](test-catalog.md#runners) can declare an optional tool: Vivado, Spike or the pinned Hazard3 source.
+A bench or [runner](test-catalog.md#runners) can declare an optional tool: Vivado, Spike or a pinned upstream core source.
 When that tool is missing, it prints `SKIP` with the tool and how to provide it, and the run continues.
 A missing required tool, Verilator or the RISC-V GCC, stops the run with a `make:` line that names it.
 
@@ -77,7 +77,7 @@ Here the four skips are [litmus tests](#rvwmo-litmus-suite) that need more harts
 The inventory elaborates your SoC's synthesis top, prints the path of `modules.txt`, then one line per gap, and ends with `WARN inventory: <n> warning(s)`. `warnings.txt` beside `modules.txt` repeats them.
 It checks names and tags, not what a test exercises or whether it passed: a module counts as covered when a bench named after it, or an enclosing bench declared in its component's `covered_by` table, is in the suite inventory, and a part counts as covered when an applicable case tags the part or its software interface.
 
-- `WARN no dedicated bench for module <name> (<source>)`: the suite inventory has no bench named `<name>_tb` and no reachable bench declared in `covered_by` for `<name>`. Modules from the pinned Hazard3 source share one line.
+- `WARN no dedicated bench for module <name> (<source>)`: the suite inventory has no bench named `<name>_tb` and no reachable bench declared in `covered_by` for `<name>`. Modules from a pinned upstream core source share one line.
 - `WARN no applicable SoC case declares coverage of <part>`: no case that applies to your SoC names that peripheral, component slot, fabric or tile in its `covers` tags, or the peripheral's software interface in its `covers_interfaces` tags.
 
 ## 4. Run one bench or case
@@ -151,7 +151,7 @@ make sim configs/base.toml PROGRAM=benchmarks/binary_search.c
 
 Expect `PASS system_tb case=binary_search`. Prism links the program into RAM, compares every [retirement record](interfaces.md#retirement-report) with Spike in order, then compares final RAM.
 Hardware, compiler and Spike use the ISA in the core's manifest ([change it](configuration.md#1-choose-isa-extensions)).
-Base and Singlecycle publish retirement records; the Prism Hazard3 tile does not, so it cannot run this comparison.
+Base, Singlecycle and SERV publish retirement records; the Prism Hazard3 tile does not, so it cannot run this comparison.
 
 Run RAM-linked assembly on the tile bench:
 

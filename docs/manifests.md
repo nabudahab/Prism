@@ -436,7 +436,7 @@ declares one, so Prism's Spike comparison reserves the same block. A requested
 `isa` must be a subset of the elaborated native ISA, including implied extensions
 such as `zmmul` on a core with M. SDK compiler flags use the requested profile.
 Base and Hazard3 use the generated M flag to include or remove multiply and
-divide instruction support, and the three supplied cores use the C flag to
+divide instruction support, and Base, Singlecycle and Hazard3 use the C flag to
 select 16-bit fetch and decode logic. Settings that a package does not consume
 have no hardware effect; Singlecycle and Hazard3 accept `DIV_BITS` without
 changing their implementations. List exactly one
@@ -481,7 +481,7 @@ derived extension set.
 
 ### Cache components
 
-Base, Singlecycle and Hazard3 connect cache ports by position. In your instruction
+The supplied cores connect cache ports by position. In your instruction
 cache, put `clk`, `n_rst`, `icache_if.cache` and `cache_fabric_if.icache` in that
 order. A data cache takes `clk`, `n_rst`, `dcache_if.cache`, `cache_fabric_if.dcache`
 and `coherent_bus_if.cache`. Include the fifth port on a private data cache too.
