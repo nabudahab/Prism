@@ -19,6 +19,7 @@ from scripts.build.components import Components, path_list
 from scripts.build.memory import generate
 from scripts.build import artifacts, manifests
 from scripts.build import bench_cases
+from scripts.build import generator
 from scripts.build import simulators
 from scripts.build import vendor
 from scripts.build.bench_bindings import require_covered
@@ -487,6 +488,12 @@ def run_component(manifest, output, action):
             skipped += run_tile_component(manifest, record, output)
     elif benches:
         missing(['verilator'], f'sim {manifest}')
+        absent = generator.missing(components, manifest)
+        if absent:
+            skipped = [f'{name}: needs ' + '; '.join(absent) for name in benches]
+            for reason in skipped:
+                print('SKIP ' + reason, flush=True)
+            benches = []
         for name in benches:
             run_bench(manifest, name, output, action, components)
     elif not (record.get('examples') or record.get('test_runners')):

@@ -65,7 +65,7 @@ def connect(layout):
         if allocates_lines:
             defines += f'`define PRISM_HAS_{"ICACHE" if channel == "instruction" else "DCACHE"}\n'
         for dependency in layout.components.closure(path):
-            layout._add(dependency.parent, layout.components.records[dependency])
+            layout._add(dependency, layout.components.records[dependency])
     data_path, _, data = layout.cache_components['data']
     layout.tile_checks = layout._verification(data_path, data)
     instruction_path, _, instruction = layout.cache_components['instruction']

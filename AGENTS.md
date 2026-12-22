@@ -22,7 +22,7 @@ Guide locations:
 - `docs/cores.md`, `docs/hazard3.md`, `docs/serv.md`, `docs/adding-a-core.md`: core choice, Base editing, upstream setup and core integration.
 - `docs/memory.md`: maps, storage, caches, errors and fabric extension.
 - `docs/peripherals.md`: timer, interrupt controller, GPIO, UART, SPI and PWM.
-- `docs/i2c.md`, `docs/qspi.md`, `docs/watchdog.md`, `docs/adc.md`, `docs/dma.md`: individual peripheral guides.
+- `docs/i2c.md`, `docs/qspi.md`, `docs/watchdog.md`, `docs/adc.md`, `docs/dma.md`, `docs/rayflex.md`: individual peripheral guides.
 - `docs/integration.md`: the add-a-peripheral PWM walkthrough.
 - `docs/fpga.md`, `docs/nexys_video_quickstart.md`: platform work and the complete board path.
 - `docs/firmware.md`, `docs/uart_upload.md`: independent applications, SDKs, upload and protocol reference.

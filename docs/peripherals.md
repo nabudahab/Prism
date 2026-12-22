@@ -14,7 +14,7 @@ Control the timer, interrupt controller, GPIO, UART, SPI and PWM that your [SoC]
 ## Register conventions, names and interrupts
 
 These rules apply to every peripheral in this guide and in the [I2C](i2c.md),
-[QSPI](qspi.md), [ADC](adc.md), [watchdog](watchdog.md) and [DMA](dma.md) guides.
+[QSPI](qspi.md), [ADC](adc.md), [watchdog](watchdog.md), [DMA](dma.md) and [RayFlex](rayflex.md) guides.
 
 ### Register access
 
@@ -42,7 +42,7 @@ A write to a read-only register behaves differently by device:
 | Device | A write to a read-only register |
 | --- | --- |
 | Interrupt controller, GPIO, PWM, I2C, ADC, watchdog | Returns a bus error and changes nothing |
-| UART, SPI with its QSPI registers, DMA | Is ignored and completes normally |
+| UART, SPI with its QSPI registers, DMA, RayFlex | Is ignored and completes normally |
 
 A bus error makes the load or store raise an access fault. The
 [boot service](glossary.md) then stops that

@@ -48,6 +48,8 @@ COMPONENT = fields('''name extends dependencies files include_dirs test_dirs ver
     max_harts max_tiles register_bytes
     address_alignment base_parameter part family toolchain programmer architecture uarch isa serial_enable synthesis_component''',
     vendor=fields('submodule hdl file_list files include_dirs'),
+    generator=fields('repository commit host inputs commands notices', outputs=Named(),
+                     downloads=[fields('url sha256 unpack')]),
     microarchitecture=Named(),
     microarchitecture_options=Named(fields('range values type default')),
     mmio_requirements=fields('required_regions slot_bytes'),

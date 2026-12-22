@@ -20,6 +20,7 @@ i2c = 5
 watchdog = 6
 adc = 7
 dma = 8
+rayflex = 9
 # WIP aggregated completion/error identities; see docs/roadmap.md.
 accelerator_0 = 16
 accelerator_1 = 17
@@ -71,6 +72,7 @@ pwm = { base = 0x40050000, bytes = 0x1000, registers = "peripherals/pwm/componen
 watchdog = { base = 0x40060000, bytes = 0x1000, registers = "peripherals/watchdog/component.toml" }
 adc = { base = 0x40070000, bytes = 0x1000, registers = "peripherals/adc/component.toml" }
 dma = { base = 0x40080000, bytes = 0x1000, registers = "peripherals/dma/component.toml" }
+rayflex = { base = 0x40090000, bytes = 0x1000, registers = "peripherals/rayflex/component.toml" }
 
 # WIP command/control reservations; see docs/roadmap.md for the accelerator concept.
 # These slots reserve addresses without installing devices or defining registers.
