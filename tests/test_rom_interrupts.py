@@ -50,7 +50,8 @@ void record_fence(void);
 #if PRISM_HAS_IRQ_CONTROLLER
 struct irq_model { uint32_t msip, msip_clear, current_irq; };
 volatile struct irq_model *irq_registers(void);
-#define PRISM_IRQ irq_registers()
+typedef volatile struct irq_model prism_irq_regs_t;
+#define PRISM_BOOT_IRQ_BASE irq_registers()
 #endif
 ''')
             (output / 'image.h').write_bytes((ROOT / 'boot/image.h').read_bytes())
@@ -177,16 +178,20 @@ int main(void) {
         self.assertEqual(disabled, 3)
         with tempfile.TemporaryDirectory(prefix='prism-rom-controller-') as directory:
             output = Path(directory)
-            for present, contents in ((0, without_controller), (1, text)):
-                with self.subTest(controller=present):
-                    config = output / f'soc-{present}.toml'
+            moved = text.replace('[peripherals.irq]\n', '[peripherals.irq]\nregion = "sysctrl"\n')
+            for name, contents in (('absent', without_controller), ('default', text), ('moved', moved)):
+                with self.subTest(controller=name):
+                    config = output / f'soc-{name}.toml'
                     config.write_text(contents)
-                    selected = Layout(config, build_root=output / f'layout-{present}')
-                    result = build('loader', output / f'loader-{present}', clock_hz=100000000,
+                    selected = Layout(config, build_root=output / f'layout-{name}')
+                    result = build('loader', output / f'loader-{name}', clock_hz=100000000,
                                    peripheral_hz=100000000, selected_layout=selected)
-                    self.assertIn(f'-DPRISM_HAS_IRQ_CONTROLLER={present}', result['command'])
+                    installed = [f"-DPRISM_BOOT_IRQ_BASE=0x{device['base']:08x}" for device in selected.peripherals
+                                 if 'interrupt_controller' in device['data']]
+                    self.assertEqual(len(installed), int(name != 'absent'))
+                    self.assertEqual([flag for flag in result['command'] if 'PRISM_BOOT_IRQ_BASE' in flag], installed)
                     self.assertGreater(result['bytes'], 0)
-                    self.assertEqual(json.loads((output / f'loader-{present}/build.json').read_text())['bytes'],
+                    self.assertEqual(json.loads((output / f'loader-{name}/build.json').read_text())['bytes'],
                                      result['bytes'])
 
 

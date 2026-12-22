@@ -105,8 +105,9 @@ def build(kind, output, source=None, *, clock_hz=None, peripheral_hz=None, baud=
         uart = service['uart']
         if uart['base_symbol'] != f"PRISM_{uart['region'].upper()}_BASE":
             flags.append(f"-DPRISM_BOOT_UART_BASE=0x{service['uart_base']:08x}")
-        controller = any('interrupt_controller' in device['data'] for device in layout.peripherals)
-        flags += [f'-DPRISM_HAS_IRQ_CONTROLLER={int(controller)}']
+        # The boot service's memory-map header names regions, so pass the controller's own bank address.
+        flags += [f"-DPRISM_BOOT_IRQ_BASE=0x{device['base']:08x}" for device in layout.peripherals
+                  if 'interrupt_controller' in device['data']]
     else:
         if source is None or not Path(source).is_file():
             raise ValueError('Application C source is required')
