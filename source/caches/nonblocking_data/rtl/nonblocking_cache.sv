@@ -598,15 +598,18 @@ module nonblocking_cache (
     logic wb_done;
     logic fill_error;
     logic fill_done; // the last beat of a successful fill
+    logic tail_fills; // the line in transfer is tail's, not head's
     logic lost_store;
 
     assign wb_error = writing_back && !cache_bus.data_wait && cache_bus.data_error;
     assign wb_done = wb_error || (state == DCACHE_WB_HIGH && !cache_bus.data_wait);
     assign fill_error = filling && !cache_bus.data_wait && cache_bus.data_error;
     assign fill_done = state == DCACHE_FILL_HIGH && !cache_bus.data_wait && !cache_bus.data_error;
-    assign lost_store = fill_error && (head.access.posted ||
+    // tail's refill can start, and fail on its first beat, while head's line installs.
+    assign tail_fills = full && tail.launched;
+    assign lost_store = fill_error && (tail_fills ? tail.access.posted : (head.access.posted ||
         (full && tail.access.posted && tail.access.addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W]) ||
-        (enqueue && missing.posted && arrival_merges));
+        (enqueue && missing.posted && arrival_merges)));
 
     always_ff @(posedge clk or negedge n_rst) begin
         if (!n_rst) begin

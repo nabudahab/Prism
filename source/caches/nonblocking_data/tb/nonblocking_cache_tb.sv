@@ -8,7 +8,8 @@
 // A two-ID requester drives the cache against a paused fabric. The bench
 // controls every response beat and checks bypass, coalescing, a load behind a
 // posted store that waits for ownership of its line, a store whose line a
-// peer's fabric loses while it waits for ownership, full slots,
+// peer's fabric loses while it waits for ownership, a refill that fails as the
+// line ahead of it installs, full slots,
 // subword stores, fault fanout, posted losses, uncached IO, reset and, with
 // three or more sets, the request behind the port: a hit beside a missing
 // request behind it takes both, the miss under the hit's id, and a miss beside
@@ -328,6 +329,45 @@ module nonblocking_cache_tb;
         submit(A + 4, 0, 0, 32'h89ab_cdef, 1);
     endtask
 
+    // The refill of B starts as A's line installs, and its first beat fails.
+    // B is a posted store when posted_second is high and A when it is low; the
+    // other request is a load. Only the load gets a response and only a lost
+    // store is reported.
+    task automatic early_failure(input bit posted_second);
+        reset_cache();
+        submit(A, 0, !posted_second, 32'h1234_5678, 0, !posted_second);
+        submit(B, 1, posted_second, 32'h89ab_cdef, 0, posted_second);
+        refill(A, !posted_second);
+        bus.data_wait = 0;
+        bus.data_error = 1;
+        @(posedge clk);
+        assert (port.response == posted_second && (!port.response || (port.response_id == 0 &&
+            !port.response_fault && port.response_data == PATTERN)))
+        else begin
+            $fatal(1, "Install of A: response %b id %b fault %b data %h", port.response, port.response_id,
+                port.response_fault, port.response_data);
+        end
+        while (!bus.data_read) begin
+            @(posedge clk);
+        end
+        assert (bus.data_address == B)
+        else begin
+            $fatal(1, "Refill of %h after A", bus.data_address);
+        end
+        @(negedge clk);
+        bus.data_wait = 1;
+        bus.data_error = 0;
+        assert (port.writeback_failed == posted_second && (!posted_second || port.writeback_failed_line == B))
+        else begin
+            $fatal(1, "Early failure of a refill for a %s: loss %b at %h", posted_second ? "posted store" : "load",
+                port.writeback_failed, port.writeback_failed_line);
+        end
+        if (!posted_second) begin
+            reply(1, 0, 1);
+        end
+        submit(A, 0, 0, posted_second ? PATTERN : 32'h1234_5678, 1);
+    endtask
+
     initial begin
         word_t other;
         reset_cache();
@@ -402,6 +442,8 @@ module nonblocking_cache_tb;
         reply(1, 32'h1234);
 
         failed_supply();
+        early_failure(1'b0);
+        early_failure(1'b1);
 
         reset_cache();
         submit(C, 1, 0, 0, 0);
@@ -587,7 +629,7 @@ module nonblocking_cache_tb;
     end
 
     initial begin
-        #10000;
+        #20000;
         $fatal(1, "Timeout state=%s address=%h", dut.state.name(), bus.data_address);
     end
 endmodule
