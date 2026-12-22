@@ -2,7 +2,7 @@ uarch = "rtl/packages/core_uarch_pkg.vh"
 isa = "rv32imac_zicsr_zifencei"
 name = "base"
 retirement_stream = true
-dependencies = ["../../contracts/coherence.toml", "../../soc/contracts.toml", "../common/component.toml", "../common/register_file/component.toml", "../common/reservation_set/component.toml", "../common/compressed_control/component.toml"]
+dependencies = ["../../contracts/coherence.toml", "../../soc/contracts.toml", "../common/component.toml", "../common/register_file/component.toml", "../common/reservation_set/component.toml", "../common/compressed_control/component.toml", "../../memory_primitives/lut_ram/component.toml"]
 test_tile = "tile.toml"
 unit_tests = ["control_tb", "branch_control_tb", "branch_pred_tb", "datapath_reporter_tb", "pipeline_register_tb", "forwarding_tb", "hazard_tb", "csr_file_tb", "multiplier_tb", "divider_tb", "amo_alu_tb", "datapath_tb", "core_tile_tb"]
 
@@ -97,7 +97,7 @@ trap_state_probe = true
 validated_trap_programs = true
 validated_instruction_fault_isolation = true
 validated_timer_wfi_resume = true
-private_unit_sources = ["rtl/pipeline/datapath.sv"]
+private_unit_sources = ["rtl/pipeline/datapath.sv", "../../memory_primitives/lut_ram/rtl/lut_ram.sv"]
 privilege_modes = ["m"]
 interrupt_inputs = ["software", "timer", "external"]
 instruction_access_faults = true
