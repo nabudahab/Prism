@@ -676,6 +676,23 @@ strobe_pad = {{ direction = "output", width = 1 }}
         self.assertIn('set clocks [get_clocks -of_objects [get_nets {domain_cpu_clk}]]', audit)
         self.assertNotIn('clock_buffer_cpu', audit)
 
+    def test_adapter_memories_come_from_the_board_architecture(self):
+        spec, board, controller = self.external_ram_example()
+        portable = next(iter(self.build(spec, board=board).layouts['mcu'].memory_primitives()))
+        text = controller.read_text()
+        self.assertEqual(text.count('[interfaces]'), 1)
+        dependency = json.dumps(str(portable.parents[1] / 'component.toml'))
+        controller.write_text(text.replace('[interfaces]', f'dependencies = [{dependency}]\n[interfaces]'))
+        selected = self.build(spec, board=board)
+        supplied, = selected.architecture.sources([portable], selected.layouts['mcu'].memory_primitives())
+        self.assertNotEqual(supplied, portable)
+        synthesis = render_board(selected, board)['synthesis_tcl'].read_text()
+        self.assertEqual(synthesis.count(f'{{{supplied}}}'), 1)
+        self.assertNotIn(str(portable), synthesis)
+        selected.architecture = replace(selected.architecture, files={})
+        shutil.rmtree(selected.generated / 'board')
+        self.reject(selected, board, 'has no .* memory')
+
     def test_external_ram_controller_reserves_its_hard_blocks_from_board_adapters(self):
         _, _, controller = self.external_ram_example()
         storage = tomllib.loads(fixture_path('soc', section='external_storage', root=self.root).read_text())
