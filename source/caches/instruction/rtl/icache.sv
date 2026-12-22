@@ -356,7 +356,8 @@ module icache #(
                     memory_request_r.address <= wanted_address & ~cache_beat_address_t'(BEATS - 1);
                 end
             end
-            else if (beat_done) begin
+            else if (BEATS > 1 && beat_done) begin
+                // A one-beat line ends with its only beat. The constant removes its adder.
                 memory_request_r.address <= memory_request_r.address + 1'b1;
             end
 
