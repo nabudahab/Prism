@@ -10,7 +10,8 @@
 // subword stores, fault fanout, posted losses, uncached IO, reset and, with
 // three or more sets, the request behind the port: a hit beside a missing
 // request behind it takes both, the miss under the hit's id, and a miss beside
-// a hit behind it answers the hit at once. With two ways and two write
+// a hit behind it answers the hit at once, where a byte store changes only its
+// byte of its own line. With two ways and two write
 // buffers, two dirty victims of one set wait while a second miss holds the
 // fabric: requests pause in the install cycle that takes the last buffer and,
 // if one waited in it, in the cycle after, and the victims return to memory in
@@ -33,6 +34,7 @@ module nonblocking_cache_tb;
     localparam word_t A = memory_map_pkg::RAM_BASE;
     localparam word_t B = A + DLINE_BYTES;
     localparam word_t C = A + 2 * DLINE_BYTES;
+    localparam word_t D = A + 3 * DLINE_BYTES;
     localparam word_t IO = memory_map_pkg::MMIO_BASE;
     localparam word_t PATTERN = 32'h7654_3210;
     logic clk = 0;
@@ -72,11 +74,13 @@ module nonblocking_cache_tb;
         port.posted = 0;
     endtask
 
-    // A load on the port with a load of another line behind it. With
+    // A load on the port with an access to another line behind it. With
     // port_hits, the port's load returns data and the one behind it misses
-    // under id; otherwise the one behind returns data and the port's misses.
+    // under id; otherwise the one behind completes and the port's load misses.
+    // The access behind is a load that returns data or, with behind_write, a
+    // store of data's low byte.
     task automatic pair(input word_t address, input bit id, input word_t behind_address, input bit port_hits,
-        input word_t data);
+        input word_t data, input bit behind_write = 0);
         port.valid = 1;
         port.address = address;
         port.id = id;
@@ -84,11 +88,13 @@ module nonblocking_cache_tb;
         port.size = ACCESS_WORD;
         port.behind = 1;
         port.behind_address = behind_address;
-        port.behind_write = 0;
-        port.behind_size = ACCESS_WORD;
+        port.behind_write = behind_write;
+        port.behind_write_data = data;
+        port.behind_size = behind_write ? ACCESS_BYTE : ACCESS_WORD;
         @(posedge clk);
         assert (port.ready && port.hit == port_hits && port.behind_queued == port_hits &&
-            port.behind_hit == !port_hits && (port_hits ? port.hit_data : port.behind_data) == data)
+            port.behind_hit == !port_hits &&
+            (behind_write || (port_hits ? port.hit_data : port.behind_data) == data))
         else begin
             $fatal(1, "Pair %h behind %h: hit %b queued %b behind hit %b data %h %h", address, behind_address,
                 port.hit, port.behind_queued, port.behind_hit, port.hit_data, port.behind_data);
@@ -96,6 +102,7 @@ module nonblocking_cache_tb;
         @(negedge clk);
         port.valid = 0;
         port.behind = 0;
+        port.behind_write = 0;
     endtask
 
     task automatic reply(input bit id, input word_t data, input bit fault = 0, input bit write = 0);
@@ -413,6 +420,12 @@ module nonblocking_cache_tb;
             pair(C, 1, A + 4, 1'b0, PATTERN + 32'd4);
             refill(C, 0);
             reply(1, PATTERN);
+            pair(D, 0, A + 5, 1'b0, 32'hfe, 1'b1);
+            refill(D, 0);
+            reply(0, PATTERN);
+            submit(A + 4, 1, 0, 32'h7654_fe14, 1);
+            submit(A, 0, 0, PATTERN, 1);
+            submit(D + 4, 1, 0, PATTERN + 32'd4, 1);
         end
         else begin
             $display("SKIP nonblocking_cache_tb pair: needs three sets, has %0d", NUM_SETS);

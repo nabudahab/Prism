@@ -173,10 +173,17 @@ module nonblocking_cache (
     logic release_lock;
 
     // Tags remain visible to peer lookups until installation. Only the
-    // coherence state needs reset. A full-line write uses one port per way.
+    // coherence state needs reset; it masks unwritten tags and lines. The
+    // memories read without a clock, so a hit completes on its acceptance edge.
+    // Each read port serves one set in every way.
+    localparam int LOOKUP = 0; // set_index: the port's request or head's second lookup
+    localparam int PROBE = 1; // probe_addr: the snoop or the request behind the port
+    localparam int EVICT = 2; // evict_set: the line that leaves
+    localparam int READS = 3;
     cache_state_t states [NUM_SETS][DWAYS];
-    logic [DTAG_W-1:0] tags [NUM_SETS][DWAYS];
-    line_t lines [NUM_SETS][DWAYS];
+    index_t [READS-1:0] read_set;
+    logic [DWAYS-1:0][READS-1:0][DTAG_W-1:0] way_tag;
+    line_t [DWAYS-1:0][READS-1:0] way_line;
     snoop_command_t command;
     daddr_t snoop_addr;
     logic snooping;
@@ -209,7 +216,7 @@ module nonblocking_cache (
     assign behind = '{addr: daddr_t'(port.behind_address), size: port.behind_size, data: port.behind_write_data,
         write: port.behind_write, posted: 1'b0, id: port.id};
     assign probe_addr = snoop_busy ? snoop_addr : behind.addr;
-    assign probe_line = lines[probe_addr.idx][probe_way];
+    assign probe_line = way_line[probe_way][PROBE];
     assign snoop_hit = probe_hit;
     assign snoop_way = probe_way;
 
@@ -217,7 +224,7 @@ module nonblocking_cache (
         probe_way = '0;
         probe_hit = 1'b0;
         for (int way = 0; way < DWAYS; way++) begin
-            if (states[probe_addr.idx][way] != INVALID && tags[probe_addr.idx][way] == probe_addr.tag) begin
+            if (states[probe_addr.idx][way] != INVALID && way_tag[way][PROBE] == probe_addr.tag) begin
                 probe_way = way_t'(way);
                 probe_hit = 1'b1;
             end
@@ -362,7 +369,7 @@ module nonblocking_cache (
         resident = 1'b0;
         matched_way = '0;
         for (int way = 0; way < DWAYS; way++) begin
-            if (states[set_index][way] != INVALID && tags[set_index][way] == access.addr.tag) begin
+            if (states[set_index][way] != INVALID && way_tag[way][LOOKUP] == access.addr.tag) begin
                 matched_way = way_t'(way);
                 resident = 1'b1;
             end
@@ -392,8 +399,8 @@ module nonblocking_cache (
         notice: !evict,
         kept: state == DCACHE_FLUSH,
         way: evict_way,
-        line: {tags[evict_set][evict_way], evict_set},
-        data: lines[evict_set][evict_way]
+        line: {way_tag[evict_way][EVICT], evict_set},
+        data: way_line[evict_way][EVICT]
     };
 
     // The installed line replaces its victim for every lookup from the next
@@ -446,7 +453,7 @@ module nonblocking_cache (
     assign finish = installing || failed || io_done || (service && cached && usable);
     assign port.hit = (immediate || (joins && port.write)) && !port.posted;
     assign port.hit_fault = absent_store;
-    assign port.hit_data = load_data(lines[set_index][matched_way][access.addr.woff], access);
+    assign port.hit_data = load_data(way_line[matched_way][LOOKUP][access.addr.woff], access);
     assign port.response = (finish && !head.access.posted) || joined_done;
     assign port.response_id = joined_done ? joined_id : head.access.id;
     assign port.response_fault = failed;
@@ -459,7 +466,7 @@ module nonblocking_cache (
     assign written = joins && incoming.write ? merge(installed, incoming) : installed;
 
     always_comb begin
-        response_word = lines[set_index][matched_way][head.access.addr.woff];
+        response_word = way_line[matched_way][LOOKUP][head.access.addr.woff];
         if (installing) begin
             response_word = line_t'(transfer) >> (32 * head.access.addr.woff);
         end
@@ -828,24 +835,48 @@ module nonblocking_cache (
     assign merged_fault = failed && full &&
         tail.access.addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W];
 
+    assign read_set[LOOKUP] = set_index;
+    assign read_set[PROBE] = probe_addr.idx;
+    assign read_set[EVICT] = evict_set;
+
     // transfer keeps a partial fill invisible, even after an error. A clean
     // copy that its write-back loses becomes invalid.
     for (genvar way = 0; way < DWAYS; way++) begin : ways
         logic installs;
         logic stores;
+        line_t stored; // the line that hits, with its store merged
 
         assign installs = installing && evict_way == way_t'(way);
         assign stores = local_hit && touching.write && touching_way == way_t'(way);
 
-        always_ff @(posedge clk) begin
-            if (installs) begin
-                tags[evict_set][way] <= head.access.addr.tag;
-                lines[evict_set][way] <= written;
-            end
-            else if (stores) begin
-                lines[touching.addr.idx][way] <= merge(lines[touching.addr.idx][way], touching);
-            end
-        end
+        // A hit behind the port has the probe port, because no snoop is present.
+        assign stored = merge(port.behind_hit ? way_line[way][PROBE] : way_line[way][LOOKUP], touching);
+
+        lut_ram #(
+            .WIDTH(DTAG_W),
+            .ADDRESS_WIDTH(DIDX_W),
+            .READ_PORTS(READS)
+        ) tags (
+            .clk(clk),
+            .write_enable(installs),
+            .write_address(evict_set),
+            .write_data(head.access.addr.tag),
+            .read_address(read_set),
+            .read_data(way_tag[way])
+        );
+
+        lut_ram #(
+            .WIDTH($bits(line_t)),
+            .ADDRESS_WIDTH(DIDX_W),
+            .READ_PORTS(READS)
+        ) lines (
+            .clk(clk),
+            .write_enable(installs || stores),
+            .write_address(installs ? evict_set : touching.addr.idx),
+            .write_data(installs ? written : stored),
+            .read_address(read_set),
+            .read_data(way_line[way])
+        );
 
         for (genvar idx = 0; idx < NUM_SETS; idx++) begin : sets
             always_ff @(posedge clk or negedge n_rst) begin
@@ -1073,7 +1104,8 @@ module nonblocking_cache (
     dcache_set_t [NUM_SETS-1:0] cache;
     for (genvar idx = 0; idx < NUM_SETS; idx++) begin : inspect
         for (genvar way = 0; way < DWAYS; way++) begin : frames
-            assign cache[idx].frames[way] = '{state: states[idx][way], tag: tags[idx][way], data: lines[idx][way]};
+            assign cache[idx].frames[way] = '{state: states[idx][way], tag: ways[way].tags.storage[idx],
+                data: ways[way].lines.storage[idx]};
         end
     end
 
