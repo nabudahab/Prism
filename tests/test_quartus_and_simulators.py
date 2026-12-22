@@ -632,8 +632,33 @@ serial_out = {{ resource = "{out1}", output = "bridge.tx" }}
             self.assertLess(btiming_sdc.index(str(quartus.CDC_SDC)),
                             btiming_sdc.index('prism_false_path_pins {*_restart_sync[0]|d} 1'))
             self.assertIn('prism_false_path_pins {*_cpu_release[*]|clrn} 1', btiming_sdc)
-            self.assertIn('prism_false_path_pins {*_peripheral_release[*]|clrn} 1', btiming_sdc)
+            # Its CPU and peripheral clocks share one rate, so no peripheral release remains.
+            self.assertIn('prism_false_path_pins {*_peripheral_release[*]|clrn} 0', btiming_sdc)
             self.assertIn('prism_false_path_pins {*_cold_release[*]|clrn} 1', btiming_sdc)
+
+    @unittest.skipUnless(shutil.which('tclsh'), 'Tcl unavailable')
+    def test_quartus_board_expects_a_clock_crossing_only_between_two_clocks(self):
+        stubs = '''
+proc get_registers {args} {return {}}
+proc get_pins {args} {return {}}
+proc get_clocks {args} {return {}}
+proc get_collection_size {collection} {return 0}
+proc set_clock_uncertainty {args} {}
+proc post_message {option type text} {puts "$type $text"}
+'''
+        for peripheral, missing in (('cpu', 0), ('peripheral', 5)):
+            with self.subTest(peripheral=peripheral), tempfile.TemporaryDirectory() as directory:
+                design = SimpleNamespace(
+                    board=SimpleNamespace(clocks=[SimpleNamespace(mhz=50)]), clock={'uncertainty_ns': 0.1},
+                    layout=SimpleNamespace(uart_bridges={'serial': None}, instances={
+                        'mcu': SimpleNamespace(clock='cpu', peripheral_clock=peripheral)}))
+                quartus.write_board_timing_sdc(design, directory)
+                script = Path(directory) / 'run.tcl'
+                script.write_text(stubs + (Path(directory) / 'board_timing.sdc').read_text())
+                output = subprocess.run(['tclsh', str(script)], capture_output=True, text=True, check=True).stdout
+                warnings = [line for line in output.splitlines() if line.startswith('critical_warning')]
+                self.assertEqual(sum('mmio_cdc' in line or '_peripheral_release' in line for line in warnings),
+                                 missing, output)
 
     def test_quartus_board_check_rejects_unsupported_configurations(self):
         tool = quartus.Quartus(output=Path('/tmp'), threads=4, run=None, environ={})

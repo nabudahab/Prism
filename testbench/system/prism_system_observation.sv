@@ -1,6 +1,8 @@
 // Board-adapter environment: expose sampled switches and their complement with
 // half-bank enables gated by peripheral reset. The board bench checks pads
 // and clocks independently of CPU execution; the generated board adapter instantiates this prism_system.
+// The runner defines PERIPHERAL_RESET as the reset port of the peripherals' clock
+// domain, which is a CPU domain when both clocks have the same rate.
 module prism_system (
     input wire cpu0_clk,
     input wire cpu1_clk,
@@ -34,8 +36,8 @@ module prism_system (
 );
     assign left_out = shared;
     assign right_out = ~shared;
-    assign left_oe = peripheral_n_rst ? 8'h0f : 8'h00;
-    assign right_oe = peripheral_n_rst ? 8'hf0 : 8'h00;
+    assign left_oe = `PERIPHERAL_RESET ? 8'h0f : 8'h00;
+    assign right_oe = `PERIPHERAL_RESET ? 8'hf0 : 8'h00;
     assign left_dbg_data = 0;
     assign right_dbg_data = 0;
     assign left_halted = 0;

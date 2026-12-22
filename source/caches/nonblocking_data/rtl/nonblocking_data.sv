@@ -35,7 +35,7 @@ module nonblocking_data (
     assign port.write_data = data.write_data;
     assign port.posted = data.write_enable && !data.lock && !data.defer_ready &&
         memory_map_pkg::is_reservable(data.address);
-    assign port.behind = data.next_enable && defers;
+    assign port.behind = data.next_enable && defers && memory_map_pkg::is_reservable(data.next_address);
     assign port.behind_write = data.next_write;
     assign port.behind_address = data.next_address;
     assign port.behind_size = data.next_size;

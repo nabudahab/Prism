@@ -107,6 +107,13 @@
         assign owner.clean = clean[0];
         assign owner.halt = 1'b0;
         assign owner.lock = lock[0];
+        assign owner.defer_ready = 1'b0;
+        assign owner.access_id = 1'b0;
+        assign owner.next_enable = 1'b0;
+        assign owner.next_write = 1'b0;
+        assign owner.next_address = '0;
+        assign owner.next_size = ACCESS_WORD;
+        assign owner.next_write_data = '0;
         assign hit[0] = owner.hit;
         assign fault[0] = owner.access_fault;
         assign locked[0] = !owner.lock_wait;
@@ -124,6 +131,13 @@
         assign peer.clean = clean[1];
         assign peer.halt = 1'b0;
         assign peer.lock = lock[1];
+        assign peer.defer_ready = 1'b0;
+        assign peer.access_id = 1'b0;
+        assign peer.next_enable = 1'b0;
+        assign peer.next_write = 1'b0;
+        assign peer.next_address = '0;
+        assign peer.next_size = ACCESS_WORD;
+        assign peer.next_write_data = '0;
         assign hit[1] = peer.hit;
         assign fault[1] = peer.access_fault;
         assign locked[1] = !peer.lock_wait;

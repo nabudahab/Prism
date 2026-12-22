@@ -128,9 +128,22 @@ module system #(
     wire sequence_n_rst = cause_n_rst && n_rst && peripheral_input_n_rst && tile_input_n_rst &&
         private_input_n_rst;
 
+    // The sequencer runs on device_clk. With several clocks, the last reset to
+    // release can come from another one.
+    logic sequencer_n_rst;
+    if (ASYNC_PERIPHERALS || ASYNC_TILES != 0 || ASYNC_DEVICES != 0) begin : sequence_crossing
+        soc_reset_leaf sequencer_reset (
+            .clk(device_clk), .source_n_rst(sequence_n_rst), .board_n_rst(sequence_n_rst), .hold_reset(1'b0),
+            .n_rst(sequencer_n_rst), .observed(), .released()
+        );
+    end
+    else begin : sequence_same_clock
+        assign sequencer_n_rst = sequence_n_rst;
+    end
+
     soc_reset_controller #(.BLOCKS(PERIPHERAL_PORTS + 5), .CPU_BLOCKS(CPU_BLOCKS),
         .EXEMPT_WORDS(EXEMPT_WORDS)) soc_reset (
-        .clk(device_clk), .board_n_rst(sequence_n_rst), .request(soc_reset_request),
+        .clk(device_clk), .board_n_rst(sequencer_n_rst), .request(soc_reset_request),
         .exempt(watchdog_exempt), .observed(reset_observed), .released(reset_released),
         .cpu_observed(cpu_observed), .cpu_released(cpu_released),
         .exempt_snapshot(exempt_snapshot), .reset_active(reset_active), .cpu_hold(cpu_hold),

@@ -191,7 +191,9 @@ class PortableTransportTests(unittest.TestCase):
                 upload(port, image, timeout=15, baud=baud)
                 self.assertEqual([call.args[1] for call in port.write.call_args_list],
                                  [15, 15, 15 + len(image) * 10 / baud])
-                self.assertEqual([call.args[1] for call in port.read_exact.call_args_list], [15, 15, 15])
+                # The loader checks the CRC after the last byte, before its K.
+                self.assertEqual([call.args[1] for call in port.read_exact.call_args_list],
+                                 [15, 15, 15 + len(image) * 10 / baud])
 
     def test_standalone_baud_mismatch_rejected_before_opening_port(self):
         error = io.StringIO()

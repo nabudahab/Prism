@@ -157,7 +157,7 @@ Restart initializes the application as an upload does ([runtime requirements](fi
 | UART divider | 868 at 100 MHz; 100 MHz / 868 is about 115207 baud |
 | Frame duration | Ten bits at 115200 baud, about 86.8 microseconds |
 | Boot service receive deadline | One second per byte |
-| Host timeout | 15 seconds per operation; for the direct image write, add (image bytes × 10 / baud) seconds |
+| Host timeout | 15 seconds per operation; for the direct image write and the `K` after it, add (image bytes × 10 / baud) seconds each |
 
 The host and the boot service use the same baud rate throughout the transfer.
 Software must drain the UART's receive holding register before the next byte arrives.
@@ -168,7 +168,7 @@ The host sends `PRSM` and waits for `PBL3`, skipping up to 60 bytes that arrive
 before it, such as an earlier application's last output.
 It then sends a little-endian 32-bit length and IEEE reflected CRC32.
 After `H`, it sends exactly that many payload bytes.
-The boot service checks the received CRC and image header, sends `K`, synchronizes
+After the last byte, the boot service checks the CRC and the image header, sends `K`, synchronizes
 instruction memory and starts the application. Hart 0 receives the image and
 enters `main`; the other harts wait for
 [MSIP workers](firmware.md#multi-hart-applications).

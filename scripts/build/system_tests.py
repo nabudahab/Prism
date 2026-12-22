@@ -302,8 +302,9 @@ def run_platform(output, trials):
                 for i, clock in enumerate(spec.clocks)) + '\n')
             debug_widths = [arg for name in ('left', 'right') for arg in
                             ('-d', f'{name.upper()}_DEBUG_ADDR_W={ram_debug_width(selected.layouts[name])}')]
+            reset = ['-d', f'PERIPHERAL_RESET={spec.socs[0].peripheral_clock}_n_rst']
             commands = [
-                ('compile', [os.environ.get('XVLOG', 'xvlog'), '-sv', *debug_widths, '-i', str(directory),
+                ('compile', [os.environ.get('XVLOG', 'xvlog'), '-sv', *debug_widths, *reset, '-i', str(directory),
                              str(rendered['source']), str(BENCH / 'prism_system_observation.sv'),
                              str(BENCH / 'prism_system_fpga_tb.sv'), str(glbl)]),
                 ('elaborate', [os.environ.get('XELAB', 'xelab'), '-mt', 'off', '--O0', '-L', 'unisims_ver',

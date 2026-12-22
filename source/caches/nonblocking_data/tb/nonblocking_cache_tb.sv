@@ -8,7 +8,9 @@
 // A two-ID requester drives the cache against a paused fabric. The bench
 // controls every response beat and checks bypass, coalescing, a load behind a
 // posted store that waits for ownership of its line, a store whose line a
-// peer's fabric loses while it waits for ownership, full slots,
+// peer's fabric loses while it waits for ownership, a refill that fails as the
+// line ahead of it installs, a load behind a store to its shared line, a store
+// that meets the install of a clean line, full slots,
 // subword stores, fault fanout, posted losses, uncached IO, reset and, with
 // three or more sets, the request behind the port: a hit beside a missing
 // request behind it takes both, the miss under the hit's id, and a miss beside
@@ -328,6 +330,143 @@ module nonblocking_cache_tb;
         submit(A + 4, 0, 0, 32'h89ab_cdef, 1);
     endtask
 
+    // The refill of B starts as A's line installs, and its first beat fails.
+    // B is a posted store when posted_second is high and A when it is low; the
+    // other request is a load. Only the load gets a response and only a lost
+    // store is reported.
+    task automatic early_failure(input bit posted_second);
+        reset_cache();
+        submit(A, 0, !posted_second, 32'h1234_5678, 0, !posted_second);
+        submit(B, 1, posted_second, 32'h89ab_cdef, 0, posted_second);
+        refill(A, !posted_second);
+        bus.data_wait = 0;
+        bus.data_error = 1;
+        @(posedge clk);
+        assert (port.response == posted_second && (!port.response || (port.response_id == 0 &&
+            !port.response_fault && port.response_data == PATTERN)))
+        else begin
+            $fatal(1, "Install of A: response %b id %b fault %b data %h", port.response, port.response_id,
+                port.response_fault, port.response_data);
+        end
+        while (!bus.data_read) begin
+            @(posedge clk);
+        end
+        assert (bus.data_address == B)
+        else begin
+            $fatal(1, "Refill of %h after A", bus.data_address);
+        end
+        @(negedge clk);
+        bus.data_wait = 1;
+        bus.data_error = 0;
+        assert (port.writeback_failed == posted_second && (!posted_second || port.writeback_failed_line == B))
+        else begin
+            $fatal(1, "Early failure of a refill for a %s: loss %b at %h", posted_second ? "posted store" : "load",
+                port.writeback_failed, port.writeback_failed_line);
+        end
+        if (!posted_second) begin
+            reply(1, 0, 1);
+        end
+        submit(A, 0, 0, posted_second ? PATTERN : 32'h1234_5678, 1);
+    endtask
+
+    // A store to shared A on the port and a load of A behind it: the load waits
+    // and returns the stored data.
+    task automatic load_behind_store();
+        reset_cache();
+        peer.shared = 1;
+        submit(A, 0, 0, 0, 0);
+        refill(A, 0);
+        reply(0, PATTERN);
+        peer.upgrade_wait = 1;
+        port.behind = 1;
+        port.behind_address = A;
+        port.valid = 1;
+        port.address = A;
+        port.id = 0;
+        port.write = 1;
+        port.write_data = 32'h1234_5678;
+        @(posedge clk);
+        assert (port.ready && !port.hit && !port.behind_hit && !port.behind_queued)
+        else begin
+            $fatal(1, "Load behind a store that needs ownership: ready %b hit %b, load hit %b data %h", port.ready,
+                port.hit, port.behind_hit, port.behind_data);
+        end
+        @(negedge clk);
+        port.valid = 0;
+        port.behind = 0;
+        while (peer.request != COHERENT_UPGRADE) begin
+            @(negedge clk);
+        end
+        peer.upgrade_wait = 0;
+        @(negedge clk);
+        reply(0, 0, 0, 1);
+        submit(A, 1, 0, 32'h1234_5678, 1);
+    endtask
+
+    // A store meets the install of a clean line that no peer holds. MESI
+    // installs it EXCLUSIVE, so the store completes there; MSI installs it
+    // SHARED, and the store asks for ownership.
+    task automatic store_clean_install();
+        reset_cache();
+        submit(A, 0, 0, 0, 0);
+        refill(A, 0);
+        port.valid = 1;
+        port.address = A + 4;
+        port.id = 1;
+        port.write = 1;
+        port.write_data = 32'h1234_5678;
+        @(posedge clk);
+        assert (port.response && port.response_id == 0 &&
+            port.ready == (COHERENCE_PROTOCOL == MESI && WRITE_BUFFERS > 1))
+        else begin
+            $fatal(1, "Store at the install of a clean line: ready %b", port.ready);
+        end
+        if (!port.ready) begin
+            @(posedge clk);
+            assert (port.ready && port.hit == (COHERENCE_PROTOCOL == MESI))
+            else begin
+                $fatal(1, "Store after the install of a clean line: ready %b hit %b", port.ready, port.hit);
+            end
+        end
+        @(negedge clk);
+        port.valid = 0;
+        port.write = 0;
+        if (COHERENCE_PROTOCOL == MSI) begin
+            @(negedge clk);
+            assert (peer.request == COHERENT_UPGRADE)
+            else begin
+                $fatal(1, "Store to a SHARED line made request %s", peer.request.name());
+            end
+            @(negedge clk);
+            reply(1, 0, 0, 1);
+        end
+        submit(A + 4, 0, 0, 32'h1234_5678, 1);
+    endtask
+
+    // A load joins the install of A and a load of B misses in the next cycle.
+    // With one-beat lines, B's refill can end before the joined response is due.
+    task automatic join_then_miss();
+        reset_cache();
+        submit(A, 0, 0, 0, 0);
+        refill(A, 0);
+        submit(A + 4, 1, 0, 0, 0);
+        submit(B, 0, 0, 0, 0);
+        bus.data_wait = 0;
+        for (int count = 0; count < 2; count++) begin
+            do begin
+                @(posedge clk);
+            end while (!port.response);
+            assert (port.response_id == (count == 0) && !port.response_fault &&
+                port.response_data == (count == 0 ? PATTERN + 32'd4 : PATTERN))
+            else begin
+                $fatal(1, "Response %0d after a joined load: id %b data %h", count, port.response_id,
+                    port.response_data);
+            end
+            @(negedge clk);
+        end
+        bus.data_wait = 1;
+    endtask
+
     initial begin
         word_t other;
         reset_cache();
@@ -402,6 +541,13 @@ module nonblocking_cache_tb;
         reply(1, 32'h1234);
 
         failed_supply();
+        early_failure(1'b0);
+        early_failure(1'b1);
+        load_behind_store();
+        store_clean_install();
+        if (WRITE_BUFFERS >= 2) begin
+            join_then_miss();
+        end
 
         reset_cache();
         submit(C, 1, 0, 0, 0);
@@ -587,7 +733,7 @@ module nonblocking_cache_tb;
     end
 
     initial begin
-        #10000;
+        #20000;
         $fatal(1, "Timeout state=%s address=%h", dut.state.name(), bus.data_address);
     end
 endmodule

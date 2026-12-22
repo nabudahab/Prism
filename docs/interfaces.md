@@ -359,8 +359,8 @@ software or DMA consumer at a time so another consumer cannot take a requested u
 
 Request zero selects unpaced movement; lines 1–31 are routed by
 [manifest bindings](manifests.md#soc). Request levels stay within the peripheral
-bank when master beats cross to the CPU clock. Keep the source and DMA in that
-bank's clock/reset domain.
+bank when master beats cross to the CPU clock. Keep the source on the peripheral
+clock. A DMA on [its own clock](#clocks-and-reset) samples each line there.
 
 ## System bus and targets
 
@@ -403,9 +403,10 @@ of the same address. Another RAM or ROM component completes, with or without an
 error, on its own completion edge. A request that the system bus rejects takes
 two edges. The system bus captures an MMIO endpoint's completion
 and returns it on the following CPU edge. An endpoint ready at once takes two
-edges. The supplied peripheral bus adds its own reply edge, so a peripheral
-ready at once takes three CPU edges with shared clocks. Clock crossing also adds
-the bridge's request and response synchronization.
+edges. The supplied peripheral bus adds its own reply edge. With shared clocks, the
+[register stage](#mmio-and-clock-crossing) in front of it adds one edge each way, so a
+peripheral ready at once takes five CPU edges. A clock crossing adds the bridge's
+request and response synchronization instead.
 RAM storage survives reset; its protocol state resets, and a write already staged
 for the next RAM edge still completes.
 

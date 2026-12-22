@@ -317,7 +317,7 @@ module nonblocking_cache (
     logic joined_id;
     word_t joined_data;
     logic [1:0] joined_wait; // cycles until that response
-    logic joined_done; // before a failed refill reports a younger request
+    logic joined_done; // before a refill reports a younger request
     logic pause_held; // an access met the pause on the last edge
     logic filled_late; // the line to install came on a late transfer
     logic buffer_pause;
@@ -424,21 +424,24 @@ module nonblocking_cache (
     assign open = running && !snoop_busy && !maintenance && !service && !full && !buffer_pause && (!occupied || (cached && !port.lock && (!head.retry || head.launched) && !io_pending &&
         !io_done && (port.posted || head.access.posted || port.id != head.access.id))) &&
         (port.posted || !joined || port.id != joined_id) && (!port.lock || !port.lock_wait);
-    // A store to a line that arrives shared needs ownership first.
+    // A store to a line that arrives SHARED needs ownership first.
     assign joins = port.valid && open && installing && !port.lock && !absent_store &&
         incoming.addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W] &&
-        (!port.write || head.access.write || !shared_fill);
-    assign joined_done = joined && (joined_wait == '0 || fill_error);
+        (!port.write || head.access.write || (CLEAN == EXCLUSIVE && !shared_fill));
+    // A refill that ends early finishes its request on the next edge.
+    assign joined_done = joined && (joined_wait == '0 || fill_error || fill_done);
     assign port.ready = open && (!install_conflict || joins);
     assign accepted = port.valid && port.ready;
     assign immediate = accepted && cached && (usable || absent_store);
 
-    // The request behind the port joins when its outcome differs.
+    // The request behind the port joins when its outcome differs. One for the
+    // port's line waits: a store that needs ownership comes first.
     assign behind_resident = probe_hit &&
         !(installing && behind.addr.idx == evict_set && probe_way == evict_way);
     assign behind_usable = behind_resident && !behind_follows_head &&
         (!behind.write || states[behind.addr.idx][probe_way] != SHARED);
     assign behind_waits = !port.behind || !cached || port.lock || port.posted ||
+        behind.addr[31:LINE_OFFSET_W] == incoming.addr[31:LINE_OFFSET_W] ||
         (installing && (behind.addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W] ||
         (behind.write && probe_hit && probe_way == evict_way && behind.addr.idx != evict_set)));
     assign port.behind_hit = accepted && !immediate && !(joins && port.write) && behind_usable && !behind_waits;
@@ -598,15 +601,18 @@ module nonblocking_cache (
     logic wb_done;
     logic fill_error;
     logic fill_done; // the last beat of a successful fill
+    logic tail_fills; // the line in transfer is tail's, not head's
     logic lost_store;
 
     assign wb_error = writing_back && !cache_bus.data_wait && cache_bus.data_error;
     assign wb_done = wb_error || (state == DCACHE_WB_HIGH && !cache_bus.data_wait);
     assign fill_error = filling && !cache_bus.data_wait && cache_bus.data_error;
     assign fill_done = state == DCACHE_FILL_HIGH && !cache_bus.data_wait && !cache_bus.data_error;
-    assign lost_store = fill_error && (head.access.posted ||
+    // tail's refill can start, and fail on its first beat, while head's line installs.
+    assign tail_fills = full && tail.launched;
+    assign lost_store = fill_error && (tail_fills ? tail.access.posted : (head.access.posted ||
         (full && tail.access.posted && tail.access.addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W]) ||
-        (enqueue && missing.posted && arrival_merges));
+        (enqueue && missing.posted && arrival_merges)));
 
     always_ff @(posedge clk or negedge n_rst) begin
         if (!n_rst) begin

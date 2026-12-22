@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import os
 import shutil
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import patch
 import unittest
@@ -57,6 +58,23 @@ class BenchBindingTests(unittest.TestCase):
         self.assertIn('`define BENCH_HAS_IRQ_GPIO_B 0', facts)
         self.assertIn("`define BENCH_IRQ_GPIO_B_CLAIM_ID 32'd0", facts)
         self.assertIn('`define BENCH_DMA_MASTER_INDEX 0', facts)
+
+    def test_system_bench_elaborates_when_only_the_console_has_pins(self):
+        parent = Layout(fixture_path('coherent_pair'), build_root=self.root / 'parent')
+        removed = [device['name'] for device in parent.peripherals
+                   if device['connections'] and device['name'] != 'uart']
+        self.assertGreater(len(removed), 1)
+        manifest = self.root / 'soc.toml'
+        manifest.write_text(f'extends = "{fixture_path("coherent_pair")}"\n[peripherals]\n' +
+                            ''.join(f'{name} = false\n' for name in removed))
+        layout = Layout(manifest, build_root=self.root / 'layout')
+        self.assertEqual({name for name in layout.assembly['peripheral_ports']}, {'uart_rx', 'uart_tx'})
+        sources = [source for source in layout.files if source.suffix in ('.sv', '.v')]
+        result = subprocess.run([os.environ.get('VERILATOR', 'verilator'), '--lint-only', '--timing', '-Wno-fatal',
+                                 *layout.verilator_flags(), f'-I{ROOT / "testbench/soc"}', '--top-module', 'system_tb',
+                                 *map(str, sources), str(ROOT / 'testbench/soc/system_tb.sv')],
+                                cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, '\n'.join(line for line in result.stderr.splitlines() if '%Error' in line))
 
     def test_inherited_component_roles_bind_masters_and_cover_custom_instances(self):
         parent = self.root / 'parent.toml'

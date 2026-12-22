@@ -9,6 +9,10 @@
 // retired, trap_enter and mret is a one-cycle event at the end of an
 // instruction; trap_enter excludes the other three. A software write to a
 // counter replaces that edge's increment.
+// An instruction samples read_data many cycles before its write. updating is
+// high from the sampling edge through write, and the two CSRs that change on
+// their own stay as sampled meanwhile: MWBERR records a loss after the write,
+// and a set or clear of mcycle or mcycleh pauses mcycle.
 // MWBERR (0x7c0) records D-cache write-back failures: [31:2] LINE, the first
 // lost line's address; [1] OVERFLOW, another line was lost while VALID was
 // set; [0] VALID, raises mip bit 16 (IRQ_WRITEBACK_ERROR). Writing 0 clears
@@ -27,6 +31,8 @@ module serv_csr_file #(
     output logic [31:0] read_data,
     output logic exists,
     output logic native,
+    input logic updating,
+    input logic modifies, // the write sets or clears bits of the sampled value
     input logic write,
     input logic [31:0] write_data,
     input logic retired,
@@ -53,8 +59,16 @@ module serv_csr_file #(
     logic writeback_pending;
     logic [31:0] mwberr;
     logic [1:0] mwberr_flags; // OVERFLOW and VALID after a software write on this edge
+    logic mwberr_hold; // a write of MWBERR has sampled it
+    logic deferred_valid; // a line lost during the hold waits for its end
+    logic deferred_overflow; // more than one line was lost during the hold
+    logic [31:2] deferred_line; // the first of them
+    logic record_valid; // MWBERR records a lost line on this edge
+    logic record_overflow;
+    logic [31:2] record_line;
     logic [31:0] mcause;
     logic [63:0] mcycle;
+    logic mcycle_hold; // a set or clear of mcycle or mcycleh has sampled it
     logic [63:0] minstret;
     logic cycle_inhibit; // mcountinhibit.CY
     logic instret_inhibit; // mcountinhibit.IR
@@ -152,6 +166,31 @@ module serv_csr_file #(
     end
 
     assign mwberr_flags = write && address == CSR_MWBERR ? mwberr[1:0] & write_data[1:0] : mwberr[1:0];
+    assign mwberr_hold = updating && address == CSR_MWBERR;
+    assign mcycle_hold = updating && modifies && address inside {CSR_MCYCLE, CSR_MCYCLEH};
+
+    assign record_valid = !mwberr_hold && (deferred_valid || writeback_failed);
+    assign record_overflow = deferred_valid && (deferred_overflow || writeback_failed);
+    assign record_line = deferred_valid ? deferred_line : writeback_failed_line[31:2];
+
+    always_ff @(posedge clk or negedge n_rst) begin : deferred_loss
+        if (!n_rst) begin
+            deferred_valid <= 1'b0;
+            deferred_overflow <= 1'b0;
+            deferred_line <= '0;
+        end
+        else if (!mwberr_hold) begin
+            deferred_valid <= 1'b0;
+            deferred_overflow <= 1'b0;
+        end
+        else if (writeback_failed) begin
+            deferred_valid <= 1'b1;
+            deferred_overflow <= deferred_valid;
+            if (!deferred_valid) begin
+                deferred_line <= writeback_failed_line[31:2];
+            end
+        end
+    end
 
     always_ff @(posedge clk or negedge n_rst) begin : machine_state
         if (!n_rst) begin
@@ -169,7 +208,7 @@ module serv_csr_file #(
             instret_inhibit <= 1'b0;
         end
         else begin
-            if (!cycle_inhibit) begin
+            if (!cycle_inhibit && !mcycle_hold) begin
                 mcycle <= mcycle + 64'd1;
             end
 
@@ -177,12 +216,11 @@ module serv_csr_file #(
                 minstret <= minstret + 64'd1;
             end
 
-            // A line lost on the edge that software clears VALID raises a new record.
-            if (writeback_failed && !mwberr_flags[0]) begin
-                mwberr <= {writeback_failed_line[31:2], 2'b01};
+            if (record_valid && !mwberr_flags[0]) begin
+                mwberr <= {record_line, record_overflow, 1'b1};
             end
             else begin
-                mwberr[1:0] <= {mwberr_flags[1] || writeback_failed, mwberr_flags[0]};
+                mwberr[1:0] <= {mwberr_flags[1] || record_valid, mwberr_flags[0]};
             end
 
             if (trap_enter) begin

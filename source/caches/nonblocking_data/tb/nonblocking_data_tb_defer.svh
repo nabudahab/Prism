@@ -5,7 +5,8 @@
 // access_id; that a hit completes on the port while both the fabric and a
 // deferred access wait; that a failed refill gives completion_fault; that a
 // locked access holds the port through its hit; and, with three or more sets,
-// both answers to the access shown on next_*.
+// both answers to the access shown on next_* and that one beyond installed RAM
+// waits for the port.
 // Run: make sim source/caches/nonblocking_data/component.toml BENCH=nonblocking_data_tb
 
         typedef struct packed {
@@ -96,7 +97,11 @@
         assign peer.upgrade_wait = 1'b0;
         assign peer.lock_wait = 1'b0;
 
+        logic answered_next = 0; // the last port answer came with one on next_*
         always @(posedge clk) begin
+            if (hit || deferred) begin
+                answered_next <= next_hit || next_deferred;
+            end
             if (n_rst && port.completion) begin
                 completions.push_back({port.completion_id, port.completion_fault, port.completion_data});
             end
@@ -217,6 +222,16 @@
                 finish(1'b1, 1'b0, 1'b0, memory_word(B));
                 pair(A, C, 1'b0, 1'b1, memory_word(A));
                 finish(1'b0, 1'b0, 1'b0, memory_word(C));
+                if (memory_map_pkg::is_cacheable(A + `PRISM_RAM_BYTES)) begin
+                    next_enable = 1;
+                    next_address = A + `PRISM_RAM_BYTES;
+                    access(A, 1'b0, 1'b0, HIT, memory_word(A));
+                    next_enable = 0;
+                    assert (!answered_next && !bus.data_read)
+                    else begin
+                        $fatal(1, "The access behind the port left it for %h, beyond installed RAM", next_address);
+                    end
+                end
             end
             else begin
                 $display("SKIP nonblocking_data_tb pair: needs three sets, has %0d", NUM_SETS);

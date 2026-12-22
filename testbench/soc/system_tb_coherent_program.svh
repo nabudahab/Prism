@@ -60,10 +60,7 @@
                 .clk(clk), .n_rst(n_rst), .peripheral_clk(device_clk), .peripheral_n_rst(n_rst),
                 .tile_clk(tile_clk), .tile_n_rst({NUM_HARTS{n_rst}}),
                 .test_port(test_port), .halted(), .mmio(mmio), .RESTART_APPLICATION(1'b1),
-                .uart_rx(1'b1), .uart_tx(),
-                .spi_miso(1'b0), .spi_mosi(), .spi_sck(), .spi_cs_n(),
-                .qspi_dq_in(4'b0), .qspi_dq_out(), .qspi_dq_oe(),
-                .gpio_in(8'b0), .gpio_out(), .gpio_oe(),
+                `include "soc_default_connections.vh"
                 .dbg_addr('0), .dbg_write(1'b0), .dbg_data_in('0), .dbg_data_out(),
                 .soft_irq(1'b0), .timer_irq(1'b0), .external_irq(1'b0)
             );

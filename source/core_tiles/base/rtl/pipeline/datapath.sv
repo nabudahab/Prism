@@ -1031,6 +1031,18 @@ module datapath #(
         accesses_mwberr(idex_r) || accesses_mwberr(exmem_r) ||
         (accesses_mwberr(memwb_r) && wb_fresh);
 
+    // A set or clear of MCYCLE or MCYCLEH reads as it leaves ID, which it does
+    // in the first cycle without older work, and writes in WB. A carry out of
+    // the low half in between would pair the written half with a later other half.
+    function automatic logic modifies_mcycle(input pipeline_packet_t packet);
+        return packet.valid && packet.instruction.encoding.system.opcode == SYSTEM &&
+            packet.instruction.encoding.system.funct3[1] &&
+            packet.instruction.encoding.system.rs1 != '0 &&
+            packet.instruction.encoding.system.csr inside {CSR_MCYCLE, CSR_MCYCLEH};
+    endfunction
+    assign csrfif.mcycle_hold = (modifies_mcycle(ifid_r) && !decode_csr_wait) ||
+        modifies_mcycle(idex_r) || modifies_mcycle(exmem_r) || (modifies_mcycle(memwb_r) && wb_fresh);
+
     // EX
     // Alignment needs only the low address bits, in parallel with the ALU.
     logic [1:0] address_sum_low;

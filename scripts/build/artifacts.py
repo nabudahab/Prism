@@ -36,7 +36,7 @@ FILE_COUNT_LIMIT = 16384  # files and directories the store may hold
 HDL_SUFFIXES = ('.v', '.sv', '.vh', '.svh')
 # Make macros that set a Verilator model's compiler, its flags or its libraries.
 COMPILER_MACROS = {'CXX', 'CFLAGS', 'CXXFLAGS', 'CPPFLAGS', 'LDFLAGS', 'LDLIBS', 'OPT_FAST', 'OPT_SLOW',
-                   'OPT_GLOBAL', 'USER_CPPFLAGS', 'USER_LDFLAGS', 'USER_LDLIBS'}
+                   'OPT_GLOBAL', 'OPT', 'M32', 'USER_CPPFLAGS', 'USER_LDFLAGS', 'USER_LDLIBS'}
 
 
 class BudgetExceeded(RuntimeError):
@@ -828,14 +828,15 @@ def verilator_environment():
 
 def tool_identity():
     """Compiler replacement or environment flags must invalidate model caches."""
-    keys = ('VERILATOR', 'VERILATOR_ROOT', 'CXX', 'CFLAGS', 'CXXFLAGS', 'CPPFLAGS', 'LDFLAGS',
-            'USER_CPPFLAGS', 'USER_LDFLAGS', 'USER_LDLIBS')
+    keys = ('VERILATOR', 'VERILATOR_ROOT', 'VERILATOR_BIN', 'CXX', 'CFLAGS', 'CXXFLAGS', 'CPPFLAGS', 'LDFLAGS',
+            'OPT', 'M32', 'USER_CPPFLAGS', 'USER_LDFLAGS', 'USER_LDLIBS')
     data = {'environment': {k: os.environ.get(k) for k in keys}, 'tools': []}
     data['environment']['MAKEFLAGS'] = '\0'.join(compiler_assignments()) or None
     for key in ('OPT_FAST', 'OPT_SLOW', 'OPT_GLOBAL', 'LDLIBS'):
         if key in os.environ:
             data['environment'][key] = os.environ[key]
-    for tool in (os.environ.get('VERILATOR', 'verilator'), 'verilator_bin', os.environ.get('CXX', 'g++'), 'make'):
+    for tool in (os.environ.get('VERILATOR', 'verilator'), os.environ.get('VERILATOR_BIN', 'verilator_bin'),
+                 os.environ.get('CXX', 'g++'), 'make'):
         resolved = shutil.which(tool)
         if resolved:
             path = Path(resolved).resolve()
