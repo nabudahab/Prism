@@ -172,18 +172,50 @@ class SoftwareTargetTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('exceeds available memory', result.stderr)
 
+    @unittest.skipUnless(shutil.which(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'),
+                         'RISC-V GCC unavailable')
+    def test_aligned_globals_stay_clear_of_the_load_copy(self):
+        # Startup copies upward from the load copy, so an overlap overwrites initializers it has yet to read.
+        target = export(self.map, 'rv32i', self.output)
+        source = self.directory / 'app.c'
+        elf_path = self.directory / 'app.elf'
+        prefix = os.environ.get('CROSS_COMPILE', 'riscv-none-elf-')
+        for alignment in (4, 8, 16, 64):
+            for words in range(1, 5):
+                with self.subTest(alignment=alignment, constant_words=words):
+                    source.write_text(f'const volatile unsigned constants[{words}] = {{1}};\n'
+                                      'volatile unsigned small = 0x11223344;\n'
+                                      f'volatile unsigned big __attribute__((aligned({alignment}))) = 0x55667788;\n'
+                                      'int main(void) { return constants[0] + small + big; }\n')
+                    subprocess.run([prefix + 'gcc', '-march=rv32i', '-mabi=ilp32', '-msmall-data-limit=0',
+                                    '-mno-relax', '-nostdlib', '-I' + str(self.output), '-L' + str(self.output),
+                                    '-T', str(self.output / 'linker.ld'), str(source),
+                                    *target['runtime']['sources'], '-o', str(elf_path)],
+                                   check=True, capture_output=True)
+                    listing = subprocess.run([prefix + 'nm', elf_path], check=True, capture_output=True, text=True)
+                    symbols = {name: int(address, 16) for address, _, name in
+                               (line.split() for line in listing.stdout.splitlines())}
+                    self.assertLessEqual(symbols['__image_end'], symbols['__data_start'])
+                    self.assertEqual(symbols['__image_end'] - symbols['__data_load'],
+                                     symbols['__data_end'] - symbols['__data_start'])
+                    self.assertEqual(symbols['big'] % alignment, 0)
+
     @unittest.skipUnless(shutil.which('make') and
                          shutil.which(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'),
                          'make or RISC-V GCC unavailable')
-    def test_make_example_links_libgcc_and_rebuilds_when_its_inputs_change(self):
+    def test_make_example_links_compiler_calls_and_rebuilds_when_its_inputs_change(self):
         project = self.directory / 'project'
         project.mkdir()
         # The project passes a define into the shared Makefile, as examples/gpio_leds does.
         (project / 'Makefile').write_text('DIVISOR ?= 12345\nCPPFLAGS += -DDIVISOR=$(DIVISOR)u\n'
                                           'include $(PRISM_ROOT)/examples/standalone/Makefile\n')
-        # A run-time 64-bit division calls libgcc's __udivdi3 on RV32.
+        # On RV32 a run-time 64-bit division calls libgcc's __udivdi3, the
+        # structure copy calls memcpy and the array initializer calls memset.
         (project / 'main.c').write_text('#include <stdint.h>\nvolatile uint64_t value = 0x123456789ull;\n'
-                                        'int main(void) { value /= DIVISOR; for (;;) {} }\n')
+                                        'struct block { uint32_t words[64]; } from, to;\n'
+                                        'int main(void) { uint32_t zeros[64] = {0}; to = from;\n'
+                                        '__asm__ volatile ("" :: "r"(zeros) : "memory");\n'
+                                        'value /= DIVISOR; for (;;) {} }\n')
         (project / 'helper.c').write_text('int helper(void) { return 17; }\n')
         environment = {key: value for key, value in os.environ.items()
                        if key not in ('MAKEFLAGS', 'MAKELEVEL', 'MFLAGS')}
@@ -204,6 +236,7 @@ class SoftwareTargetTests(unittest.TestCase):
             return subprocess.run([prefix + 'nm', elf_path], check=True, capture_output=True, text=True).stdout.split()
 
         first = build()
+        self.assertTrue({'__udivdi3', 'memcpy', 'memset'} <= set(symbols()))
         self.assertEqual(build(), first, 'unchanged inputs rebuilt')
         defined = build('DIVISOR=777')
         self.assertTrue(all(new != old for new, old in zip(defined, first)), 'define change did not rebuild')

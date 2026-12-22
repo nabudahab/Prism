@@ -2,6 +2,8 @@
 // a request and snapshots EXEMPT. CAPTURE settles the mask before assertion.
 // ASSERT_RESET holds selected blocks until local-clock witnesses return and
 // at least four clocks pass. ACKNOWLEDGE clears the source request.
+// board_n_rst resets every block itself, so it also acknowledges a pending
+// request: acknowledge is high from its assertion until cpu_hold releases.
 // RELEASE_BLOCKS waits until every block, the fabric included, reports release,
 // then lets the tiles leave reset. RELEASE_CPU waits for every tile leaf's
 // release witness. CPU_BLOCKS counts the tile reset leaves, one per tile clock
@@ -54,7 +56,7 @@ module soc_reset_controller #(
             exempt_snapshot <= '0;
             reset_active <= 1'b0;
             cpu_hold <= 1'b1;
-            acknowledge <= 1'b0;
+            acknowledge <= 1'b1;
             hold_count <= 3'd0;
         end
         else begin
@@ -93,6 +95,7 @@ module soc_reset_controller #(
 
                 RELEASE_BLOCKS: begin
                     if (&released_sync[BLOCKS-1:0]) begin
+                        acknowledge <= 1'b0;
                         cpu_hold <= 1'b0;
                         state <= RELEASE_CPU;
                     end

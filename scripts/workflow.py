@@ -788,7 +788,9 @@ def descriptor_inputs(files, selected, board_files):
     leaves the bitstream current."""
     inputs = [*files, *selected.sources]
     for layout in selected.layouts.values():
-        inputs += [*layout.files, *layout.manifests]
+        # A tile array compiles generated copies of its slots, so list each slot's own sources too.
+        for part in (layout, *getattr(layout, 'tiles', ())):
+            inputs += [*part.files, *part.manifests]
     # The board record lists its own inputs; the system record nests each
     # SoC's and UART bridge's inputs.
     provenance = json.loads(board_files['manifest'].read_text())

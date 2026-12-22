@@ -105,8 +105,9 @@ def build(kind, output, source=None, *, clock_hz=None, peripheral_hz=None, baud=
         uart = service['uart']
         if uart['base_symbol'] != f"PRISM_{uart['region'].upper()}_BASE":
             flags.append(f"-DPRISM_BOOT_UART_BASE=0x{service['uart_base']:08x}")
-        controller = any('interrupt_controller' in device['data'] for device in layout.peripherals)
-        flags += [f'-DPRISM_HAS_IRQ_CONTROLLER={int(controller)}']
+        # The boot service's memory-map header names regions, so pass the controller's own bank address.
+        flags += [f"-DPRISM_BOOT_IRQ_BASE=0x{device['base']:08x}" for device in layout.peripherals
+                  if 'interrupt_controller' in device['data']]
     else:
         if source is None or not Path(source).is_file():
             raise ValueError('Application C source is required')
@@ -125,14 +126,15 @@ def build(kind, output, source=None, *, clock_hz=None, peripheral_hz=None, baud=
     write_database(output / 'compile_commands.json', records)
     if output.is_relative_to(ROOT) and layout.generated.is_relative_to(ROOT):
         publish(records)
-    # -nostdlib omits compiler helpers too; the ISA/ABI flags select libgcc's multilib.
+    # -nostdlib omits the memcpy and memset that GCC calls for large copies and its
+    # arithmetic helpers too; the ISA/ABI flags select each library's multilib.
     source_arguments = []
     for path in inputs:
         if path.suffix == '.asm':
             source_arguments += ['-x', 'assembler-with-cpp', str(path), '-x', 'none']
         else:
             source_arguments.append(str(path))
-    command = [gcc, *flags, '-T', str(linker), *source_arguments, '-lgcc', '-o', str(elf)]
+    command = [gcc, *flags, '-T', str(linker), *source_arguments, '-lc', '-lgcc', '-o', str(elf)]
     with (output / 'build.log').open('w') as log:
         try:
             subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True)

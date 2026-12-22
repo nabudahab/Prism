@@ -116,7 +116,7 @@ module verification_env #(parameter bit USE_TILE = 0);
             .soft_irq(1'b0),.timer_irq(1'b0),.external_irq(1'b0),.halted(halted),.invalidate_instruction(invalidate_instruction));
         wire active = data.read_enable || data.write_enable;
         wire ready = active && data.address == d_address && {data.write_enable,data.read_enable} == d_operation && d_age >= latency;
-        assign fetch.hit = fetch.read_enable && !fetch.invalidate;
+        assign fetch.hit = n_rst && fetch.read_enable && !fetch.invalidate; // caches hit only after reset
         assign fetch.invalidate_done = fetch.invalidate;
         assign data.clean_done = data.clean;
         assign fetch.access_fault = 0;

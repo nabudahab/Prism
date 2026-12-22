@@ -557,7 +557,8 @@ and releases in the peripheral clock domain. A bridge's per-member reset preserv
 this board domain.
 
 The sequencer acknowledges a request only after every affected block reports
-assertion. The [watchdog](watchdog.md#what-a-watchdog-reset-keeps) lists the always-reset blocks.
+assertion. A board or bridge reset replaces a running sequence and acknowledges
+its request. The [watchdog](watchdog.md#what-a-watchdog-reset-keeps) lists the always-reset blocks.
 
 ## Register file
 

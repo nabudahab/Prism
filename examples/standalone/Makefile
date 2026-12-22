@@ -76,13 +76,14 @@ build/%.c.o: %.c build/compile-command
 build/%.S.o: %.S build/compile-command
 	$(CC) $(CPPFLAGS) $(TARGET_FLAGS) -mno-relax -MMD -MP -c $< -o $@
 
-# -nostdlib also omits libgcc. Linking it after the objects and LDLIBS
-# resolves compiler helpers such as 64-bit division; the ISA and ABI flags
-# select its multilib.
+# -nostdlib also omits libc and libgcc. Linking them after the objects and
+# LDLIBS resolves the memcpy and memset calls GCC makes for large copies and
+# initializers, and helpers such as 64-bit division; the ISA and ABI flags
+# select each library's multilib.
 build/program.elf: $(OBJECTS) build/link-command $(GENERATED)/software-target.json
 	$(COMPILE_LINE) $(LDFLAGS) $(OBJECTS) \
 	  $$(python3 -c 'import json,os; print(" ".join(os.path.relpath(p) for p in json.load(open("$(GENERATED)/software-target.json"))["runtime"]["sources"]))') \
-	  $(LDLIBS) -lgcc -o $@
+	  $(LDLIBS) -lc -lgcc -o $@
 
 build/program.bin: build/program.elf
 	$(OBJCOPY) -O binary --gap-fill=0 $< $@

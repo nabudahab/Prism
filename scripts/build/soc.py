@@ -97,7 +97,7 @@ def configure(layout):
                 'tile_clk', 'tile_n_rst', 'ASYNC_TILES', 'CPU_BLOCKS', 'hart_n_rst', 'tile_resets',
                 'private_clk', 'private_n_rst', 'ASYNC_DEVICES', 'private_input_n_rst', 'MASTER_DEVICES',
                 'tile_input_n_rst', 'hart_interrupts', 'hart_software_irq', 'hart_timer_irq',
-                'hart_external_irq', 'restart_entry_fetched',
+                'hart_external_irq', 'restart_entry_fetched', 'restart_n_rst',
                 # Locals of synthesis_top.sv, the other module that includes soc_ports.vh.
                 'soc', 'system_bus'}
     instances = layout.config.get('peripherals', {})

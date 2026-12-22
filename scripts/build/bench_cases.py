@@ -800,7 +800,9 @@ def run_program(bench, case, layout, output, *, max_cycles=None, action=None):
     harts = 1 if bench.runner.get('program') == 'assembly' else layout.config.get('num_tiles', 1)
     tiles = layout.tiles if getattr(layout, 'multitile', False) else [layout]
     errors = []
-    if harts > 1 and not all(tile.core.get('retirement_stream', False) for tile in tiles):
+    # A bench that runs assembly programs observes its core directly and always writes the stream.
+    if bench.runner.get('program') != 'assembly' and \
+            not all(tile.core.get('retirement_stream', False) for tile in tiles):
         program_io.run_reference(work, instructions, layout=layout)
         command += [f'+EXPECTED={work / "spike.hex"}', f'+EXPECTED_MASK={work / "spike.mask"}']
         _record(action, command, work)

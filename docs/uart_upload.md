@@ -49,13 +49,13 @@ the serial protocol cannot identify a stale bitstream.
 
 A failed transfer returns the boot service to scanning for `PRSM`, so you can
 upload again without reprogramming. A running application ignores `PRSM`: press
-CPU_RESETN before each upload. Look up the uploader's message:
+the board's reset button, CPU_RESETN on a Nexys Video, before each upload. Look up the uploader's message:
 
 | Message | Action |
 | --- | --- |
-| `Synchronization failed waiting for PBL3 after PRSM: …` | Close other serial monitors, check J13's device, board power and programming, press CPU_RESETN and retry |
-| `UART loader timed out; press CPU_RESETN to re-enter the boot service` or `UART write timed out` | Check the serial connection, reset the CPU and retry |
-| `Upload interrupted` | Reset the CPU and retry the upload |
+| `Synchronization failed waiting for PBL3 after PRSM: …` | Close other serial monitors, check the UART's device, board power and programming, press the board's reset button and retry |
+| `UART loader timed out; press the board's reset button to re-enter the boot service` or `UART write timed out` | Check the serial connection, press the board's reset button and retry |
+| `Upload interrupted` | Press the board's reset button and retry the upload |
 | `Requested host baud …; Prism boot services listen at 115200 baud …` | Set `upload_speed = 115200` in `platformio.ini`, or drop `--baud` |
 | `Requested host baud … does not match the boot service baud … from …` | Drop `--baud`, or pass the rate the message names |
 | `Loader rejected header: b'L'` | The image is shorter than the 36-byte [application header](#application-image-header) or longer than the RAM below the boot service's stacks, as on a board with less RAM or more harts; build for the programmed bitstream's SoC manifest, or shrink the application |

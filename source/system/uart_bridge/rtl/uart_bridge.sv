@@ -110,20 +110,6 @@ module prism_uart_bridge #(
             packet_ready<=0;
             packet_bad<=0;
 
-            // A started frame that receives no byte for FRAME_TIMEOUT cycles is
-            // dropped and rejected. Flags between frames never time out.
-            if (collecting && (packet_count!=0 || escaped || too_long)) begin
-                if (packet_timer == FRAME_TIMEOUT-1) begin
-                    collecting<=0;
-                    packet_count<=0;
-                    packet_bad<=1;
-                    escaped<=0;
-                end
-                else begin
-                    packet_timer<=packet_timer+1;
-                end
-            end
-
             if (host_error) begin
                 collecting<=0;
                 packet_count<=0;
@@ -172,6 +158,20 @@ module prism_uart_bridge #(
                             too_long<=1;
                         end
                     end
+                end
+            end
+            // A started frame that receives no byte for FRAME_TIMEOUT cycles is
+            // dropped and rejected; a byte on the last of those cycles is in
+            // time. Flags between frames never time out.
+            else if (collecting && (packet_count!=0 || escaped || too_long)) begin
+                if (packet_timer == FRAME_TIMEOUT-1) begin
+                    collecting<=0;
+                    packet_count<=0;
+                    packet_bad<=1;
+                    escaped<=0;
+                end
+                else begin
+                    packet_timer<=packet_timer+1;
                 end
             end
         end

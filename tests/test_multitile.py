@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
@@ -300,6 +301,19 @@ class MultitileTests(unittest.TestCase):
                 patch('sys.argv', ['layout.py']), contextlib.redirect_stdout(output):
             layout.main()
         self.assertEqual(json.loads(output.getvalue())['tiles'], selected.tile_records)
+
+    def test_bitstream_inputs_list_the_sources_of_every_slot(self):
+        from scripts import workflow
+        selected = self.selected(fixture_path('mixed_cores'))
+        cores = [set(map(str, tile.core_inputs)) for tile in selected.tiles]
+        self.assertTrue(cores[1] - cores[0], 'the fixture gives its slots different cores')
+        record = self.root / 'manifest.json'
+        record.write_text('{"inputs": {}, "socs": [], "uart_bridges": {}}')
+        system = SimpleNamespace(sources=[], layouts={'cluster': selected}, generated=self.root, boot_services={})
+        inputs = set(workflow.descriptor_inputs([], system, {'manifest': record}))
+        for slot, sources in enumerate(cores):
+            with self.subTest(slot=slot):
+                self.assertLessEqual(sources, inputs)
 
     def test_one_tile_cluster_omits_the_multi_hart_define(self):
         selected = self.selected(fixture_path('extended_devices'), name='one_tile')

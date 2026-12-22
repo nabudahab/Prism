@@ -415,18 +415,20 @@
                     place32(32'h00c, 32'h30405073); // csrrwi zero,mie,0
                     place32(32'h010, 32'h10500073); // wfi
                     place32(32'h100, 32'h34202573); // csrrs a0,mcause,zero
-                    place32(32'h104, 32'h34102673); // csrrs a2,mepc,zero
-                    place32(32'h108, 32'h00460613); // addi a2,a2,4
-                    place32(32'h10c, 32'h34161073); // csrrw zero,mepc,a2
-                    place32(32'h110, 32'h30200073); // mret
+                    place32(32'h104, 32'h343025f3); // csrrs a1,mtval,zero
+                    place32(32'h108, 32'h34102673); // csrrs a2,mepc,zero
+                    place32(32'h10c, 32'h00460613); // addi a2,a2,4
+                    place32(32'h110, 32'h34161073); // csrrw zero,mepc,a2
+                    place32(32'h114, 32'h30200073); // mret
                     expect_record(32'h000, 32'h004, 5'd5, 32'h00000100);
                     expect_record(32'h004, 32'h008, 5'd0, 32'h00000000);
                     // The word at 0x008 is illegal.
                     expect_record(32'h100, 32'h104, 5'd10, 32'h00000002); // mcause: illegal instruction
-                    expect_record(32'h104, 32'h108, 5'd12, 32'h00000008);
-                    expect_record(32'h108, 32'h10c, 5'd12, 32'h0000000c);
-                    expect_record(32'h10c, 32'h110, 5'd0, 32'h00000000);
-                    expect_record(32'h110, 32'h00c, 5'd0, 32'h00000000);
+                    expect_record(32'h104, 32'h108, 5'd11, 32'h00004501); // mtval: the 16-bit encoding
+                    expect_record(32'h108, 32'h10c, 5'd12, 32'h00000008);
+                    expect_record(32'h10c, 32'h110, 5'd12, 32'h0000000c);
+                    expect_record(32'h110, 32'h114, 5'd0, 32'h00000000);
+                    expect_record(32'h114, 32'h00c, 5'd0, 32'h00000000);
                     expect_record(32'h00c, 32'h010, 5'd0, 32'h00000000);
                     expect_record(32'h010, 32'h014, 5'd0, 32'h00000000);
                     run_program("16-bit encoding illegal without C");

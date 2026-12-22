@@ -15,6 +15,11 @@
 #
 # Errors exit with status 1 and the Tcl error trace on stderr.
 
+# A bus's port name without the bit index that Vivado gives each of its port objects.
+proc port_base {port} {
+    return [regsub {\[[0-9]+\]$} [get_property NAME $port] {}]
+}
+
 proc gate_level_constrain {input output profile peripheral_ports} {
     if {$profile ni {registered same_cycle}} {
         error "Boundary profile must be registered or same_cycle"
@@ -26,13 +31,13 @@ proc gate_level_constrain {input output profile peripheral_ports} {
     set held [concat {clk peripheral_clk n_rst peripheral_n_rst} $peripheral_ports]
     set inputs {}
     foreach port [get_ports -filter {DIRECTION == IN}] {
-        if {[get_property NAME $port] ni $held} {
+        if {[port_base $port] ni $held} {
             lappend inputs $port
         }
     }
     set outputs {}
     foreach port [get_ports -filter {DIRECTION == OUT}] {
-        if {[get_property NAME $port] ni $held} {
+        if {[port_base $port] ni $held} {
             lappend outputs $port
         }
     }
@@ -67,7 +72,7 @@ proc gate_level_constrain {input output profile peripheral_ports} {
     # Peripheral-domain outputs settle within one peripheral_clk period.
     set peripheral_outputs {}
     foreach port [get_ports -filter {DIRECTION == OUT}] {
-        if {[get_property NAME $port] in $peripheral_ports} {
+        if {[port_base $port] in $peripheral_ports} {
             lappend peripheral_outputs [get_property NAME $port]
         }
     }
