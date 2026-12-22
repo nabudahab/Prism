@@ -35,7 +35,8 @@ module block_ram #(
 
     (* ramstyle = "M20K" *) record_t storage [WORDS];
 
-    always_ff @(posedge clk) begin
+    // Not always_ff, which would bar the initial block from writing storage.
+    always @(posedge clk) begin
         for (int lane = 0; lane < WRITE_LANES; lane++) begin
             if (write_enable[lane]) begin
                 storage[write_address][lane] <= (WRITTEN + LANE_WIDTH)'({1'b1, write_data[LANE_WIDTH*lane +: LANE_WIDTH]});

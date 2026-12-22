@@ -46,7 +46,8 @@ module lut_ram #(
         end
     end
 
-    always_ff @(posedge clk) begin
+    // Not always_ff, which would bar the initial block from writing storage.
+    always @(posedge clk) begin
         if (write_enable) begin
             storage[write_address] <= write_data;
         end

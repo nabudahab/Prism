@@ -58,7 +58,8 @@ module block_ram #(
         end
     end
 
-    always_ff @(posedge clk) begin
+    // Not always_ff, which would bar the initial block from writing storage.
+    always @(posedge clk) begin
         for (int lane = 0; lane < WRITE_LANES; lane++) begin
             if (write_enable[lane]) begin
                 storage[write_address][LANE_WIDTH*lane +: LANE_WIDTH] <= write_data[LANE_WIDTH*lane +: LANE_WIDTH];
