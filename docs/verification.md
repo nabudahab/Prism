@@ -221,6 +221,7 @@ Tiles 0 and 1 need line-allocating data caches that their core manifests name in
 entry, stack and halt checks that read them.
 Set `RAM_LAT = 3` or `7` to vary RAM timing. Add `ASYNC_PERIPHERALS = 1` to put the peripherals on their own clock, which exercises the interrupt synchronizers and MMIO clock crossing.
 To run each hart on its own clock through a [tile clock crossing](interfaces.md#tile-clock-crossing), add `TILE_HALF_PS = "64'h208d0bb8"`: each 16 bits from the low end set one hart's half-period in picoseconds, here 3 ns for hart 0 and 8.333 ns for hart 1 against the 5-ns fabric half-period, and zero keeps a hart on the fabric clock.
+To run the DMA controller alone on its own clock, add `DMA_HALF_PS = 15015`, its half-period in picoseconds.
 
 ### Uncached tiles
 

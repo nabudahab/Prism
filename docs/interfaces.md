@@ -305,8 +305,8 @@ Each successful beat applies its target operation once; a read and subsequent
 write are separate transactions. The [memory rules](memory.md#bus-masters-and-cache-coherence)
 cover buffer handoff and instruction visibility.
 
-Present every master beat to the fabric in its CPU `clk` domain. When your system
-manifest gives the SoC a separate peripheral clock domain, each master port crosses
+Present every master beat to the fabric in its CPU `clk` domain. When a master's
+device runs on another clock domain, its port crosses
 through its own MMIO clock bridge, requests toward the CPU clock and responses
 back. Apply the [shared reset and payload constraints](#mmio-and-clock-crossing) to
 these crossings as well as to CPU register accesses. The fabric uses its own `clk`
@@ -432,7 +432,11 @@ The peripheral register description defines legal masks and read side effects.
 An error completion performs no bus-requested register operation; autonomous activity continues.
 A device must eventually assert ready for forward progress.
 
-The MMIO clock bridge carries one request and one response between CPU and peripheral clocks.
+When the peripherals share the CPU clock, a register stage carries each register
+access to the peripheral bus: one edge captures the request, and one edge after the
+bus completes returns the response. These two edges keep the fabric's address
+decode and a device's register enables in separate clock cycles. On separate clocks, the MMIO clock bridge
+carries one request and one response between them.
 The peripheral bus captures the device response and completes its host on the next
 peripheral edge. It removes device valid during this reply so the operation executes once.
 With the clock bridge, device completion and CPU response consumption also include
@@ -483,8 +487,9 @@ See [Nexys Video timing](../source/platform/nexys_video/README.md#spi-and-qspi-r
 
 A SoC's tiles, fabric, system bus, RAM and ROM share the CPU clock `clk`.
 Peripherals can run on a separate peripheral clock that your system manifest
-assigns with `peripheral_clock`, and each tile can run on its own clock that
-`tile_clocks` assigns. Each block receives its own asynchronous
+assigns with `peripheral_clock`, each tile can run on its own clock that
+`tile_clocks` assigns, and a device can run on its own clock that `device_clocks`
+assigns. Each block receives its own asynchronous
 active-low reset with synchronous release in its own clock domain.
 When the peripheral clock differs from `clk`, signals cross into the CPU domain
 as follows:
@@ -495,10 +500,18 @@ as follows:
 | Bus master beats | One MMIO clock bridge per [master port](#bus-master-ports) |
 | Each hart's software interrupt and the shared timer and external levels | Two receiving-clock flops per level |
 | Direct `soft_irq`, `timer_irq` and `external_irq` SoC inputs | None; drive them synchronous to `clk` |
-| [DMA request lines](#dma-request-lines) | None; source and DMA share the peripheral clock |
+| [DMA request lines](#dma-request-lines) | None from a source to a DMA on the peripheral clock |
+| Register accesses to a device on its own clock | One MMIO clock bridge from the peripheral bus |
+| Bus master beats of a device on its own clock | One MMIO clock bridge straight to `clk` |
+| Interrupt level of a device on its own clock | Two peripheral-clock flops |
+| DMA request lines into a DMA on its own clock | Two DMA-clock flops per line |
 | A tile's memory channels and coherence sideband, on its own clock | One [tile clock crossing](#tile-clock-crossing) per tile |
 | Interrupt levels into a tile on its own clock | Two tile-clock flops per level, from any source domain |
 | Halted and flushed from a tile on its own clock | Two `clk` flops |
+
+A device on its own clock lowers its interrupt level on the clock edge that
+completes the register access clearing the cause. The level then reaches the
+interrupt controller before the CPU sees that access complete.
 
 Assert both resets of an MMIO clock crossing together, then release each in its
 receiving clock domain. Reset clears control and cache state and discards dirty

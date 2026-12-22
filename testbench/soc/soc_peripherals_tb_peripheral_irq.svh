@@ -51,6 +51,7 @@
     `define PRISM_CONNECT_gpio_oe gpio_oe
         soc_peripherals dut(
     `include "soc_bench_connections.vh"
+            .private_clk('0), .private_n_rst('0),
             .bus(bus), .external_bus(external_bus), .masters(masters), .machine_software_irq(), .board_n_rst(soc_peripherals_tb.peripheral_irq.bus.n_rst), .source_n_rst(soc_peripherals_tb.peripheral_irq.bus.n_rst),
             .reset_active(1'b0), .reset_acknowledge(1'b0), .exempt_snapshot('0),
             .reset_observed(), .reset_released(), .watchdog_exempt(), .soc_reset_request(),
@@ -67,6 +68,7 @@
         // ENABLE_SERIAL=0 removes UART and SPI from both MMIO decode and PRESENT.
         soc_peripherals #(.ENABLE_SERIAL(0)) gated(
     `include "soc_bench_connections.vh"
+            .private_clk('0), .private_n_rst('0),
             .bus(gated_bus), .external_bus(gated_external_bus), .masters(gated_masters), .machine_software_irq(), .board_n_rst(soc_peripherals_tb.peripheral_irq.bus.n_rst), .source_n_rst(soc_peripherals_tb.peripheral_irq.bus.n_rst),
             .reset_active(1'b0), .reset_acknowledge(1'b0), .exempt_snapshot('0),
             .reset_observed(), .reset_released(), .watchdog_exempt(), .soc_reset_request(),

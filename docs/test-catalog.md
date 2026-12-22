@@ -113,6 +113,7 @@ A cache manifest's `test_tile` key supplies the tile its benches run in.
 | `source/soc/buses/tb/mmio_decode_bus_tb.sv` | Decode holes, registered responses, exactly-once writes | `source/soc/buses/mmio.toml` | [MMIO](interfaces.md#mmio-and-clock-crossing) |
 | `source/soc/buses/tb/mmio_cdc_tb.sv` | MMIO crossing at three clock ratios and a stopped clock | `source/soc/component.toml` | [MMIO](interfaces.md#mmio-and-clock-crossing) |
 | `source/soc/buses/tb/tile_fabric_cdc_tb.sv` | Tile clock crossing at seven clock ratios, with and without the coherence sideband and fabric stages: beats, refills, write-backs, snoops, locks and reset | `source/soc/component.toml` | [Tile clock crossing](interfaces.md#tile-clock-crossing) |
+| `source/soc/buses/tb/mmio_register_tb.sv` | Same-clock MMIO register stage: waits, consecutive accesses, errors, reset | `source/soc/component.toml` | [MMIO](interfaces.md#mmio-and-clock-crossing) |
 | `source/soc/buses/tb/mmio_exempt_adapter_tb.sv` | Reset-exempt MMIO transport | `source/soc/component.toml` | [Reset exemptions](memory.md#watchdog-reset-exemptions) |
 | `testbench/soc/soc_reset_leaf_tb.sv` | Per-block reset: asynchronous assertion, third-edge release, witnesses | `source/soc/component.toml` | [Clocks and reset](interfaces.md#clocks-and-reset) |
 | `testbench/soc/soc_reset_controller_tb.sv` | Reset sequencer: minimum hold, witnesses, EXEMPT snapshot, ordered release, several tile clock domains and a stopped tile clock | `source/soc/component.toml` | [SoC reset sources](interfaces.md#soc-reset-sources) |
@@ -201,12 +202,12 @@ support for those crossings, and at most four harts.
 | `peripheral_gpio` | Two GPIO banks through the SoC | GPIO A and GPIO B |
 | `peripheral_gpio_single` | One GPIO bank's registers and RAM routing | GPIO A |
 | `watchdog_exempt` | Retained devices across watchdog reset, 25- and 100-MHz CPU clocks | Watchdog and UART with their interrupts, GPIO A, timer, controller and a reset source; EXEMPT bits for GPIO A, UART and timer |
-| `watchdog_restart`, `_tile_clocks` | Three restarts of an uploaded application; `_tile_clocks` runs the tile at four times the fabric clock | One hart, boot service, service controller, watchdog, GPIO A, reset source, UART with an EXEMPT bit |
+| `watchdog_restart`, `_tile_clocks`, `_device_clock` | Three restarts of an uploaded application; `_tile_clocks` runs the tile at four times the fabric clock, `_device_clock` runs the DMA at 33 MHz | One hart, boot service, service controller, watchdog, GPIO A, reset source, UART with an EXEMPT bit |
 | `coherent_parallel` | Six parallel kernels in `benchmarks/parallel.c` | Coherent workload requirements below, 1–4 harts |
 | `coherent_litmus`, `_tile_clocks` | [RVWMO litmus suite](verification.md#rvwmo-litmus-suite) | Coherent workload requirements, 1–4 harts. Tests needing more harts print `SKIP` |
 | `coherent_atomics`, `_ram1_async0`, `_tile_clocks` | [Atomics across harts](verification.md#atomics-across-harts); `_ram1_async0` at RAM latency 1 with the peripherals on the CPU clock | Coherent workload requirements, A and `shared_memory_atomics`, 1–4 harts |
 | `coherent_handoff` | [Shared reads and partial writes](verification.md#uncached-tiles) | Coherent workload requirements, 2 harts |
-| `dma_workload_ram<1,3>_async<0,1>`, `dma_workload_tile_clocks` | [DMA program](dma.md#test-it) at two RAM latencies and two clock modes | Coherent workload requirements, 1–2 harts, DMA with its interrupt, UART RX and TX request routes |
+| `dma_workload_ram<1,3>_async<0,1>`, `dma_workload_device_clock_<15015,3700>_async<0,1>`, `dma_workload_tile_clocks` | [DMA program](dma.md#test-it) at two RAM latencies and two clock modes; `_device_clock` runs the DMA alone at 33 or 135 MHz | Coherent workload requirements, 1–2 harts, DMA with its interrupt, UART RX and TX request routes |
 | `uart_loader_25`, `_50` | Serial upload with 25- and 50-MHz CPU clocks | Boot service, UART, controller |
 | `boot_hart` | Hart 0 handoff and secondary parking | One hart with `boot_hart_probe`, boot service, UART, GPIO output, controller |
 | `application_interrupts` | Timer, GPIO A, UART and SPI handlers called through the boot service | One hart without Xh3irq; boot service, timer, GPIO A, UART, SPI and controller, with their interrupts |

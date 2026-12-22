@@ -68,6 +68,7 @@ module system_tb #(
     parameter bit ASYNC_PERIPHERALS = 0,
     parameter bit DMA_UART_LOOPBACK = 0,
     parameter bit DMA_RESET_TEST = 0,
+    parameter int DMA_HALF_PS = 0, // half-period of the DMA's own clock; 0 keeps the peripheral clock
     parameter int TRACE_START = 0,
     parameter int TRACE_CYCLES = 0,
     parameter int WD_CPU_HALF = 20,

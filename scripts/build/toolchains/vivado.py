@@ -44,10 +44,12 @@ def clock_lines(design):
         fixed = int(isinstance(divider, ControllerClock) or any(
             domain == name and requirement and requirement['min_hz'] == requirement['max_hz']
             for domain, _, requirement in design.requirements))
-        used = int(any(soc.peripheral_clock == name for soc in layout.instances.values()))
+        used = int(any(soc.peripheral_clock == name for soc in layout.instances.values()) or
+                   any(name in domains for domains in layout.device_domains.values()))
+        merged = ' '.join(name_ for name_, kept in layout.spec.merged_clocks if kept == name)
         requested = next(source.mhz for source in design.board.clocks if source.domain == name)
         domain_records.append(f'[list {_tcl(name)} [get_clocks -quiet -of_objects [{endpoint}]] '
-                              f'{requested:.15g} {_tcl(owners)} {fixed} {used}]')
+                              f'{requested:.15g} {_tcl(owners)} {fixed} {used} {_tcl(merged)}]')
     return ['set system_clock_domains [list ' + ' '.join(domain_records) + ']',
             f"set system_clock_grid [list {clock['vco_hz'] / 1_000_000:g} "
             f"{clock['min_divider']} {clock['max_divider']}]"]

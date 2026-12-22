@@ -70,7 +70,10 @@ connections = {{}}
                      2: 'ENABLE_SERIAL && uart_rx_request'}.get(number, "1'b0")
             self.assertIn(f'assign dma_requests[{number}] = {level};', bank)
         self.assertIn(".REQUEST_PRESENT(32'h00000000 | (ENABLE_SERIAL ? 32'h00000006 : 32'b0))", bank)
-        self.assertIn('.requests(dma_requests)', bank)
+        # On its own clock the DMA samples the request levels; otherwise it reads them directly.
+        self.assertIn('.requests(dma_request_levels)', bank)
+        self.assertIn('request_meta <= dma_requests;', bank)
+        self.assertIn('assign dma_request_levels = dma_requests;', bank)
         self.assertIn('.memory(masters[0])', bank)
         self.assertNotIn('assign masters[0].valid', bank)
         header = (selected.generated / 'tile_selection.vh').read_text()
@@ -111,7 +114,7 @@ connections = {{ reset_request = "watchdog_reset_request" }}
         mask = sum(1 << record['bit'] for record in memory['exempt'].values()
                    if (record['region'], record.get('offset', 0)) in installed)
         self.assertIn(f".EXEMPT_MASK(32'h{mask:x})", bank)
-        self.assertIn("soc_reset_leaf dma_reset(.clk(bus.clk), .source_n_rst(source_n_rst),\n"
+        self.assertIn("soc_reset_leaf dma_reset(.clk(dma_clk), .source_n_rst(dma_source_n_rst),\n"
                       ".board_n_rst(board_n_rst), .hold_reset(reset_active && !1'b0)", bank)
         header = (selected.generated / 'prism_memory_map.h').read_text()
         self.assertNotIn('PRISM_WATCHDOG_EXEMPT_DMA', header)

@@ -305,6 +305,9 @@ class Quartus:
         if any(domain != design.layout.instances[soc].clock
                for soc, domains in design.layout.tile_domains.items() for domain in domains):
             raise ValueError('TOOLCHAIN=quartus rejects cross-domain tile_clocks')
+        if any(domain != design.layout.instances[soc].peripheral_clock
+               for soc, domains in design.layout.device_domains.items() for domain in domains):
+            raise ValueError('TOOLCHAIN=quartus rejects cross-domain device_clocks')
         pads = [port if width == 1 else f'{port}[{bit}]'
                 for port, width in top_ports(design).items() for bit in range(width)]
         locations, standards = _qsf_pin_assignments(design.qsf.read_text())

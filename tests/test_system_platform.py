@@ -960,6 +960,7 @@ proc get_timing_paths {args} {
         # same-clock cpu_clk path that is not the worst path. cpu_port times a
         # port against cpu_clk, so cpu_clk's own slack can be that same path.
         # controller marks the CPU domain fixed, as a memory controller clock is.
+        # merged gives the CPU domain a second [clocks] name of the same rate.
         shared = '{cpu board_clk 100 {left} 0 0} {peripheral board_clk 100 {} 0 1}'
         split = '{cpu cpu_clk 125 {left} 0 0} {peripheral peripheral_clk 100 {} 0 1}'
         modes = {
@@ -971,6 +972,7 @@ proc get_timing_paths {args} {
                                 'cpu_clk -1.0 peripheral_clk -1.0'),
             'cpu_port': (split, '-0.304 cpu_clk cpu_clk port', 'cpu_clk -0.304 peripheral_clk 0.5'),
             'mixed': ('{cpu cpu_clk 125 {left} 0 1}', '-0.304 cpu_clk cpu_clk pin', 'cpu_clk -0.304'),
+            'merged': ('{cpu cpu_clk 125 {left} 0 1 {peripheral}}', '-0.304 cpu_clk cpu_clk pin', 'cpu_clk -0.304'),
             'controller': ('{cpu cpu_clk 125 {left} 1 0}', '-0.304 cpu_clk cpu_clk pin', 'cpu_clk -0.304'),
         }
         stubs = r"""
@@ -1042,6 +1044,10 @@ proc get_timing_paths {args} {
                                       "peripheral rate together, within the installed devices' clock limits "
                                       '(rebuild required)', result.stdout)
                         self.assertIn('(setup -0.304 ns) stays on the cpu clock.', result.stdout)
+                    if mode == 'merged':
+                        self.assertIn('; retry with cpu = 111.111111111111 in [clocks], and with the same rate for '
+                                      'peripheral to keep one clock without a crossing (rebuild required)',
+                                      result.stdout)
                     if mode == 'controller':
                         self.assertNotIn('retry with', result.stdout)
                         self.assertIn('hold slack 0.014 ns; fixed-rate domain\n', result.stdout)

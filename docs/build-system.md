@@ -237,7 +237,7 @@ attempt whose report holds no routed timing is a tool failure.
 
 `TOOLCHAIN=placebo` reads the board's constraint files as they are. Vivado's
 synthesis scripts add timing exceptions for the clock-domain crossings between
-board clocks, including the tile/fabric crossings of `tile_clocks`; Placebo
+board clocks, including the crossings of `tile_clocks` and `device_clocks`; Placebo
 times those paths as ordinary paths. When a system with
 more than one board clock misses timing, the message lists the worst paths and
 suggests `TOOLCHAIN=vivado-placebo`, whose netlist carries the exceptions.

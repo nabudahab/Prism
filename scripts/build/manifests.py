@@ -96,7 +96,7 @@ SOC_PATHS = ('tile', 'tiles', 'fabric', 'memory', 'assembly', 'boot_service', 'f
              'components.*', 'peripherals.*.component')
 SYSTEM = fields('name extends comparative',
     clocks=Named(),
-    socs=Named(fields('manifest clock peripheral_clock tile_clocks')),
+    socs=Named(fields('manifest clock peripheral_clock tile_clocks', device_clocks=Named())),
     nets=Named(fields('direction width to from sample_clock')),
     uart_bridges=Named(fields('targets component')),
     board=fields('platform', pins=Named(fields('resource input output enable drive_low bit source_bit width')),

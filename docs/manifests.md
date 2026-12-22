@@ -128,6 +128,7 @@ works on both supplied fabrics.
 | `socs.<instance>.clock` | Per SoC | CPU domain name |
 | `socs.<instance>.peripheral_clock` | Per SoC | Peripheral domain name. Its rate must satisfy the components using it. |
 | `socs.<instance>.tile_clocks` | No | One domain name per tile slot, in slot order; default every tile on `clock` |
+| `socs.<instance>.device_clocks` | No | Device name → domain name; default every device on `peripheral_clock` |
 | `nets.<name>.direction` | Per net | `"input"` or `"output"` |
 | `nets.<name>.width` | No | Signal width; default 1 |
 | `nets.<name>.to` | Input net | Receiving `<instance>.<port>` endpoints |
@@ -171,6 +172,19 @@ must list the fabric's `interfaces.cache` and `interfaces.coherent` IDs in
 `capabilities.paced_line_beats = true`. Each such domain gets its own tile reset,
 which a UART bridge target gates like its CPU reset. The boot service's
 `clock_hz` is the realized rate of tile 0's domain, because hart 0 runs it.
+
+`device_clocks` names installed devices of the SoC manifest. On a domain other
+than `peripheral_clock`, a device may connect only through its registers, an
+`external` interrupt, a `bus_master` port and received DMA request lines. A device
+with `connections` or bound `dma_requests` stays on `peripheral_clock`, as do a
+`timer` interrupt source, an interrupt controller, a reset source and a device
+with `serial_enable`. The component's `peripheral_clock` limits apply to the
+domain the device runs on. A UART bridge target gates each such domain's reset.
+
+Domains of one rate in `[clocks]` [merge into the first of them](configuration.md#share-one-clock)
+before these keys take effect. The domain that an external memory controller
+drives never merges. `merged_clocks` in the generated `manifest.json` records
+each merge.
 
 `drive_low` uses a bidirectional resource with `input` and replaces
 `output`/`enable`; fit external pull-ups. SPI returning inputs require a

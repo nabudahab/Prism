@@ -586,8 +586,8 @@ def bind_board(layout, board):
 def peripheral_clock_requirements(layout):
     """Yield component clock requirements paired with the domains driving them."""
     for soc in layout.instances.values():
-        for device in layout.layouts[soc.name].peripherals:
-            yield soc.peripheral_clock, f"{soc.name}.{device['name']}", device['data'].get('peripheral_clock')
+        for device, domain in zip(layout.layouts[soc.name].peripherals, layout.device_domains[soc.name]):
+            yield domain, f"{soc.name}.{device['name']}", device['data'].get('peripheral_clock')
     for name, record in getattr(layout, 'uart_bridges', {}).items():
         yield record['clock'], name, record['clock_requirement']
 

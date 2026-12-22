@@ -7,7 +7,8 @@ import tempfile
 import unittest
 
 from tests.soc_inputs import fixture_board, fixture_path
-from scripts.build.system import IO, Route, load_system
+from scripts.build.system import Clock, IO, Route, SoC, System, load_system, merge_clocks
+from scripts.build.system_platform import Board, ClockSource, MemoryBinding
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = fixture_path('scalar')
@@ -119,7 +120,10 @@ class SystemManifestTests(unittest.TestCase):
                  (HEADER + 'tile_clocks = "cpu"\n' + board, 'tile_clocks must list one clock domain'),
                  (HEADER + 'tile_clocks = []\n' + board, 'tile_clocks must list one clock domain'),
                  (HEADER + 'tile_clocks = [1]\n' + board, 'tile_clocks must list one clock domain'),
-                 (HEADER + 'tile_clocks = ["fast"]\n' + board, "names 'fast', which is not a domain in \\[clocks\\]"))
+                 (HEADER + 'tile_clocks = ["fast"]\n' + board, "names 'fast', which is not a domain in \\[clocks\\]"),
+                 (HEADER + 'device_clocks = "cpu"\n' + board, 'device_clocks'),
+                 (HEADER + 'device_clocks = { dma = "fast" }\n' + board,
+                  "device_clocks.dma names 'fast', which is not a domain in \\[clocks\\]"))
         for text, message in cases:
             with self.subTest(message=message):
                 with self.assertRaisesRegex(ValueError, message):
@@ -131,6 +135,32 @@ class SystemManifestTests(unittest.TestCase):
         self.assertEqual(spec.socs[0].tile_clocks, ('peripheral',))
         _, spec, _, _ = self.load(HEADER + board)
         self.assertEqual(spec.socs[0].tile_clocks, ())
+
+    def test_domains_of_one_rate_merge_into_the_first(self):
+        board = f'[board]\nplatform = "{fixture_board()}"\n[board.pins]\nuart_tx = {{ output = "mcu.uart_tx" }}\n'
+        header = HEADER.replace('[socs.mcu]', 'accelerator = 25.0\n[socs.mcu]') + 'tile_clocks = ["accelerator"]\n'
+        same = header.replace('cpu = 25', 'cpu = 100').replace('accelerator = 25.0', 'accelerator = 100.0')
+        for text, clocks, merged in ((header, ['cpu', 'peripheral'], (('accelerator', 'cpu'),)),
+                                     (same, ['cpu'], (('peripheral', 'cpu'), ('accelerator', 'cpu')))):
+            with self.subTest(clocks=clocks):
+                _, spec, selected, _ = self.load(text + 'device_clocks = { dma = "accelerator" }\n' + board)
+                self.assertEqual([clock.name for clock in spec.clocks], clocks)
+                self.assertEqual([source.domain for source in selected.clocks], clocks)
+                self.assertEqual(spec.merged_clocks, merged)
+                self.assertEqual(spec.socs[0].tile_clocks, ('cpu',))
+                self.assertEqual(spec.socs[0].device_clocks, (('dma', 'cpu'),))
+                self.assertEqual(spec.socs[0].peripheral_clock, clocks[-1])
+                self.assertEqual([io.clock for io in spec.io], [clocks[-1]])
+
+    def test_a_memory_controller_clock_keeps_its_own_domain(self):
+        board = Board('demo', (ClockSource('cpu', 100), ClockSource('peripheral', 100), ClockSource('fast', 100)),
+                      memory=MemoryBinding('mcu', 'controller.toml'))
+        spec = System(socs=(SoC('mcu', 'soc.toml', 'cpu', 'fast'),),
+                      clocks=(Clock('cpu'), Clock('peripheral'), Clock('fast')))
+        merged, bound = merge_clocks(spec, board)
+        self.assertEqual([clock.name for clock in merged.clocks], ['cpu', 'peripheral'])
+        self.assertEqual([source.domain for source in bound.clocks], ['cpu', 'peripheral'])
+        self.assertEqual((merged.socs[0].clock, merged.socs[0].peripheral_clock), ('cpu', 'peripheral'))
 
 
 if __name__ == '__main__':

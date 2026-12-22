@@ -626,7 +626,8 @@ serial_out = {{ resource = "{out1}", output = "bridge.tx" }}
             btool = quartus.Quartus(output=root / 'bridged_out', threads=4, run=None, environ={})
             bfiles = btool.write(bdesign, 'synth', 'fmax')
             btiming_sdc = bfiles['timing_sdc'].read_text()
-            self.assertIn('always_ff @(posedge domain_peripheral_clk or posedge ninit_done)',
+            # cpu and peripheral have one rate, so the bridge runs on their shared cpu domain.
+            self.assertIn('always_ff @(posedge domain_cpu_clk or posedge ninit_done)',
                           bdesign.source.read_text())
             self.assertLess(btiming_sdc.index(str(quartus.CDC_SDC)),
                             btiming_sdc.index('prism_false_path_pins {*_restart_sync[0]|d} 1'))
@@ -653,7 +654,8 @@ serial_out = {{ resource = "{out1}", output = "bridge.tx" }}
                 selected_resources={'leds': {'port': 'led', 'width': 1}},
                 qsf=qsf,
                 memory_controller=False,
-                layout=SimpleNamespace(instances={'mcu': SimpleNamespace(clock='cpu')}, tile_domains={'mcu': ['cpu']}),
+                layout=SimpleNamespace(instances={'mcu': SimpleNamespace(clock='cpu', peripheral_clock='cpu')},
+                                       tile_domains={'mcu': ['cpu']}, device_domains={'mcu': ['cpu']}),
             )
             # Width-1 port expects 'led' without index, so 'led[0]' alone must fail.
             with self.assertRaisesRegex(ValueError, 'missing pin location for led'):
@@ -671,6 +673,13 @@ serial_out = {{ resource = "{out1}", output = "bridge.tx" }}
                     **base_design.__dict__,
                     'layout': SimpleNamespace(instances={'mcu': SimpleNamespace(clock='cpu')},
                                               tile_domains={'mcu': ['cpu', 'fast']}),
+                }))
+            with self.assertRaisesRegex(ValueError, 'device_clocks'):
+                tool.check(SimpleNamespace(**{
+                    **base_design.__dict__,
+                    'layout': SimpleNamespace(
+                        instances={'mcu': SimpleNamespace(clock='cpu', peripheral_clock='cpu')},
+                        tile_domains={'mcu': ['cpu']}, device_domains={'mcu': ['cpu', 'fast']}),
                 }))
             with self.assertRaisesRegex(ValueError, 'toolchain = "quartus"'):
                 tool.check(SimpleNamespace(**{**base_design.__dict__, 'platform': {'toolchain': 'vivado'}}))
