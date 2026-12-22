@@ -3,12 +3,14 @@
 #include "riscv.h"
 
 // ROM-loaded Hazard3 application: the MISA bits for I, M, A and C, A
-// read/modify/write and local reservations in RAM, and the atomics' access
-// faults beyond installed RAM, at the UART and at the boot ROM.
+// read/modify/write and local reservations in RAM, a load from another line
+// directly behind an LR.W and an SC.W, and the atomics' access faults beyond
+// installed RAM, at the UART and at the boot ROM.
 // The compiler's package-derived -march also emits compressed instructions.
 // Prints NATIVE PASS only after every result matches.
 static volatile uint32_t cell = 41;
 static volatile uint32_t reservation_cell;
+static volatile uint32_t lines[8] __attribute__((aligned(16))) = {0x11112222, 0, 0, 0, 0x33334444};
 
 // a0 = address outside installed RAM, a1 = a RAM word. Returns the mcause of
 // an AMOADD.W, an LR.W and, after an LR.W of the RAM word, an SC.W at a0, one
@@ -64,9 +66,27 @@ int main(void) {
         "sc.w %2, %4, (%3)\n"
         : "=&r"(reserved), "=&r"(success), "=&r"(failure)
         : "r"(&cell), "r"(replacement) : "memory");
+    // The delay outlasts the lock that the LR.W holds, so the SC.W waits for a new one.
+    uint32_t linked;
+    uint32_t behind_lr;
+    uint32_t stored;
+    uint32_t behind_sc;
+    __asm__ volatile (
+        "lr.w %0, (%4)\n"
+        "lw %1, 16(%4)\n"
+        ".rept 64\n"
+        "nop\n"
+        ".endr\n"
+        "sc.w %2, %5, (%4)\n"
+        "lw %3, 16(%4)\n"
+        : "=&r"(linked), "=&r"(behind_lr), "=&r"(stored), "=&r"(behind_sc)
+        : "r"(lines), "r"(replacement) : "memory");
+    unsigned pipelined = linked == 0x11112222 && behind_lr == 0x33334444 && stored == 0 &&
+        behind_sc == 0x33334444 && lines[0] == replacement;
     // MISA bits I, M, A and C must agree with the exported compiler ISA.
     unsigned ok = (csr_read(misa) & 0x1105) == 0x1105 && previous == 41 &&
         reserved == 48 && success == 0 && failure != 0 && cell == 99 &&
+        pipelined &&
         outside_ram_causes(PRISM_RAM_BASE + PRISM_RAM_BYTES, &reservation_cell) == 0x7571 &&
         outside_ram_causes(PRISM_UART_BASE, &reservation_cell) == 0x7571 &&
         outside_ram_causes(PRISM_BOOT_ROM_BASE, &reservation_cell) == 0x7571;
