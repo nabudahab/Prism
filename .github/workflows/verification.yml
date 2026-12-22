@@ -309,15 +309,21 @@ jobs:
           python3 -m unittest tests.test_spike_reference
           make sim configs/base.toml PROGRAM=benchmarks/binary_search.c MAX_CYCLES=5000000 MAX_INSTRUCTIONS=5000000
 
-      # Dropping entries this run did not use keeps the cache to one working set.
-      - name: Trim compiled simulation objects
-        if: always()
+      # The runs of all branches share 10 GB of cache storage. in-slot was written
+      # just after the restore, so its age separates the entries this run used from
+      # the rest. A failed run may have used only some of its entries and keeps all.
+      - name: Drop compiled simulation objects this run did not use
         run: |
-          ccache --evict-older-than 7200s
-          ccache --show-stats
+          started=$(stat -c %Y "$RUNNER_TEMP/in-slot")
+          ccache --evict-older-than "$(($(date +%s) - started))s"
 
-      - name: Save compiled simulation objects
+      - name: Show the compiler cache's hit rate
         if: always()
+        run: ccache --show-stats
+
+      # The next run restores the most recent entry, so a cancelled run saves nothing.
+      - name: Save compiled simulation objects
+        if: ${{ !cancelled() }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache
