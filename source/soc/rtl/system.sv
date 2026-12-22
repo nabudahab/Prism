@@ -335,14 +335,16 @@ module system #(
     // the jump before a slower hart fetches offset 0. Other ROM reads remain
     // unchanged. The fixed offset is asserted by the ROM linker and checked in
     // simulation. RESTART_PC and the overlay state are declared above cpu,
-    // which reports each hart's fetch of the restart entry.
+    // which reports each hart's fetch of the restart entry. n_rst discards an
+    // unfinished restart, so a bridge LOAD enters the loader at offset 0.
     if (`PRISM_HAS_RESET_SOURCE || ENABLE_APP_RESTART) begin : watchdog_application_restart
         (* ASYNC_REG = "TRUE" *) logic [1:0] request_sync;
         (* ASYNC_REG = "TRUE" *) logic [1:0] hold_sync;
         logic [NUM_HARTS-1:0] restart_pending; // hart has not fetched the restart entry since arming
+        wire restart_n_rst = cause_n_rst && n_rst;
         assign restart_redirect_active = |restart_pending;
-        always_ff @(posedge clk or negedge cause_n_rst) begin
-            if (!cause_n_rst) begin
+        always_ff @(posedge clk or negedge restart_n_rst) begin
+            if (!restart_n_rst) begin
                 request_sync <= 2'b00;
                 hold_sync <= 2'b00;
                 restart_pending <= '0;
