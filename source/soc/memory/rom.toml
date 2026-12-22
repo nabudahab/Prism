@@ -1,6 +1,6 @@
 # Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
 name = "boot_rom"
-dependencies = ["../contracts.toml"]
+dependencies = ["../contracts.toml", "../../memory_primitives/block_rom/component.toml"]
 files = ["rtl/boot_rom.sv"]
 
 test_dirs = ["tb"]

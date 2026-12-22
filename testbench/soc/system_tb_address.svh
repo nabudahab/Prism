@@ -256,12 +256,12 @@
                     // FENCE makes cached signature stores visible in backing RAM,
                     // providing an execution result without retirement observations.
                     system_tb.directed.bus_address.DUT.RAM.poke_word(2, 0);
-                    system_tb.directed.bus_address.DUT.ROM.memory[0] = {
+                    system_tb.directed.bus_address.DUT.ROM.memory.storage[0] = {
                         {RAM_BASE[11:0], 5'd5, 3'b000, 5'd5, 7'b0010011}, // addi t0,t0,%lo(RAM_BASE)
                         ((RAM_BASE + 32'h800) & 32'hfffff000) | 32'h000002b7 // lui t0,%hi(RAM_BASE)
                     };
-                    system_tb.directed.bus_address.DUT.ROM.memory[1] = {32'h0062a423, 32'h00100313}; // sw t1,8(t0); addi t1,x0,1
-                    system_tb.directed.bus_address.DUT.ROM.memory[2] = {32'h0000006f, 32'h0ff0000f}; // jal x0,0; fence iorw,iorw
+                    system_tb.directed.bus_address.DUT.ROM.memory.storage[1] = {32'h0062a423, 32'h00100313}; // sw t1,8(t0); addi t1,x0,1
+                    system_tb.directed.bus_address.DUT.ROM.memory.storage[2] = {32'h0000006f, 32'h0ff0000f}; // jal x0,0; fence iorw,iorw
                 end
 
                 // Reset the CPU and its caches before handing it the bus.

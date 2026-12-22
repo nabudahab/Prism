@@ -230,22 +230,19 @@ connections = {{ gpio_in = "gpio_in", gpio_out = "gpio_out", gpio_oe = "gpio_oe"
                     self.assertIn(f'.RST({asserted})', source)
                     self.assertIn('set_false_path -from [get_ports BOARD_RESET]', result['xdc'].read_text())
 
-    def test_soc_ram_can_use_register_storage(self):
+    def test_soc_ram_without_a_storage_primitive_is_not_audited(self):
         soc, = self.spec.socs[:1]
         config = layout.Layout(soc.config, build_root=self.root / 'ram-source')
         ram = config.soc_components['ram'][0]
         declared = tomllib.loads(ram.read_text())
         entry = declared['entrypoints']['component']
-        original = (ram.parent / entry['files'][0]).read_text()
-        attribute = 'ram_style = "block"'
-        self.assertEqual(original.count(attribute), 1)
-        source = self.root / 'register_ram.sv'
-        source.write_text(original.replace(attribute, 'ram_style = "registers"'))
+        files = json.dumps([str(ram.parent / name) for name in entry['files']])
+        dependencies = json.dumps([str(ram.parent / name) for name in declared['dependencies']])
         component = self.root / 'ram.toml'
-        component.write_text('name = "register_ram"\nfiles = ["register_ram.sv"]\n[interfaces]\n'
+        component.write_text(f'name = "unaudited_ram"\nfiles = {files}\ndependencies = {dependencies}\n[interfaces]\n'
                              f"memory = {json.dumps(declared['interfaces']['memory'])}\n"
                              '[entrypoints.component]\n'
-                             f"top = {json.dumps(entry['top'])}\nfiles = [\"register_ram.sv\"]\n")
+                             f"top = {json.dumps(entry['top'])}\nfiles = {files}\n")
         variant = self.root / 'ram-soc.toml'
         variant.write_text(f'extends = {json.dumps(soc.config)}\n[components]\nram = "ram.toml"\n')
         spec = replace(self.spec, socs=(soc, replace(self.spec.socs[1], config=str(variant))))
