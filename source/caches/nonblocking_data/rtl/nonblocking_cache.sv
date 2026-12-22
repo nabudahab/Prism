@@ -237,9 +237,12 @@ module nonblocking_cache (
     end
 
     // Another requester can win before the first beat. The peer's fabric takes
-    // a buffered line over, and an upgrade needs a fresh lookup.
-    assign abort_request = lookup && ((writing_back && snoop_victim != '0) ||
-        (state == DCACHE_UPGRADE && snoop_hit && snoop_addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W]));
+    // a buffered line over, and an upgrade needs a fresh lookup. An upgrade
+    // whose line failed to reach memory ends too: granted later, it would
+    // discard the copy a peer has modified since.
+    assign abort_request = (lookup && writing_back && snoop_victim != '0) ||
+        ((lookup || snoop_failure) && state == DCACHE_UPGRADE && snoop_hit &&
+        snoop_addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W]);
 
     always_ff @(posedge clk or negedge n_rst) begin
         if (!n_rst) begin
