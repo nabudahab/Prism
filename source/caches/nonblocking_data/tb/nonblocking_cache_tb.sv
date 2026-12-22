@@ -9,8 +9,8 @@
 // controls every response beat and checks bypass, coalescing, a load behind a
 // posted store that waits for ownership of its line, a store whose line a
 // peer's fabric loses while it waits for ownership, a refill that fails as the
-// line ahead of it installs, a load behind a store to its shared line,
-// full slots,
+// line ahead of it installs, a load behind a store to its shared line, a store
+// that meets the install of a clean line, full slots,
 // subword stores, fault fanout, posted losses, uncached IO, reset and, with
 // three or more sets, the request behind the port: a hit beside a missing
 // request behind it takes both, the miss under the hit's id, and a miss beside
@@ -403,6 +403,46 @@ module nonblocking_cache_tb;
         submit(A, 1, 0, 32'h1234_5678, 1);
     endtask
 
+    // A store meets the install of a clean line that no peer holds. MESI
+    // installs it EXCLUSIVE, so the store completes there; MSI installs it
+    // SHARED, and the store asks for ownership.
+    task automatic store_clean_install();
+        reset_cache();
+        submit(A, 0, 0, 0, 0);
+        refill(A, 0);
+        port.valid = 1;
+        port.address = A + 4;
+        port.id = 1;
+        port.write = 1;
+        port.write_data = 32'h1234_5678;
+        @(posedge clk);
+        assert (port.response && port.response_id == 0 &&
+            port.ready == (COHERENCE_PROTOCOL == MESI && WRITE_BUFFERS > 1))
+        else begin
+            $fatal(1, "Store at the install of a clean line: ready %b", port.ready);
+        end
+        if (!port.ready) begin
+            @(posedge clk);
+            assert (port.ready && port.hit == (COHERENCE_PROTOCOL == MESI))
+            else begin
+                $fatal(1, "Store after the install of a clean line: ready %b hit %b", port.ready, port.hit);
+            end
+        end
+        @(negedge clk);
+        port.valid = 0;
+        port.write = 0;
+        if (COHERENCE_PROTOCOL == MSI) begin
+            @(negedge clk);
+            assert (peer.request == COHERENT_UPGRADE)
+            else begin
+                $fatal(1, "Store to a SHARED line made request %s", peer.request.name());
+            end
+            @(negedge clk);
+            reply(1, 0, 0, 1);
+        end
+        submit(A + 4, 0, 0, 32'h1234_5678, 1);
+    endtask
+
     // A load joins the install of A and a load of B misses in the next cycle.
     // With one-beat lines, B's refill can end before the joined response is due.
     task automatic join_then_miss();
@@ -504,6 +544,7 @@ module nonblocking_cache_tb;
         early_failure(1'b0);
         early_failure(1'b1);
         load_behind_store();
+        store_clean_install();
         if (WRITE_BUFFERS >= 2) begin
             join_then_miss();
         end

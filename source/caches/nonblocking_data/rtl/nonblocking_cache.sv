@@ -424,10 +424,10 @@ module nonblocking_cache (
     assign open = running && !snoop_busy && !maintenance && !service && !full && !buffer_pause && (!occupied || (cached && !port.lock && (!head.retry || head.launched) && !io_pending &&
         !io_done && (port.posted || head.access.posted || port.id != head.access.id))) &&
         (port.posted || !joined || port.id != joined_id) && (!port.lock || !port.lock_wait);
-    // A store to a line that arrives shared needs ownership first.
+    // A store to a line that arrives SHARED needs ownership first.
     assign joins = port.valid && open && installing && !port.lock && !absent_store &&
         incoming.addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W] &&
-        (!port.write || head.access.write || !shared_fill);
+        (!port.write || head.access.write || (CLEAN == EXCLUSIVE && !shared_fill));
     // A refill that ends early finishes its request on the next edge.
     assign joined_done = joined && (joined_wait == '0 || fill_error || fill_done);
     assign port.ready = open && (!install_conflict || joins);
