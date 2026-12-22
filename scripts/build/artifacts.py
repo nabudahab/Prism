@@ -772,8 +772,14 @@ def compile_model(command, log, *, inputs=(), timeout=900):
     return True
 
 
-def compiler_flags(opt_fast='-Os', opt_slow='-Os'):
-    """Pass the compiler and optimization macros through the generated makefile."""
+def compiler_flags(opt_fast='-Os', opt_slow='-O0'):
+    """Pass the compiler and optimization macros through the generated makefile.
+
+    Verilator compiles start-up code with OPT_SLOW and the rest with OPT_FAST.
+    The two must differ: the makefile precompiles one header under each, GCC
+    writes different bytes each time, and equal options make both share one
+    ccache entry. Later builds would then miss for every file using the header
+    whose bytes were replaced."""
     compiler = os.environ.get('CXX', 'g++')
     flags = ['-MAKEFLAGS', f'CXX={compiler}', '-MAKEFLAGS', f'LINK={compiler}']
     assigned = {word.split('=', 1)[0] for word in compiler_assignments()}

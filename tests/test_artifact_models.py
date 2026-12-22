@@ -180,7 +180,7 @@ for name in ('.deps', 'obj_dir'):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(artifacts.compiler_flags(), [
                 '-MAKEFLAGS', 'CXX=g++', '-MAKEFLAGS', 'LINK=g++',
-                '-MAKEFLAGS', 'OPT_FAST=-Os', '-MAKEFLAGS', 'OPT_SLOW=-Os',
+                '-MAKEFLAGS', 'OPT_FAST=-Os', '-MAKEFLAGS', 'OPT_SLOW=-O0',
             ])
             self.assertIn('OPT_FAST=-O1', artifacts.compiler_flags(opt_fast='-O1'))
             with patch.dict(os.environ, OPT_FAST='-O3', OPT_SLOW=''):
