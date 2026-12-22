@@ -92,7 +92,9 @@ module pwm #(
     logic upper; // beat's upper word selected
     logic [3:0] lanes; // byte enables within the selected word
     logic valid_lanes; // nonempty mask within one word
-    logic [31:0] index; // register word number, offset / 4
+    logic [28:0] beat; // 64-bit beat number, offset / 8
+    logic outside; // beat lies past the last register
+    logic [4:0] index; // register word number, offset / 4
     logic [31:0] write_data; // host to staging/control registers
     logic [31:0] read_data; // selected register to host
     logic [31:0] byte_mask; // enabled bytes expanded to bit masks
@@ -102,10 +104,13 @@ module pwm #(
 
     // A beat holds two words at an aligned address. Upper-lane enables select
     // the odd word index; a mask enabling both halves or no bytes errors.
+    // BASE_ADDRESS is 8-byte aligned, so beats subtract without the low bits.
     assign upper = |bus.byte_enable[7:4];
     assign lanes = upper ? bus.byte_enable[7:4] : bus.byte_enable[3:0];
     assign valid_lanes = (|lanes) && !(upper && |bus.byte_enable[3:0]);
-    assign index = ((bus.address - BASE_ADDRESS) >> 2) + {31'b0, upper};
+    assign beat = bus.address[31:3] - BASE_ADDRESS[31:3];
+    assign outside = |beat[28:4]; // 32 words fill beats 0 to 15
+    assign index = {beat[3:0], upper};
     assign write_data = upper ? bus.write_data[63:32] : bus.write_data[31:0];
     for (genvar lane = 0; lane < 4; lane++) begin : write_lanes
         assign byte_mask[8*lane +: 8] = {8{lanes[lane]}};
@@ -163,7 +168,7 @@ module pwm #(
     assign invalid_commit = bus.write && index == 3 && lanes[0] &&
                             |(write_data[3:0] & (update_pending | zero_period));
     assign bus.ready = 1'b1;
-    assign bus.error = bus.address[2:0] != 0 || !valid_lanes || index >= 32 ||
+    assign bus.error = bus.address[2:0] != 0 || !valid_lanes || outside ||
                        (bus.write && read_only) || invalid_commit;
     assign bus.read_data = bus.error ? 64'b0 :
                            (upper ? {read_data, 32'b0} : {32'b0, read_data});
@@ -231,7 +236,7 @@ module pwm #(
                             active_prescaler <= staged_prescaler;
                         end
                     end
-                    if (write_complete && index == 32'(8 + timer_index)) begin
+                    if (write_complete && index == 5'(8 + timer_index)) begin
                         staged_prescaler <= (staged_prescaler & ~byte_mask[15:0]) |
                                             (write_data[15:0] & byte_mask[15:0]);
                     end
@@ -245,16 +250,16 @@ module pwm #(
 
         always_comb begin
             timer_read_data[timer_index] = 32'b0;
-            if (index == 32'(8 + timer_index)) begin
+            if (index == 5'(8 + timer_index)) begin
                 timer_read_data[timer_index] = config_read_data;
             end
             for (int channel = 0; channel < 8; channel++) begin
                 if (timer_index < 3) begin
-                    if (index == 32'(DUTY_WORD_BASE + channel/2)) begin
+                    if (index == 5'(DUTY_WORD_BASE + channel/2)) begin
                         timer_read_data[timer_index][(channel%2)*16 +: 16] = 16'(staged_duty[channel]);
                     end
                 end
-                else if (index == 32'(DUTY_WORD_BASE + channel)) begin
+                else if (index == 5'(DUTY_WORD_BASE + channel)) begin
                     timer_read_data[timer_index] = 32'(staged_duty[channel]);
                 end
             end
@@ -288,7 +293,7 @@ module pwm #(
                     end
                     // A packed word merges each channel's enabled bytes,
                     // so a halfword store preserves its neighboring duty.
-                    if (write_complete && index == 32'(DUTY_WORD)) begin
+                    if (write_complete && index == 5'(DUTY_WORD)) begin
                         staged_duty[channel] <= (staged_duty[channel] & ~byte_mask[DUTY_SHIFT +: COUNTER_BITS]) |
                                                 (write_data[DUTY_SHIFT +: COUNTER_BITS] & byte_mask[DUTY_SHIFT +: COUNTER_BITS]);
                     end
@@ -329,7 +334,7 @@ module pwm #(
                         active_period <= staged_period;
                     end
                 end
-                if (write_complete && index == 32'(8 + timer_index)) begin
+                if (write_complete && index == 5'(8 + timer_index)) begin
                     staged_period <= (staged_period & ~byte_mask[PERIOD_SHIFT +: COUNTER_BITS]) |
                                      (write_data[PERIOD_SHIFT +: COUNTER_BITS] & byte_mask[PERIOD_SHIFT +: COUNTER_BITS]);
                 end
