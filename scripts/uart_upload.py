@@ -173,9 +173,11 @@ def upload(port, image, timeout=15, *, baud=BOOT_SERVICE_BAUD):
     """Run the direct boot-service exchange: PRSM/PBL3, length and CRC32 header/H, image/K.
 
     A K failure byte is C (CRC mismatch), E (receive timeout or error) or L
-    (invalid application header). Each operation has its own timeout; the
-    payload write also allows its 8N1 transmission time.
+    (invalid application header). Each operation has its own timeout. The
+    payload write also allows its 8N1 transmission time, and so does the wait
+    for the K, because the loader checks the CRC after the last byte.
     """
+    transfer = len(image) * 10 / baud
     port.write(b'PRSM', timeout)
     # Stray bytes can precede PBL3: output that the USB-UART adapter received
     # before the boot service started, such as an earlier application's last line.
@@ -195,8 +197,8 @@ def upload(port, image, timeout=15, *, baud=BOOT_SERVICE_BAUD):
     status = port.read_exact(1, timeout)
     if status != b'H':
         raise ValueError(f'Loader rejected header: {status!r}')
-    port.write(image, timeout + len(image) * 10 / baud)
-    status = port.read_exact(1, timeout)
+    port.write(image, timeout + transfer)
+    status = port.read_exact(1, timeout + transfer)
     if status != b'K':
         raise ValueError(f'Upload rejected: {status!r} (C=CRC, E=receive timeout/error, L=invalid application header)')
 

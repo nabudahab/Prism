@@ -120,3 +120,5 @@ instruction first and supplies the rest of the machine-mode behavior:
   [lost write-backs](memory.md#memory-errors).
 - The integer registers, `mtvec`, `mscratch`, `mepc` and `mtval` share one RAM
   and keep their values across reset.
+- With `DATAPATH_BITS = 1`, clock hart 0's tile at 16 MHz or more. The boot service on a
+  slower one falls behind the [serial upload](uart_upload.md#serial-settings).
