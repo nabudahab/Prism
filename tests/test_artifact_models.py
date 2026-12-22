@@ -580,17 +580,19 @@ for name in ('.deps', 'obj_dir'):
 
     def test_compiler_flag_variables_change_the_tool_identity(self):
         with patch.dict(os.environ):
-            for key in ('USER_CPPFLAGS', 'USER_LDFLAGS', 'USER_LDLIBS', 'MAKEFLAGS', 'OPT_FAST', 'OPT_SLOW'):
+            for key in ('USER_CPPFLAGS', 'USER_LDFLAGS', 'USER_LDLIBS', 'MAKEFLAGS', 'OPT_FAST', 'OPT_SLOW',
+                        'OPT', 'M32', 'VERILATOR_BIN'):
                 os.environ.pop(key, None)
             identities = {artifacts.tool_identity()}
             for key, value in (('USER_CPPFLAGS', '-O0'), ('USER_LDFLAGS', '-Wl,--as-needed'),
-                               ('USER_LDLIBS', '-lm'), ('OPT_FAST', '-O1'), ('OPT_SLOW', '-Os')):
+                               ('USER_LDLIBS', '-lm'), ('OPT_FAST', '-O1'), ('OPT_SLOW', '-Os'),
+                               ('OPT', '-g'), ('M32', '-m32'), ('VERILATOR_BIN', 'verilator_bin_dbg')):
                 os.environ[key] = value
                 identities.add(artifacts.tool_identity())
             for assignment in ('USER_CPPFLAGS=-O2', 'USER_LDFLAGS=-Wl,--no-as-needed', 'USER_LDLIBS=-lz'):
                 os.environ['MAKEFLAGS'] = ' -- ' + assignment
                 identities.add(artifacts.tool_identity())
-            self.assertEqual(len(identities), 9)
+            self.assertEqual(len(identities), 12)
             # Make's other flags and assignments leave it unchanged.
             os.environ['MAKEFLAGS'] = ' -j4 --jobserver-auth=3,4 -- USER_LDLIBS=-lz PROGRAM=a.S'
             self.assertIn(artifacts.tool_identity(), identities)
