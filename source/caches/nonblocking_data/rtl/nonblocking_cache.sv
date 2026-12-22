@@ -284,6 +284,8 @@ module nonblocking_cache (
     way_t replacement_way;
     way_t matched_way;
     logic resident;
+    logic follows_head; // the port's request is for the line of the older request
+    logic behind_follows_head;
     logic usable;
     logic cached;
     logic absent_store;
@@ -406,7 +408,13 @@ module nonblocking_cache (
     // The installed line replaces its victim for every lookup from the next
     // cycle on, so a hit on the victim in this cycle is a miss.
     assign arrival_evicted = installing && resident && set_index == evict_set && matched_way == evict_way;
-    assign usable = resident && !arrival_evicted &&
+    // A store that waits for ownership leaves its line resident with the older
+    // data, so a request for head's line waits behind head instead of hitting.
+    assign follows_head = occupied && !service &&
+        incoming.addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W];
+    assign behind_follows_head = occupied &&
+        behind.addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W];
+    assign usable = resident && !arrival_evicted && !follows_head &&
         (!access.write || states[set_index][matched_way] != SHARED || (service && granted));
     assign install_conflict = installing && (incoming.addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W] ||
         (port.write && resident && matched_way == evict_way && set_index != evict_set));
@@ -425,7 +433,8 @@ module nonblocking_cache (
     // The request behind the port joins when its outcome differs.
     assign behind_resident = probe_hit &&
         !(installing && behind.addr.idx == evict_set && probe_way == evict_way);
-    assign behind_usable = behind_resident && (!behind.write || states[behind.addr.idx][probe_way] != SHARED);
+    assign behind_usable = behind_resident && !behind_follows_head &&
+        (!behind.write || states[behind.addr.idx][probe_way] != SHARED);
     assign behind_waits = !port.behind || !cached || port.lock || port.posted ||
         (installing && (behind.addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W] ||
         (behind.write && probe_hit && probe_way == evict_way && behind.addr.idx != evict_set)));

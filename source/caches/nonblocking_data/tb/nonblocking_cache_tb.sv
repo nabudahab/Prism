@@ -6,7 +6,8 @@
 `include "dcache_uarch_pkg.vh"
 
 // A two-ID requester drives the cache against a paused fabric. The bench
-// controls every response beat and checks bypass, coalescing, full slots,
+// controls every response beat and checks bypass, coalescing, a load behind a
+// posted store that waits for ownership of its line, full slots,
 // subword stores, fault fanout, posted losses, uncached IO, reset and, with
 // three or more sets, the request behind the port: a hit beside a missing
 // request behind it takes both, the miss under the hit's id, and a miss beside
@@ -334,6 +335,30 @@ module nonblocking_cache_tb;
         reply(0, PATTERN);
         refill(B, 0);
         reply(1, PATTERN);
+
+        // A posted store to a shared line waits for ownership. A load of its
+        // word waits behind it and returns the stored data.
+        reset_cache();
+        peer.shared = 1;
+        submit(A, 0, 0, 0, 0);
+        refill(A, 0);
+        reply(0, PATTERN);
+        peer.upgrade_wait = 1;
+        submit(A, 0, 1, 32'h1234, 0, 1);
+        @(negedge clk);
+        submit(A, 1, 0, 0, 0);
+        repeat (2) begin
+            @(posedge clk);
+            assert (peer.request == COHERENT_UPGRADE && !port.response)
+            else begin
+                $fatal(1, "Load behind an upgrade: request %s response %b", peer.request.name(), port.response);
+            end
+        end
+        @(negedge clk);
+        peer.upgrade_wait = 0;
+        @(negedge clk);
+        @(negedge clk);
+        reply(1, 32'h1234);
 
         reset_cache();
         submit(C, 1, 0, 0, 0);
