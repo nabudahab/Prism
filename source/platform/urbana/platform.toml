@@ -2,6 +2,7 @@
 name = "urbana"
 # RealDigital's Urbana DDR test project selects speed grade -1.
 part = "xc7s50csga324-1"
+architecture = "../../memory_primitives/architectures/series7/architecture.toml" # Memory primitives for this FPGA.
 toolchain = "vivado"
 programmer = "vivado"
 

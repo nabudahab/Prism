@@ -67,7 +67,7 @@
             if (write_request) begin
                 for (int lane = 0; lane < BEAT_BYTES; lane++) begin
                     if (mask[lane]) begin
-                        assert (transactions.DUT.memory[BEAT_ADDR_W'(address >> 3)][8*lane +: 8] === data[8*lane +: 8])
+                        assert (transactions.DUT.memory.storage[BEAT_ADDR_W'(address >> 3)][8*lane +: 8] === data[8*lane +: 8])
                             else begin
                                 $fatal(1, "Write acknowledged before commit at %h byte=%0d LAT=%0d", address, lane, LAT);
                             end
@@ -186,7 +186,7 @@
             endcase
             @(negedge clk);
             for (int index = 0; index < BEATS; index++) begin
-                transactions.DUT.memory[index] = initial_beat(index);
+                transactions.DUT.memory.storage[index] = initial_beat(index);
             end
             // The odd stride 127 spreads targets without repeating a beat here.
             target = (reset_trials * 127) % BEATS;
@@ -228,13 +228,13 @@
             repeat (4) begin
                 @(negedge clk);
             end
-            assert (transactions.DUT.memory[target] === old_value || transactions.DUT.memory[target] === expected)
+            assert (transactions.DUT.memory.storage[target] === old_value || transactions.DUT.memory.storage[target] === expected)
             else begin
                 $fatal(1, "Split write target=%0d edge=%0d phase=%0d mask=%h LAT=%0d", target, edge_index, phase, mask, LAT);
             end
             for (int index = 0; index < BEATS; index++) begin
                 if (index != target) begin
-                    assert (transactions.DUT.memory[index] === initial_beat(index))
+                    assert (transactions.DUT.memory.storage[index] === initial_beat(index))
                     else begin
                         $fatal(1, "Misdirected write index=%0d target=%0d edge=%0d phase=%0d LAT=%0d", index, target, edge_index, phase, LAT);
                     end
@@ -261,7 +261,7 @@
             beat_t payload;
             @(negedge clk);
             for (int index = 0; index < BEATS; index++) begin
-                transactions.DUT.memory[index] = initial_beat(index);
+                transactions.DUT.memory.storage[index] = initial_beat(index);
             end
             target = (seed * 127 + 3) % BEATS;
             loader_beat = (target + BEATS / 2) % BEATS;
@@ -305,13 +305,13 @@
             repeat (4) begin
                 @(negedge clk);
             end
-            assert (transactions.DUT.memory[target] === expected)
+            assert (transactions.DUT.memory.storage[target] === expected)
             else begin
                 $fatal(1, "Loader write displaced the staged write target=%0d mask=%h LAT=%0d", target, mask, LAT);
             end
             for (int index = 0; index < BEATS; index++) begin
                 if (index != target && index != loader_beat) begin
-                    assert (transactions.DUT.memory[index] === initial_beat(index))
+                    assert (transactions.DUT.memory.storage[index] === initial_beat(index))
                     else begin
                         $fatal(1, "Misdirected write index=%0d target=%0d LAT=%0d", index, target, LAT);
                     end
@@ -330,8 +330,8 @@
             transactions.bus.address = 0;
             transactions.bus.write_data = 0;
             transactions.bus.byte_enable = '1;
-            transactions.DUT.memory[128] = 0;
-            transactions.DUT.memory[129] = 64'h9999999999999999;
+            transactions.DUT.memory.storage[128] = 0;
+            transactions.DUT.memory.storage[129] = 64'h9999999999999999;
             #1 n_rst = 0;
             repeat (3) begin
                 @(negedge clk);
@@ -369,8 +369,8 @@
                     $fatal(1, "Captured write response missing");
                 end
             #1;
-            assert (transactions.DUT.memory[128] === 64'h0000000012345678 &&
-                transactions.DUT.memory[129] === 64'h9999999999999999)
+            assert (transactions.DUT.memory.storage[128] === 64'h0000000012345678 &&
+                transactions.DUT.memory.storage[129] === 64'h9999999999999999)
                 else begin
                     $fatal(1, "Live payload changed the captured write command");
                 end
@@ -412,7 +412,7 @@
             // write data; the previous write must retain its captured payload.
             transfer(1, 'h400, 64'h1122334455667788);
             transfer(0, 'h408, 64'h9999999999999999);
-            assert (transactions.DUT.memory[128] === 64'h1122334455667788)
+            assert (transactions.DUT.memory.storage[128] === 64'h1122334455667788)
                 else begin
                     $fatal(1, "Stale write enable corrupted the previous write");
                 end
@@ -442,8 +442,8 @@
             end
 
             #1;
-            assert (transactions.DUT.memory[128] === 64'h8765432112345678 &&
-                transactions.DUT.memory[129] === 64'h123456789abcdef0)
+            assert (transactions.DUT.memory.storage[128] === 64'h8765432112345678 &&
+                transactions.DUT.memory.storage[129] === 64'h123456789abcdef0)
                 else begin
                     $fatal(1, "Write after idle/request replacement corrupted RAM");
                 end

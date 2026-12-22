@@ -100,6 +100,9 @@ A cache manifest's `test_tile` key supplies the tile its benches run in.
 
 | Bench | Checks | Run with | Guide |
 | --- | --- | --- | --- |
+| `source/memory_primitives/lut_ram/tb/lut_ram_tb.sv` | Same-cycle reads, old word on the write edge, initial words, 1 to 4 read ports, widths and depths | `source/memory_primitives/lut_ram/component.toml` | [Memories in RTL](memory.md#use-a-memory-in-your-rtl) |
+| `source/memory_primitives/block_ram/tb/block_ram_tb.sv` | Clocked reads, held outputs, write lanes, old word on the write edge, image loading | `source/memory_primitives/block_ram/component.toml` | [Memories in RTL](memory.md#use-a-memory-in-your-rtl) |
+| `source/memory_primitives/block_rom/tb/block_rom_tb.sv` | Clocked reads, held output, image, fill and first word | `source/memory_primitives/block_rom/component.toml` | [Memories in RTL](memory.md#use-a-memory-in-your-rtl) |
 | `source/soc/memory/tb/ram_tb.sv` | Storage, transactions, latency, full-range debug loading | `source/soc/memory/bram.toml` | [RAM and ROM](memory.md#ram-and-rom) |
 | `source/soc/memory/ddr/tb/ddr_ram_tb.sv` | Blocking RAM beats, errors and reset | `source/soc/memory/ddr/component.toml` | [External RAM controller](interfaces.md#external-ram-controller) |
 | `source/soc/memory/tb/boot_rom_tb.sv` | Capture latency, adjacent reads, last ROM beat | `source/soc/memory/rom.toml` | [RAM and ROM](memory.md#ram-and-rom) |
@@ -262,6 +265,8 @@ A missing optional tool prints `SKIP`; a missing required tool stops the run.
 | `scripts/run_board_bench.py` | `prism_system_fpga_tb` on two board systems | `source/platform/nexys_video/platform.toml` | Verilator, Vivado |
 | `verification/check_system_netlist.py` | Ports, clock periods and storage primitives of the synthesized UART-bridge system | `source/platform/nexys_video/platform.toml` | Verilator, RISC-V GCC, Vivado |
 | `verification/check_system_netlist.py` | Ports, clock periods and storage primitives of the synthesized Urbana system | `source/platform/urbana/platform.toml` | Verilator, RISC-V GCC, Vivado |
+| `verification/memory_architecture.py` | The memory primitives' benches with an FPGA architecture's own files | `source/memory_primitives/architectures/series7/architecture.toml` | Verilator |
+| `verification/memory_architecture.py` | The same with Altera's `altdpram` simulation model | `source/memory_primitives/architectures/agilex3/architecture.toml` | Verilator, Questa installation |
 
 ## Benches you create
 

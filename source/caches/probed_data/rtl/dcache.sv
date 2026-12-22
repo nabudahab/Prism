@@ -1775,12 +1775,12 @@ module dcache #(
             assign cache[set_idx].frames[way].tag = metadata[set_idx].frames[way].tag;
             for (genvar word_idx = 0; word_idx < (DLINE_BYTES / 4); word_idx++) begin : words
                 assign cache[set_idx].frames[way].data[word_idx] =
-                    storage_ways[way].data_banks[word_idx % 2].storage.records[set_idx * LINE_BEATS + word_idx / 2][31:0];
+                    storage_ways[way].data_banks[word_idx % 2].storage.records.storage[set_idx * LINE_BEATS + word_idx / 2][31:0];
                 // Every installed word carries the register tag copy; partial
                 // refills remain controller-owned until installation or invalidation.
                 always @(posedge clk) begin
                     if (n_rst && state == DCACHE_IDLE && metadata[set_idx].frames[way].state != INVALID) begin
-                        assert (storage_ways[way].data_banks[word_idx % 2].storage.records[set_idx * LINE_BEATS + word_idx / 2][32 +: DTAG_W] ==
+                        assert (storage_ways[way].data_banks[word_idx % 2].storage.records.storage[set_idx * LINE_BEATS + word_idx / 2][32 +: DTAG_W] ==
                             cache[set_idx].frames[way].tag)
                         else begin
                             $fatal(1, "Packed line tags disagree");

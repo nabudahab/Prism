@@ -154,7 +154,7 @@
                 n_rst=0;
                 // Seed writable registers while reset holds the core.
                 for (int index = 1; index < core_uarch_pkg::REGISTER_COUNT; index++) begin
-                    core_tile_tb.directed.interrupts.DUT.core.registerFile.single_write_bank.storage[index] = '0;
+                    core_tile_tb.directed.interrupts.DUT.core.registerFile.single_write_bank.copy[0].words.storage[index] = '0;
                 end
                 soft_irq=0;
                 timer_irq=0;

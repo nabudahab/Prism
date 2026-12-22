@@ -174,6 +174,23 @@ module verification_env #(
                 .report(tile_report), .halted(halted), .flushed(flushed),
                 .soft_irq(1'b0), .timer_irq(1'b0), .external_irq(1'b0));
             assign observed = DUT.core.retired;
+
+`ifdef PRISM_HAS_ICACHE
+            // Views of each way's memories that the cache dump can index by a loop variable.
+            localparam int ICACHE_BEATS = (1 << IIDX_W) * (ILINE_BYTES / 8);
+            logic [31:0] icache_tags [IWAYS][1 << IIDX_W];
+            logic [63:0] icache_beats [IWAYS][ICACHE_BEATS]; // Indexed by {set, beat}.
+            for (genvar way = 0; way < IWAYS; way++) begin : icache_views
+                for (genvar set_idx = 0; set_idx < (1 << IIDX_W); set_idx++) begin : tags
+                    assign icache_tags[way][set_idx] = 32'(DUT.instruction_cache.storage[way].tags.storage[set_idx]);
+                end
+
+                for (genvar beat = 0; beat < ICACHE_BEATS; beat++) begin : beats
+                    assign icache_beats[way][beat] = DUT.instruction_cache.storage[way].lines.storage[beat];
+                end
+            end
+`endif
+
             always @(negedge clk) begin
                 #2;
                 if (n_rst) begin
@@ -231,9 +248,9 @@ module verification_env #(
                                 if (DUT.instruction_cache.line_valid[way][set_idx]) begin
                                     for (int word_idx = 0; word_idx < ILINE_BYTES / 4; word_idx++) begin
                                         logic [63:0] beat;
-                                        address = (32'(DUT.instruction_cache.tags[way][set_idx]) <<
+                                        address = (icache_tags[way][set_idx] <<
                                             (IIDX_W + IBYT_W)) | (set_idx << IBYT_W) | (word_idx << 2);
-                                        beat = DUT.instruction_cache.lines[way][address[IIDX_W + IBYT_W - 1:3]];
+                                        beat = icache_beats[way][address[IIDX_W + IBYT_W - 1:3]];
                                         assert (word_index(address) < WORDS)
                                         else begin
                                             $fatal(1, "I-cache tag outside RAM");

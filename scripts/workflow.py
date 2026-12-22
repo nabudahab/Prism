@@ -608,8 +608,8 @@ def synthesize(verb, manifest, kind, values):
             def run(command, cwd, log):
                 return action.run(command, cwd=cwd, config=manifest, log=log)
             record = soc_synthesis(layout, selected, synthesis, part=part, family=info['family'],
-                                   cpu_mhz=layout.target_clock_mhz, threads=values.get('THREADS', 4),
-                                   goal=values.get('GOAL', DEFAULT_GOAL), run=run)
+                                   architecture=info['architecture'], cpu_mhz=layout.target_clock_mhz,
+                                   threads=values.get('THREADS', 4), goal=values.get('GOAL', DEFAULT_GOAL), run=run)
             if verb == 'synth':
                 print(f'{verb}: {synthesis / SYNTHESIS_REPORT}')
                 return
@@ -625,7 +625,8 @@ def synthesize(verb, manifest, kind, values):
         with Action(verb, manifest, values, output, layout=layout) as action:
             def run(command, cwd, log):
                 return action.run(command, cwd=cwd, config=manifest, log=log)
-            soc_synthesis(layout, selected, output, part=part, goal=values.get('GOAL', DEFAULT_GOAL), run=run)
+            soc_synthesis(layout, selected, output, part=part, architecture=info['architecture'],
+                          goal=values.get('GOAL', DEFAULT_GOAL), run=run)
             print(f'{verb}: {output / "post_synth.v"}')
         return
     output = soc_output(layout, verb, values, selected)
@@ -636,8 +637,9 @@ def synthesize(verb, manifest, kind, values):
         def run(command, cwd, log):
             return action.run(command, cwd=cwd, config=manifest, log=log)
         record = implementation.soc_synthesis(
-            layout, selected, synthesis, part=part, cpu_mhz=layout.target_clock_mhz,
-            threads=values.get('THREADS', 4), goal=values.get('GOAL', DEFAULT_GOAL), run=run, vivado=vivado)
+            layout, selected, synthesis, part=part, architecture=info['architecture'],
+            cpu_mhz=layout.target_clock_mhz, threads=values.get('THREADS', 4),
+            goal=values.get('GOAL', DEFAULT_GOAL), run=run, vivado=vivado)
         if record['audit_failure']:
             raise RuntimeError(f'Synthesis audit failed: {record["audit_failure"]}')
         if verb == 'route':
@@ -689,7 +691,8 @@ def gls(verb, manifest, kind, values):
                                  goal=values.get('GOAL', DEFAULT_GOAL), effort=values.get('EFFORT', DEFAULT_EFFORT),
                                  cycles=values.get('CYCLES'), max_cycles=values.get('MAX_CYCLES'),
                                  program=values.get('PROGRAM'), bench=values.get('BENCH'),
-                                 case_name=values.get('CASE'), toolchain=toolchain, family=info['family'])
+                                 case_name=values.get('CASE'), toolchain=toolchain, family=info['family'],
+                                 architecture=info['architecture'])
         action.record['reports'] = [{key: report[key] for key in ('scope', 'bench', 'case', 'mode',
                                                                   'cpu_mhz', 'status', 'reason') if key in report}
                                     for report in reports]

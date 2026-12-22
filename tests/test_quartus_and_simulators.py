@@ -20,6 +20,8 @@ from tests.soc_inputs import fixture_path
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = fixture_path('scalar')
+# Stands for an architecture that keeps every portable memory primitive.
+PORTABLE_ONLY = SimpleNamespace(path=None, sources=lambda sources, primitives: list(sources), inputs=lambda: [])
 
 
 class SimulatorBackendTests(unittest.TestCase):
@@ -180,7 +182,7 @@ class QuartusToolchainTests(unittest.TestCase):
                 return 0, 'ok'
 
             info = {'part': 'A3CY100BM16AE7S', 'family': 'Agilex 3', 'toolchain': 'quartus',
-                    'programmer': 'quartus'}
+                    'programmer': 'quartus', 'architecture': PORTABLE_ONLY}
             with patch.object(workflow, 'platform_defaults', return_value=info), \
                     patch.object(workflow.Action, 'run', autospec=True, side_effect=fake_run):
                 verb, manifest, values = workflow.parse(['synth', str(BASE), 'PLATFORM=probe', f'OUTPUT={output}'], {})
@@ -220,7 +222,7 @@ class QuartusToolchainTests(unittest.TestCase):
                 return 0, 'ok'
 
             info = {'part': 'A3CY100BM16AE7S', 'family': 'Agilex 3', 'toolchain': 'quartus',
-                    'programmer': 'quartus'}
+                    'programmer': 'quartus', 'architecture': PORTABLE_ONLY}
             with patch.object(workflow, 'platform_defaults', return_value=info), \
                     patch.object(workflow.Action, 'run', autospec=True, side_effect=fake_run):
                 verb, manifest, values = workflow.parse(['route', str(BASE), 'PLATFORM=probe', f'OUTPUT={output}'], {})
@@ -245,7 +247,7 @@ class QuartusToolchainTests(unittest.TestCase):
             self.assertIn('set_output_delay -clock peripheral_clk -max 0.0', text)
 
             info = {'part': 'A3CY100BM16AE7S', 'family': 'Agilex 3', 'toolchain': 'quartus',
-                    'programmer': 'quartus'}
+                    'programmer': 'quartus', 'architecture': PORTABLE_ONLY}
             with patch.object(workflow, 'platform_defaults', return_value=info):
                 with self.assertRaisesRegex(ValueError, 'without SDF'):
                     verb, manifest, values = workflow.parse(
@@ -300,12 +302,13 @@ class QuartusToolchainTests(unittest.TestCase):
                 files=[rtl], manifests=[manifest], include_dirs=[], build_root=root / 'build',
                 memory={'ram_base': 0x80000000},
                 synthesis_top=lambda h: 'synthesis_top',
-                synthesis_sources=lambda h: [rtl],
+                synthesis_sources=lambda h, architecture: [rtl],
             )
             plan = {'wrapper': 'synthesis_top', 'rtl': [rtl], 'profile': 'registered', 'peripheral_ports': []}
             args = SimpleNamespace(
                 toolchain='quartus', mode='routed', cpu_mhz=100.0, part='A3CY100BM16AE7S',
                 family='Agilex 3', threads=4, goal='fmax', effort='high',
+                architecture=PORTABLE_ONLY,
             )
             calls = []
 
@@ -361,6 +364,12 @@ class QuartusToolchainTests(unittest.TestCase):
                 gate_level.implement(layout, 'soc', plan, args, work)
                 self.assertEqual(len(calls), 7)  # reran high_effort implement.tcl + gate_level.tcl
                 self.assertTrue((work / 'route/attempts/high_effort/qdb').is_dir())
+
+                # An architecture's own memory file is an input, although the layout does not list it.
+                memory = root / 'memory.sv'
+                memory.write_text('module memory; endmodule\n')
+                args.architecture = SimpleNamespace(**{**vars(PORTABLE_ONLY), 'inputs': lambda: [memory]})
+                self.assertNotEqual(gate_level.implement(layout, 'soc', plan, args, work)['key'], first['key'])
 
     def test_quartus_tcl_helpers_parse_strategies_generics_and_slacks(self):
         tclsh = shutil.which('tclsh')

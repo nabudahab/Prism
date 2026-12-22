@@ -322,11 +322,12 @@ class Placebo:
         return advice
 
 
-def soc_synthesis(layout, hierarchy, directory, *, part, goal, run, environ=None):
+def soc_synthesis(layout, hierarchy, directory, *, part, architecture, goal, run, environ=None):
     """Run placebo synth on one hierarchy of a SoC into DIRECTORY, or reuse it; return the synthesis record.
 
-    The key covers the design sources and manifests, the design file (part,
-    top, sources), GOAL options and the Placebo and Yosys executables.
+    ARCHITECTURE supplies the memory primitives. The key covers the design
+    sources and manifests, the architecture's files, the design file (part, top,
+    sources), GOAL options and the Placebo and Yosys executables.
     """
     tool = Placebo(output=directory, threads=1, run=run, environ=os.environ if environ is None else environ)
     if tool.frontend not in (None, *FRONTENDS):
@@ -334,9 +335,10 @@ def soc_synthesis(layout, hierarchy, directory, *, part, goal, run, environ=None
     options = implementation.synth_options(goal, STRATEGIES)
     directory.mkdir(parents=True, exist_ok=True)
     toml = directory / 'design.toml'
-    write_changed(toml, design_toml(sources=layout.synthesis_sources(hierarchy), top=layout.synthesis_top(hierarchy),
+    sources = layout.synthesis_sources(hierarchy, architecture=architecture)
+    write_changed(toml, design_toml(sources=sources, top=layout.synthesis_top(hierarchy),
                                     include_dirs=layout.include_dirs, defines=['SYNTHESIS'], part=part))
-    key = implementation.digest([*layout.files, *layout.manifests, toml],
+    key = implementation.digest([*layout.files, *layout.manifests, *architecture.inputs(), toml],
                                 {'hierarchy': hierarchy, 'options': options, 'tool': tool.synthesis_identity()})
     command = [tool.executable, 'synth', '--design', toml, '--output', directory / tool.synthesis_checkpoint,
                *tool.frontend_options(), *options]

@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from scripts.build.manifests import write_changed
-from scripts.build import manifests
+from scripts.build import manifests, memory_primitives
 from scripts.build.components import Components, IDENTIFIER, path_list
 
 REQUIRED_SOC_KEYS = {'name', 'tile', 'fabric', 'memory', 'assembly', 'boot_service', 'target_clock_mhz'}
@@ -335,8 +335,23 @@ class Layout:
     def xsim_flags(self):
         return [arg for d in self.include_dirs for arg in ("-i", str(d))]
 
-    def synthesis_sources(self, hierarchy='soc', *, wrapper=True):
-        """Select entry-point units for the requested hierarchy, including generated components."""
+    def synthesis_sources(self, hierarchy='soc', *, wrapper=True, architecture=None):
+        """Select entry-point units for the requested hierarchy, including generated components.
+
+        An FPGA build passes the ARCHITECTURE whose files replace the portable
+        memory primitives (memory_primitives.py)."""
+        sources = self._portable_sources(hierarchy, wrapper)
+        if architecture is None:
+            return sources
+        return architecture.sources(sources, self.memory_primitives())
+
+    def memory_primitives(self):
+        """Map the portable source of every memory primitive this SoC loads to its module."""
+        graphs = [self, *(self.tiles if self.multitile else [])]
+        return {path: module for graph in graphs
+                for path, module in memory_primitives.supplied(graph.components).items()}
+
+    def _portable_sources(self, hierarchy, wrapper):
         if self.multitile and hierarchy in ('core', 'tile'):
             raise ValueError('A tile-array SoC builds a cluster; use cpu or soc scope')
         if hierarchy == 'core':
@@ -385,12 +400,15 @@ def main():
     parser.add_argument("--config")
     parser.add_argument('--hierarchy', choices=('core', 'tile', 'cpu', 'soc'), default='soc')
     parser.add_argument("--format", choices=("json", "tcl", "verilator", "xsim", "sources", "software"), default="json")
+    parser.add_argument('--architecture', type=Path, help='architecture manifest whose memories --format tcl lists')
     parser.add_argument('--march', help='validate an explicit compiler profile with --format software')
     parser.add_argument('--abi', help='validate an explicit compiler ABI with --format software')
     parser.add_argument('--runtime', type=Path, help='software runtime profile for --format software')
     args = parser.parse_args()
     if (args.march or args.abi or args.runtime) and args.format != 'software':
         parser.error('--march/--abi/--runtime require --format software')
+    if args.architecture and args.format != 'tcl':
+        parser.error('--architecture requires --format tcl')
     layout = Layout(args.config)
     if args.format == "tcl":
         print("set layout_num_tiles " + str(layout.config.get('num_tiles', 1)))
@@ -403,7 +421,10 @@ def main():
               str(layout.memory['rom_bytes'] // 1024) + " KiB ROM; system.sv assembly}")
         print("set layout_fabric_combinational " + str(int(layout.fabric_checks['stateless_controller'])))
         print('set layout_synthesis_top ' + layout.synthesis_top(args.hierarchy))
-        for name, paths in (("layout_include_dirs", layout.include_dirs), ("layout_sources", layout.synthesis_sources(args.hierarchy))):
+        architecture = (memory_primitives.load(args.architecture) if args.architecture
+                        else memory_primitives.Undeclared('This source list'))
+        sources = layout.synthesis_sources(args.hierarchy, architecture=architecture)
+        for name, paths in (("layout_include_dirs", layout.include_dirs), ("layout_sources", sources)):
             print("set " + name + " [list " + " ".join("{" + str(p) + "}" for p in paths) + "]")
     elif args.format in ("verilator", "xsim"):
         print(" ".join(layout.verilator_flags() if args.format == "verilator" else layout.xsim_flags()))

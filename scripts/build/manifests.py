@@ -46,12 +46,13 @@ ENTRY = fields('top files dependencies interface boundary components constraints
 COMPONENT = fields('''name extends dependencies files include_dirs test_dirs verification retirement_stream
     unit_tests unit_full_sources lint_waivers test_tile test_soc test_tile_benches examples
     max_harts max_tiles register_bytes
-    address_alignment base_parameter part family toolchain programmer uarch isa serial_enable synthesis_component''',
+    address_alignment base_parameter part family toolchain programmer architecture uarch isa serial_enable synthesis_component''',
     vendor=fields('submodule hdl file_list files include_dirs'),
     microarchitecture=Named(),
     microarchitecture_options=Named(fields('range values type default')),
     mmio_requirements=fields('required_regions slot_bytes'),
     entrypoints=Named(ENTRY),
+    memory_primitives=Named(),
     interfaces=Named(),
     integration=fields('defines data_cache_instance tile_array tile_count_parameter master_count_parameter'),
     tile_array=fields('supported cache_boundary'),

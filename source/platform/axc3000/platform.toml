@@ -2,6 +2,7 @@
 name = "axc3000"
 part = "A3CY100BM16AE7S"
 family = "Agilex 3"
+architecture = "../../memory_primitives/architectures/agilex3/architecture.toml" # Memory primitives for this FPGA.
 toolchain = "quartus"
 programmer = "quartus"
 

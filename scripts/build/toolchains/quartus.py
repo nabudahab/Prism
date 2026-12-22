@@ -71,19 +71,20 @@ def _tcl_path_list(paths, *, root=None):
     return ' '.join(items)
 
 
-def write_sources_tcl(layout, hierarchy, directory, *, root=ROOT):
+def write_sources_tcl(layout, hierarchy, directory, *, architecture, root=ROOT):
     """Write sources.tcl for synthesize.tcl using paths relative to ROOT when possible."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
+    sources = layout.synthesis_sources(hierarchy, architecture=architecture)
     text = '\n'.join([
         f'set quartus_top {_tcl(layout.synthesis_top(hierarchy))}',
         f'set quartus_include_dirs [list {_tcl_path_list(layout.include_dirs, root=root)}]',
-        f'set quartus_sources [list {_tcl_path_list(layout.synthesis_sources(hierarchy), root=root)}]',
+        f'set quartus_sources [list {_tcl_path_list(sources, root=root)}]',
     ]) + '\n'
     return write_changed(directory / 'sources.tcl', text)
 
 
-def soc_synthesis(layout, hierarchy, directory, *, part, family, cpu_mhz, threads, goal, run,
+def soc_synthesis(layout, hierarchy, directory, *, part, family, architecture, cpu_mhz, threads, goal, run,
                   generics=(), environ=None):
     """Synthesize one hierarchy of a SoC with Quartus Prime Pro into DIRECTORY, or reuse it."""
     if not family:
@@ -91,11 +92,12 @@ def soc_synthesis(layout, hierarchy, directory, *, part, family, cpu_mhz, thread
     options = implementation.synth_options(goal, STRATEGIES)
     executable = quartus_sh(environ)
     directory = Path(directory)
-    sources_tcl = write_sources_tcl(layout, hierarchy, directory)
+    sources_tcl = write_sources_tcl(layout, hierarchy, directory, architecture=architecture)
     command = [executable, '-t', SYNTHESIS_SCRIPT, part, family, cpu_mhz, threads, directory,
                hierarchy, *options, *generics]
     key = implementation.digest(
-        [*layout.files, *layout.manifests, sources_tcl, PROJECT_SCRIPT, SYNTHESIS_SCRIPT, CDC_SDC, STRATEGIES],
+        [*layout.files, *layout.manifests, *architecture.inputs(), sources_tcl, PROJECT_SCRIPT, SYNTHESIS_SCRIPT,
+         CDC_SDC, STRATEGIES],
         {'hierarchy': hierarchy, 'part': part, 'family': family, 'cpu_mhz': cpu_mhz,
          'options': options, 'generics': list(generics), 'threads': threads,
          'tool': executable_identity(executable, '--version')},

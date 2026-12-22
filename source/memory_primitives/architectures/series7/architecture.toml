@@ -1,0 +1,13 @@
+# Memory primitives for AMD 7-series parts (Artix-7, Spartan-7, Kintex-7).
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "series7"
+dependencies = ["../../lut_ram/component.toml", "../../block_ram/component.toml", "../../block_rom/component.toml"]
+
+[memory_primitives] # Module name on the left; its source file, or "portable" for the primitive's own.
+lut_ram = "rtl/lut_ram.sv" # Distributed RAM.
+block_ram = "rtl/block_ram.sv" # Block RAM.
+block_rom = "rtl/block_rom.sv" # Block RAM.
+
+[[test_runners]] # The primitives' benches with the files above.
+script = "../../../../verification/memory_architecture.py"
+requires = ["verilator"]
