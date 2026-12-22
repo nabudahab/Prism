@@ -100,7 +100,8 @@ module register_file #(
 
         assign write_allowed = rfif.write_enable[0] && !rfif.write_invalid[0] &&
             !CONSTANT_MASK[INDEX_WIDTH'(rfif.write_address[0])];
-        always_ff @(posedge clk) begin
+        // Not always_ff, which would bar the initial block from writing storage.
+        always @(posedge clk) begin
             if (write_allowed) begin
                 storage[INDEX_WIDTH'(rfif.write_address[0])] <= rfif.write_data[0];
             end
@@ -171,7 +172,8 @@ module register_file #(
                         initial stored_data = '0;
                     end
 
-                    always_ff @(posedge clk) begin
+                    // Not always_ff, which would bar configuration_zero from writing stored_data.
+                    always @(posedge clk) begin
                         if (CLEAR_ON_RESET && !n_rst) begin
                             stored_data <= '0;
                         end
