@@ -30,9 +30,12 @@ SECTIONS {
     .text ALIGN(4) : { KEEP(*(.text.start)) *(.text .text.*) . = ALIGN(4); } :code
     .rodata ALIGN(4) : { *(.rodata .rodata.* .srodata .srodata.*) . = ALIGN(4); } :code
     __data_load = ADDR(.rodata) + SIZEOF(.rodata);
-    /* Applications reserve the uploaded load copy before writable data. */
+    /* Applications reserve the uploaded load copy before writable data. Starting
+       .data at its own alignment keeps fill out of the section, so its size, and
+       with it the load copy's end, does not depend on where it lands. */
     .data (DEFINED(BOOT_IMAGE) && DEFINED(RAW_IMAGE) ? ORIGIN(RAM) :
-           DEFINED(BOOT_IMAGE) || DEFINED(RAW_IMAGE) ? __data_load : __data_load + SIZEOF(.data))
+           DEFINED(BOOT_IMAGE) || DEFINED(RAW_IMAGE) ? __data_load :
+           ALIGN(__data_load + SIZEOF(.data), MAX(4, ALIGNOF(.data))))
         : AT (__data_load) {
         __data_start = .;
         *(.data .data.* .sdata .sdata.*)
@@ -60,4 +63,5 @@ ASSERT(__image_end <= (DEFINED(BOOT_IMAGE) ? ORIGIN(ROM) + LENGTH(ROM) :
 ASSERT(__bss_end <= (DEFINED(RAW_IMAGE) ? ORIGIN(RAM) + LENGTH(RAM) : DEFINED(BOOT_IMAGE) ? __app_limit + 16 : __app_limit), "BSS exceeds available memory")
 ASSERT(DEFINED(RAW_IMAGE) ? 1 : DEFINED(BOOT_IMAGE) ? SIZEOF(.data) == 0 : SIZEOF(.header) == 36, "Boot data or application header is invalid")
 ASSERT(DEFINED(RAW_IMAGE) ? 1 : DEFINED(BOOT_IMAGE) ? boot_restart == ORIGIN(ROM) + 0x40 : 1, "Restart entry must be at ROM + 0x40")
+ASSERT(DEFINED(BOOT_IMAGE) || DEFINED(RAW_IMAGE) || __image_end <= __data_start, "Data load copy overlaps writable data")
 ASSERT(STACK_SIZE >= 512, "Boot requires at least 512 reserved bytes")

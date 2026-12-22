@@ -172,6 +172,34 @@ class SoftwareTargetTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('exceeds available memory', result.stderr)
 
+    @unittest.skipUnless(shutil.which(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'),
+                         'RISC-V GCC unavailable')
+    def test_aligned_globals_stay_clear_of_the_load_copy(self):
+        # Startup copies upward from the load copy, so an overlap overwrites initializers it has yet to read.
+        target = export(self.map, 'rv32i', self.output)
+        source = self.directory / 'app.c'
+        elf_path = self.directory / 'app.elf'
+        prefix = os.environ.get('CROSS_COMPILE', 'riscv-none-elf-')
+        for alignment in (4, 8, 16, 64):
+            for words in range(1, 5):
+                with self.subTest(alignment=alignment, constant_words=words):
+                    source.write_text(f'const volatile unsigned constants[{words}] = {{1}};\n'
+                                      'volatile unsigned small = 0x11223344;\n'
+                                      f'volatile unsigned big __attribute__((aligned({alignment}))) = 0x55667788;\n'
+                                      'int main(void) { return constants[0] + small + big; }\n')
+                    subprocess.run([prefix + 'gcc', '-march=rv32i', '-mabi=ilp32', '-msmall-data-limit=0',
+                                    '-mno-relax', '-nostdlib', '-I' + str(self.output), '-L' + str(self.output),
+                                    '-T', str(self.output / 'linker.ld'), str(source),
+                                    *target['runtime']['sources'], '-o', str(elf_path)],
+                                   check=True, capture_output=True)
+                    listing = subprocess.run([prefix + 'nm', elf_path], check=True, capture_output=True, text=True)
+                    symbols = {name: int(address, 16) for address, _, name in
+                               (line.split() for line in listing.stdout.splitlines())}
+                    self.assertLessEqual(symbols['__image_end'], symbols['__data_start'])
+                    self.assertEqual(symbols['__image_end'] - symbols['__data_load'],
+                                     symbols['__data_end'] - symbols['__data_start'])
+                    self.assertEqual(symbols['big'] % alignment, 0)
+
     @unittest.skipUnless(shutil.which('make') and
                          shutil.which(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'),
                          'make or RISC-V GCC unavailable')
