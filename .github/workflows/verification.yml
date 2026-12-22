@@ -18,7 +18,7 @@ env:
   CXX: g++-13
   CCACHE_DIR: ${{ github.workspace }}/build/ccache
   CCACHE_COMPILERCHECK: content
-  CCACHE_MAXSIZE: 500M
+  CCACHE_MAXSIZE: 800M
   SPIKE_REVISION: 982f078e65ab52d5d9a91248c2178f5399df7783
 
 jobs:
@@ -166,8 +166,9 @@ jobs:
           done
 
       # The digest covers the runner image, install prefix, compilers, packages
-      # and this file, which holds the configure and build commands. Keep the
-      # digest last so that no cache key is a prefix of another.
+      # and the steps below that restore and build Spike, so an edit elsewhere in
+      # this file keeps the build. Keep the digest last so that no cache key is a
+      # prefix of another.
       - name: Identify the pinned Spike build
         id: spike
         if: matrix.group == 'components' || matrix.group == 'reference' || startsWith(matrix.group, 'integration-')
@@ -178,7 +179,7 @@ jobs:
             "$CXX" --version
             gcc --version
             dpkg-query -W
-            cat .github/workflows/verification.yml
+            sed -n '/name: Restore the pinned Spike build/,/name: Check the built/p' .github/workflows/verification.yml
           } > "$RUNNER_TEMP/spike-inputs"
           digest=$(sha256sum < "$RUNNER_TEMP/spike-inputs")
           echo "key=spike-$SPIKE_REVISION-${digest%% *}" >> "$GITHUB_OUTPUT"
@@ -209,7 +210,7 @@ jobs:
           mkdir "$RUNNER_TEMP/spike/build"
           cd "$RUNNER_TEMP/spike/build"
           ../configure --prefix="$RUNNER_TEMP/spike/install"
-          make -j2
+          make -j4
           make install
           # Keep only the cached files, so the check below sees what a later job restores.
           find "$RUNNER_TEMP/spike" ! -type d ! -name '*.h' ! -path "$RUNNER_TEMP/spike/install/lib/*" -delete
