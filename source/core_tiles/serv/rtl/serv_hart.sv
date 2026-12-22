@@ -88,6 +88,7 @@ module serv_hart #(
     logic csr_operation;
     logic csr_emulated; // serv_csr_file.sv holds the addressed CSR.
     logic csr_writes;
+    logic csr_updating; // from the read in ANSWER to the end of an instruction that writes the CSR
     logic [31:0] csr_read_data;
     logic csr_exists;
     logic csr_native;
@@ -159,6 +160,7 @@ module serv_hart #(
         .clk(clk), .n_rst(n_rst), .soft_irq(soft_irq), .timer_irq(timer_irq), .external_irq(external_irq),
         .writeback_failed(data.writeback_failed), .writeback_failed_line(data.writeback_failed_line),
         .address(instruction[31:20]), .read_data(csr_read_data), .exists(csr_exists), .native(csr_native),
+        .updating(csr_updating),
         .write(retire && csr_emulated && csr_writes), .write_data(serial),
         .retired(retire), .mret(retire && instruction == MRET),
         .trap_enter(finish && (trap || misaligned)), .trap_cause(trap ? trap_cause : misaligned_cause),
@@ -170,6 +172,7 @@ module serv_hart #(
     assign csr_emulated = !trap && csr_operation && !csr_native;
     // CSRRS and CSRRC write only with a nonzero rs1 or zimm field.
     assign csr_writes = instruction[13:12] == 2'b01 || instruction[19:15] != 0;
+    assign csr_updating = csr_emulated && csr_writes && (state == ANSWER || in_flight);
 
     always_comb begin : legality
         case (instruction[6:0])

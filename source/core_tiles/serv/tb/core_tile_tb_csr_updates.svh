@@ -1,0 +1,93 @@
+// CSR instructions that write a CSR which changes on its own while they execute. Forces
+// the data cache's writeback_failed for one cycle at every offset around an instruction
+// that writes MWBERR. Checks that each loss is either in the value that the instruction
+// read or recorded after it, and that a set keeps VALID.
+// Run: make sim source/core_tiles/serv/core.toml BENCH=core_tile_tb CASE=directed
+
+        localparam int WORDS = 1024;
+        localparam logic [31:0] HART_ID = 0;
+        localparam int INSTRUCTION_CYCLES = 32 / core_uarch_pkg::DATAPATH_BITS + 16; // more than one instruction takes
+        localparam logic [31:0] LINE_A = BASE + 32'h100;
+        localparam logic [31:0] LINE_B = BASE + 32'h240;
+        `include "core_tile_tb_environment.svh"
+        datapath_report_pkg::retirement_t entry;
+
+        logic losing = 1'b0;
+        logic [31:0] lost_line = '0;
+        logic fetched; // the instruction under test arrives on the next edge
+
+        assign fetched = dut.fetch.hit && dut.fetch.address == BASE + 32'h10;
+        always @(losing or lost_line) begin
+            force dut.data.writeback_failed = losing;
+            force dut.data.writeback_failed_line = lost_line;
+        end
+
+        // Lose a line on one rising edge.
+        task automatic lose(input logic [31:0] line);
+            losing = 1'b1;
+            lost_line = line;
+            @(negedge clk);
+            losing = 1'b0;
+        endtask
+
+        // Word 4 is the instruction under test and word 24 reads MWBERR after it.
+        // LINE_B is lost delay cycles after the fetch of word 4 completes.
+        task automatic race(input logic [31:0] instruction, input bit earlier, input int delay);
+            reset();
+            foreach (memory[i]) begin
+                memory[i] = 32'h00000013; // addi x0, x0, 0
+            end
+            memory[4] = instruction;
+            memory[24] = 32'h7c0023f3; // csrrs x7, mwberr, x0
+            n_rst = 1'b1;
+            if (earlier) begin
+                @(negedge clk);
+                lose(LINE_A);
+            end
+            while (!fetched) begin
+                @(negedge clk);
+            end
+            repeat (delay) begin
+                @(negedge clk);
+            end
+            lose(LINE_B);
+            wait_record(25, entry);
+            assert (records[4].rd == 5'd5 && entry.rd == 5'd7)
+            else begin
+                $fatal(1, "MWBERR reads are not at records 4 and 24");
+            end
+        endtask
+
+        initial begin
+            logic [31:0] first;
+            logic [31:0] second;
+            latency = 1;
+            for (int delay = 0; delay < INSTRUCTION_CYCLES; delay++) begin
+                race(32'h7c01f2f3, 1'b0, delay); // csrrci x5, mwberr, 3
+                first = records[4].rd_value;
+                second = entry.rd_value;
+                assert ((first[0] && first[31:2] == LINE_B[31:2] && !second[0]) ||
+                    (!first[0] && second == (LINE_B | 32'd1)))
+                else begin
+                    $fatal(1, "Loss %0d cycles after the fetch: read-and-clear %08x, then %08x", delay, first, second);
+                end
+
+                race(32'h7c01f2f3, 1'b1, delay); // csrrci x5, mwberr, 3
+                first = records[4].rd_value;
+                second = entry.rd_value;
+                assert (first[0] && first[31:2] == LINE_A[31:2] &&
+                    (first[1] ? !second[0] : second == (LINE_B | 32'd1)))
+                else begin
+                    $fatal(1, "Second loss %0d cycles after the fetch: read-and-clear %08x, then %08x", delay, first,
+                        second);
+                end
+
+                race(32'h7c0162f3, 1'b0, delay); // csrrsi x5, mwberr, 2
+                assert (entry.rd_value == (LINE_B | 32'd1))
+                else begin
+                    $fatal(1, "Loss %0d cycles after the fetch: set, then %08x", delay, entry.rd_value);
+                end
+            end
+            $display("CASE core_tile CSR updates");
+            done = 1'b1;
+        end

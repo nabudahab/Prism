@@ -879,7 +879,7 @@ precise store access fault.
 ## Memory errors
 
 A failed fetch, load or store raises its precise access fault. The fault address reaches `mtval`.
-A failed write-back concerns a store that can have retired already: Base and Singlecycle with a D-cache drop the line,
+A failed write-back concerns a store that can have retired already: Base, Singlecycle and SERV with a D-cache drop the line,
 continue the miss or cleanup, record the lost line in MWBERR and raise machine interrupt 16.
 A store in a store queue has also completed, so a failed refill for it drops the store and is reported the same way.
 Some beats can have reached memory before failure; restore or report the affected line.
