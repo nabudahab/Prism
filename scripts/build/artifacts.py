@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import resource
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -775,11 +776,8 @@ def compile_model(command, log, *, inputs=(), timeout=900):
 def compiler_flags(opt_fast='-Os', opt_slow='-O0'):
     """Pass the compiler and optimization macros through the generated makefile.
 
-    Verilator compiles start-up code with OPT_SLOW and the rest with OPT_FAST.
-    The two must differ: the makefile precompiles one header under each, GCC
-    writes different bytes each time, and equal options make both share one
-    ccache entry. Later builds would then miss for every file using the header
-    whose bytes were replaced."""
+    Verilator compiles start-up code, which runs once, with OPT_SLOW and the
+    rest with OPT_FAST."""
     compiler = os.environ.get('CXX', 'g++')
     flags = ['-MAKEFLAGS', f'CXX={compiler}', '-MAKEFLAGS', f'LINK={compiler}']
     assigned = {word.split('=', 1)[0] for word in compiler_assignments()}
@@ -810,7 +808,8 @@ def verilator_environment():
     MAKEFLAGS keeps only compiler_assignments, so an outer make's -j or
     jobserver cannot replace the --build-jobs count (JOBS).
     OBJCACHE prefixes every compiler command in Verilator's makefile. It
-    defaults to ccache when that is installed; an empty value turns it off.
+    defaults to objcache.sh when ccache is installed; an empty value turns it off.
+    CCACHE_PCH_EXTSUM makes ccache read the .sum files that objcache.sh writes.
     The sloppiness settings let ccache store files that use Verilator's
     precompiled header and include headers written just before the compile.
     Verilator finishes every generated header before Make starts the compiler."""
@@ -819,7 +818,8 @@ def verilator_environment():
     if assignments:
         environment['MAKEFLAGS'] = '-- ' + ' '.join(assignments)
     if 'OBJCACHE' not in environment and shutil.which('ccache'):
-        environment['OBJCACHE'] = 'ccache'
+        environment['OBJCACHE'] = shlex.quote(str(Path(__file__).with_name('objcache.sh')))
+        environment.setdefault('CCACHE_PCH_EXTSUM', '1')
     if environment.get('OBJCACHE'):
         environment.setdefault('CCACHE_SLOPPINESS',
                                'pch_defines,time_macros,include_file_mtime,include_file_ctime')

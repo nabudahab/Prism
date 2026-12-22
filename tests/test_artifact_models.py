@@ -413,10 +413,11 @@ for name in ('.deps', 'obj_dir'):
 
     def test_model_builds_use_an_installed_compiler_cache(self):
         with patch.dict(os.environ), patch.object(artifacts.shutil, 'which', return_value='/usr/bin/ccache') as which:
-            for name in ('OBJCACHE', 'CCACHE_SLOPPINESS'):
+            for name in ('OBJCACHE', 'CCACHE_SLOPPINESS', 'CCACHE_PCH_EXTSUM'):
                 os.environ.pop(name, None)
             environment = artifacts.verilator_environment()
-            self.assertEqual(environment['OBJCACHE'], 'ccache')
+            self.assertTrue(os.access(environment['OBJCACHE'], os.X_OK))
+            self.assertEqual(environment['CCACHE_PCH_EXTSUM'], '1')
             self.assertIn('include_file_mtime', environment['CCACHE_SLOPPINESS'])
             os.environ['OBJCACHE'] = ''
             environment = artifacts.verilator_environment()
@@ -425,6 +426,21 @@ for name in ('.deps', 'obj_dir'):
             del os.environ['OBJCACHE']
             which.return_value = None
             self.assertNotIn('OBJCACHE', artifacts.verilator_environment())
+
+    def test_a_precompiled_header_is_identified_by_its_command_and_content(self):
+        wrapper = Path(artifacts.__file__).with_name('objcache.sh')
+        header = self.root / 'model__pch.h'
+        output = self.root / 'model__pch.h.fast.gch'
+        records = []
+        for text, option in (('#define A 1', '-Os'), ('#define A 1', '-Os'), ('#define A 2', '-Os'),
+                             ('#define A 2', '-O0')):
+            header.write_text(text + '\n')
+            subprocess.run([wrapper, 'g++', option, '-MMD', '-x', 'c++-header', header.name, '-o', output.name],
+                           cwd=self.root, check=True)
+            self.assertGreater(output.stat().st_size, 1000)
+            records.append(Path(f'{output}.sum').read_text())
+        self.assertEqual(records[0], records[1])
+        self.assertEqual(len(set(records)), 3)
 
     def model_fixture(self):
         """A model directory whose fake build reads the bench and an include found by search path."""
