@@ -23,9 +23,11 @@ def lint(layout, source='synthesis_top.sv', top=None, *, run, parameters=None):
     closure = private or [source for source in layout.files if source.suffix in ('.sv', '.v')]
     sources = list(dict.fromkeys([*closure, path]))
     overrides = {**layout.bench_parameters(path), **(parameters or {})}
+    # Verilator 5.020 reports MISINDENT on correctly indented code at some source
+    # offsets, so adding a comment line to an included file can raise it.
     command = [os.environ.get("VERILATOR", "verilator"), "--lint-only", "--timing",
                "-Wall", "-Wno-DECLFILENAME", "-Wno-UNUSEDSIGNAL", "-Wno-UNDRIVEN", "-Wno-UNUSEDPARAM",
-               "-Wno-WIDTH", "-Wno-PINCONNECTEMPTY", "--timescale-override", "1ns/1ps",
+               "-Wno-WIDTH", "-Wno-PINCONNECTEMPTY", "-Wno-MISINDENT", "--timescale-override", "1ns/1ps",
                *['-Wno-' + w for w in layout.core.get('lint_waivers', [])], *layout.verilator_flags(),
                '-I' + str(path.parent),
                *[f'-G{key}={value}' for key, value in overrides.items()],
