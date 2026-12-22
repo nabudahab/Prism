@@ -67,6 +67,13 @@ module serv_data_port (
     assign data.read_enable = cyc && prepared && !we;
     assign data.write_enable = cyc && prepared && we;
     assign data.lock = 1'b0;
+    assign data.defer_ready = 1'b0;
+    assign data.access_id = 1'b0;
+    assign data.next_enable = 1'b0;
+    assign data.next_write = 1'b0;
+    assign data.next_address = '0;
+    assign data.next_size = ACCESS_WORD;
+    assign data.next_write_data = '0;
     assign ack = cyc && prepared && (data.hit || data.access_fault);
     assign fault = data.access_fault;
     assign read_data = data.read_data << (8 * offset);
