@@ -538,6 +538,8 @@ with at least one tag bit at the supplied line size, or the signed RTL parameter
 can represent. Practical sizes are far smaller: cache storage doubles with each
 index bit, and each store-queue entry adds its own registers and address
 comparison, so choose values that your FPGA and simulation host can hold.
+`probed_data` stores its lines in [`lut_ram`](memory.md#use-a-memory-in-your-rtl) while
+sets × `DLINE_BYTES` / 8 is at most 64, as in the supplied cache, and in `block_ram` above that.
 [`make synth`](build-system.md#verbs) reports the utilization of a build.
 
 The supplied benches derive their addresses from the selected geometry.

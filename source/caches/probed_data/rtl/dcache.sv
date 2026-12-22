@@ -17,13 +17,13 @@
 // Hart requests and probes follow dcache_if.vh. Asynchronous active-low n_rst
 // discards resident lines and queued stores.
 // EX probes initiate synchronous tag and data reads in every way. MEM keeps
-// the snapshot while background reads reuse the port. Each BRAM row packs a
+// the snapshot while background reads reuse the port. Each storage row packs a
 // tag beside each word of its beat. All victim beats are saved before a
 // write-back starts, so the requester can present consecutive beats.
 // COHERENCE_PROTOCOL selects MSI or MESI line states. Loads use any resident
 // line; stores modify only an EXCLUSIVE or MODIFIED line. The cache registers
 // each snoop command before looking it up and answers from registers. A
-// snooped resident line is read through the BRAM read port into snoop_line
+// snooped resident line is read through the storage read port into snoop_line
 // before the answer leaves SNOOP_PENDING.
 // STORE_QUEUE_SIZE (default dcache_uarch_pkg::STORE_QUEUE_SIZE) entries of
 // store_queue.sv hold completed stores. A cacheable store completes only
@@ -82,7 +82,7 @@ module dcache #(
             `PRISM_MEMORY_MAP_SOURCE, `PRISM_RAM_BYTES, DLINE_BYTES);
     end
 
-    // State and a flip-flop copy of the packed BRAM tag. Snoops compare the
+    // State and a flip-flop copy of the packed storage tag. Snoops compare the
     // copy, so they never compete with EX probes for the tag read.
     typedef struct packed {
         cache_state_t state;
@@ -246,7 +246,7 @@ module dcache #(
     logic draining; // The miss in progress belongs to the queue head, not to MEM.
     logic drain_request; // Cache is idle and no hart access can use it this cycle.
     logic [DWAYS-1:0] head_hit; // Head store's line is resident and owned, one bit per way.
-    logic [DWAYS-1:0] head_tag_match; // Service-read BRAM tag equals the head tag; meaningful with head_decides.
+    logic [DWAYS-1:0] head_tag_match; // Service-read storage tag equals the head tag; meaningful with head_decides.
     logic [DWAYS-1:0] head_decides; // Owned way whose head hit is the raw service comparison.
     logic [DWAYS-1:0] head_hit_without_service; // Owned way hit through a write event.
     logic [DWAYS-1:0] head_resident; // Head store's line is resident in any valid state.
@@ -839,20 +839,20 @@ module dcache #(
         word_beat(write_event_addr.woff) == word_beat(held_probe_addr.woff));
     // Selects one of four cases prepared for each raw two-way tag comparison
     // result. Conditional operators keep a 4-state result defined when the
-    // cases agree, as they do while an unwritten BRAM row returns unknown
+    // cases agree, as they do while an unwritten storage row returns unknown
     // tags; an index by that comparison would return unknown.
     function automatic logic select_case(input logic [3:0] cases, input logic [1:0] match);
         return match[1] ? (match[0] ? cases[3] : cases[2]) : (match[0] ? cases[1] : cases[0]);
     endfunction
 
-    // The raw comparison of a probed BRAM tag arrives last. Each way's hit is
+    // The raw comparison of a probed storage tag arrives last. Each way's hit is
     // hit_without_probe, or probe_decides with that comparison, so consumers
     // can apply the comparison at their final gate.
     // Line state is read live from the metadata, so a snoop that downgrades
     // or drops a line corrects the held snapshot without a write event.
     // The resident_* vectors use the same comparison with any valid state;
     // the hit_* vectors require ownership for a store.
-    logic [DWAYS-1:0] probe_tag_match; // Probed BRAM tag equals the MEM tag; meaningful with probe_decides.
+    logic [DWAYS-1:0] probe_tag_match; // Probed storage tag equals the MEM tag; meaningful with probe_decides.
     logic [DWAYS-1:0] probe_decides; // Usable way whose hit is the raw probe comparison.
     logic [DWAYS-1:0] hit_without_probe; // Usable way hit through the saved snapshot or a write event.
     logic [DWAYS-1:0] resident_decides; // Valid way whose residency is the raw probe comparison.
@@ -1022,7 +1022,7 @@ module dcache #(
     // State ownership, by concern, with the owning blocks in brackets:
     // - Probe and snapshot [probe_cases, probe_address_register,
     //   probe_address_classes, hold_probe_read]: an accepted probe takes the
-    //   BRAM read port ahead of snoop and service reads, and its edge
+    //   storage read port ahead of snoop and service reads, and its edge
     //   registers MEM's held address and address class. The banks present
     //   every way's words and tags after that edge; word selection and tag
     //   comparison are combinational, and hold_probe_read saves them on the
@@ -1680,7 +1680,6 @@ module dcache #(
                 (write_event_refill || write_event_addr.woff[0] == 1'(bank))
                 ? (write_event_refill ? write_event_words[bank] : write_event_words[0])
                 : bank_words[way][bank];
-            // Each packed record fits one 72-bit simple-dual-port block RAM.
             (* keep_hierarchy = "yes" *) dcache_word_bank #(.INDEX_W(DATA_INDEX_W), .TAG_W(DTAG_W)) storage (
                 .clk(clk),
                 .read_index(bank_read_index),
@@ -1779,7 +1778,7 @@ module dcache #(
 `ifndef SYNTHESIS
     // Benches inspect lines and the held tag comparisons. Each frame pairs its
     // state with the register tag copy, which changes with the state when a
-    // line installs; the data words are the packed BRAM words, which a refill
+    // line installs; the data words are the packed storage words, which a refill
     // replaces beat by beat.
     logic [DWAYS-1:0] probe_matches;
     dcache_set_t [NUM_SETS-1:0] cache;
@@ -1792,12 +1791,12 @@ module dcache #(
             assign cache[set_idx].frames[way].tag = metadata[set_idx].frames[way].tag;
             for (genvar word_idx = 0; word_idx < (DLINE_BYTES / 4); word_idx++) begin : words
                 assign cache[set_idx].frames[way].data[word_idx] =
-                    storage_ways[way].data_banks[word_idx % 2].storage.records.storage[set_idx * LINE_BEATS + word_idx / 2][31:0];
+                    storage_ways[way].data_banks[word_idx % 2].storage.rows.records.storage[set_idx * LINE_BEATS + word_idx / 2][31:0];
                 // Every installed word carries the register tag copy; partial
                 // refills remain controller-owned until installation or invalidation.
                 always @(posedge clk) begin
                     if (n_rst && state == DCACHE_IDLE && metadata[set_idx].frames[way].state != INVALID) begin
-                        assert (storage_ways[way].data_banks[word_idx % 2].storage.records.storage[set_idx * LINE_BEATS + word_idx / 2][32 +: DTAG_W] ==
+                        assert (storage_ways[way].data_banks[word_idx % 2].storage.rows.records.storage[set_idx * LINE_BEATS + word_idx / 2][32 +: DTAG_W] ==
                             cache[set_idx].frames[way].tag)
                         else begin
                             $fatal(1, "Packed line tags disagree");
