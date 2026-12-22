@@ -10,7 +10,7 @@ Before changing anything, read `README.md`, the guide that owns the topic (liste
 - Configuration: start from `configs/duo.toml` and `configs/system.toml`, or `configs/base.toml` for one-tile commands. Validate variants with untracked copies under `local/`, which is ignored.
 - Hardware, manifest or firmware change: run `make check configs/duo.toml` and `make lint configs/duo.toml`, then `make sim` on the affected component manifest or on `configs/duo.toml`. `docs/verification.md` selects further checks: single benches and records, application simulation, Spike comparison and gate-level simulation.
 - Framework Python change (`scripts/`, `verification/*.py`, `tests/`): run `PYTHONPATH=.:verification python3 -m unittest discover -s tests -p 'test_*.py'`, or the affected `tests/test_*.py` module.
-- CI (`.github/workflows/verification.yml`) runs the python, rtl, components, integration and reference groups. The integration groups run `tests/ci_plan.py`, which places each SoC and system case on the manifests in `tests/ci.toml`; give a new case `covers` tags so it reruns where those parts differ.
+- CI (`.github/workflows/verification.yml`) runs the python, rtl, core-tiles, components, integration and reference groups. The integration groups run `tests/ci_plan.py`, which places each SoC and system case on the manifests in `tests/ci.toml`; give a new case `covers` tags so it reruns where those parts differ.
 
 Guide locations:
 
