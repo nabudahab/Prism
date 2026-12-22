@@ -123,6 +123,17 @@ static int valid_image(uint32_t length, uint32_t magic)
     return 1;
 }
 
+// Entry n is the reflected CRC32 of the four bits n, for the polynomial
+// 0xedb88320, the bit-reversed IEEE 0x04c11db7. Two lookups per byte keep the
+// work between bytes short: the UART holds one unread byte, so a slow core
+// that has not returned to receive_byte() when the next one ends overruns.
+static const uint32_t crc_nibble[16] = {
+    0x00000000u, 0x1db71064u, 0x3b6e20c8u, 0x26d930acu,
+    0x76dc4190u, 0x6b6b51f4u, 0x4db26158u, 0x5005713cu,
+    0xedb88320u, 0xf00f9344u, 0xd6d6a3e8u, 0xcb61b38cu,
+    0x9b64c2b0u, 0x86d3d2d4u, 0xa00ae278u, 0xbdbdf21cu
+};
+
 static char receive_image(uint32_t length, uint32_t expected_crc)
 {
     volatile uint8_t *ram = __app_start;
@@ -146,12 +157,10 @@ static char receive_image(uint32_t length, uint32_t expected_crc)
         }
 
         // Reflected IEEE CRC32 over received bytes, including held magic;
-        // initial/final inversion matches the host's zlib.crc32. 0xedb88320 is
-        // the bit-reversed IEEE polynomial 0x04c11db7.
+        // initial/final inversion matches the host's zlib.crc32.
         crc ^= (uint32_t)byte;
-        for (unsigned bit = 0; bit < 8; ++bit) {
-            crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
-        }
+        crc = (crc >> 4) ^ crc_nibble[crc & 0xf];
+        crc = (crc >> 4) ^ crc_nibble[crc & 0xf];
     }
     if (~crc != expected_crc) {
         return 'C'; // received-byte CRC mismatch; magic remains invalid
