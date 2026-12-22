@@ -403,6 +403,30 @@ module nonblocking_cache_tb;
         submit(A, 1, 0, 32'h1234_5678, 1);
     endtask
 
+    // A load joins the install of A and a load of B misses in the next cycle.
+    // With one-beat lines, B's refill can end before the joined response is due.
+    task automatic join_then_miss();
+        reset_cache();
+        submit(A, 0, 0, 0, 0);
+        refill(A, 0);
+        submit(A + 4, 1, 0, 0, 0);
+        submit(B, 0, 0, 0, 0);
+        bus.data_wait = 0;
+        for (int count = 0; count < 2; count++) begin
+            do begin
+                @(posedge clk);
+            end while (!port.response);
+            assert (port.response_id == (count == 0) && !port.response_fault &&
+                port.response_data == (count == 0 ? PATTERN + 32'd4 : PATTERN))
+            else begin
+                $fatal(1, "Response %0d after a joined load: id %b data %h", count, port.response_id,
+                    port.response_data);
+            end
+            @(negedge clk);
+        end
+        bus.data_wait = 1;
+    endtask
+
     initial begin
         word_t other;
         reset_cache();
@@ -480,6 +504,9 @@ module nonblocking_cache_tb;
         early_failure(1'b0);
         early_failure(1'b1);
         load_behind_store();
+        if (WRITE_BUFFERS >= 2) begin
+            join_then_miss();
+        end
 
         reset_cache();
         submit(C, 1, 0, 0, 0);

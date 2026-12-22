@@ -317,7 +317,7 @@ module nonblocking_cache (
     logic joined_id;
     word_t joined_data;
     logic [1:0] joined_wait; // cycles until that response
-    logic joined_done; // before a failed refill reports a younger request
+    logic joined_done; // before a refill reports a younger request
     logic pause_held; // an access met the pause on the last edge
     logic filled_late; // the line to install came on a late transfer
     logic buffer_pause;
@@ -428,7 +428,8 @@ module nonblocking_cache (
     assign joins = port.valid && open && installing && !port.lock && !absent_store &&
         incoming.addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W] &&
         (!port.write || head.access.write || !shared_fill);
-    assign joined_done = joined && (joined_wait == '0 || fill_error);
+    // A refill that ends early finishes its request on the next edge.
+    assign joined_done = joined && (joined_wait == '0 || fill_error || fill_done);
     assign port.ready = open && (!install_conflict || joins);
     assign accepted = port.valid && port.ready;
     assign immediate = accepted && cached && (usable || absent_store);
