@@ -237,7 +237,8 @@ module register_file #(
                         initial last_winner = '0;
                     end
 
-                    always_ff @(posedge clk) begin
+                    // Not always_ff, which would bar configuration_zero from writing last_winner.
+                    always @(posedge clk) begin
                         if (CLEAR_ON_RESET && !n_rst) begin
                             last_winner <= '0;
                         end
