@@ -11,6 +11,7 @@
 #   Writes OUTPUT_DIR/netlist.v with top module TOP. MODE "timing" writes a
 #   timesim netlist and OUTPUT_DIR/netlist.sdf (slow corner) and embeds an
 #   $sdf_annotate of that file; MODE "functional" writes a funcsim netlist.
+#   Every module below TOP gets the name prefix netlist_.
 #
 # Errors exit with status 1 and the Tcl error trace on stderr.
 
@@ -88,6 +89,9 @@ proc gate_level_netlist {checkpoint output top mode} {
     set sdf [file join $output netlist.sdf]
     file delete -force $netlist $sdf
     open_checkpoint $checkpoint
+    # A bench can compile RTL modules beside the netlist, and both sides can
+    # instantiate a module of the same name.
+    rename_ref -prefix_all netlist_
     if {$mode eq "timing"} {
         write_sdf -mode timesim -process_corner slow -force $sdf
         write_verilog -mode timesim -sdf_anno true -sdf_file $sdf -rename_top $top -force $netlist
