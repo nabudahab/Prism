@@ -16,6 +16,9 @@ env:
   PYTHONPATH: .:verification
   PYTHONDONTWRITEBYTECODE: '1'
   CXX: g++-13
+  CCACHE_DIR: ${{ github.workspace }}/build/ccache
+  CCACHE_COMPILERCHECK: content
+  CCACHE_MAXSIZE: 500M
   SPIKE_REVISION: 982f078e65ab52d5d9a91248c2178f5399df7783
 
 jobs:
@@ -42,7 +45,7 @@ jobs:
       - name: Install host tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends make g++-13 verilator python3-venv tcl curl ca-certificates
+          sudo apt-get install -y --no-install-recommends make g++-13 ccache verilator python3-venv tcl curl ca-certificates
           python3 -m venv "$RUNNER_TEMP/python"
           "$RUNNER_TEMP/python/bin/pip" install platformio==6.1.18
           echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
@@ -63,11 +66,43 @@ jobs:
           "$CXX" --version
           "${CROSS_COMPILE}gcc" --version
 
+      # Verilator model builds dominate the run time, and most changes leave most
+      # models' C++ unchanged. ccache keys each object by its compiler, flags and
+      # source, so a stale entry is never used.
+      - name: Restore compiled simulation objects
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/ccache
+          key: ccache-${{ matrix.group }}-${{ github.sha }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ matrix.group }}-
+
+      # Steps that run several commands at once give each a verification store,
+      # because commands that share a store wait for each other. SLOT numbers the
+      # concurrent commands, and each prints its log when it finishes.
+      - name: Define the parallel runner
+        run: |
+          cat > "$RUNNER_TEMP/in-slot" <<'EOF'
+          #!/bin/bash
+          export PRISM_VERIFY_ROOT="$PRISM_VERIFY_ROOT-$SLOT"
+          log=$(mktemp)
+          started=$SECONDS
+          "$@" < /dev/null > "$log" 2>&1
+          status=$?
+          exec 9> "$RUNNER_TEMP/in-slot.lock"
+          flock 9
+          echo "==> $* (exit $status, $((SECONDS - started)) s)"
+          cat "$log"
+          rm "$log"
+          exit "$status"
+          EOF
+          chmod +x "$RUNNER_TEMP/in-slot"
+
       - name: Check whitespace and framework tests without optional upstream
         if: matrix.group == 'python'
         run: |
           git show --format= --check HEAD
-          python3 -m unittest discover -s tests -p 'test_*.py'
+          ls tests/test_*.py | sed 's/\.py$//; s,/,.,' |
+            xargs -P 4 -n 1 --process-slot-var=SLOT "$RUNNER_TEMP/in-slot" python3 -m unittest
           python3 scripts/build/trap_defs.py --check
 
       # make sdk installs PlatformIO's build tool into PLATFORMIO_CORE_DIR, which
@@ -227,7 +262,7 @@ jobs:
         if: startsWith(matrix.group, 'integration-')
         env:
           GROUP: ${{ matrix.group }}
-        run: python3 tests/ci_plan.py run --shard "${GROUP#integration-}/3"
+        run: python3 tests/ci_plan.py run --shard "${GROUP#integration-}/3" --jobs 4
 
       - name: Run declared component suites
         if: matrix.group == 'components'
@@ -241,9 +276,7 @@ jobs:
           git ls-files -z -- 'source/*.toml' |
             xargs -0 -r python3 -c "$suites" |
             LC_ALL=C sort |
-            while IFS= read -r manifest; do
-              make sim "$manifest" < /dev/null
-            done
+            xargs -P 4 -I{} --process-slot-var=SLOT "$RUNNER_TEMP/in-slot" make sim {} JOBS=2
 
       - name: Exercise Base prediction policies and target tables
         if: matrix.group == 'components'
@@ -274,3 +307,17 @@ jobs:
         run: |
           python3 -m unittest tests.test_spike_reference
           make sim configs/base.toml PROGRAM=benchmarks/binary_search.c MAX_CYCLES=5000000 MAX_INSTRUCTIONS=5000000
+
+      # Dropping entries this run did not use keeps the cache to one working set.
+      - name: Trim compiled simulation objects
+        if: always()
+        run: |
+          ccache --evict-older-than 7200s
+          ccache --show-stats
+
+      - name: Save compiled simulation objects
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/ccache
+          key: ccache-${{ matrix.group }}-${{ github.sha }}-${{ github.run_attempt }}

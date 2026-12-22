@@ -787,11 +787,19 @@ def verilator_environment():
     """Environment for a Verilator model build.
 
     MAKEFLAGS keeps only compiler_assignments, so an outer make's -j or
-    jobserver cannot replace the --build-jobs count (JOBS)."""
+    jobserver cannot replace the --build-jobs count (JOBS).
+    OBJCACHE prefixes every compiler command in Verilator's makefile. It
+    defaults to ccache when that is installed; an empty value turns it off.
+    ccache caches files that use Verilator's precompiled header only with
+    these sloppiness settings."""
     environment = {key: value for key, value in os.environ.items() if key not in ('MAKEFLAGS', 'MFLAGS')}
     assignments = compiler_assignments()
     if assignments:
         environment['MAKEFLAGS'] = '-- ' + ' '.join(assignments)
+    if 'OBJCACHE' not in environment and shutil.which('ccache'):
+        environment['OBJCACHE'] = 'ccache'
+    if environment.get('OBJCACHE'):
+        environment.setdefault('CCACHE_SLOPPINESS', 'pch_defines,time_macros')
     return environment
 
 
