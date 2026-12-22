@@ -26,9 +26,9 @@
 //     waits in the requests queue, so store 34 of the next stream cannot enter.
 //     The two leave when the read ends; in the next cycle step drops load 33 and
 //     the store is pushed and commits, as in gem5's commit loop.
-// Included by lsq_tb_fixture (lsq_tb.sv) with CASE="squash".
+// Included by lsq_tb_fixture (lsq_tb.sv).
 // Run: make sim source/core_tiles/minor/core.toml BENCH=lsq_tb
-initial begin : run_case
+task automatic run_squash();
     localparam int SLOW_WRITE = 10;
     int store_done; // cycle of the store's hit
     int stale_read;
@@ -133,4 +133,4 @@ initial begin : run_case
             TRIAL, REQUESTS, TRANSFERS, COMMITS);
     end
     finish_case();
-end
+endtask

@@ -13,7 +13,7 @@
 //   program repeats its reference cycles. The fixture checks its values
 //   against memories filled afresh, and fails on any write, response or loss
 //   report left from the interrupted program.
-// Included by lsq_tb_fixture (lsq_tb.sv) with CASE="reset".
+// Included by lsq_tb_fixture (lsq_tb.sv).
 // Run: make sim source/core_tiles/minor/core.toml BENCH=lsq_tb
 localparam int PROBE_OPS = BUFFER_SLOTS + 8;
 int reference_push [PROBE_OPS]; // cycles from the start of the program
@@ -35,7 +35,7 @@ task automatic run_probe_program();
     run_to_drain();
 endtask
 
-initial begin : run_case
+task automatic run_reset();
     start_case(2000);
     run_probe_program();
     for (int k = 0; k < PROBE_OPS; k++) begin
@@ -83,4 +83,4 @@ initial begin : run_case
     check(drained_since - case_start == reference_drained, $sformatf("reset: drained after %0d cycles, %0d before",
         drained_since - case_start, reference_drained));
     finish_case();
-end
+endtask

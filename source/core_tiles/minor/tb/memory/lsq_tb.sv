@@ -5,9 +5,9 @@
 `include "trap_causes_pkg.vh"
 
 // lsq in eight trials of queue sizes, forwarding latency and the execute
-// model's commits per cycle (the arrays below), each running every case. A
-// case runs in its own lsq_tb_fixture instance, with its own DUT, models,
-// memories and reset:
+// model's commits per cycle (the arrays below). Each trial is one
+// lsq_tb_fixture with its own DUT and models, which runs every case in turn;
+// each case starts from a reset with fresh memories, models and counters:
 //   timing (lsq_tb_timing.svh): gem5 timelines with N=2 and all hits
 //   drain (lsq_tb_drain.svh): drained under hold with loads queued
 //   defer (lsq_tb_defer.svh): accesses beside deferred misses
@@ -26,13 +26,13 @@
 // issue, stream change at a mispredicted branch or a trap), popping at most
 // one answer per cycle beside the squashed accesses it drops; a behavioural
 // D-cache that follows dcache_if.vh (probe one edge before each access, hits,
-// misses with random waits, access faults, device latency and, with DEFERS,
+// misses with random waits, access faults, device latency and, with defers,
 // deferred misses that complete in any order across lines and pairs answered
 // through next_*); a reference memory written at commit; and a device register
 // file.
 // Checks: every committed load's value, fault, masks and raw bytes against the
 // reference; the cache completes exactly the committed RAM stores, in commit
-// order (with DEFERS, in commit order per word), each within STORE_AGE_LIMIT
+// order (with defers, in commit order per word), each within STORE_AGE_LIMIT
 // cycles, with none left when a device
 // access starts or drained is high; each device access, with its write data,
 // is performed once, at the in-flight head, before its commit;
@@ -72,50 +72,13 @@ module lsq_tb;
     localparam int BUFFER_SLOTS[TRIALS] = '{STORE_BUFFER, STORE_BUFFER, 2, 1, 3, 5, COUNT_MOST, STORE_BUFFER};
     localparam int FORWARD_LAT[TRIALS] = '{0, 1, 0, 0, 1, 0, 1, 0};
     localparam int COMMITS[TRIALS] = '{COMMIT_LIMIT, COMMIT_LIMIT, 2, 2, 2, 2, 2, 1};
-    localparam int PAIR_SLOTS = 4; // stores the pair case holds in the buffer at once
 
     logic [TRIALS-1:0] done;
 
     for (genvar trial = 0; trial < TRIALS; trial++) begin : trials
-        lsq_tb_fixture #(.CASE("timing"), .TRIAL(trial), .REQUESTS(REQUESTS[trial]), .TRANSFERS(TRANSFERS[trial]),
-            .BUFFER_SLOTS(BUFFER_SLOTS[trial]), .FORWARD_LAT(FORWARD_LAT[trial]), .COMMITS(COMMITS[trial])) timing ();
-        lsq_tb_fixture #(.CASE("drain"), .TRIAL(trial), .REQUESTS(REQUESTS[trial]), .TRANSFERS(TRANSFERS[trial]),
-            .BUFFER_SLOTS(BUFFER_SLOTS[trial]), .FORWARD_LAT(FORWARD_LAT[trial]), .COMMITS(COMMITS[trial])) drain ();
-        lsq_tb_fixture #(.CASE("loss"), .TRIAL(trial), .REQUESTS(REQUESTS[trial]), .TRANSFERS(TRANSFERS[trial]),
-            .BUFFER_SLOTS(BUFFER_SLOTS[trial]), .FORWARD_LAT(FORWARD_LAT[trial]), .COMMITS(COMMITS[trial])) loss ();
-        lsq_tb_fixture #(.CASE("device"), .TRIAL(trial), .REQUESTS(REQUESTS[trial]), .TRANSFERS(TRANSFERS[trial]),
-            .BUFFER_SLOTS(BUFFER_SLOTS[trial]), .FORWARD_LAT(FORWARD_LAT[trial]), .COMMITS(COMMITS[trial])) device ();
-        lsq_tb_fixture #(.CASE("random"), .TRIAL(trial), .REQUESTS(REQUESTS[trial]), .TRANSFERS(TRANSFERS[trial]),
-            .BUFFER_SLOTS(BUFFER_SLOTS[trial]), .FORWARD_LAT(FORWARD_LAT[trial]), .COMMITS(COMMITS[trial])) random ();
-        lsq_tb_fixture #(.CASE("random"), .DEFERS(1'b1), .TRIAL(trial), .REQUESTS(REQUESTS[trial]),
-            .TRANSFERS(TRANSFERS[trial]), .BUFFER_SLOTS(BUFFER_SLOTS[trial]), .FORWARD_LAT(FORWARD_LAT[trial]),
-            .COMMITS(COMMITS[trial])) random_deferring ();
-        lsq_tb_fixture #(.CASE("defer"), .DEFERS(1'b1), .TRIAL(trial), .REQUESTS(REQUESTS[trial]),
-            .TRANSFERS(TRANSFERS[trial]), .BUFFER_SLOTS(BUFFER_SLOTS[trial]), .FORWARD_LAT(FORWARD_LAT[trial]),
-            .COMMITS(COMMITS[trial])) defer ();
-        lsq_tb_fixture #(.CASE("squash"), .TRIAL(trial), .REQUESTS(REQUESTS[trial]), .TRANSFERS(TRANSFERS[trial]),
-            .BUFFER_SLOTS(BUFFER_SLOTS[trial]), .FORWARD_LAT(FORWARD_LAT[trial]), .COMMITS(COMMITS[trial])) squash ();
-        lsq_tb_fixture #(.CASE("reset"), .TRIAL(trial), .REQUESTS(REQUESTS[trial]), .TRANSFERS(TRANSFERS[trial]),
-            .BUFFER_SLOTS(BUFFER_SLOTS[trial]), .FORWARD_LAT(FORWARD_LAT[trial]), .COMMITS(COMMITS[trial])) reset ();
-
-        logic pair_done;
-
-        if (BUFFER_SLOTS[trial] >= PAIR_SLOTS) begin : pair_trial
-            lsq_tb_fixture #(.CASE("pair"), .TRIAL(trial), .REQUESTS(REQUESTS[trial]), .TRANSFERS(TRANSFERS[trial]),
-                .BUFFER_SLOTS(BUFFER_SLOTS[trial]), .FORWARD_LAT(FORWARD_LAT[trial]), .COMMITS(COMMITS[trial])) pair ();
-            assign pair_done = pair.done;
-        end
-        else begin : pair_skipped
-            initial begin
-                $display("SKIP lsq_tb trial %0d pair: needs BUFFER_SLOTS >= %0d, has %0d", trial, PAIR_SLOTS,
-                    BUFFER_SLOTS[trial]);
-            end
-
-            assign pair_done = 1'b1;
-        end
-
-        assign done[trial] = timing.done && drain.done && loss.done && device.done && random.done && squash.done &&
-            random_deferring.done && defer.done && reset.done && pair_done;
+        lsq_tb_fixture #(.TRIAL(trial), .REQUESTS(REQUESTS[trial]), .TRANSFERS(TRANSFERS[trial]),
+            .BUFFER_SLOTS(BUFFER_SLOTS[trial]), .FORWARD_LAT(FORWARD_LAT[trial]), .COMMITS(COMMITS[trial])) fixture ();
+        assign done[trial] = fixture.done;
     end
 
     initial begin
@@ -130,11 +93,9 @@ module lsq_tb;
     end
 endmodule
 
-// One case of one trial: the DUT, the execute, cache, memory and device models,
-// their checks and the case file CASE names.
+// One trial: the DUT, the execute, cache, memory and device models, their checks
+// and the case files, whose tasks run_cases calls in turn.
 module lsq_tb_fixture #(
-    parameter string CASE = "", // the case file this instance runs
-    parameter bit DEFERS = 1'b0, // the cache model defers misses
     parameter int TRIAL = 0,
     parameter int REQUESTS = 1,
     parameter int TRANSFERS = 2,
@@ -154,13 +115,25 @@ module lsq_tb_fixture #(
     localparam word_t DEVICE = memory_map_pkg::MMIO_BASE; // 16 bytes of device registers
     localparam word_t DEVICE_FAULT = DEVICE + 32'd12; // accesses to this register fault
     localparam word_t ABSENT = RAM + word_t'(`PRISM_RAM_BYTES); // RAM window beyond installed RAM
+    localparam int PAIR_SLOTS = 4; // stores the pair case holds in the buffer at once
     localparam bit HAS_ABSENT = memory_map_pkg::RAM_LAST - RAM >= word_t'(`PRISM_RAM_BYTES);
 
     logic clk = 1'b0;
     logic n_rst = 1'b0;
+    logic done = 1'b0;
     int cycle = 0;
+    string case_name;
+    logic directed; // the case records occupancy and idle for every cycle
+    logic defers; // the cache model defers misses
 
-    always #5 clk = !clk;
+    // Stops with the last case, so a finished trial takes no simulation time
+    // from the longer ones.
+    initial begin : run_clock
+        while (!done) begin
+            #5;
+            clk = !clk;
+        end
+    end
 
     always @(posedge clk) begin
         cycle <= cycle + 1;
@@ -207,11 +180,9 @@ module lsq_tb_fixture #(
         .writeback_failed(writeback_failed), .writeback_failed_line(writeback_failed_line), .dcache(dcache)
     );
 
-    logic done = 1'b0;
-
     task automatic check(input bit ok, input string what);
         if (!ok) begin
-            $fatal(1, "lsq_tb trial %0d %s case, cycle %0d: %s", TRIAL, CASE, cycle, what);
+            $fatal(1, "lsq_tb trial %0d %s case, cycle %0d: %s", TRIAL, case_name, cycle, what);
         end
     endtask
 
@@ -338,7 +309,7 @@ module lsq_tb_fixture #(
 
     // D-cache model. A RAM access completes in its first enabled cycle or,
     // with miss_percent, after up to miss_delay more; a device access after
-    // one to three. write_hold leaves writes waiting. With DEFERS, a RAM access
+    // one to three. write_hold leaves writes waiting. With defers, a RAM access
     // that would wait is deferred, as is one to a deferred access's line.
     int miss_percent;
     int miss_delay;
@@ -426,7 +397,7 @@ module lsq_tb_fixture #(
     endfunction
 
     // Committed stores to installed RAM in commit order. The cache must
-    // complete exactly these writes, in this order (per word with DEFERS), each
+    // complete exactly these writes, in this order (per word with defers), each
     // within STORE_AGE_LIMIT cycles of its commit.
     typedef struct packed {
         word_t address;
@@ -455,7 +426,7 @@ module lsq_tb_fixture #(
         else if (first && dcache.read_enable && dcache.address == slow_read_address) begin
             remaining = slow_read_cycles;
         end
-        can_defer = DEFERS && first && dcache.defer_ready && memory_map_pkg::is_reservable(dcache.address) &&
+        can_defer = defers && first && dcache.defer_ready && memory_map_pkg::is_reservable(dcache.address) &&
             !dcache.clean && !dcache.halt;
         would_wait = remaining != 0 || line_deferred(dcache.address) || (write_hold && dcache.write_enable);
         dcache.deferred = can_defer && would_wait;
@@ -465,7 +436,7 @@ module lsq_tb_fixture #(
         dcache.access_fault = active && remaining == 0 && faulting && !dcache.deferred && !dcache.clean &&
             !dcache.halt;
         dcache.read_data = cache_view(dcache.address, dcache.size);
-        pairable = DEFERS && pair_draw && first && dcache.next_enable &&
+        pairable = defers && pair_draw && first && dcache.next_enable &&
             memory_map_pkg::is_reservable(dcache.address) && memory_map_pkg::is_reservable(dcache.next_address) &&
             !same_line(dcache.address, dcache.next_address);
         next_can_hit = !line_deferred(dcache.next_address) && !in_fault_line(dcache.next_address) &&
@@ -555,13 +526,13 @@ module lsq_tb_fixture #(
     logic idle_at [int]; // directed cases: idle in each cycle
     memory_response_t presented_immediate; // immediate before the commit loop, with request.valid low
 
-    // The cache completes a write: the next committed store, and with DEFERS
+    // The cache completes a write: the next committed store, and with defers
     // the next one to its word.
     task automatic finish_write(input word_t address, input access_size_t size, input word_t data, input logic fault);
         int index;
         index = 0;
         if (memory_map_pkg::is_reservable(address)) begin
-            while (DEFERS && index < expected_writes.size() &&
+            while (defers && index < expected_writes.size() &&
                     expected_writes[index].address[31:2] != address[31:2]) begin
                 index++;
             end
@@ -793,7 +764,7 @@ module lsq_tb_fixture #(
             int index;
             report_at = cycle;
             index = 0;
-            while (DEFERS && index < lost_expected.size() &&
+            while (defers && index < lost_expected.size() &&
                     !same_line(lost_expected[index], writeback_failed_line)) begin
                 index++;
             end
@@ -840,13 +811,13 @@ module lsq_tb_fixture #(
             hold = hold_request;
             clean = clean_request;
             halt = halt_request;
-            if (CASE != "random") begin
+            if (directed) begin
                 request_count_at[cycle] = $countones(dut.request_valid);
                 transfer_count_at[cycle] = $countones(dut.transfer_valid);
                 buffer_count_at[cycle] = $countones(dut.buffer_valid);
             end
             @(negedge clk);
-            if (CASE != "random") begin
+            if (directed) begin
                 idle_at[cycle] = idle;
             end
 
@@ -1281,6 +1252,7 @@ module lsq_tb_fixture #(
     function automatic op_t make_op(input op_kind_t kind, input int label, input word_t address,
         input access_size_t size, input logic load_unsigned, input word_t data, input int latency,
         input int depends_back);
+        /* verilator no_inline_task */ // called from over 100 places; a copy at each slows the build
         op_t op;
         int split;
         op.kind = kind;
@@ -1338,13 +1310,37 @@ module lsq_tb_fixture #(
         end
     endtask
 
+    // Names the next case and clears what its checks count or record over
+    // several programs. Its start_case resets the rest.
+    task automatic begin_case(input string name, input logic deferring);
+        // The execute model drives its registers just after the edge.
+        @(posedge clk);
+        #2;
+        model_on = 1'b0;
+        case_name = name;
+        defers = deferring;
+        directed = name != "random" && name != "random deferring";
+        committed_ops = 0;
+        discarded_ops = 0;
+        results_seen = 0;
+        owed_waits = 0;
+        deferred_pairs = 0;
+        shared_edges = 0;
+        next_hits = 0;
+        next_deferrals = 0;
+        bulk_drops = 0;
+        immediate_drops = 0;
+        pushes_between = 0;
+        device_idle_at_start.delete();
+        request_count_at.delete();
+        transfer_count_at.delete();
+        buffer_count_at.delete();
+        idle_at.delete();
+    endtask
+
     // Resets the DUT and the models, drops every queued micro-op and record,
-    // and starts the watchdog's budget of limit cycles. All fixtures share one
-    // random generator, so it is seeded only at time zero.
+    // and starts the watchdog's budget of limit cycles.
     task automatic start_case(input int limit);
-        if (cycle == 0) begin
-            void'($urandom(32'd1000 + 32'(TRIAL)));
-        end
         model_on = 1'b0;
         n_rst = 1'b0;
         hold_request = 1'b0;
@@ -1454,10 +1450,9 @@ module lsq_tb_fixture #(
 
     task automatic end_case();
         $display("lsq_tb trial %0d %s (REQUESTS=%0d TRANSFERS=%0d BUFFER_SLOTS=%0d FORWARD_LAT=%0d COMMITS=%0d):",
-            TRIAL, {CASE, DEFERS ? " deferring" : ""}, REQUESTS, TRANSFERS, BUFFER_SLOTS, FORWARD_LAT, COMMITS);
+            TRIAL, case_name, REQUESTS, TRANSFERS, BUFFER_SLOTS, FORWARD_LAT, COMMITS);
         $display("    %0d committed, %0d discarded, %0d results, %0d owed waits", committed_ops, discarded_ops, results_seen,
             owed_waits);
-        done = 1'b1;
     endtask
 
     // Ends a directed case.
@@ -1466,34 +1461,44 @@ module lsq_tb_fixture #(
         end_case();
     endtask
 
-    if (CASE == "timing") begin : timing
-        `include "lsq_tb_timing.svh"
-    end
-    else if (CASE == "drain") begin : drain
-        `include "lsq_tb_drain.svh"
-    end
-    else if (CASE == "loss") begin : loss
-        `include "lsq_tb_loss.svh"
-    end
-    else if (CASE == "device") begin : device
-        `include "lsq_tb_device.svh"
-    end
-    else if (CASE == "squash") begin : squash
-        `include "lsq_tb_squash.svh"
-    end
-    else if (CASE == "pair") begin : pair
-        `include "lsq_tb_pair.svh"
-    end
-    else if (CASE == "defer") begin : defer
-        `include "lsq_tb_defer.svh"
-    end
-    else if (CASE == "reset") begin : reset
-        `include "lsq_tb_reset.svh"
-    end
-    else if (CASE == "random") begin : random
-        `include "lsq_tb_random.svh"
-    end
-    else begin : unknown_case
-        $error("lsq_tb_fixture: no case file for CASE=%s", CASE);
+    `include "lsq_tb_timing.svh"
+    `include "lsq_tb_drain.svh"
+    `include "lsq_tb_loss.svh"
+    `include "lsq_tb_device.svh"
+    `include "lsq_tb_defer.svh"
+    `include "lsq_tb_squash.svh"
+    `include "lsq_tb_pair.svh"
+    `include "lsq_tb_reset.svh"
+    `include "lsq_tb_random.svh"
+
+    // All trials share one random generator, so it is seeded only at time zero.
+    initial begin : run_cases
+        void'($urandom(32'd1000 + 32'(TRIAL)));
+        begin_case("timing", 1'b0);
+        run_timing();
+        begin_case("drain", 1'b0);
+        run_drain();
+        begin_case("loss", 1'b0);
+        run_loss();
+        begin_case("device", 1'b0);
+        run_device();
+        begin_case("defer", 1'b1);
+        run_defer();
+        begin_case("squash", 1'b0);
+        run_squash();
+        if (BUFFER_SLOTS >= PAIR_SLOTS) begin
+            begin_case("pair", 1'b0);
+            run_pair();
+        end
+        else begin
+            $display("SKIP lsq_tb trial %0d pair: needs BUFFER_SLOTS >= %0d, has %0d", TRIAL, PAIR_SLOTS, BUFFER_SLOTS);
+        end
+        begin_case("reset", 1'b0);
+        run_reset();
+        begin_case("random", 1'b0);
+        run_random();
+        begin_case("random deferring", 1'b1);
+        run_random();
+        done = 1'b1;
     end
 endmodule

@@ -6,9 +6,9 @@
 //   loss reports: cache reports alone, a cache report in the cycle the LSQ
 //     would report, and two lost stores on different lines while the cache
 //     reports for three cycles; every report reaches writeback_failed.
-// Included by lsq_tb_fixture (lsq_tb.sv) with CASE="loss".
+// Included by lsq_tb_fixture (lsq_tb.sv).
 // Run: make sim source/core_tiles/minor/core.toml BENCH=lsq_tb
-initial begin : run_case
+task automatic run_loss();
     start_case(20000);
     pending_ops.push_back(make_op(OP_STORE, 40, FAULT_LINE + 32'd4, ACCESS_WORD, 1'b0, 32'h0badf00d, 0, -1));
     run_to_drain();
@@ -42,4 +42,4 @@ initial begin : run_case
     check(lost_expected.size() == 0 && cache_reports_seen == cache_reports_made,
         "loss reports: a lost store or a cache report was not reported");
     finish_case();
-end
+endtask

@@ -8,10 +8,10 @@
 // to RANDOM_COMMITS_MOST, until two squashed accesses have left together and an
 // access was pushed ahead of a squashed one's discard, and the case fails if
 // either never happens. It also fails if no access was answered at once in a
-// cycle that dropped squashed accesses. With DEFERS it also fails unless two
+// cycle that dropped squashed accesses. With defers it also fails unless two
 // accesses were deferred at once, a completion shared its edge with a hit and,
 // when an access can wait behind the port, next_* gave both kinds of answer.
-// Included by lsq_tb_fixture (lsq_tb.sv) with CASE="random".
+// Included by lsq_tb_fixture (lsq_tb.sv).
 // Run: make sim source/core_tiles/minor/core.toml BENCH=lsq_tb
 localparam int RANDOM_COMMITS = 4000;
 localparam int RANDOM_COMMITS_MOST = 16000;
@@ -96,7 +96,7 @@ function automatic op_t random_op();
     return make_op(kind, -1, address, size, 1'($urandom), 32'($urandom), 1 + $urandom_range(3), depends);
 endfunction
 
-initial begin : run_case
+task automatic run_random();
     int start;
     int seen;
     int seen_at;
@@ -132,7 +132,7 @@ initial begin : run_case
     while (!flushed) begin
         @(posedge clk);
     end
-    if (DEFERS) begin
+    if (defers) begin
         check(deferred_pairs != 0 && shared_edges != 0 && next_hits != 0 && next_deferrals != 0,
             $sformatf("not reached: deferred pairs %0d, shared edges %0d, next hits %0d, next deferrals %0d",
             deferred_pairs, shared_edges, next_hits, next_deferrals));
@@ -143,4 +143,4 @@ initial begin : run_case
     $display("lsq_tb trial %0d random: %0d drops of two, %0d immediate answers beside a drop, %0d pushes ahead of a discard",
         TRIAL, bulk_drops, immediate_drops, pushes_between);
     end_case();
-end
+endtask

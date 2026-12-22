@@ -9,9 +9,9 @@
 //     load 33 of the word gets 32's value.
 //   two losses (two buffer slots or more): two stores whose lines fail are each
 //     reported once.
-// Included by lsq_tb_fixture (lsq_tb.sv) with CASE="defer".
+// Included by lsq_tb_fixture (lsq_tb.sv).
 // Run: make sim source/core_tiles/minor/core.toml BENCH=lsq_tb
-initial begin : run_case
+task automatic run_defer();
     localparam int MISS = 20; // cycles a deferred access waits
 
     start_case(20000);
@@ -77,4 +77,4 @@ initial begin : run_case
         $display("SKIP lsq_tb trial %0d defer, two stores: needs BUFFER_SLOTS >= 2, has %0d", TRIAL, BUFFER_SLOTS);
     end
     finish_case();
-end
+endtask

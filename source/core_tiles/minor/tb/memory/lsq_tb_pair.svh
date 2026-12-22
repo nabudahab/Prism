@@ -9,9 +9,9 @@
 //   the second send, at the end of T+2. Q overlaps both partly, so its probe
 //   comes in T+3, it reads in T+4 and commits in T+5.
 // Needs four buffer slots, one for each store.
-// Included by lsq_tb_fixture (lsq_tb.sv) with CASE="pair".
+// Included by lsq_tb_fixture (lsq_tb.sv).
 // Run: make sim source/core_tiles/minor/core.toml BENCH=lsq_tb
-initial begin : run_case
+task automatic run_pair();
     localparam int SLOW_WRITE = 8;
     int both_sent; // T
 
@@ -45,4 +45,4 @@ initial begin : run_case
         $sformatf("pair: stores sent %0d, partly covered load read %0d, committed %0d", both_sent,
         first_read_at[RAM + 32'd12], commit_at[4]));
     finish_case();
-end
+endtask

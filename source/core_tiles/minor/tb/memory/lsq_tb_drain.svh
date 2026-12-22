@@ -2,9 +2,9 @@
 //   drain under hold: hold rises with a committed store waiting for a slow
 //     write and two loads behind it; drained still rises, with neither load
 //     committed.
-// Included by lsq_tb_fixture (lsq_tb.sv) with CASE="drain".
+// Included by lsq_tb_fixture (lsq_tb.sv).
 // Run: make sim source/core_tiles/minor/core.toml BENCH=lsq_tb
-initial begin : run_case
+task automatic run_drain();
     start_case(20000);
     slow_write_address = RAM + 32'd4;
     slow_write_cycles = 8;
@@ -28,4 +28,4 @@ initial begin : run_case
     slow_write_cycles = 0;
     run_to_drain();
     finish_case();
-end
+endtask

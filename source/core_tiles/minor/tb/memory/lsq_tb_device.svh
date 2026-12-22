@@ -8,9 +8,9 @@
 //     start cycle.
 //   wrong path: micro-ops behind a mispredicted branch are discarded without
 //     reaching memory or a device.
-// Included by lsq_tb_fixture (lsq_tb.sv) with CASE="device".
+// Included by lsq_tb_fixture (lsq_tb.sv).
 // Run: make sim source/core_tiles/minor/core.toml BENCH=lsq_tb
-initial begin : run_case
+task automatic run_device();
     start_case(20000);
     pending_ops.push_back(make_op(OP_BRANCH, 125, '0, ACCESS_WORD, 1'b0, '0, 3, -1));
     pending_ops.push_back(make_op(OP_LOAD, 126, DEVICE + 32'd4, ACCESS_WORD, 1'b0, '0, 0, -1));
@@ -43,4 +43,4 @@ initial begin : run_case
     check(commit_at.exists(50) != 0 && commit_at.exists(51) == 0 && commit_at.exists(52) == 0 &&
         commit_at.exists(53) == 0, "wrong path: micro-ops behind the branch committed");
     finish_case();
-end
+endtask

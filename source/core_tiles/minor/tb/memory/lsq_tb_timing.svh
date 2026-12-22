@@ -57,14 +57,14 @@
 //   repeated forwarding: loads covered by a buffered store, one per cycle,
 //     leave the probe to that store, which reaches the cache before the last
 //     load commits.
-// Included by lsq_tb_fixture (lsq_tb.sv) with CASE="timing".
+// Included by lsq_tb_fixture (lsq_tb.sv).
 // Run: make sim source/core_tiles/minor/core.toml BENCH=lsq_tb
 // Micro-ops in flight when a store meets a transfers queue full of loads: an
 // ALU micro-op, the loads, another ALU micro-op and the store.
 localparam int FULL_QUEUE_OPS = TRANSFERS + 3;
 localparam int SCALAR = COMMITS == 1 ? 1 : 0;
 
-initial begin : run_case
+task automatic run_timing();
     int burst;
     int offset;
     int store_commit;
@@ -263,4 +263,4 @@ initial begin : run_case
         $sformatf("repeated forwarding: store written at %0d, last load committed %0d", first_write_at[RAM + 32'd60],
         commit_at[111]));
     finish_case();
-end
+endtask
