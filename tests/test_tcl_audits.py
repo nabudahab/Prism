@@ -473,5 +473,45 @@ foreach command {open_checkpoint rename_ref write_sdf write_verilog} {
                 self.assertEqual(calls[1][1:], ['-prefix_all', 'netlist_'])
 
 
+@unittest.skipUnless(shutil.which('tclsh'), 'Tcl unavailable')
+class GateLevelBoundaryTests(unittest.TestCase):
+    """Check the clock that times each port of a gate-level simulation wrapper."""
+
+    def test_every_bit_of_a_peripheral_bus_stays_in_the_peripheral_domain(self):
+        # Vivado reports one port object per bit of a bus.
+        harness = '''
+set directions [dict create clk IN n_rst IN {request[0]} IN {request[1]} IN {pads_in[0]} IN {pads_in[1]} IN \\
+    serial_in IN {reply[0]} OUT {pads_out[0]} OUT {pads_out[1]} OUT serial_out OUT]
+proc open_checkpoint {args} {}
+proc read_xdc {args} {}
+proc write_checkpoint {args} {}
+proc get_clocks {args} {return clock}
+proc get_property {property object} {
+    if {$property eq "PERIOD"} {return 10.0}
+    return $object
+}
+proc get_ports {args} {
+    set direction [lindex [lindex $args end] end]
+    return [dict keys [dict filter $::directions value $direction]]
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'constrain.tcl'
+            path.write_text(f'{harness}set argv [list constrain in.dcp {{{directory}/out.dcp}} registered '
+                            '{pads_in pads_out serial_in serial_out}]\n'
+                            f'source {{{ROOT / "scripts/vivado/gate_level.tcl"}}}\n')
+            subprocess.run(['tclsh', str(path)], capture_output=True, text=True, check=True)
+            lines = (Path(directory) / 'gate_level_boundary.xdc').read_text().splitlines()
+        timed = {}
+        for line in lines:
+            if line.startswith('set_') and '-max' in line:
+                words = line.replace('{', ' ').replace('}', ' ').replace('get_ports', ' ').split()
+                timed[words[0], words[2]] = {word for word in words[5:] if word not in ('[', ']')}
+        self.assertEqual(timed, {
+            ('set_input_delay', 'system_clk'): {'request[0]', 'request[1]'},
+            ('set_output_delay', 'system_clk'): {'reply[0]'},
+            ('set_output_delay', 'peripheral_clk'): {'pads_out[0]', 'pads_out[1]', 'serial_out'}})
+
+
 if __name__ == '__main__':
     unittest.main()
