@@ -391,6 +391,7 @@ the core and its caches. Point it at another supplied tile:
 | `../source/core_tiles/base/tile.toml` | Base | Instruction cache and `probed_data` |
 | `../source/core_tiles/singlecycle/tile.toml` | Singlecycle | Uncached transport on both channels |
 | `../source/core_tiles/hazard3/tile.toml` | Hazard3 | Uncached transport on both channels |
+| `../source/core_tiles/serv/tile.toml` | SERV | Uncached transport on both channels |
 
 To use Singlecycle, set in `configs/duo.toml`:
 
@@ -415,6 +416,10 @@ Run `make check` and `make lint` on your SoC manifest and expect both to pass.
 The [Hazard3 guide](hazard3.md#2-test-the-connection) tests the adapters and
 simulates an application on `configs/base.toml`. It uses the edits above to
 [build for the board](hazard3.md#4-build-for-the-board).
+
+To use SERV, [install its source](serv.md#1-install-the-pinned-source), then set
+the `tile` line as for Singlecycle, with the SERV tile manifest. The
+[SERV guide](serv.md) tests it and chooses its datapath width.
 
 ### Change caches
 

@@ -55,8 +55,8 @@ that use the tool.
   `CROSS_COMPILE` selects it ([step 3](#3-set-cross_compile)). CI tests
   15.2.0-1. [Install xPack RISC-V GCC](https://xpack-dev-tools.github.io/riscv-none-elf-gcc-xpack/docs/install/)
   from its [15.2.0-1 release](https://github.com/xpack-dev-tools/riscv-none-elf-gcc-xpack/releases/tag/v15.2.0-1).
-- **Git** clones Prism and fetches the pinned Hazard3 source that
-  [Use Hazard3](hazard3.md) needs.
+- **Git** clones Prism and fetches the pinned sources that
+  [Use Hazard3](hazard3.md) and [Use SERV](serv.md) need.
   [Install Git](https://git-scm.com/book/en/v2/Getting-Started-Installing-Git).
 - **AMD Vivado**, for FPGA work, with Artix-7 device support for the Nexys
   Video's `xc7a200tsbg484-1`, or Spartan-7 support for the Urbana's

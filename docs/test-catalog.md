@@ -75,10 +75,12 @@ these cases too. The `assembly`, `lrsc`, `amo` and `stress` names end with a pro
 | `source/core_tiles/hazard3/tb/core_tile_tb.sv` | Masked WFI with selected caches | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
 | `source/core_tiles/hazard3/tb/ahb_to_blocking_tb.sv` | AHB phases, byte lanes, LR/SC, exclusives outside installed RAM, errors, backpressure, line locks, the lock hold after LR and snoop invalidation of the reservation | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
 | `source/core_tiles/hazard3/tb/cache_adapter_tb.sv` | Adapter contract, fence readiness, cache maintenance, bus snoops clearing the reservation and exclusives under the bus line lock | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
+| `source/core_tiles/serv/tb/core_tile_tb.sv` | Synchronous traps, interrupts, CSRs and WFI, fences without traps, programs against Spike | `source/core_tiles/serv/core.toml` | [SERV connection](serv.md#2-test-the-connection) |
 
 Hazard3's two adapter benches run on their own with the uncached transports and
 compile no upstream RTL. Its `core_tile_tb` prints `SKIP` until the
-[pinned source](hazard3.md#1-install-the-pinned-source) is installed.
+[pinned source](hazard3.md#1-install-the-pinned-source) is installed, as does SERV's
+until [its source](serv.md#1-install-the-pinned-source) is.
 
 ## Caches and fabrics
 

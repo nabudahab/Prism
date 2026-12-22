@@ -60,8 +60,8 @@ and the tile manifest's cache keys must match:
 `make check` rejects a cache component on a core without both channel
 interfaces, and `false` on a core with them. To run a core with both interfaces
 without caches, name `source/caches/uncached/component.toml` in both keys: it
-forwards each access to the fabric as one beat and stores no lines. Base,
-Singlecycle and Hazard3 declare both interfaces.
+forwards each access to the fabric as one beat and stores no lines. The supplied
+cores declare both interfaces.
 
 A tile-array fabric, such as the `atomic_snoop` fabric of `configs/duo.toml`, requires
 both channel interfaces in every slot and a data cache whose `interfaces.coherent`
@@ -70,7 +70,7 @@ its own copy of its core's and caches' Prism sources, under slot-prefixed module
 names, with the packages and interfaces that differ between slots made private
 to the slot. `cache_fabric_if`, `coherent_bus_if` and `datapath_report_if` cross
 the slot boundary, so every slot must use identical definitions of them. Slots
-with `[vendor]` sources, such as Hazard3, may use the same or different upstream
+with `[vendor]` sources, such as Hazard3 and SERV, may use the same or different upstream
 cores; [vendor keys](manifests.md#core-components) describe the copies that the
 build compiles. The supplied SoC assembly accepts
 one tile on any other fabric. A direct-adapter core therefore runs as one tile on
@@ -579,8 +579,8 @@ The producer drives records without backpressure.
 Consume valid lanes once after falling-edge nonblocking updates, in ascending lane/order sequence.
 `order` starts at zero and remains contiguous; reset clears valid and restarts numbering.
 Hold each event through this sample. Base publishes at the rising-edge WB
-commit or trap entry. Singlecycle captures on the rising edge and publishes at
-the next falling edge.
+commit or trap entry, and SERV at the rising edge that ends the instruction.
+Singlecycle captures on the rising edge and publishes at the next falling edge.
 
 ```text
 falling clk edge      F0       F1       F2       F3

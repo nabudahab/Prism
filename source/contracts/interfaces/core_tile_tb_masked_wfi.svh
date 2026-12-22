@@ -6,6 +6,7 @@
 // Run: make sim configs/base.toml BENCH=core_tile_tb CASE=masked_wfi_ordinary
 // Run: make sim verification/configs/singlecycle.toml BENCH=core_tile_tb CASE=masked_wfi_ordinary
 // Run: make sim verification/configs/hazard3.toml BENCH=core_tile_tb CASE=masked_wfi_ordinary
+// Run: make sim verification/configs/qerv.toml BENCH=core_tile_tb CASE=masked_wfi_ordinary
 if (!PROGRAM && (CASE == "" || CASE == "masked_wfi")) begin : masked_wfi
 `ifdef PRISM_HAS_DCACHE
     localparam bit CACHELESS = 0;

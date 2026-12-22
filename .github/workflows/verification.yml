@@ -81,9 +81,9 @@ jobs:
           make -C examples/gpio_leds SOC=configs/duo.toml
           make -C examples/ddr_memory SWEEP=1
 
-      - name: Initialize the pinned Hazard3 submodule
+      - name: Initialize the pinned upstream core submodules
         if: matrix.group == 'rtl' || matrix.group == 'components' || startsWith(matrix.group, 'integration-')
-        run: git submodule update --init --depth 1 source/core_tiles/hazard3/upstream
+        run: git submodule update --init --depth 1
 
       - name: Validate and elaborate supplied configurations
         if: matrix.group == 'rtl'
@@ -206,7 +206,7 @@ jobs:
       # A test finds out that a submodule is missing from the vendor module or a
       # core's vendor table. Select each test module that names vendor, or names
       # a file in tests/ that does so directly or through other files there.
-      - name: Run the framework tests that depend on the Hazard3 source
+      - name: Run the framework tests that depend on an upstream core's source
         if: matrix.group == 'rtl'
         run: |
           dependents='import pathlib, re
