@@ -234,6 +234,8 @@ class Placebo:
         self.directory = design.directory / self.name
         self.directory.mkdir(parents=True, exist_ok=True)
         toml = self.directory / 'design.toml'
+        # Vivado's own table offers more goals than the Placebo one, so check the goal for both flows.
+        self.options = implementation.synth_options(goal, STRATEGIES)
         if self.netlist:
             lines, script_inputs = vivado.synthesis_script(design, goal, exports=[
                 'write_edif -force [file join $output post_synth.edf]',
@@ -244,7 +246,6 @@ class Placebo:
             text = design_toml(self.directory, netlist=self.directory / 'post_synth.edf',
                                constraints=self.directory / 'post_synth.xdc', part=design.part)
         else:
-            self.options = implementation.synth_options(goal, STRATEGIES)
             self.synthesis_inputs = list(design.inputs)
             text = design_toml(sources=design.sources, top=design.top, include_dirs=design.layout.include_dirs,
                                defines=['SYNTHESIS'], part=design.part, constraints=design.xdc)
