@@ -1,0 +1,9 @@
+# Large RAM with clocked reads. Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "block_ram"
+files = ["rtl/block_ram.sv"]
+test_dirs = ["tb"]
+unit_tests = ["block_ram_tb"]
+
+[entrypoints.memory_primitive]
+top = "block_ram"
+files = ["rtl/block_ram.sv"]

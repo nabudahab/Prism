@@ -41,7 +41,8 @@ platform manifest can inherit from another with `extends`.
 | Tile | `source/core_tiles/<core>/tile.toml` | The core and its instruction and data caches |
 | Memory map | `source/soc/memory.toml` | Addresses, sizes, interrupt sources, DMA request numbers and watchdog EXEMPT bits |
 | Component | `core.toml`, `fabric.toml` or `component.toml` at the component's root, and storage and bus manifests such as `source/soc/memory/bram.toml` | Sources, entry points, interfaces, configurable values, capabilities and benches |
-| Platform | `source/platform/<board>/platform.toml` | FPGA part, clock generator, pin resources and constraint files |
+| Platform | `source/platform/<board>/platform.toml` | FPGA part and its architecture, clock generator, pin resources and constraint files |
+| Architecture | `source/memory_primitives/architectures/<name>/architecture.toml` | The source file that builds each [memory primitive](memory.md#use-a-memory-in-your-rtl) on one FPGA architecture |
 | Boot service and runtime | `boot/service.toml`, `boot/runtime.toml` | Boot service program and application runtime |
 | Bench description and case table | Beside the bench | A bench's top, parameters and [cases](verification.md#change-a-case) |
 
@@ -176,7 +177,7 @@ values against store visibility.
 | Core or cache | The same. [Benches with their own entry point](manifests.md#shared-component-keys) run on their own, and the others run in the tile that its `test_tile` key names |
 | SoC | Each distinct tile's benches, then the benches that its cores and caches run on their own, then the installed components' benches, C examples and runners, dependencies first, then the SoC cases whose conditions match, then a coverage inventory |
 | System | The UART bridge's suite and a module inventory, then the applicable `prism_system_tb` cases. Run each SoC's suite with its SoC manifest |
-| Platform | Its C `examples`, then its `[[test_runners]]` |
+| Platform or architecture | Its C `examples`, then its `[[test_runners]]` |
 
 The suite ends with `Summary: N skipped, M coverage warnings`, each `SKIP` line,
 then `PASS sim` and the manifest's path. Inventory warnings are advisory. A
@@ -596,6 +597,7 @@ with the same store; Prism rejects a directory that the store did not create.
 | Change which benches `make sim` runs | `scripts/build/component_tests.py`, `bench_cases.py`, `system_tests.py`, `test_inventory.py` | `test_component_tests.py`, `test_system_tests.py`, `test_test_inventory.py` |
 | Change synthesis or its reports | `scripts/vivado/synthesize.tcl`, `synthesis_reports.tcl` | `test_workflow.py`, `test_tcl_audits.py` |
 | Change what `GOAL` or `EFFORT` runs | `scripts/vivado/strategies.toml`, or `strategies.toml` in `scripts/placebo/` or `scripts/openxc7/` | `test_implementation.py`, `test_placebo_backend.py`, `test_openxc7_backend.py` |
+| Change how an FPGA build picks its memories | `scripts/build/memory_primitives.py`; the files are in `source/memory_primitives/architectures/` | `test_memory_primitives.py` |
 | Change a toolchain or programmer | `scripts/build/toolchains/`: `vivado.py`, `placebo.py`, `openxc7.py`, and `__init__.py` for the list and `program` | `test_placebo_backend.py`, `test_openxc7_backend.py`, `test_system_operations.py` |
 | Change how a Placebo or OpenXC7 attempt is run or judged | `scripts/placebo/attempt.py`, `scripts/openxc7/attempt.py` | `test_placebo_backend.py`, `test_openxc7_backend.py` |
 | Change synthesis or attempt reuse, or how the kept attempt is chosen | `scripts/build/implementation.py` | `test_implementation.py`, `test_gate_level.py` |

@@ -11,6 +11,7 @@ import re
 from scripts.build import manifests
 
 # Keys that only one manifest kind declares.
+COMPONENT_KEYS = {'entrypoints', 'system_clock', 'memory_primitives'}
 SYSTEM_KEYS = {'socs', 'clocks', 'nets', 'uart_bridges', 'board', 'comparative'}
 SOC_KEYS = {'tile', 'tiles', 'fabric', 'memory', 'assembly', 'components', 'peripherals', 'boot_service',
             'target_clock_mhz', 'num_tiles'}
@@ -32,7 +33,7 @@ def design(path):
     probe, seen = path, set()
     while True:
         data = manifests.read(probe)
-        if 'entrypoints' in data or 'system_clock' in data:
+        if data.keys() & COMPONENT_KEYS:
             kind = 'component'
             break
         if data.keys() & SYSTEM_KEYS:

@@ -50,7 +50,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.build import implementation
 from scripts.build.implementation import digest, run_logged
-from scripts.build import bench_cases, dcache, simulators
+from scripts.build import bench_cases, dcache, memory_primitives, simulators
 from scripts.build.soc import gls_peripheral_outputs
 from scripts.build.toolchains import executable_identity, quartus
 
@@ -256,9 +256,9 @@ def implement_quartus(layout, scope, plan, args, work):
     work.mkdir(parents=True, exist_ok=True)
     netlist_dir = work / "netlist"
     tool_identity = executable_identity(quartus.quartus_sh(), "--version")
-    key = digest([*layout.files, *layout.manifests, *plan["rtl"], Path(quartus.__file__),
-                  quartus.PROJECT_SCRIPT, quartus.SYNTHESIS_SCRIPT, quartus.CDC_SDC, quartus.IMPLEMENT_SCRIPT,
-                  quartus.TIMING_REPORT_SCRIPT, quartus.GATE_LEVEL_SCRIPT, quartus.STRATEGIES],
+    key = digest([*layout.files, *layout.manifests, *plan["rtl"], *args.architecture.inputs(),
+                  Path(quartus.__file__), quartus.PROJECT_SCRIPT, quartus.SYNTHESIS_SCRIPT, quartus.CDC_SDC,
+                  quartus.IMPLEMENT_SCRIPT, quartus.TIMING_REPORT_SCRIPT, quartus.GATE_LEVEL_SCRIPT, quartus.STRATEGIES],
                  {"toolchain": "quartus", "scope": scope, "routed": args.mode != "functional",
                   "cpu_mhz": args.cpu_mhz, "part": args.part, "family": args.family,
                   "profile": plan["profile"], "peripheral": plan["peripheral_ports"], "wrapper": plan["wrapper"],
@@ -283,8 +283,8 @@ def implement_quartus(layout, scope, plan, args, work):
     shared = nullcontext() if scope == "soc" else implementation.directory_lock(synthesis)
     with shared:
         synthesized = quartus.soc_synthesis(
-            layout, scope, synthesis, part=args.part, family=args.family, cpu_mhz=args.cpu_mhz,
-            threads=args.threads, goal=args.goal, run=run_logged, generics=generics)
+            layout, scope, synthesis, part=args.part, family=args.family, architecture=args.architecture,
+            cpu_mhz=args.cpu_mhz, threads=args.threads, goal=args.goal, run=run_logged, generics=generics)
         result = {"key": key, "synthesis": str(synthesis), "tool": tool_identity, "toolchain": "quartus"}
         checkpoint = synthesis / quartus.SYNTHESIS_REPORT
         if args.mode == "routed":
@@ -313,7 +313,8 @@ def implement(layout, scope, plan, args, work):
     work.mkdir(parents=True, exist_ok=True)
     netlist_dir = work / "netlist"
     tool_identity = implementation.vivado_identity(vivado)
-    key = digest([*layout.files, *layout.manifests, *plan["rtl"], ROOT / "scripts/vivado/gate_level.tcl",
+    key = digest([*layout.files, *layout.manifests, *plan["rtl"], *args.architecture.inputs(),
+                  ROOT / "scripts/vivado/gate_level.tcl",
                   ROOT / "scripts/vivado/implement_checkpoint.tcl", ROOT / "scripts/vivado/strategy_steps.tcl",
                   implementation.TABLE, *implementation.SYNTHESIS_SCRIPTS],
                  {"scope": scope, "routed": args.mode != "functional", "cpu_mhz": args.cpu_mhz, "part": args.part,
@@ -340,8 +341,8 @@ def implement(layout, scope, plan, args, work):
 
     with shared:
         synthesized = implementation.soc_synthesis(
-            layout, scope, synthesis, part=args.part, cpu_mhz=args.cpu_mhz, threads=args.threads, goal=args.goal,
-            run=run_logged, generics=generics, vivado=vivado)
+            layout, scope, synthesis, part=args.part, architecture=args.architecture, cpu_mhz=args.cpu_mhz,
+            threads=args.threads, goal=args.goal, run=run_logged, generics=generics, vivado=vivado)
     result = {"key": key, "synthesis": str(synthesis), 'tool': tool_identity}
     if synthesized["audit_failure"]:
         # The SoC cache-boundary audit runs after the checkpoint is written and
@@ -756,11 +757,13 @@ def available_scopes(layout):
 
 def run(layout, scope, output, *, mode='timing', cpu_mhz, part, threads=4, latency=2, cycles=None,
         max_cycles=None, program=None, bench=None, case_name=None, goal=implementation.DEFAULT_GOAL,
-        effort=implementation.DEFAULT_EFFORT, toolchain='vivado', family=None):
+        effort=implementation.DEFAULT_EFFORT, toolchain='vivado', family=None,
+        architecture=memory_primitives.Undeclared('This gate-level run')):
     """Run the simulation case inventory, a selection, or one boundary workload.
 
     cpu_mhz is the analysis clock; latency is the tile/core bench memory latency;
-    goal and effort are the GOAL and EFFORT values.
+    goal and effort are the GOAL and EFFORT values. architecture supplies the
+    netlist's memory primitives; the RTL side compiles the portable files.
     """
     if cpu_mhz <= 0 or not 1 <= threads <= 8 or latency < 1 or (max_cycles is not None and max_cycles < 1):
         raise ValueError("cpu-mhz must be positive, threads 1..8, latency and max-cycles at least 1")
@@ -770,6 +773,7 @@ def run(layout, scope, output, *, mode='timing', cpu_mhz, part, threads=4, laten
     bench = Path(bench) if bench is not None else None
     options = argparse.Namespace(program=program, mode=mode, cpu_mhz=cpu_mhz, part=part, threads=threads,
                                  latency=latency, cycles=cycles, toolchain=toolchain, family=family,
+                                 architecture=architecture,
                                  max_cycles=dcache.cycle_limit(2_000_000, layout, explicit=max_cycles),
                                  goal=goal, effort=effort, models={}, implementations={}, failed_models=set())
     output = Path(output).resolve()

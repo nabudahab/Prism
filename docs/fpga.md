@@ -442,6 +442,7 @@ replace each with your board's, from its reference manual and schematic.
    ```toml
    name = "myboard"
    part = "xc7a200tsbg484-1" # FPGA part.
+   architecture = "../../memory_primitives/architectures/series7/architecture.toml" # Files that build its memories.
 
    [system_clock] # Static clock generator; requested clocks are vco_hz / N.
    input_port = "CLK_100MHZ" # Oscillator input port, constrained in clock_reset.xdc.
@@ -497,6 +498,8 @@ replace each with your board's, from its reference manual and schematic.
    `part` names the exact device, package and speed grade; the VCO and divider
    limits come from that device's data sheet for its speed grade; and the
    `[configuration_properties]` values match the board's configuration bank.
+   `architecture` names the files that build memories on the part's FPGA family; for a family without one,
+   [add its memories](memory.md#add-an-fpga-architectures-memories).
    [Platform keys](manifests.md#platforms) describe every key, and
    [Connect clocks and reset](architecture.md#4-connect-clocks-and-reset) gives the
    reset obligations.

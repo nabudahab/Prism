@@ -7,8 +7,9 @@
 # make synth, route and gls and reuses an unchanged result. CONFIG selects the
 # SoC through scripts/build/layout.py; the core package supplies the ISA.
 # Arguments: part cpu_mhz threads output_directory hierarchy(soc|cpu|tile|core)
-# [NAME=VALUE | OPTION ...]. Omitted leading arguments after part take the defaults
-# below; part is required. Each NAME=VALUE overrides a
+# architecture [NAME=VALUE | OPTION ...]. architecture is the manifest that
+# supplies the memory primitives, or - for a design that uses none. Omitted
+# leading arguments after part take the defaults below; part is required. Each NAME=VALUE overrides a
 # top-level parameter (synth_design -generic). The SoC gate-level view selects
 # the RAM reset entry here. A VALUE that is a Verilog number (decimal or sized literal such
 # as 32'h80000000) is passed as a number, any other VALUE as a string. Values
@@ -22,13 +23,14 @@ proc run_synthesis {root arguments} {
     set threads 4
     set output [file join $root build synth]
     set hierarchy soc
-    set names {part cpu_mhz threads output hierarchy}
-    for {set i 0} {$i < [llength $arguments] && $i < 5} {incr i} {
+    set architecture -
+    set names {part cpu_mhz threads output hierarchy architecture}
+    for {set i 0} {$i < [llength $arguments] && $i < 6} {incr i} {
         set [lindex $names $i] [lindex $arguments $i]
     }
     set generics {}
     set synth_options {}
-    foreach word [lrange $arguments 5 end] {
+    foreach word [lrange $arguments 6 end] {
         if {[regexp {^([A-Za-z_][A-Za-z0-9_]*)=([^\s"]+)$} $word -> name value]} {
             if {![regexp {^([0-9]+|[0-9]*'[sS]?[bBoOdDhH][0-9a-fA-F_xXzZ]+)$} $value]} {
                 set value "\"$value\""
@@ -37,7 +39,7 @@ proc run_synthesis {root arguments} {
         } elseif {[regexp {^-?[A-Za-z][A-Za-z0-9_]*$} $word]} {
             lappend synth_options $word
         } else {
-            error "Expected: part cpu_mhz threads output_directory hierarchy(soc|cpu|tile|core) \[NAME=VALUE | OPTION ...\]"
+            error "Expected: part cpu_mhz threads output_directory hierarchy(soc|cpu|tile|core) architecture \[NAME=VALUE | OPTION ...\]"
         }
     }
     if {![string is double -strict $cpu_mhz] || $cpu_mhz <= 0} {
@@ -62,7 +64,8 @@ proc run_synthesis {root arguments} {
     set system_period [expr {1000.0 / $cpu_mhz}]
     create_project -in_memory -part $part
     set_param general.maxThreads $threads
-    eval [exec python3 [file join $root scripts build layout.py] --format tcl --hierarchy $hierarchy]
+    set memories [expr {$architecture eq "-" ? {} : [list --architecture $architecture]}]
+    eval [exec python3 [file join $root scripts build layout.py] --format tcl --hierarchy $hierarchy {*}$memories]
     set_property include_dirs $layout_include_dirs [current_fileset]
     read_verilog -sv $layout_sources
     set top $layout_synthesis_top

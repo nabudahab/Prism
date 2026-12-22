@@ -20,7 +20,7 @@ class ComponentFixture:
         self.root = Path(root)
         (self.root / 'configs').mkdir(parents=True)
         (self.root / 'source/core_tiles').mkdir(parents=True)
-        for name in ('contracts', 'soc', 'platform', 'memory_fabrics', 'caches'):
+        for name in ('contracts', 'soc', 'platform', 'memory_primitives', 'memory_fabrics', 'caches'):
             if name == "soc":
                 shutil.copytree(fixture_input('scalar', 'assembly').parent, self.root / fixture_input('scalar', 'assembly').parent.relative_to(ROOT))
             else:

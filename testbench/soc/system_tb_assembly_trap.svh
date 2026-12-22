@@ -68,11 +68,11 @@
         $readmemh(image, ram_words);
         $readmemh(boot, rom_words);
         for (int i = 0; i < RAM_BYTES/8; i++) begin
-            system_tb.assembly_trap.DUT.RAM.memory[i] = {ram_words[2*i+1],ram_words[2*i]};
+            system_tb.assembly_trap.DUT.RAM.memory.storage[i] = {ram_words[2*i+1],ram_words[2*i]};
         end
 
         for (int i = 0; i < BOOT_ROM_BYTES/8; i++) begin
-            system_tb.assembly_trap.DUT.ROM.memory[i] = {rom_words[2*i+1],rom_words[2*i]};
+            system_tb.assembly_trap.DUT.ROM.memory.storage[i] = {rom_words[2*i+1],rom_words[2*i]};
         end
 
         repeat (4) begin

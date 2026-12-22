@@ -288,6 +288,8 @@ A component may add any keys and TOML values to `[capabilities]`, including nest
 | `entrypoints.<entry>.files` | Per entry | Nonempty compilation-unit list |
 | `entrypoints.<entry>.dependencies` | No | Replaces the component dependency list for that entry |
 | `entrypoints.<entry>.constraints` | No | XDC files a platform entry point adds to its build |
+| `entrypoints.memory_primitive` | Memory primitives | The primitive's module and its one portable source file, which `files` also lists |
+| `[memory_primitives]` | Architecture manifests | Table from each primitive's module name to a source file, or `"portable"`; see [architecture manifests](#architecture-manifests) |
 
 Shared dependencies compile once. Missing files and dependency cycles fail checks.
 The assembly supplies framework bench paths. Selected components add their own bench paths.
@@ -330,7 +332,7 @@ map. A missing RISC-V GCC stops the suite.
 Each `[[test_runners]]` entry names a `script` relative to the manifest. Prism runs it
 from the repository root with its `arguments`, then `--output DIR`. `requires` lists
 prerequisites. `verilator` and `riscv-gcc` are required: when either is missing, the
-command fails, even if an optional prerequisite is also missing. `vivado` and `spike`
+command fails, even if an optional prerequisite is also missing. `vivado`, `questa` and `spike`
 are optional: when only optional prerequisites are missing, Prism skips the runner
 with a `SKIP` line. `spike` means the [Spike reference tools](verification.md#set-up-spike).
 For a runner that accepts `--system`, set `system` to a system manifest
@@ -675,6 +677,7 @@ follow [integration](integration.md#4-expose-the-output). Storage capacity comes
 | `name` | No | Descriptive platform name; the system manifest's `board.platform` selects the platform by its directory name |
 | `part` | Yes | FPGA device identifier |
 | `family` | For Quartus | FPGA device family name (for example, `"Agilex 3"`) |
+| `architecture` | For a design with memory primitives | [Architecture manifest](#architecture-manifests) whose files build the design's memories on `part` |
 | `toolchain` | No | Default `TOOLCHAIN` for this platform; defaults to `"vivado"` |
 | `programmer` | No | Default `PROGRAMMER` for this platform; defaults to `"vivado"` |
 | `extends` | No | Parent platform manifest |
@@ -706,6 +709,22 @@ A platform that `extends` another inherits its part, clock and resources; each c
 and adapter path stays relative to the manifest that declares it.
 A platform manifest also takes the shared `examples` and `[[test_runners]]` keys;
 `make sim` on the platform manifest checks them.
+
+### Architecture manifests
+
+An architecture manifest chooses how one FPGA architecture builds each [memory primitive](glossary.md).
+A platform selects it with `architecture`. It lists every memory itself and does not take `extends`.
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `name` | No | Descriptive architecture name |
+| `dependencies` | For `make sim` | Component manifests of the primitives that the table lists |
+| `memory_primitives.<module>` | Per primitive | Source file, relative to the manifest, that defines the module with the primitive's ports and parameters; `"portable"` keeps the primitive's own file |
+| `[[test_runners]]` | No | Runners for `make sim` on the manifest |
+
+Every FPGA build and `make check` of a system with a board stop when the design uses a primitive that the
+table leaves out, or uses any primitive on a platform that names no architecture. [Add an FPGA architecture's
+memories](memory.md#add-an-fpga-architectures-memories) gives the steps.
 
 ### Memory controllers
 

@@ -146,7 +146,7 @@ class ComponentTests(unittest.TestCase):
         (root / 'source/core_tiles').mkdir(parents=True)
         for sibling in fixture_tile('cacheless').parent.parent.iterdir():
             (root / 'source/core_tiles' / sibling.name).symlink_to(sibling, target_is_directory=True)
-        for name in ('contracts', 'soc', 'platform', 'memory_fabrics', 'caches'):
+        for name in ('contracts', 'soc', 'platform', 'memory_primitives', 'memory_fabrics', 'caches'):
             if name == "soc":
                 shutil.copytree(fixture_input('scalar', 'assembly').parent, root / fixture_input('scalar', 'assembly').parent.relative_to(ROOT))
             else:

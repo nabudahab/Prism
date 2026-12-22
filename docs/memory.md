@@ -1,6 +1,6 @@
 # Configure memory and a fabric
 
-Move a peripheral region in the [memory map](glossary.md), choose how coherent caches share lines, and connect a [tile](glossary.md) to storage through a [fabric](glossary.md) you write.
+Move a peripheral region in the [memory map](glossary.md), choose how coherent caches share lines, connect a [tile](glossary.md) to storage through a [fabric](glossary.md) you write, and use small memories in RTL that every supported FPGA architecture builds.
 
 ## Before you start
 
@@ -486,6 +486,161 @@ Return `configs/base.toml` to the direct fabric:
 ```sh
 git restore configs/base.toml
 ```
+
+## Use a memory in your RTL
+
+Store a table in FPGA memory instead of registers by instantiating a [memory primitive](glossary.md).
+The RTL states the size and the ports; the platform's FPGA architecture decides how the memory is built.
+
+1. Choose the primitive by when the caller needs the data:
+
+   | Primitive | Read | Write | Use it for |
+   | --- | --- | --- | --- |
+   | `lut_ram` | In the same cycle as the address, on 1 to 4 ports | One port, whole words | Small tables: register copies, predictor targets, queues, cache tags |
+   | `block_ram` | On the next clock edge, with an enable per port | One port, with write lanes | Large storage: cache lines, RAM |
+   | `block_rom` | On the next clock edge, with an enable | None | Fixed contents from a file or parameters |
+
+2. Add the primitive to your component's `dependencies`, with a path relative to your manifest:
+
+   ```toml
+   dependencies = ["../../memory_primitives/lut_ram/component.toml"]
+   ```
+
+3. Instantiate the module. This table holds sixteen 32-bit words with one read port:
+
+   ```systemverilog
+   lut_ram #(
+       .WIDTH(32),
+       .ADDRESS_WIDTH(4)
+   ) table_i (
+       .clk(clk),
+       .write_enable(write_enable),
+       .write_address(write_address),
+       .write_data(write_data),
+       .read_address(read_address),
+       .read_data(read_data)
+   );
+   ```
+
+4. Run `make check` on a system manifest that uses your component.
+   Expect `PASS check:`. A platform whose architecture has no file for the primitive
+   stops the check with a message that names the primitive and the manifest to edit.
+
+Follow these rules in the RTL that uses a memory:
+
+- Reading a word in the cycle whose clock edge writes it returns the old word. Compare the
+  addresses and forward the write data where the caller needs the new word.
+- No primitive has a reset. Keep a valid bit per word in resettable registers, or give
+  `lut_ram` initial words, before the caller consumes a word that was never written.
+- Keep a table in registers when every word is reset, cleared or compared at once,
+  because a memory reaches one word per port in each cycle.
+- An initialized `lut_ram` starts with `INITIAL_WORDS` only when the FPGA is configured;
+  a reset leaves the words last written.
+
+The header of each module, such as
+[`lut_ram.sv`](../source/memory_primitives/lut_ram/rtl/lut_ram.sv), is its full contract:
+parameters, ports, timing and power-up contents.
+
+## Add an FPGA architecture's memories
+
+Build the memory primitives on a new FPGA architecture without editing the RTL that uses them.
+An [architecture manifest](glossary.md) gives one source file per primitive, and each platform names its
+architecture. Before a build, Prism replaces each primitive's portable file with the architecture's file.
+Simulation and lint always compile the portable files.
+
+1. Create the directory `source/memory_primitives/architectures/myfpga/rtl`.
+
+2. Create `source/memory_primitives/architectures/myfpga/architecture.toml` with:
+
+   ```toml
+   name = "myfpga"
+   dependencies = ["../../lut_ram/component.toml", "../../block_ram/component.toml", "../../block_rom/component.toml"]
+
+   [memory_primitives] # Module name on the left; its source file, or "portable".
+   lut_ram = "rtl/lut_ram.sv"
+   block_ram = "portable"
+   block_rom = "portable"
+
+   [[test_runners]] # The primitives' benches with the files above.
+   script = "../../../../verification/memory_architecture.py"
+   requires = ["verilator"]
+   ```
+
+   Write `"portable"` where synthesis already builds the right memory from the portable file.
+
+3. Create `source/memory_primitives/architectures/myfpga/rtl/lut_ram.sv` with:
+
+   ```systemverilog
+   // lut_ram for the myfpga architecture.
+   module lut_ram #(
+       parameter int WIDTH = 32,
+       parameter int ADDRESS_WIDTH = 5,
+       parameter int READ_PORTS = 1, // 1..4; use a second lut_ram for further readers
+       parameter int INITIAL_COUNT = 0,
+       parameter logic [(INITIAL_COUNT > 0 ? INITIAL_COUNT : 1)-1:0][WIDTH-1:0] INITIAL_WORDS = '0
+   ) (
+       input logic clk,
+       input logic write_enable,
+       input logic [ADDRESS_WIDTH-1:0] write_address,
+       input logic [WIDTH-1:0] write_data,
+       input logic [READ_PORTS-1:0][ADDRESS_WIDTH-1:0] read_address,
+       output logic [READ_PORTS-1:0][WIDTH-1:0] read_data
+   );
+       localparam int WORDS = 1 << ADDRESS_WIDTH;
+
+       if (WIDTH < 1 || ADDRESS_WIDTH < 1 || READ_PORTS < 1 || READ_PORTS > 4 ||
+               INITIAL_COUNT < 0 || INITIAL_COUNT > WORDS) begin : invalid_geometry
+           $error("lut_ram: WIDTH=%0d ADDRESS_WIDTH=%0d READ_PORTS=%0d INITIAL_COUNT=%0d is out of range",
+               WIDTH, ADDRESS_WIDTH, READ_PORTS, INITIAL_COUNT);
+       end
+
+       (* ram_style = "distributed" *) logic [WIDTH-1:0] storage [WORDS];
+
+       if (INITIAL_COUNT > 0) begin : initialize
+           initial begin
+               for (int index = 0; index < INITIAL_COUNT; index++) begin
+                   storage[index] = INITIAL_WORDS[index];
+               end
+           end
+       end
+
+       always_ff @(posedge clk) begin
+           if (write_enable) begin
+               storage[write_address] <= write_data;
+           end
+       end
+
+       for (genvar port = 0; port < READ_PORTS; port++) begin : read_port
+           assign read_data[port] = storage[read_address[port]];
+       end
+   endmodule
+   ```
+
+   Replace the `ram_style` attribute with the one that selects small memories in your synthesis tool.
+   Every file you list keeps the module name, parameters and ports of the primitive's portable file.
+   Where an attribute is not enough, the file can instantiate the vendor's memory, as
+   [`agilex3/rtl/lut_ram.sv`](../source/memory_primitives/architectures/agilex3/rtl/lut_ram.sv) does.
+
+4. Name the architecture in your [platform manifest](fpga.md#5-port-to-another-board):
+
+   ```toml
+   architecture = "../../memory_primitives/architectures/myfpga/architecture.toml"
+   ```
+
+5. Run the primitives' benches with your files:
+
+   ```sh
+   make sim source/memory_primitives/architectures/myfpga/architecture.toml
+   ```
+
+   Expect `PASS lut_ram_tb` and a `PASS` line for each other file you listed.
+   Add the runner argument `--questa-source` with a file inside the Questa installation when your files
+   instantiate modules that Altera's simulation library defines, as
+   [`agilex3/architecture.toml`](../source/memory_primitives/architectures/agilex3/architecture.toml) does.
+
+6. Run `make synth` on a system manifest for the board, then read the memory section of the
+   synthesis report. Expect each instance in the kind of memory you chose. If a
+   table is reported as registers, instantiate the vendor's memory in its file, as in step 3.
 
 ## Memory map rules
 

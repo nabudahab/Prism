@@ -61,6 +61,19 @@ module register_file #(
         return CONSTANT_VALUES[value_index];
     endfunction
 
+    // Power-up contents of the RAM: constants at their addresses, zeros elsewhere.
+    function automatic logic [REGISTER_COUNT-1:0][DATA_WIDTH-1:0] initial_words();
+        logic [REGISTER_COUNT-1:0][DATA_WIDTH-1:0] words;
+
+        words = '0;
+        for (int index = 0; index < REGISTER_COUNT; index++) begin
+            if (CONSTANT_MASK[index]) begin
+                words[index] = constant_value(index);
+            end
+        end
+        return words;
+    endfunction
+
 `ifndef SYNTHESIS
     initial begin
         if ($bits(rfif.read_data[0]) != DATA_WIDTH || $bits(rfif.read_invalid) != READ_PORTS ||
@@ -83,39 +96,42 @@ module register_file #(
 
     if (USE_RAM) begin : single_write_bank
         localparam int FIRST_RAM_ADDRESS = int'(CONSTANT_MASK[0] && !INIT_RAM_CONSTANTS);
-        logic [DATA_WIDTH-1:0] storage [REGISTER_COUNT-1:FIRST_RAM_ADDRESS];
+        localparam int RAM_READS = 4; // the most read ports of one lut_ram
         logic write_allowed;
-
-        // A single addressed write and no storage reset allow LUT RAM inference.
-        initial begin
-            for (int index = FIRST_RAM_ADDRESS; index < REGISTER_COUNT; index++) begin
-                if (CONSTANT_MASK[index]) begin
-                    storage[index] = constant_value(index);
-                end
-                else begin
-                    storage[index] = '0;
-                end
-            end
-        end
+        logic [READ_PORTS-1:0][INDEX_WIDTH-1:0] read_index;
+        logic [READ_PORTS-1:0][DATA_WIDTH-1:0] ram_read;
 
         assign write_allowed = rfif.write_enable[0] && !rfif.write_invalid[0] &&
             !CONSTANT_MASK[INDEX_WIDTH'(rfif.write_address[0])];
-        always_ff @(posedge clk) begin
-            if (write_allowed) begin
-                storage[INDEX_WIDTH'(rfif.write_address[0])] <= rfif.write_data[0];
-            end
+
+        for (genvar first = 0; first < READ_PORTS; first += RAM_READS) begin : copy
+            localparam int PORTS = READ_PORTS - first < RAM_READS ? READ_PORTS - first : RAM_READS;
+
+            lut_ram #(
+                .WIDTH(DATA_WIDTH),
+                .ADDRESS_WIDTH(INDEX_WIDTH),
+                .READ_PORTS(PORTS),
+                .INITIAL_COUNT(REGISTER_COUNT),
+                .INITIAL_WORDS(initial_words())
+            ) words (
+                .clk(clk),
+                .write_enable(write_allowed),
+                .write_address(INDEX_WIDTH'(rfif.write_address[0])),
+                .write_data(rfif.write_data[0]),
+                .read_address(read_index[first +: PORTS]),
+                .read_data(ram_read[first +: PORTS])
+            );
         end
 
         for (genvar port_index = 0; port_index < READ_PORTS; port_index++) begin : read_port
-            logic [INDEX_WIDTH-1:0] index;
             // A protected zero word handles invalid reads within the address lookup.
-            assign index = RAM_HAS_ZERO_SLOT && rfif.read_invalid[port_index]
+            assign read_index[port_index] = RAM_HAS_ZERO_SLOT && rfif.read_invalid[port_index]
                 ? '0 : INDEX_WIDTH'(rfif.read_address[port_index]);
             if (FIRST_RAM_ADDRESS != 0) begin : hardwired_first_word
-                assign stored_read[port_index] = index == '0 ? CONSTANT_VALUES[0] : storage[index];
+                assign stored_read[port_index] = read_index[port_index] == '0 ? CONSTANT_VALUES[0] : ram_read[port_index];
             end
             else begin : all_addresses_in_ram
-                assign stored_read[port_index] = storage[index];
+                assign stored_read[port_index] = ram_read[port_index];
             end
         end
 
@@ -126,7 +142,7 @@ module register_file #(
                 assign regs[index] = CONSTANT_VALUES[0];
             end
             else begin : in_ram
-                assign regs[index] = storage[index];
+                assign regs[index] = copy[0].words.storage[index];
             end
         end
 `endif
@@ -171,7 +187,8 @@ module register_file #(
                         initial stored_data = '0;
                     end
 
-                    always_ff @(posedge clk) begin
+                    // Not always_ff, which would bar configuration_zero from writing stored_data.
+                    always @(posedge clk) begin
                         if (CLEAR_ON_RESET && !n_rst) begin
                             stored_data <= '0;
                         end

@@ -445,5 +445,26 @@ proc set_false_path {args} {lappend ::exceptions [lindex $args end]}
         self.assertEqual(actual, expected)
 
 
+@unittest.skipUnless(shutil.which('tclsh'), 'Tcl unavailable')
+class NetlistExportTests(unittest.TestCase):
+    """Check the names in an exported netlist, which a bench compiles beside its own RTL modules."""
+
+    def test_modules_are_prefixed_before_the_netlist_is_written(self):
+        harness = '''
+foreach command {open_checkpoint rename_ref write_sdf write_verilog} {
+    proc $command {args} "puts \\"CALL $command \\$args\\""
+}
+'''
+        for mode, writers in (('functional', ['write_verilog']), ('timing', ['write_sdf', 'write_verilog'])):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / 'export.tcl'
+                path.write_text(f'{harness}set argv [list netlist design.dcp {{{directory}}} wrapper {mode}]\n'
+                                f'source {{{ROOT / "scripts/vivado/gate_level.tcl"}}}\n')
+                result = subprocess.run(['tclsh', str(path)], capture_output=True, text=True, check=True)
+                calls = [line.split()[1:] for line in result.stdout.splitlines() if line.startswith('CALL ')]
+                self.assertEqual([call[0] for call in calls], ['open_checkpoint', 'rename_ref', *writers])
+                self.assertEqual(calls[1][1:], ['-prefix_all', 'netlist_'])
+
+
 if __name__ == '__main__':
     unittest.main()

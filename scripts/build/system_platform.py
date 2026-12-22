@@ -774,6 +774,9 @@ def board_design(layout, board):
     """
     if layout.generated.name != 'synth':
         raise ValueError('Board generation requires SystemLayout(synthesis=True), without application images')
+    if layout.architecture is None:
+        raise ValueError('Board generation requires a SystemLayout built with its board, whose platform selects '
+                         'the memory primitives')
     provenance = json.loads((layout.generated / 'manifest.json').read_text())
     if any(soc.get('images') for soc in provenance['socs']):
         raise ValueError('Board synthesis does not accept application images')
@@ -879,7 +882,7 @@ def board_design(layout, board):
         resource = selected_resources[board.adc.resource]
         adapter_path = Path(resource['adapter'])
         components, adapter = _adc_adapter(resource)
-        adapter_sources = components.sources(adapter_path, 'adapter')
+        adapter_sources = layout.component_sources(components, adapter_path, 'adapter')
         adapter_manifests = components.order
         top = components.entry(adapter_path, 'adapter')['top']
         domain = layout.instances[board.adc.soc].peripheral_clock
@@ -894,7 +897,7 @@ def board_design(layout, board):
     if controller:
         components, data = controller
         path = Path(board.memory.controller)
-        adapter_sources.extend(components.sources(path, 'adapter'))
+        adapter_sources.extend(layout.component_sources(components, path, 'adapter'))
         adapter_manifests.extend([*components.order, *components.inherited_files])
         ports = [f'.ref_clk({input_port})', ".cold_n_rst(1'b1)",
                  f'.mem_clk(domain_{memory_domain}_clk)', '.mem_ready(storage_ready)']
@@ -1084,7 +1087,8 @@ def board_design(layout, board):
     return BoardDesign(layout=layout, board=board, manifest=manifest, platform=platform, part=part, clock=clock,
                        bindings=bindings, generated=generated, selected_resources=selected_resources, links=links,
                        constraints=constraints, spi_bindings=spi_bindings, directory=output, source=source, xdc=xdc,
-                       xdc_lines=xdc_text.splitlines(), sources=[*layout.sources, *adapter_sources, source],
+                       xdc_lines=xdc_text.splitlines(),
+                       sources=list(dict.fromkeys([*layout.sources, *adapter_sources, source])),
                        adapter_manifests=adapter_manifests, requirements=requirements, inputs=inputs,
                        memory_controller=bool(controller), ip_inputs=ip_inputs, init_files=init_files, qsf=qsf)
 

@@ -52,10 +52,10 @@ module icache #(
         $error("I-cache LINE_BYTES=%0d must be a power of two of at least %0d", LINE_BYTES, BEAT_BYTES);
     end
 
-    // Validity masks uninitialized storage; keeping reset off the write ports
-    // permits asynchronous distributed-RAM reads without a fetch-stage delay.
-    (* ram_style = "distributed" *) logic [TAG_W-1:0] tags[WAYS][SETS];
-    (* ram_style = "distributed" *) beat_t lines[WAYS][1 << DATA_INDEX_W]; // Indexed by {set, beat}.
+    // Validity masks unwritten storage. The memories read without a clock, so a
+    // hit adds no fetch-stage delay.
+    logic [WAYS-1:0][TAG_W-1:0] way_tag; // Tag of each way at index.
+    beat_t [WAYS-1:0] way_beat; // Fetched beat of each way at index.
     logic [SETS-1:0] line_valid[WAYS];
     (* DONT_TOUCH = "true" *) icache_request_t memory_request_r;
     icache_state_t state;
@@ -86,7 +86,7 @@ module icache #(
     always_comb begin : lookup
         hit_way = '0;
         for (int way = 0; way < WAYS; way++) begin
-            way_hit[way] = line_valid[way][index] && tags[way][index] == fetch.address[31 -: TAG_W];
+            way_hit[way] = line_valid[way][index] && way_tag[way] == fetch.address[31 -: TAG_W];
             if (way_hit[way]) begin
                 hit_way |= WAY_W'(way);
             end
@@ -98,7 +98,7 @@ module icache #(
     // A hit is combinational from the indexed tags and valid bits; address[2]
     // selects one word of the addressed beat. The datapath consumes this data
     // only with hit; prediction may inspect the unqualified bank output in parallel.
-    assign hit_beat = lines[hit_way][fetch.address[3 +: DATA_INDEX_W]];
+    assign hit_beat = way_beat[hit_way];
     assign fetch.read_data = fetch.address[2] ? hit_beat[63:32] : hit_beat[31:0];
 
     logic [WAYS-1:0] valid_ways;
@@ -152,17 +152,35 @@ module icache #(
     assign cache_bus.instruction_address = fill_address;
 
     // Each successful beat writes its row; the last also writes the tag.
-    always_ff @(posedge clk) begin : refill_storage
-        if (fill_success) begin
-            for (int way = 0; way < WAYS; way++) begin
-                if (fill_way == WAY_W'(way)) begin
-                    lines[way][fill_address[3 +: DATA_INDEX_W]] <= cache_bus.instruction_data;
-                    if (last_beat) begin
-                        tags[way][fill_index] <= fill_address[31 -: TAG_W];
-                    end
-                end
-            end
-        end
+    for (genvar way = 0; way < WAYS; way++) begin : storage
+        logic write_beat;
+
+        assign write_beat = fill_success && fill_way == WAY_W'(way);
+
+        // Lines are indexed by {set, beat}.
+        lut_ram #(
+            .WIDTH(64),
+            .ADDRESS_WIDTH(DATA_INDEX_W)
+        ) lines (
+            .clk(clk),
+            .write_enable(write_beat),
+            .write_address(fill_address[3 +: DATA_INDEX_W]),
+            .write_data(cache_bus.instruction_data),
+            .read_address(fetch.address[3 +: DATA_INDEX_W]),
+            .read_data(way_beat[way])
+        );
+
+        lut_ram #(
+            .WIDTH(TAG_W),
+            .ADDRESS_WIDTH(INDEX_W)
+        ) tags (
+            .clk(clk),
+            .write_enable(write_beat && last_beat),
+            .write_address(fill_index),
+            .write_data(fill_address[31 -: TAG_W]),
+            .read_address(index),
+            .read_data(way_tag[way])
+        );
     end
 
     always_ff @(posedge clk or negedge n_rst) begin : cache_registers

@@ -69,7 +69,7 @@
                 n_rst=0;
                 // Seed writable registers while reset holds the core.
                 for (int index = 1; index < core_uarch_pkg::REGISTER_COUNT; index++) begin
-                    core_tile_tb.directed.cache_faults.DUT.core.registerFile.single_write_bank.storage[index] = '0;
+                    core_tile_tb.directed.cache_faults.DUT.core.registerFile.single_write_bank.copy[0].words.storage[index] = '0;
                 end
                 enabled=1;
                 fail_all_writes=0;
@@ -150,7 +150,7 @@
                 n_rst=0;
                 // Seed writable registers while reset holds the core.
                 for (int index = 1; index < core_uarch_pkg::REGISTER_COUNT; index++) begin
-                    core_tile_tb.directed.cache_faults.DUT.core.registerFile.single_write_bank.storage[index] = '0;
+                    core_tile_tb.directed.cache_faults.DUT.core.registerFile.single_write_bank.copy[0].words.storage[index] = '0;
                 end
                 enabled=1;
                 fail_all_writes=scenario==OVERFLOW || scenario==WFI_FLUSH;

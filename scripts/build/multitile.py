@@ -202,8 +202,13 @@ def configure(layout, selection, *, build_root):
     layout.vendor_root, layout.vendor_tree = vendor_root, vendor_tree
     configure_soc(layout)
     layout.tile_checks = {'cache_boundary': False}
-    original_sources = [path for path in first.synthesis_sources('tile', wrapper=False)
-                        if path not in first.vendor_files]
+    # Slots share the memory primitives, which compile once under their own
+    # names, so an FPGA build can replace them (memory_primitives.py).
+    # Selecting a slot's sources loads the components that only its entry points
+    # depend on, so it comes before the lookup.
+    slot_sources = [child.synthesis_sources('tile', wrapper=False) for child in layouts]
+    primitives = layout.memory_primitives()
+    original_sources = [path for path in slot_sources[0] if path not in first.vendor_files]
     contracts = layout.generated / 'shared_tile_contracts.sv'
     layout._write_generated(contracts, '`include "core_uarch_pkg.vh"\n`include "coherent_bus_if.vh"\n')
     generated_sources = []
@@ -221,7 +226,7 @@ def configure(layout, selection, *, build_root):
 
     for slot, (child, spec) in enumerate(zip(layouts, specs)):
         data_path, _, data_cache = child.cache_components['data']
-        tile_sources = child.synthesis_sources('tile', wrapper=False)
+        tile_sources = [path for path in slot_sources[slot] if path not in primitives]
         prism_sources = [contracts, *(path for path in tile_sources if path not in child.vendor_files)]
         # verilator -E resolves SYNTHESIS conditionals. Preprocess both views
         # and rewrap them for the consuming tool's SYNTHESIS selection.
@@ -336,12 +341,13 @@ endmodule
     # Upstream sources come first, so no Prism macro reaches them. Slot 0
     # supplies shared packages/interfaces and an unused native module graph.
     # Every active tile uses its isolated graph, including slot 0.
-    layout.tile_sources = list(dict.fromkeys([*vendor_files, contracts, *original_sources,
+    slot_primitives = [path for sources in slot_sources for path in sources if path in primitives]
+    layout.tile_sources = list(dict.fromkeys([*vendor_files, contracts, *original_sources, *slot_primitives,
                                               *generated_sources, cluster]))
     layout.cluster_modules = ('prism_tile_cluster', *(f'prism_tile_port_{slot}' for slot in range(count)))
     layout.files = [*vendor_files, contracts,
                     *[p for p in first.files if p != first.generated / 'soc_peripherals.sv' and p not in first.vendor_files]]
-    layout.files += [*generated_sources, cluster, layout.generated / 'soc_peripherals.sv']
+    layout.files += [*slot_primitives, *generated_sources, cluster, layout.generated / 'soc_peripherals.sv']
     layout.test_dirs = list(first.test_dirs)
     layout.files = list(dict.fromkeys(layout.files))
     layout.include_dirs = list(dict.fromkeys(layout.include_dirs))
