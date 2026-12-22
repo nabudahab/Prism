@@ -191,6 +191,33 @@ class SystemCompositionTests(unittest.TestCase):
         record = json.loads((selected.generated / 'manifest.json').read_text())
         self.assertEqual([soc.get('tile_clocks') for soc in record['socs']], [['fast'], ['cpu']])
 
+    def test_device_clock_domains_reject_connections_the_bank_cannot_cross(self):
+        def device(name, *, connections=None, gate=False, requests=None, **data):
+            return {'name': name, 'connections': connections or {}, 'gate': gate,
+                    'dma_requests': requests or {}, 'data': data}
+        devices = [device('engine', bus_master={}, interrupt={'kind': 'external'}, dma_controller={}),
+                   device('controller', interrupt_controller={}), device('guard', reset_source={}),
+                   device('ticks', interrupt={'kind': 'timer'}), device('console', gate=True),
+                   device('pads', connections={'pin': 'pin'}), device('source', requests={'tx': 'line'})]
+        selected = SimpleNamespace(peripherals=devices)
+        soc = SoC('left', 'left.toml', 'cpu', 'peripheral')
+        self.assertEqual(system.device_clock_domains('left', soc, selected), ('peripheral',) * len(devices))
+        engine = replace(soc, device_clocks=(('engine', 'slow'),))
+        self.assertEqual(system.device_clock_domains('left', engine, selected),
+                         ('slow', *('peripheral',) * (len(devices) - 1)))
+        reasons = {'controller': 'interrupt controller', 'guard': 'reset source', 'ticks': 'machine timer',
+                   'console': 'serial_enable', 'pads': 'SoC ports', 'source': 'DMA request lines'}
+        for name, reason in reasons.items():
+            with self.subTest(device=name):
+                with self.assertRaisesRegex(ValueError, f'left.{name}: must run on the peripheral clock .*{reason}'):
+                    system.device_clock_domains('left', replace(soc, device_clocks=((name, 'slow'),)), selected)
+                # Naming the peripheral clock itself needs no crossing.
+                system.device_clock_domains('left', replace(soc, device_clocks=((name, 'peripheral'),)), selected)
+        with self.assertRaisesRegex(ValueError, "names 'absent', which left.toml does not install"):
+            system.device_clock_domains('left', replace(soc, device_clocks=(('absent', 'slow'),)), selected)
+        self.reject(replace(self.spec, socs=(replace(self.spec.socs[0], device_clocks=(('spi', 'absent'),)),)),
+                    'unknown device clock')
+
     def test_io_names_cannot_shadow_clock_reset_or_debug_ports(self):
         for name in ('cpu_clk', 'peripheral_n_rst', 'left_dbg_addr', 'right_dbg_data', 'left_halted',
                      'left_dbg_write', 'right_dbg_data_in'):

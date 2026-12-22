@@ -95,6 +95,7 @@ def configure(layout):
                 'cpu_observed', 'cpu_released', 'tile_reset', 'fabric_reset', 'bus_reset',
                 'ram_reset', 'rom_reset', 'transport_reset', 'PERIPHERAL_PORTS', 'EXEMPT_WORDS',
                 'tile_clk', 'tile_n_rst', 'ASYNC_TILES', 'CPU_BLOCKS', 'hart_n_rst', 'tile_resets',
+                'private_clk', 'private_n_rst', 'ASYNC_DEVICES', 'private_input_n_rst', 'MASTER_DEVICES',
                 'tile_input_n_rst', 'hart_interrupts', 'hart_software_irq', 'hart_timer_irq',
                 'hart_external_irq', 'restart_entry_fetched',
                 # Locals of synthesis_top.sv, the other module that includes soc_ports.vh.
@@ -104,11 +105,14 @@ def configure(layout):
                          'machine_software_irq', 'NUM_HARTS', 'masters', 'dma_requests',
                          'devices', 'fabric', 'irq_sources', 'ENABLE_SERIAL', 'ENABLE_EXTERNAL',
                          'board_n_rst', 'soc_reset_request', 'source_n_rst', 'reset_active', 'reset_acknowledge',
-                         'exempt_snapshot', 'watchdog_exempt', 'reset_observed', 'reset_released'}
+                         'exempt_snapshot', 'watchdog_exempt', 'reset_observed', 'reset_released',
+                         'private_clk', 'private_n_rst', 'ASYNC_DEVICES'}
     reserved.update(layout.memory_ports)
     reserved.update(instance_reserved)
     generated_names = {name + suffix for name in instances
-                       for suffix in ('_bus', '_reset', '_n_rst', '_observed', '_transport')}
+                       for suffix in ('_bus', '_reset', '_n_rst', '_observed', '_transport', '_clk', '_source_n_rst',
+                                      '_released', '_host', '_link', '_direct', '_irq_source',
+                                      '_request_levels')}
     if generated_names.intersection(instances):
         raise ValueError('Generated peripheral reset/transport names collide with instance names')
     memory_collisions = layout.memory_ports.keys() & (generated_names | instances.keys())
@@ -395,8 +399,11 @@ def configure(layout):
              'module soc_peripherals #(',
              f'    parameter int NUM_HARTS = {layout.config.get("num_tiles", 1)},',
              '    parameter bit ENABLE_SERIAL = 1,',
-             '    parameter bit ENABLE_EXTERNAL = 0',
+             '    parameter bit ENABLE_EXTERNAL = 0,',
+             f"    parameter logic [{max(1, len(devices)) - 1}:0] ASYNC_DEVICES = '0",
              ') (',
+             f'input wire [{max(1, len(devices)) - 1}:0] private_clk,',
+             f'input wire [{max(1, len(devices)) - 1}:0] private_n_rst,',
              'mmio_if.device bus,', 'mmio_if.host external_bus,',
              f'mmio_if.host masters[{max(1, len(masters))}],',
              'output wire [NUM_HARTS-1:0] machine_software_irq,',
@@ -416,6 +423,8 @@ def configure(layout):
     for device in devices:
         if device['interrupt'] is not None:
             lines.append(f"wire {device['name']}_irq;")
+            if device_clock_gap(device) is None:
+                lines.append(f"wire {device['name']}_irq_source;")
         for output in device['data'].get('dma_requests', {}):
             lines.append(f"wire {device['name']}_{output}_request;")
     # Line 0 is the unpaced selection and unbound lines read low.
@@ -485,8 +494,11 @@ def configure(layout):
                       f".{contract['exempt_port']}(watchdog_exempt)"]
             params += [f".{contract['exempt_words_parameter']}({words})",
                        f".{contract['exempt_mask_parameter']}({words * 32}'h{exempt_present:x})"]
+        movable = device_clock_gap(device) is None
         if 'interrupt' in device['data']:
             signal = device['name'] + '_irq' if device['interrupt'] is not None else ''
+            if signal and movable:
+                signal += '_source'
             extra.append(f".{device['data']['interrupt']['port']}({signal})")
         if 'interrupt_controller' in device['data']:
             contract = device['data']['interrupt_controller']
@@ -501,7 +513,8 @@ def configure(layout):
             contract = device['data']['dma_controller']
             params.append(f".{contract['present_parameter']}(32'h{request_present:08x} | "
                           f"(ENABLE_SERIAL ? 32'h{request_serial_present:08x} : 32'b0))")
-            extra.append(f".{contract['requests_port']}(dma_requests)")
+            requests = f"{device['name']}_request_levels" if movable else 'dma_requests'
+            extra.append(f".{contract['requests_port']}({requests})")
         if 'bus_master' in device['data']:
             extra.append(f".{device['data']['bus_master']['port']}(masters[{masters.index(device)}])")
         parameters = ' #(' + ', '.join(params) + ')' if params else ''
@@ -510,14 +523,16 @@ def configure(layout):
         bit = device['exempt_bit']
         exempted = f'exempt_snapshot[{bit // 32}][{bit % 32}]' if bit is not None else "1'b0"
         name = device['name']
-        lines += [f'mmio_if {name}_bus();',
-                  f'wire {name}_n_rst;', f'wire {name}_observed;',
-                  f'soc_reset_leaf {name}_reset(.clk(bus.clk), .source_n_rst(source_n_rst),',
-                  f'.board_n_rst(board_n_rst), .hold_reset(reset_active && !{exempted}),',
-                  f'.n_rst({name}_n_rst), .observed({name}_observed), .released(reset_released[{index}]));',
-                  f'assign reset_observed[{index}] = {exempted} || {name}_observed;',
-                  f'mmio_exempt_adapter {name}_transport(.host(devices[{index}]),',
-                  f'.device_n_rst({name}_n_rst), .device({name}_bus));']
+        lines += [f'mmio_if {name}_bus();', f'wire {name}_n_rst;', f'wire {name}_observed;']
+        if movable:
+            lines += private_clock_transport(device, index, exempted)
+        else:
+            lines += [f'soc_reset_leaf {name}_reset(.clk(bus.clk), .source_n_rst(source_n_rst),',
+                      f'.board_n_rst(board_n_rst), .hold_reset(reset_active && !{exempted}),',
+                      f'.n_rst({name}_n_rst), .observed({name}_observed), .released(reset_released[{index}]));',
+                      f'assign reset_observed[{index}] = {exempted} || {name}_observed;',
+                      f'mmio_exempt_adapter {name}_transport(.host(devices[{index}]),',
+                      f'.device_n_rst({name}_n_rst), .device({name}_bus));']
         lines.append(f"{device['top']}{parameters} {name}(.bus({name}_bus)" + (', ' + connections if connections else '') + ');')
     # Give unclaimed output ports deterministic idle levels.
     for signal, port in ports.items():
@@ -530,9 +545,92 @@ def configure(layout):
     defines += f'`define PRISM_INTERNAL_MMIO_ENABLED ({gate})\n'
     # system.sv sizes its master ports from the count and connects them to a fabric that has them.
     defines += f'`define PRISM_NUM_MASTERS {len(masters)}\n'
+    owners = ', '.join(f"32'd{devices.index(device)}" for device in reversed(masters)) or "32'd0"
+    defines += f'`define PRISM_MASTER_DEVICES {{{owners}}}\n'
     if fabric.get('integration', {}).get('master_count_parameter') == 'NUM_MASTERS':
         defines += '`define PRISM_FABRIC_MASTERS\n'
     return defines
+
+
+def device_clock_gap(device):
+    """Return why a device must run on the peripheral clock, or None when it can have its own.
+
+    The generated bank crosses a device's registers, interrupt level, received
+    DMA request lines and master port. Every other connection of a device is
+    synchronous to the peripheral clock.
+    """
+    data = device['data']
+    if 'interrupt_controller' in data:
+        return 'it is the interrupt controller'
+    if 'reset_source' in data:
+        return 'it is a reset source'
+    if data.get('interrupt', {}).get('kind') == 'timer':
+        return 'it is the machine timer, which counts the peripheral clock'
+    if device['gate']:
+        return 'its manifest sets serial_enable'
+    if device['connections']:
+        return 'it has SoC ports, which are synchronous to the peripheral clock'
+    if device['dma_requests']:
+        return 'its DMA request lines are synchronous to the peripheral clock'
+    return None
+
+
+def private_clock_transport(device, index, exempted):
+    """Bank lines that let ASYNC_DEVICES[index] move one device to private_clk[index].
+
+    The crossing resets with the bank transport, and an exempt device keeps its
+    state behind the same adapter as on the bank clock.
+    """
+    name = device['name']
+    lines = [f'wire {name}_clk = ASYNC_DEVICES[{index}] ? private_clk[{index}] : bus.clk;',
+             f'wire {name}_source_n_rst = ASYNC_DEVICES[{index}] ? private_n_rst[{index}] : source_n_rst;',
+             f'wire {name}_released;',
+             f'soc_reset_leaf {name}_reset(.clk({name}_clk), .source_n_rst({name}_source_n_rst),',
+             f'.board_n_rst(board_n_rst), .hold_reset(reset_active && !{exempted}),',
+             f'.n_rst({name}_n_rst), .observed({name}_observed), .released({name}_released));',
+             f'mmio_if {name}_host();',
+             *([f'wire [31:0] {name}_request_levels;'] if 'dma_controller' in device['data'] else []),
+             f'if (ASYNC_DEVICES[{index}]) begin : {name}_link',
+             '    // Resets the crossing\'s device side with the bank side, also for an exempt device.',
+             '    wire crossing_n_rst;',
+             f'    soc_reset_leaf crossing_reset(.clk({name}_clk), .source_n_rst({name}_source_n_rst),',
+             '    .board_n_rst(board_n_rst), .hold_reset(reset_active), .n_rst(crossing_n_rst),',
+             f'    .observed(reset_observed[{index}]), .released(reset_released[{index}]));',
+             f'    mmio_cdc bridge(.cpu(devices[{index}]), .peripheral_clk({name}_clk),',
+             f'    .peripheral_n_rst(crossing_n_rst), .peripheral({name}_host));']
+    if 'dma_controller' in device['data']:
+        lines += ['    // Two device-clock flops sample each request level. The level that follows an access',
+                  '    // settles here before the master port reports that access complete.',
+                  '    (* ASYNC_REG = "TRUE" *) logic [31:0] request_meta;',
+                  '    (* ASYNC_REG = "TRUE" *) logic [31:0] request_sync;',
+                  f'    always_ff @(posedge {name}_clk or negedge {name}_n_rst) begin',
+                  f'        if (!{name}_n_rst) begin', "            request_meta <= '0;",
+                  "            request_sync <= '0;", '        end',
+                  '        else begin', '            request_meta <= dma_requests;',
+                  '            request_sync <= request_meta;', '        end',
+                  '    end', f'    assign {name}_request_levels = request_sync;']
+    if device['interrupt'] is not None:
+        lines += ['    // Two bank-clock flops sample the level; the source holds it until acknowledged.',
+                  '    (* ASYNC_REG = "TRUE" *) logic [1:0] irq_sync;',
+                  '    always_ff @(posedge bus.clk or negedge bus.n_rst) begin',
+                  '        if (!bus.n_rst) begin', "            irq_sync <= 2'b00;", '        end',
+                  '        else begin', f'            irq_sync <= {{irq_sync[0], {name}_irq_source}};', '        end',
+                  '    end', f'    assign {name}_irq = irq_sync[1];']
+    lines += ['end', f'else begin : {name}_direct',
+              f'    assign reset_observed[{index}] = {exempted} || {name}_observed;',
+              f'    assign reset_released[{index}] = {name}_released;',
+              f'    assign {name}_host.clk = devices[{index}].clk;',
+              f'    assign {name}_host.n_rst = devices[{index}].n_rst;']
+    lines += [f'    assign {name}_host.{field} = devices[{index}].{field};'
+              for field in ('valid', 'write', 'address', 'write_data', 'byte_enable')]
+    lines += [f'    assign devices[{index}].{field} = {name}_host.{field};' for field in ('ready', 'error', 'read_data')]
+    if device['interrupt'] is not None:
+        lines.append(f'    assign {name}_irq = {name}_irq_source;')
+    if 'dma_controller' in device['data']:
+        lines.append(f'    assign {name}_request_levels = dma_requests;')
+    lines += ['end', f'mmio_exempt_adapter {name}_transport(.host({name}_host),',
+              f'.device_n_rst({name}_n_rst), .device({name}_bus));']
+    return lines
 
 
 def gls_peripheral_outputs(ports):

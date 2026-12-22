@@ -323,6 +323,7 @@ module soc_peripherals_trial #(
 `undef PRISM_CONNECT_gpio_b_in
 `undef PRISM_CONNECT_gpio_b_out
 `undef PRISM_CONNECT_gpio_b_oe
+        .private_clk('0), .private_n_rst('0),
         .bus(peripheral), .board_n_rst(peripheral_n_rst), .source_n_rst(peripheral_n_rst),
         .reset_active(1'b0), .reset_acknowledge(1'b0), .exempt_snapshot('0),
         .reset_observed(), .reset_released(), .watchdog_exempt(), .soc_reset_request(),

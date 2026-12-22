@@ -231,19 +231,26 @@ proc set_false_path {args} {
         tiles = [f'system_i/left/system_i/CPU/hart_links[{hart}].crossing.{kind}_sync_reg'
                  for hart in (0, 3) for kind in ('soft_irq', 'timer_irq', 'external_irq', 'halt')]
         cells += [stem + f'[{stage}]' for stem in tiles for stage in (0, 1)]
+        devices = ['system_i/left/system_i/serial/dma_link.irq_sync_reg']
+        cells += [stem + f'[{stage}]' for stem in devices for stage in (0, 1)]
+        requests = [f'system_i/left/system_i/serial/dma_link.request_meta_reg[{line}]' for line in (1, 31)]
+        cells += requests + [cell.replace('request_meta', 'request_sync') for cell in requests]
         cells += ['domain_cpu_release_reg[0]', 'uart/rx_sync_reg[0]',
                   'bridge/request_meta_reg', 'other/interrupt_crossing.external_sync_reg[2]',
                   'other/not_interrupt_crossing.timer_sync_reg[0]']
         result = self.run_helper(cells)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual({line.removeprefix('EXEMPT ') for line in result.stdout.splitlines()
-                          if line.startswith('EXEMPT ')}, {stem + '[0]/D' for stem in stems + tiles} |
-                         {cell + '/D' for cell in software})
+                          if line.startswith('EXEMPT ')}, {stem + '[0]/D' for stem in stems + tiles + devices} |
+                         {cell + '/D' for cell in software + requests})
 
     def test_tile_irq_without_second_stage_fails(self):
-        result = self.run_helper(['CPU/hart_links[1].crossing.timer_irq_sync_reg[0]'])
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Missing second IRQ synchronizer stage', result.stderr)
+        for cell in ('CPU/hart_links[1].crossing.timer_irq_sync_reg[0]', 'serial/dma_link.irq_sync_reg[0]',
+                     'serial/dma_link.request_meta_reg[1]'):
+            with self.subTest(cell=cell):
+                result = self.run_helper([cell])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Missing second IRQ synchronizer stage', result.stderr)
 
     def test_missing_second_stage_or_data_pin_fails_instead_of_widening_scope(self):
         first = 'interrupt_crossing.timer_sync_reg[0]'

@@ -432,6 +432,8 @@ def check(verb, manifest, kind, values):
         design = board_design(selected, board)
         tool.check(design)
         tool.write(design, 'synth', DEFAULT_GOAL)
+        for merged, kept in specification.merged_clocks:
+            print(f'Clocks: {merged} and {kept} have one rate and share the {kept} domain')
         print(f'PASS check: {manifest}')
         print(f'Generated inputs: {selected.generated}')
 

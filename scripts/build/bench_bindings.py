@@ -87,6 +87,8 @@ def generate(layout):
                   f"`define BENCH_IRQ_{alias.upper()}_MASK 32'h{(1 << source) if source is not None else 0:08x}",
                   f"`define BENCH_IRQ_{alias.upper()}_CLAIM_ID 32'd{source + 1 if source is not None else 0}",
                   f"`define BENCH_EXEMPT_{alias.upper()} {device['exempt_bit'] if device and device['exempt_bit'] is not None else 0}"]
+        index = layout.peripherals.index(device) if device else 0
+        facts.append(f'`define BENCH_{alias.upper()}_DEVICE_INDEX {index}')
         if device is None or device['name'] in masters:
             master = masters[device['name']] if device else 0
             facts.append(f'`define BENCH_{alias.upper()}_MASTER_INDEX {master}')

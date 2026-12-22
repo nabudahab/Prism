@@ -45,3 +45,16 @@ ASYNC_MASTERS = 1
 devices = ["dma", "watchdog", "irq"]
 device_interrupts = ["dma"]
 reset_source = true
+
+[[cases]]
+name = "dma_reset_device_clock_<period>"
+matrix = { period = [15015, 3700] }
+case = "dma_reset"
+covers = ["dma", "watchdog"]
+[cases.parameters]
+ASYNC_MASTERS = 1
+DMA_HALF_PS = "<period>"
+[cases.when]
+devices = ["dma", "watchdog", "irq"]
+device_interrupts = ["dma"]
+reset_source = true

@@ -882,6 +882,55 @@ list with the wrong length, or a domain missing from `[clocks]`, fails the check
 The boot service runs on tile 0, so it takes tile 0's clock rate. Every tile
 clock must keep running while the SoC resets.
 
+### Run a device on its own clock
+
+A device can run slower or faster than the other peripherals. Install
+[DMA](dma.md#add-it-to-your-soc-manifest), then add a domain to `[clocks]` in your
+system manifest and name it for the device in `[socs.mcu]`:
+
+```toml
+[clocks]
+cpu = 100
+peripheral = 100
+slow = 50 # Clock for the DMA controller.
+
+[socs.mcu]
+manifest = "duo.toml"
+clock = "cpu"
+peripheral_clock = "peripheral"
+device_clocks = { dma = "slow" } # Every other device stays on peripheral.
+```
+
+Run `make check configs/system.toml`. Expect `PASS check:`. DMA's registers,
+interrupt, request lines and bus master port now cross between `slow` and the rest
+of the SoC, as [Clocks and reset](interfaces.md#clocks-and-reset) lists, so each
+access takes longer. The check rejects a device that has SoC ports, a DMA request
+output or `serial_enable`, and the timer, the interrupt controller and the
+watchdog, because they work in step with the peripheral clock. Every device clock
+must keep running while the SoC resets.
+
+### Share one clock
+
+Domains with the same rate in `[clocks]` become one clock, named after the first
+of them, and the parts on it connect without a clock crossing. When the CPU and
+peripherals share a clock, a [register stage](interfaces.md#mmio-and-clock-crossing)
+adds two clock cycles to each register access, fewer than a crossing adds.
+`make check` prints each merge:
+
+```text
+Clocks: peripheral and cpu have one rate and share the cpu domain
+```
+
+Give the domains different rates to separate them. A SoC with an external
+[memory controller](manifests.md#memory-controllers) takes its CPU clock from the
+controller, so that domain stays separate from a board clock of the same rate.
+To connect the CPU and the peripherals of such a SoC without a crossing, give
+`clock` and `peripheral_clock` the same name, as `configs/system_mig.toml` does.
+
+The fabric, RAM and ROM run on `clock`. To run the cores and the memory at
+different rates, put the memory's rate on `clock` and every tile on another domain
+through `tile_clocks`.
+
 ## 7. Change board pins
 
 Your system manifest routes GPIO A's outputs to the LEDs and its inputs to the
@@ -936,7 +985,7 @@ recipe's pin lines. Run `make lint configs/system.toml`, then the board build.
 Expect two SoCs, each with two harts and private RAM and peripheral state, sharing
 the CPU clock and the J13 UART. Both instances read `configs/duo.toml`, so an edit to it changes both.
 [Upload to several SoCs](uart_upload.md#3-upload-to-several-socs) sends applications
-through the bridge. Separate CPU clocks need separate names in `[clocks]`. The
+through the bridge. Separate CPU clocks need separate names and rates in `[clocks]`. The
 bridge runs on its targets' peripheral clock, so every target uses the same
 `peripheral_clock` at 100 MHz and has a boot service.
 
@@ -960,7 +1009,7 @@ Use this table after every recipe. Every system that uses your SoC manifest gets
 | After you change | Redo |
 | --- | --- |
 | Core, microarchitecture, cache, hart count (`num_tiles`), [fabric](glossary.md), memory, devices or DMA request routes | Bitstream, programming, SDK export, firmware build and upload |
-| CPU or tile clocks | Bitstream, programming and upload |
+| CPU, tile or device clocks | Bitstream, programming and upload |
 | Board pins | Bitstream, programming and upload |
 | SoC instances or UART routing | Bitstream, programming and upload |
 | Application code | Firmware build and upload |

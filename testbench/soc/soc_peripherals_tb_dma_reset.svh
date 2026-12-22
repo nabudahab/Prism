@@ -1,8 +1,10 @@
 // A DMA and watchdog bank drives a stalled master target. Check reset before and after
-// acceptance and successful DMA recovery on direct and crossed clocks.
+// acceptance and successful DMA recovery on direct and crossed clocks. A nonzero
+// DMA_HALF_PS runs the DMA alone on its own clock, which needs ASYNC_MASTERS=1.
 // Run: make sim verification/configs/base_peripherals.toml BENCH=soc_peripherals_tb CASE=dma_reset_crossed
 module soc_peripherals_dma_trial #(
-    parameter bit ASYNC_MASTERS = 1
+    parameter bit ASYNC_MASTERS = 1,
+    parameter int DMA_HALF_PS = 0
 );
     if (1) begin : dma_reset
         localparam int DEVICES = `PRISM_PERIPHERAL_PORTS;
@@ -39,6 +41,7 @@ module soc_peripherals_dma_trial #(
         always #7 begin
             target_clk = !target_clk;
         end
+`include "system_tb_dma_clock.svh"
         assign bus.clk = clk;
         assign bus.n_rst = transport_n_rst;
         assign external_bus.ready = 1'b1;
@@ -55,7 +58,8 @@ module soc_peripherals_dma_trial #(
             end
         end
 
-        soc_peripherals dut (
+        soc_peripherals #(.ASYNC_DEVICES(ASYNC_DEVICES)) dut (
+            .private_clk({DEVICES{dma_clk}}), .private_n_rst({DEVICES{board_n_rst}}),
             .bus(bus), .external_bus(external_bus), .masters(masters),
             .board_n_rst(board_n_rst), .source_n_rst(board_n_rst),
             .reset_active(reset_active), .reset_acknowledge(reset_acknowledge),
