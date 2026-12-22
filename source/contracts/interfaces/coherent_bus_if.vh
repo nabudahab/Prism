@@ -68,7 +68,9 @@
 //
 // SNOOP_WRITE_FAILED lasts one cycle and reaches only the dirty supplier
 // whose line failed to reach memory. It drops that resident line, reports the
-// loss to its hart and owes no response. Commands reach a cache only during
+// loss to its hart and owes no response. It may withdraw or replace its waiting
+// request through the cycle after the command, and the bus starts no
+// transaction before that cycle ends. Commands reach a cache only during
 // another requester's transaction, with a SNOOP_NONE cycle between lookups.
 // Reset drives COHERENT_NONE/SNOOP_PENDING with lock low from allocating
 // caches and SNOOP_NONE from the bus, discarding pending transactions. Reset all tiles and the bus

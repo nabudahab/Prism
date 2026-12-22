@@ -165,7 +165,9 @@
             R_TRANSFER_LOW,
             R_TRANSFER_HIGH,
             R_DRAIN_LOW,
-            R_DRAIN_HIGH
+            R_DRAIN_HIGH,
+            R_LOCK,
+            R_SETTLE
         } reference_state_t;
         reference_state_t expected_state;
         beat_t memory[logic [31:3]];
@@ -180,7 +182,7 @@
         int failure_notices = 0;
         int snoop_stalls = 0;
         int transaction_kind[10];
-        int state_visits[14];
+        int state_visits[16];
         string trial;
 
         function automatic beat_t memory_at(input logic [31:0] a);
@@ -350,7 +352,7 @@
                 expected_store = write_data[owner];
                 expected_mask = '1;
                 expected_data = environments[environment_index].ramif.read_data;
-                phase_active = !(expected_state inside {R_IDLE, R_SNOOP});
+                phase_active = !(expected_state inside {R_IDLE, R_SNOOP, R_SETTLE});
                 request_ready = !REGISTERED_REQUEST || captured;
                 memory_done = phase_active && request_ready && !pending &&
                     environments[environment_index].ramif.complete;
@@ -470,7 +472,8 @@
                             else begin
                                 data_done = 1;
                                 data_error = target_error;
-                                next_reference = expected_state == R_FLUSH_LOW ? R_FLUSH_HIGH : R_IDLE;
+                                next_reference = target_error ? R_SETTLE :
+                                    (expected_state == R_FLUSH_LOW ? R_FLUSH_HIGH : R_IDLE);
                             end
                         end
                     end
@@ -484,7 +487,7 @@
                             if (target_error) begin
                                 data_done = 1;
                                 data_error = 1;
-                                next_reference = R_IDLE;
+                                next_reference = R_SETTLE;
                             end
                             else begin
                                 next_reference = expected_state == R_DRAIN_HIGH ? R_UNCACHED : R_DRAIN_HIGH;
@@ -499,6 +502,11 @@
                             data_done = 1;
                             next_reference = expected_state == R_TRANSFER_LOW ? R_TRANSFER_HIGH : R_IDLE;
                         end
+                    end
+
+                    // The supplier can still change its request in this cycle.
+                    R_SETTLE: begin
+                        next_reference = R_IDLE;
                     end
                 endcase
 
@@ -956,7 +964,7 @@
             for (int kind = 1; kind < 10; kind++) begin
                 $display("COVER bus request_kind=%0d transactions=%0d", kind, transaction_kind[kind]);
             end
-            for (int state_index = 0; state_index < 14; state_index++) begin
+            for (int state_index = 0; state_index < 16; state_index++) begin
                 $display("COVER bus state=%0d cycles=%0d", state_index, state_visits[state_index]);
             end
             done = 1;
