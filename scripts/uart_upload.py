@@ -92,7 +92,7 @@ class UARTReadTimeout(TimeoutError):
     """Retain partial response bytes when a transport read misses its deadline."""
 
     def __init__(self, received):
-        super().__init__('UART loader timed out; press CPU_RESETN to re-enter the boot service')
+        super().__init__("UART loader timed out; press the board's reset button to re-enter the boot service")
         self.received = received
 
 
@@ -386,7 +386,7 @@ def main():
             a.baud = target['loader']['baud']
         image = load_image(a.image, memory['ram_base'], memory['ram_bytes'] -
                            profile['stack_bytes'] * target.get('hart_count', target['memory_map'].get('hart_count', 1)))
-        print('Press CPU_RESETN before upload to enter the boot service. FPGA configuration is unchanged.', flush=True)
+        print("Press the board's reset button before upload to enter the boot service. FPGA configuration is unchanged.", flush=True)
         with contextlib.closing(SerialPort(a.port, a.baud)) as port:
             upload(port, image, a.timeout, baud=a.baud)
             print(f'Uploaded and CRC-verified {len(image)} bytes; application is starting.', flush=True)
