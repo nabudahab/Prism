@@ -10,8 +10,9 @@
 // instruction; trap_enter excludes the other three. A software write to a
 // counter replaces that edge's increment.
 // An instruction samples read_data many cycles before its write. updating is
-// high from the sampling edge through write, and MWBERR stays as sampled
-// meanwhile: it records a loss after the write.
+// high from the sampling edge through write, and the two CSRs that change on
+// their own stay as sampled meanwhile: MWBERR records a loss after the write,
+// and a set or clear of mcycle or mcycleh pauses mcycle.
 // MWBERR (0x7c0) records D-cache write-back failures: [31:2] LINE, the first
 // lost line's address; [1] OVERFLOW, another line was lost while VALID was
 // set; [0] VALID, raises mip bit 16 (IRQ_WRITEBACK_ERROR). Writing 0 clears
@@ -31,6 +32,7 @@ module serv_csr_file #(
     output logic exists,
     output logic native,
     input logic updating,
+    input logic modifies, // the write sets or clears bits of the sampled value
     input logic write,
     input logic [31:0] write_data,
     input logic retired,
@@ -66,6 +68,7 @@ module serv_csr_file #(
     logic [31:2] record_line;
     logic [31:0] mcause;
     logic [63:0] mcycle;
+    logic mcycle_hold; // a set or clear of mcycle or mcycleh has sampled it
     logic [63:0] minstret;
     logic cycle_inhibit; // mcountinhibit.CY
     logic instret_inhibit; // mcountinhibit.IR
@@ -164,6 +167,7 @@ module serv_csr_file #(
 
     assign mwberr_flags = write && address == CSR_MWBERR ? mwberr[1:0] & write_data[1:0] : mwberr[1:0];
     assign mwberr_hold = updating && address == CSR_MWBERR;
+    assign mcycle_hold = updating && modifies && address inside {CSR_MCYCLE, CSR_MCYCLEH};
 
     assign record_valid = !mwberr_hold && (deferred_valid || writeback_failed);
     assign record_overflow = deferred_valid && (deferred_overflow || writeback_failed);
@@ -204,7 +208,7 @@ module serv_csr_file #(
             instret_inhibit <= 1'b0;
         end
         else begin
-            if (!cycle_inhibit) begin
+            if (!cycle_inhibit && !mcycle_hold) begin
                 mcycle <= mcycle + 64'd1;
             end
 

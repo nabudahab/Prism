@@ -160,7 +160,7 @@ module serv_hart #(
         .clk(clk), .n_rst(n_rst), .soft_irq(soft_irq), .timer_irq(timer_irq), .external_irq(external_irq),
         .writeback_failed(data.writeback_failed), .writeback_failed_line(data.writeback_failed_line),
         .address(instruction[31:20]), .read_data(csr_read_data), .exists(csr_exists), .native(csr_native),
-        .updating(csr_updating),
+        .updating(csr_updating), .modifies(instruction[13]),
         .write(retire && csr_emulated && csr_writes), .write_data(serial),
         .retired(retire), .mret(retire && instruction == MRET),
         .trap_enter(finish && (trap || misaligned)), .trap_cause(trap ? trap_cause : misaligned_cause),

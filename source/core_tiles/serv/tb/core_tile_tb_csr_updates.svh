@@ -1,7 +1,9 @@
 // CSR instructions that write a CSR which changes on its own while they execute. Forces
 // the data cache's writeback_failed for one cycle at every offset around an instruction
-// that writes MWBERR. Checks that each loss is either in the value that the instruction
-// read or recorded after it, and that a set keeps VALID.
+// that writes MWBERR, and runs a set of mcycle or mcycleh with zero at every offset
+// around a wrap of mcycle[31:0]. Checks that each loss is either in the value that the
+// instruction read or recorded after it, that a set keeps VALID, and that the 64-bit
+// count wraps once.
 // Run: make sim source/core_tiles/serv/core.toml BENCH=core_tile_tb CASE=directed
 
         localparam int WORDS = 1024;
@@ -58,6 +60,28 @@
             end
         endtask
 
+        // 64-bit count after a set of mcycle or mcycleh that starts near the wrap.
+        task automatic wrap(input logic [31:0] instruction, input int distance);
+            logic [63:0] count;
+            reset();
+            foreach (memory[i]) begin
+                memory[i] = 32'h00000013; // addi x0, x0, 0
+            end
+            memory[0] = {12'(-distance), 20'h00193}; // addi x3, x0, -distance
+            memory[1] = 32'hb8001073; // csrrw x0, mcycleh, x0
+            memory[2] = 32'hb0019073; // csrrw x0, mcycle, x3
+            memory[3] = instruction;
+            memory[20] = 32'hb8002373; // csrrs x6, mcycleh, x0
+            memory[21] = 32'hb00023f3; // csrrs x7, mcycle, x0
+            n_rst = 1'b1;
+            wait_record(22, entry);
+            count = {records[20].rd_value, entry.rd_value};
+            assert (count[63:32] == 32'd1 && count[31:0] < 32'd2000)
+            else begin
+                $fatal(1, "%08x, %0d cycles before mcycle wraps: count %016x", instruction, distance, count);
+            end
+        endtask
+
         initial begin
             logic [31:0] first;
             logic [31:0] second;
@@ -87,6 +111,11 @@
                 else begin
                     $fatal(1, "Loss %0d cycles after the fetch: set, then %08x", delay, entry.rd_value);
                 end
+            end
+
+            for (int distance = 1; distance < 3 * INSTRUCTION_CYCLES; distance++) begin
+                wrap(32'hb0022073, distance); // csrrs x0, mcycle, x4
+                wrap(32'hb8022073, distance); // csrrs x0, mcycleh, x4
             end
             $display("CASE core_tile CSR updates");
             done = 1'b1;

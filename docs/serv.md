@@ -115,7 +115,8 @@ instruction first and supplies the rest of the machine-mode behavior:
 - `mtvec` is direct: its MODE field reads zero, and every trap enters at BASE.
 - WFI waits for a locally enabled interrupt, independently of global MIE.
 - FENCE waits for the data cache to clean. FENCE.I also invalidates the instruction cache.
-- `mcycle`, `minstret` and `mcountinhibit` work as on Singlecycle, and `MWBERR`
-  records [lost write-backs](memory.md#memory-errors).
+- `mcycle`, `minstret` and `mcountinhibit` work as on Singlecycle, except that `mcycle`
+  pauses during an instruction that sets or clears its bits. `MWBERR` records
+  [lost write-backs](memory.md#memory-errors).
 - The integer registers, `mtvec`, `mscratch`, `mepc` and `mtval` share one RAM
   and keep their values across reset.
