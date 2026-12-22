@@ -1,0 +1,10 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+# Combinational RV32 integer ALU and its alu_if.vh, compiled with the selecting
+# core's core_uarch_pkg (aluop_t); the core instantiates alu.
+name = "pipeline_alu"
+dependencies = ["../../contracts/component.toml"]
+include_dirs = ["rtl/interfaces", "rtl/pipeline/units"]
+files = [
+  "rtl/interfaces/alu_if.vh",
+  "rtl/pipeline/units/alu.sv"
+]

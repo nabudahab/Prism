@@ -196,6 +196,7 @@ class Layout:
                     slot_define(0, define) in (slot_define(0, 'DCACHE'), slot_define(0, 'EXTENSIONS')) or
                     define in ('PRISM_NUM_HARTS', 'PRISM_TILE_MODULE', 'PRISM_FABRIC_MODULE',
                                'PRISM_CORE_EXTENSIONS', 'PRISM_TILE_ISA_ARG', 'PRISM_RETIREMENT_HARTS',
+                               'PRISM_RETIREMENT_LANES',
                                'PRISM_TILE_ARRAY', 'PRISM_TILE_CLUSTER_MODULE', 'PRISM_FABRIC_COHERENT',
                                'PRISM_NUM_MASTERS', 'PRISM_FABRIC_MASTERS', 'PRISM_MULTI_HART')):
                 raise ValueError(f'Invalid or reserved integration define: {define}')
@@ -207,6 +208,8 @@ class Layout:
         # Bit h is set when hart h's core writes retirement records.
         mask = (1 << count) - 1 if self.core['retirement_stream'] else 0
         selection += f"`define PRISM_RETIREMENT_HARTS 32'h{mask:x}\n"
+        # Lanes of each hart's datapath_report_if, from the core package's RETIREMENT_LANES.
+        selection += f"`define PRISM_RETIREMENT_LANES {self.core['capabilities']['retirement_lanes']}\n"
         # Per-hart copies of the defines above. A tile array keeps a global
         # define only when every slot declares it, so benches that probe one
         # hart test that hart's copy. PRISM_SLOT<h>_DCACHE is the data cache's

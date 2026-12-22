@@ -23,6 +23,9 @@ from scripts.build.layout import Layout
 from scripts.compile_commands import entries, publish, write_database
 from scripts.build import isa
 
+# prism_rv32_rom_restart_v2 enters the boot service's restart path at ROM + 0x40.
+RESTART_CONTRACT = 'prism_rv32_rom_restart_v2'
+RESTART_OFFSET = 0x40
 
 def benchmark_programs(requested=None):
     """Select benchmark_main workloads whose images execute directly from RAM."""
@@ -213,23 +216,69 @@ def spike_isas(layout, harts):
     return spike_isa(layout.core['capabilities'])
 
 
+def restart_rom(work, boot, *, layout):
+    """Write rom.bin: the boot service's ROM as harts fetch it after a restart request.
+
+    boot is the boot service build directory. system.sv's restart overlay
+    returns a jump to the restart entry for each hart's first fetch at the ROM
+    base; this image holds that jump in its first two words. Unused words hold
+    0x13 (nop), as in the RTL ROM image."""
+    if layout.assembly.get('interfaces', {}).get('application_restart') != RESTART_CONTRACT:
+        raise ValueError(f'Booting Spike from ROM requires {RESTART_CONTRACT}')
+    base = layout.memory['rom_base']
+    size = layout.memory['rom_bytes']
+    image = (Path(boot) / 'program.bin').read_bytes()
+    if not 8 <= len(image) <= size or size % 4:
+        raise ValueError(f'{boot}: boot service image must fit within the {size}-byte ROM')
+    image += b'\0' * (-len(image) % 4)
+    image += (0x13).to_bytes(4, 'little') * ((size - len(image)) // 4)
+    restart = base + RESTART_OFFSET
+    lui = ((restart + 0x800) & 0xfffff000) | 0x2b7 # lui t0, %hi(restart)
+    jalr = ((restart & 0xfff) << 20) | (5 << 15) | 0x67 # jalr x0, %lo(restart)(t0)
+    path = work / 'rom.bin'
+    path.write_bytes(lui.to_bytes(4, 'little') + jalr.to_bytes(4, 'little') + image[8:])
+    return path
+
+
+def software_interrupt_registers(layout):
+    """Return the msip_set and msip_clear addresses of the boot service's interrupt
+    controller, the device at the irq region that drives software interrupts, or None."""
+    base = layout.memory['mmio']['regions'].get('irq', {}).get('base')
+    for device in layout.peripherals:
+        data = device['data']
+        if device['base'] != base or 'software_port' not in data.get('interrupt_controller', {}):
+            continue
+        offsets = {register['name']: register['offset'] for register in data.get('registers', [])}
+        if {'msip_set', 'msip_clear'} <= offsets.keys():
+            return device['base'] + offsets['msip_set'], device['base'] + offsets['msip_clear']
+    return None
+
+
 def reference_command(work, max_instructions=10000, isa=None, trace='{trace}', *,
-                      layout=None, harts=None, rtl_input=False):
+                      layout=None, harts=None, rtl_input=False, boot=None):
     """Write the final-RAM mask and return the spike_reference argv.
 
     Arguments: image, trace path ('{trace}' is filled in by stream_compare), RAM
     dump, instruction limit, RAM bytes, ISA (or comma-separated per-hart ISAs
-    on heterogeneous tile arrays), entry address (ELF e_entry),
-    masked-WFI completion flag and hart count. harts defaults to the layout's
-    software hart count; the native single-hart benches pass 1. rtl_input
-    requests one validated RTL row on stdin per reference step. In standalone
-    runs the mapped MMIO window identifies accesses that need RTL inputs."""
+    on heterogeneous tile arrays), entry address (ELF e_entry, or RAM base when
+    boot is set), masked-WFI completion flag and hart count. harts defaults to
+    the layout's software hart count; the native single-hart benches pass 1.
+    rtl_input requests one validated RTL row on stdin per reference step. In
+    standalone runs the mapped MMIO window identifies accesses that need RTL
+    inputs. boot names the boot service build directory: every hart then starts
+    at the ROM base and enters the application through the restart path
+    (restart_rom), and stores to the interrupt controller's MSIP registers gate
+    software interrupt entries."""
     if layout is None:
         layout = Layout()
     harts = harts or layout.software_target["hart_count"]
     isa = isa or spike_isas(layout, harts)
     ram_bytes = layout.memory["ram_bytes"]
-    entry = int.from_bytes((work / "program.elf").read_bytes()[24:28], "little")
+    if boot is None:
+        entry = int.from_bytes((work / "program.elf").read_bytes()[24:28], "little")
+    else:
+        entry = layout.memory["ram_base"]
+    harts = harts or layout.software_target["hart_count"]
     write_reference_mask(work, layout=layout)
     if not os.environ.get("SPIKE_ROOT") or not os.environ.get("SPIKE_LIB"):
         raise RuntimeError("Set SPIKE_ROOT and SPIKE_LIB to the built Spike tree and its libraries "
@@ -258,6 +307,12 @@ def reference_command(work, max_instructions=10000, isa=None, trace='{trace}', *
         command.append('--rtl-stdin')
     elif mmio := layout.memory.get('mmio'):
         command.append(f'--mmio-window={mmio["base"]}:{mmio["bytes"]}')
+    if boot is not None:
+        rom = restart_rom(work, boot, layout=layout)
+        command += [f'--rom={rom}:{layout.memory["rom_base"]}:{layout.memory["rom_bytes"]}',
+                    f'--reset-pc={layout.memory["rom_base"]}']
+        if registers := software_interrupt_registers(layout):
+            command.append('--software-interrupt={}:{}'.format(*registers))
     return command
 
 

@@ -3,9 +3,9 @@
 Hardware assertions and completion live in the tracked bench. This module
 checks case metadata, expands case matrices and program sets, matches
 installed SoC contracts, builds inputs and relays simulator PASS/FAIL through
-run_sv_test.py. A case whose RAM input compares with Spike runs instead on a
-cached Verilator model through run_program, which supplies the image, trace,
-dump and limit plusargs.
+run_sv_test.py. A case whose RAM input or boot-service application compares
+with Spike runs instead on a cached Verilator model through run_program, which
+supplies the image, trace, dump and limit plusargs.
 """
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -278,9 +278,25 @@ def program_record(bench, case):
             any(program.get('kind', 'ram') == 'ram' for program in case.get('programs', [])))
 
 
-def reference_program(case):
-    """The RAM input that the runner compares with Spike, or None."""
-    return next((program for program in case.get('programs', []) if program.get('reference')), None)
+def tiles(layout):
+    return layout.tiles if getattr(layout, 'multitile', False) else [layout]
+
+
+def streams_retirements(layout):
+    """Every installed tile publishes retirement records."""
+    return all(tile.core.get('retirement_stream', False) for tile in tiles(layout))
+
+
+def reference_program(case, layout=None):
+    """The input that the runner compares with Spike, or None.
+
+    A boot-service application compares on a layout with a boot service whose
+    tiles all publish retirement records; elsewhere its case runs without Spike."""
+    program = next((program for program in case.get('programs', []) if program.get('reference')), None)
+    if (program is not None and program.get('kind', 'ram') == 'application' and layout is not None and
+            not (layout.boot_service and streams_retirements(layout))):
+        return None
+    return program
 
 
 def load_cases(records, bench):
@@ -386,8 +402,10 @@ def _load_case(case, bench, label):
             raise ValueError(f'{label}: fill_word must be an unsigned 32-bit integer')
         if 'reference' in program and type(program['reference']) is not bool:
             raise ValueError(f'{label}: reference must be true or false')
-        if program.get('reference') and (kind != 'ram' or not runs_program):
-            raise ValueError(f'{label}: reference applies to a RAM-linked program case')
+        if program.get('reference') and not ((kind == 'ram' and runs_program) or kind == 'application'):
+            raise ValueError(f'{label}: reference applies to a RAM-linked program case or a boot-service application')
+        if program.get('reference') and kind == 'application' and ('image' not in case or Path(program['source']).is_dir()):
+            raise ValueError(f'{label}: a Spike-compared application is a C source that the case passes as image')
         if kind == 'ram' and runs_program:
             program.setdefault('reference', True)
         if program.get('reference') and 'parameter' in program:
@@ -415,10 +433,10 @@ def _load_case(case, bench, label):
 def applicable(case, layout):
     """All conditions hold; core/cache/ISA conditions apply to every installed tile."""
     when = case.get('when', {})
-    tiles = layout.tiles if getattr(layout, 'multitile', False) else [layout]
     devices = layout.peripherals
     count = layout.config.get('num_tiles', 1)
     bound = roles(layout)
+    tile_layouts = tiles(layout)
     if not set(when.get('devices', [])) <= bound.keys():
         return False
     if any(alias not in bound or bound[alias]['irq_bit'] is None
@@ -438,15 +456,15 @@ def applicable(case, layout):
     for key, installed in sets.items():
         if not set(when.get(key, [])) <= installed:
             return False
-    for tile in tiles:
+    for tile in tile_layouts:
         data_cache = tile.cache_components.get('data', (None, None, {}))[2]
         for key, component in (('core_capabilities', tile.core), ('data_cache_capabilities', data_cache)):
             capabilities = component.get('capabilities', {})
             if any(capabilities.get(name) is not value for name, value in when.get(key, {}).items()):
                 return False
-    if any(not set(when.get('extensions', [])) <= set(tile.core['capabilities']['native_extensions']) for tile in tiles):
+    if any(not set(when.get('extensions', [])) <= set(tile.core['capabilities']['native_extensions']) for tile in tile_layouts):
         return False
-    if any(set(when.get('absent_extensions', [])) & set(tile.core['capabilities']['native_extensions']) for tile in tiles):
+    if any(set(when.get('absent_extensions', [])) & set(tile.core['capabilities']['native_extensions']) for tile in tile_layouts):
         return False
     values = {
         'coherent': 'coherent' in layout.fabric.get('interfaces', {}),
@@ -457,7 +475,7 @@ def applicable(case, layout):
         'timer_irq': any(device.get('interrupt') == 'timer' and
                          device['data'].get('interrupt', {}).get('kind') == 'timer' for device in devices),
         'boot_service': bool(layout.boot_service),
-        'retirement_stream': all(tile.core.get('retirement_stream', False) for tile in tiles),
+        'retirement_stream': streams_retirements(layout),
         'tile_clocks': not layout.tile_clock_gaps(),
     }
     return (all(key not in when or when[key] == value for key, value in values.items()) and
@@ -504,7 +522,7 @@ def ad_hoc_program(bench, program, values):
 def run_records(bench, records, layout, output, action, values, *, in_process=False):
     if not records:
         raise ValueError(f'sim: {bench.top} has no applicable cases for {layout.config_path}')
-    compared = [case for case in records if reference_program(case) is not None]
+    compared = [case for case in records if reference_program(case, layout) is not None]
     if compared:
         reject_options(values, {'ARGS', 'GUI'}, 'Spike-compared cases', 'Use CASE to choose a non-reference case')
         if values.get('SIMULATOR', 'verilator') != 'verilator':
@@ -677,7 +695,7 @@ def run_case(bench, case, layout, output, *, simulator='verilator', max_cycles=N
              action=None, in_process=False):
     if 'memory' in case:
         raise ValueError(f'{bench.manifest}: memory fixtures apply to standalone component benches')
-    if reference_program(case) is not None:
+    if reference_program(case, layout) is not None:
         from scripts.build.component_tests import missing
         absent = missing(['spike'], f'{bench.top} case={case["name"]}')
         if absent:
@@ -694,6 +712,10 @@ def run_case(bench, case, layout, output, *, simulator='verilator', max_cycles=N
         return
     native = program_record(bench, case) and bench.runner.get('program') == 'assembly'
     parameters, plusargs, image = prepare(bench, case, layout, output)
+    # A case written for Spike comparison gets the runner's completion plusarg
+    # when its tiles publish no retirement records to compare.
+    if reference_program(case) is not None and bench.runner.get('finish_on_wfi'):
+        plusargs.append('FINISH_ON_WFI')
     arguments = [bench.source, '--top', bench.top, '--output', output, '--simulator', simulator,
                  '--num-harts', layout.config.get('num_tiles', 1), '--no-finish-on-wfi',
                  '--max-cycles', dcache.cycle_limit(case.get('max_cycles', 5_000_000), layout, explicit=max_cycles),
@@ -754,11 +776,13 @@ def program_model(bench, layout, parameters):
     artifacts.store().bind(layout.verify_dir)
     model = model_directory(bench, layout, parameters)
     sources, helpers, includes = run_sv_test.design(layout, bench, system_program=True)
+    defines = run_sv_test.case_defines(bench.top, parameters)
     command = [os.environ.get('VERILATOR', 'verilator'), '--binary', '--timing', '--assert',
                '-Wno-fatal', '-Wno-WIDTH', '--timescale-override', '1ns/1ps',
                '--build-jobs', str(artifacts.verilator_jobs()), '--output-split-cfuncs', '2000',
                *artifacts.compiler_flags(),
-               *run_sv_test.verilator_design(layout, bench.source, bench.top, parameters, includes),
+               *run_sv_test.verilator_design(layout, bench.source, bench.top, parameters, includes,
+                                             defines=defines),
                '--Mdir', str(model), '-o', 'simulate', *map(str, sources + helpers + [bench.source])]
     model.mkdir(parents=True, exist_ok=True)
     artifacts.compile_model(command, model.parent / f'{model.name}.compile.log')
@@ -773,13 +797,19 @@ def run_program(bench, case, layout, output, *, max_cycles=None, action=None):
     each hart in RTL retirement order, and MemoryModel checks shared-RAM load
     values, SC outcomes and racing final bytes against store visibility.
     Tiles without retirement records compare final RAM only, inside the
-    bench, through EXPECTED and EXPECTED_MASK."""
+    bench, through EXPECTED and EXPECTED_MASK. A boot-service application boots
+    from the boot service ROM on both sides."""
     from verification import program_io
     from verification.memory_model import MemoryModel
     from verification.stream_compare import compare_streams
-    program = reference_program(case)
+    from scripts import run_sv_test
+    program = reference_program(case, layout)
     parameters, plusargs, image = prepare(bench, case, layout, output)
     work = Path(output).resolve() / 'inputs' / program['name']
+    boot = None
+    if program.get('kind', 'ram') == 'application':
+        boot = run_sv_test.boot_rom(layout)
+        parameters['BOOT_ROM_INIT_FILE'] = json.dumps(str(boot / 'boot_rom.mem'))
     shown = (f'stress seed {program["stress_seed"]} length {program["stress_length"]}'
              if 'stress_seed' in program else
              str(program['source'].relative_to(ROOT) if program['source'].is_relative_to(ROOT) else program['source']))
@@ -798,11 +828,9 @@ def run_program(bench, case, layout, output, *, max_cycles=None, action=None):
     if bench.runner.get('cache_dump'):
         command.append(f'+CACHE_DUMP={work / "caches.csv"}')
     harts = 1 if bench.runner.get('program') == 'assembly' else layout.config.get('num_tiles', 1)
-    tiles = layout.tiles if getattr(layout, 'multitile', False) else [layout]
     errors = []
     # A bench that runs assembly programs observes its core directly and always writes the stream.
-    if bench.runner.get('program') != 'assembly' and \
-            not all(tile.core.get('retirement_stream', False) for tile in tiles):
+    if bench.runner.get('program') != 'assembly' and not streams_retirements(layout):
         program_io.run_reference(work, instructions, layout=layout)
         command += [f'+EXPECTED={work / "spike.hex"}', f'+EXPECTED_MASK={work / "spike.mask"}']
         _record(action, command, work)
@@ -824,7 +852,8 @@ def run_program(bench, case, layout, output, *, max_cycles=None, action=None):
                                for word in (work / 'image.hex').read_text().split())
             model = MemoryModel(initial, layout.memory['ram_base'], harts)
         command += ['+TRACE={trace}', f'+DUMP={work / "rtl.hex"}']
-        reference = program_io.reference_command(work, instructions, layout=layout, harts=harts, rtl_input=True)
+        reference = program_io.reference_command(work, instructions, layout=layout, harts=harts, rtl_input=True,
+                                                 boot=boot)
         _record(action, command, work)
         try:
             compare_streams(command, reference, work, timeout=timeout, max_instructions=instructions,

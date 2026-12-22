@@ -1,5 +1,6 @@
 `timescale 1ns/1ps
 
+`include "tile_selection.vh"
 `include "datapath_report_pkg.vh"
 
 // Tile-scope gate-level bench: tile_synthesis_top (RTL, or the netlist that
@@ -8,7 +9,7 @@
 // Compares enabled requests, controls and final RAM.
 // Run: make gls configs/base.toml BOUNDARY=tile NETLIST=routed PLATFORM=nexys_video
 module tile_synthesis_top_tb;
-    localparam int RETIRED_W = $bits(datapath_report_pkg::retirement_t);
+    localparam int RETIRED_W = `PRISM_RETIREMENT_LANES * $bits(datapath_report_pkg::retirement_t);
 
     logic clk;
     logic peripheral_clk;

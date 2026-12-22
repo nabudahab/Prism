@@ -9,10 +9,13 @@ With several harts each row starts with a hart column, rows follow RTL
 retirement order, and order and halt are per hart."""
 from collections import deque
 import hashlib
+from itertools import repeat
 import json
+from operator import lt
 import os
 from pathlib import Path
 import selectors
+import struct
 import subprocess
 import time
 
@@ -46,6 +49,8 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
     shared = harts > 1
     columns = ('hart',) + FIELDS if shared else FIELDS
     widths = (HART_WIDTH,) + WIDTHS if shared else WIDTHS
+    limits = tuple(1 << bits for bits in widths)
+    pack = struct.Struct(f'<{len(columns)}Q').pack  # digest bytes of one row
     first = len(columns) - len(FIELDS)  # index of order in a row
     work.mkdir(parents=True, exist_ok=True)
     budget = store()
@@ -80,9 +85,14 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
 
     def parse(name, s):
         # Leave complete lines in the byte buffer when the comparison queue fills.
-        while b'\n' in s['buffer'] and len(s['queue']) < QUEUE_RECORDS:
-            line, _, rest = s['buffer'].partition(b'\n')
-            s['buffer'] = bytearray(rest)
+        buffer = s['buffer']
+        start = 0
+        while len(s['queue']) < QUEUE_RECORDS:
+            end = buffer.find(b'\n', start)
+            if end < 0:
+                break
+            line = buffer[start:end]
+            start = end + 1
             if len(line) > MAX_LINE:
                 raise RuntimeError(f'{name}: oversized retirement record')
             if not s['header']:
@@ -94,10 +104,10 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
             if len(parts) != len(columns):
                 raise RuntimeError(f'{name}: invalid retirement field count')
             try:
-                values = tuple(int(v, 16) for v in parts)
+                values = tuple(map(int, parts, repeat(16)))
             except ValueError:
                 raise RuntimeError(f'{name}: invalid hexadecimal retirement field') from None
-            if any(v < 0 or v >= 1 << bits for v, bits in zip(values, widths)):
+            if min(values) < 0 or not all(map(lt, values, limits)):
                 raise RuntimeError(f'{name}: retirement field out of range')
             hart = values[0] if shared else 0
             if hart >= harts:
@@ -112,7 +122,8 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
             s['peak_queue'] = max(s['peak_queue'], len(s['queue']))
             if name == 'rtl' and spike_input is not None:
                 pending_input.extend(line + b'\n')
-        if b'\n' not in s['buffer'] and len(s['buffer']) > MAX_LINE:
+        del buffer[:start]
+        if b'\n' not in buffer and len(buffer) > MAX_LINE:
             raise RuntimeError(f'{name}: oversized unfinished record')
     try:
         for name, command in (('rtl', rtl_command), ('spike', reference_command)):
@@ -222,8 +233,8 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
                             finished = True
                         else:
                             measured += 1
-                history.append(dict(zip(columns, expected)))
-                digest.update(b''.join(v.to_bytes(8, 'little') for v in expected))
+                history.append(expected)
+                digest.update(pack(*expected))
                 count += 1
                 trap_count += record[TRAP]
                 hart_records[hart] += 1
@@ -285,7 +296,7 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
     (work / 'stream.json').write_text(json.dumps(result, indent=2) + '\n')
     failure = work / 'failure.json'
     if error:
-        failure.write_text(json.dumps({**result, 'recent_matches': list(history), 'mismatch': mismatching}, indent=2) + '\n')
+        failure.write_text(json.dumps({**result, 'recent_matches': [dict(zip(columns, row)) for row in history], 'mismatch': mismatching}, indent=2) + '\n')
         raise RuntimeError(error)
     failure.unlink(missing_ok=True)
     return result

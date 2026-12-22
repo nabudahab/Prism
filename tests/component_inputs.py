@@ -3,7 +3,10 @@
 Writes a width_fixture core component and a test SoC that installs it under
 the supplied root. The
 synthetic core registers an ISSUE_LANES-wide request vector, which lets tests
-check native port widths and package isolation. layout() loads the test SoC."""
+check native port widths and package isolation. With retirement_lanes, the
+package declares RETIREMENT_LANES and the tile publishes that many records in
+every cycle after reset, with consecutive order numbers and pc = (HART_ID << 24) + order * 4.
+layout() loads the test SoC."""
 import shutil
 from pathlib import Path
 from unittest.mock import patch
@@ -12,11 +15,56 @@ from scripts.build import layout
 from tests.soc_inputs import fixture_input, soc_text
 
 ROOT = Path(__file__).resolve().parents[1]
+REPORT_CLEAR = "    assign report.retired = '0;"
+SCALAR_HEADER = """module fixture_tile #(parameter int CORE_ID = 0) (
+    input logic clk,
+    input logic n_rst,
+    cache_fabric_if cache_bus,
+    datapath_report_if.producer report,"""
+# The publishing tile has the port list that cpu.sv and the synthesis wrappers connect.
+PUBLISH_HEADER = """module fixture_tile #(
+    parameter int CORE_ID = 0,
+    parameter logic [31:0] HART_ID = CORE_ID,
+    parameter logic [31:0] RESET_PC = 0
+) (
+    input logic clk,
+    input logic n_rst,
+    cache_fabric_if cache_bus,
+    coherent_bus_if.cache coherent,
+    datapath_report_if.producer report,"""
+PUBLISH = """    logic [63:0] next_order;
+
+    assign coherent.request = coherence_pkg::coherent_request_t'('0);
+    assign coherent.snoop_response = coherence_pkg::snoop_response_t'('0);
+    assign coherent.snoop_line = '0;
+    assign coherent.lock = 1'b0;
+    assign coherent.lock_address = '0;
+
+    initial begin
+        if ($size(report.retired) != core_uarch_pkg::RETIREMENT_LANES) begin
+            $fatal(1, "report needs RETIREMENT_LANES lanes");
+        end
+    end
+
+    always_ff @(posedge clk or negedge n_rst) begin
+        if (!n_rst) begin
+            next_order <= '0;
+            report.retired <= '0;
+        end
+        else begin
+            for (int lane = 0; lane < core_uarch_pkg::RETIREMENT_LANES; lane++) begin
+                report.retired[lane].valid <= 1'b1;
+                report.retired[lane].order <= next_order + 64'(lane);
+                report.retired[lane].pc <= (HART_ID << 24) + (32'(next_order + 64'(lane)) << 2);
+            end
+            next_order <= next_order + 64'(core_uarch_pkg::RETIREMENT_LANES);
+        end
+    end"""
 
 
 class ComponentFixture:
     """Supply one synthetic core with independent issue and write-port widths."""
-    def __init__(self, root, lanes=4, ports=4):
+    def __init__(self, root, lanes=4, ports=4, retirement_lanes=None):
         self.root = Path(root)
         (self.root / 'configs').mkdir(parents=True)
         (self.root / 'source/core_tiles').mkdir(parents=True)
@@ -35,7 +83,7 @@ class ComponentFixture:
 package core_uarch_pkg;
     parameter int ISSUE_LANES = {lanes};
     parameter int WRITE_PORTS = {ports};
-    localparam string ISA_MARCH = "rv32i_zicsr_zifencei";
+{f"    parameter int RETIREMENT_LANES = {retirement_lanes};{chr(10)}" if retirement_lanes is not None else ""}    localparam string ISA_MARCH = "rv32i_zicsr_zifencei";
     localparam logic [25:0] ISA_EXTENSIONS = 26'h100;
     localparam string ISA_CUSTOM_EXTENSIONS = "";
 endpackage
@@ -44,7 +92,8 @@ endpackage
         (self.component / 'fixture_core.sv').write_text('''`include "core_uarch_pkg.vh"
 // One-cycle registered vector response; asynchronous active-low reset clears it.
 module fixture_core (
-    input logic clk, n_rst,
+    input logic clk,
+    input logic n_rst,
     input logic [core_uarch_pkg::ISSUE_LANES-1:0] request_valid,
     output logic [core_uarch_pkg::ISSUE_LANES-1:0] response_ready
 );
@@ -58,20 +107,22 @@ module fixture_core (
     end
 endmodule
 ''')
-        (self.component / 'fixture_tile.sv').write_text('''`include "cache_fabric_if.vh"
+        tile = '''`include "cache_fabric_if.vh"
+`include "coherent_bus_if.vh"
 `include "datapath_report_if.vh"
 // Infrastructure-only tile; each private package supplies this component’s fixed width.
-module fixture_tile #(parameter int CORE_ID = 0) (
-    input logic clk, n_rst,
-    cache_fabric_if cache_bus, datapath_report_if.producer report,
-    input logic soft_irq, timer_irq, external_irq,
-    output logic halted, flushed
+HEADER
+    input logic soft_irq,
+    input logic timer_irq,
+    input logic external_irq,
+    output logic halted,
+    output logic flushed
 );
     logic [core_uarch_pkg::ISSUE_LANES-1:0] ready;
     fixture_core core(clk, n_rst, {core_uarch_pkg::ISSUE_LANES{!cache_bus.instruction_wait}}, ready);
     assign halted = &ready;
     assign flushed = halted;
-    assign report.retired = '0;
+REPORT
     assign cache_bus.instruction_read = 0;
     assign cache_bus.instruction_address = 0;
     assign cache_bus.data_read = 0;
@@ -80,7 +131,13 @@ module fixture_tile #(parameter int CORE_ID = 0) (
     assign cache_bus.data_write_data = 0;
     assign cache_bus.data_mask = 0;
 endmodule
-''')
+'''
+        publishing = retirement_lanes is not None
+        assert tile.count('HEADER') == 1
+        assert tile.count('REPORT') == 1
+        tile = tile.replace('HEADER', PUBLISH_HEADER if publishing else SCALAR_HEADER)
+        (self.component / 'fixture_tile.sv').write_text(
+            tile.replace('REPORT', PUBLISH if publishing else REPORT_CLEAR))
         (self.component / 'checks.toml').write_text('cache_boundary = false\n')
         (self.component / 'core.toml').write_text('''name = "width_fixture"
 retirement_stream = false

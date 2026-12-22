@@ -445,6 +445,7 @@ module datapath #(
     assign interrupt_take = !halted && !instruction_active && csrfif.mstatus[3] && |csrfif.pending;
     assign fetch.read_enable = !halted && !sleeping && !interrupt_take && !instruction_held;
     assign fetch.address = {pc[31:2] + 30'(straddle_pending), 2'b00};
+    assign fetch.defer_ready = 1'b0;
     assign instruction_valid = instruction_held || (fetch.read_enable && fetch.hit && !straddle_start);
     // A fetch fault reports the faulting word within the instruction: pc for
     // its first word, pc+2 for the second word of a straddling one.

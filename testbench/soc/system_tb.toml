@@ -256,7 +256,6 @@ covers = ["coherent", "tile", "fabric", "ram"]
 name = "coherent_parallel"
 case = "coherent_program"
 image = "{app.image}"
-plusargs = ["FINISH_ON_WFI"]
 max_cycles = 30000000
 timeout = 600
 [cases.parameters]
@@ -275,15 +274,16 @@ max_harts = 4
 name = "app"
 kind = "application"
 source = "../../benchmarks/parallel.c"
+reference = true
 
 [[cases]]
 covers = ["coherent", "tile", "fabric", "ram"]
 name = "coherent_litmus"
 case = "coherent_program"
 image = "{app.image}"
-plusargs = ["FINISH_ON_WFI"]
 max_cycles = 30000000
-timeout = 600
+max_instructions = 20000000
+timeout = 1800
 [cases.parameters]
 CHECK_FIXTURE = 0
 RAM_LAT = 3
@@ -300,6 +300,7 @@ max_harts = 4
 name = "app"
 kind = "application"
 source = "../../verification/programs/coherent_litmus.c"
+reference = true
 
 [[cases]]
 covers = ["coherent", "tile", "fabric", "ram"]
@@ -333,7 +334,6 @@ covers = ["coherent", "tile", "fabric", "ram"]
 name = "coherent_atomics"
 case = "coherent_program"
 image = "{app.image}"
-plusargs = ["FINISH_ON_WFI"]
 max_cycles = 30000000
 timeout = 600
 [cases.parameters]
@@ -354,13 +354,13 @@ max_harts = 4
 name = "app"
 kind = "application"
 source = "../../verification/programs/coherent_atomics.c"
+reference = true
 
 [[cases]]
 covers = ["coherent", "tile", "fabric", "ram"]
 name = "coherent_atomics_tile_clocks"
 case = "coherent_program"
 image = "{app.image}"
-plusargs = ["FINISH_ON_WFI"]
 max_cycles = 30000000
 timeout = 600
 [cases.parameters]
@@ -383,6 +383,7 @@ max_harts = 4
 name = "app"
 kind = "application"
 source = "../../verification/programs/coherent_atomics.c"
+reference = true
 
 [[cases]]
 covers = ["coherent", "tile", "fabric", "ram"]
