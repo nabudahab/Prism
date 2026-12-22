@@ -4,13 +4,12 @@
 // reservation invalidation, same-set dirty eviction and maintenance
 // write-back. The trial's expected addresses use the selected geometry.
 // Run: make sim source/caches/probed_data/component.toml BENCH=dcache_tb
+// Run: make sim source/caches/nonblocking_data/component.toml BENCH=nonblocking_data_tb
     for (genvar trial = 0; trial < 2; trial++) begin : trials
         import atomic_snoop_uarch_pkg::*;
         import coherence_pkg::*;
 
-        // Trial 0 uses direct stores and memory for clean refills.
-        // Trial 1 queues stores and takes clean refills from a peer.
-        localparam int DEPTH = trial == 0 ? 0 : 4;
+        // Trial 0 reads clean lines from memory. Trial 1 takes them from a peer.
         localparam int WORDS = DLINE_BYTES / 4;
         localparam int LAST_WORD = DLINE_BYTES - 4;
         localparam longint CAPACITY_SPAN = DWAYS * SET_STRIDE_BYTES + 2 * DLINE_BYTES;
@@ -40,8 +39,8 @@
         assign master[0].clk = clk;
         assign master[0].n_rst = n_rst;
 
-        dcache #(.STORE_QUEUE_SIZE(DEPTH)) owner_cache(clk, n_rst, owner, port[0], sideband[0]);
-        dcache #(.STORE_QUEUE_SIZE(DEPTH)) peer_cache(tile_clk, n_rst, peer, peer_port, peer_sideband);
+        `PRISM_GEOMETRY_CACHE owner_cache(clk, n_rst, owner, port[0], sideband[0]);
+        `PRISM_GEOMETRY_CACHE peer_cache(tile_clk, n_rst, peer, peer_port, peer_sideband);
         tile_fabric_cdc bridge(clk, n_rst, 1'b0, tile_clk, n_rst, peer_port, peer_sideband, port[1], sideband[1]);
         atomic_snoop_bus #(.NUM_TILES(2), .NUM_MASTERS(1), .REGISTERED_REQUEST(trial == 1),
             .REGISTERED_RESPONSE(trial == 0), .CLEAN_LINE_SOURCE(trial == 0 ? FROM_MEMORY : FROM_PEER))
@@ -295,8 +294,8 @@
             reject_reads = 0;
             access(1, address, 0, initial_word(address));
 
-            $display("PASS: dcache geometry: %0d sets, %0d ways, %0d-byte lines, queue %0d",
-                NUM_SETS, DWAYS, DLINE_BYTES, DEPTH);
+            $display("PASS: dcache geometry: %0d sets, %0d ways, %0d-byte lines, trial %0d",
+                NUM_SETS, DWAYS, DLINE_BYTES, trial);
             done = 1;
         end
 

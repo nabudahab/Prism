@@ -459,6 +459,14 @@ module dcache #(
     // The registered lookup command tells the hart which line another
     // requester may be about to write (dcache_if.vh).
     assign dcache.snooped = snoop_request;
+    assign dcache.deferred = 1'b0;
+    assign dcache.completion = 1'b0;
+    assign dcache.completion_id = 1'b0;
+    assign dcache.completion_fault = 1'b0;
+    assign dcache.completion_data = '0;
+    assign dcache.next_hit = 1'b0;
+    assign dcache.next_deferred = 1'b0;
+    assign dcache.next_read_data = '0;
     assign dcache.snooped_address = snoop_address_r;
 
     // Line lock (dcache_if.vh, coherent_bus_if.vh). A lock starts only with

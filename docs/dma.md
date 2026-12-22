@@ -40,7 +40,7 @@ rules](memory.md#bus-masters-and-cache-coherence) when sharing data or loading c
 DMA connects to the bus master port of either supplied fabric: `atomic_snoop` in
 `configs/duo.toml` or the direct fabric in `configs/base.toml`. On the direct fabric,
 the tile's data cache must declare a [coherent bus](interfaces.md#coherent-bus) port,
-as `probed_data` and the uncached transport do; `make check` rejects DMA with the
+as `probed_data`, `nonblocking_data` and the uncached transport do. `make check` rejects DMA with the
 `live_data` cache there.
 
 In `configs/duo.toml`, add this line inside the UART's `[peripherals.uart]` block:

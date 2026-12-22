@@ -92,8 +92,8 @@ git restore source/memory_fabrics/atomic_snoop/fabric.toml
 
 ## Choose the coherence protocol
 
-The `probed_data` data cache accepts MSI or MESI and defaults to MESI. Both
-[harts](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts) of `configs/duo.toml` use this cache. In
+`probed_data` and `nonblocking_data` accept MSI or MESI and default to MESI. Both
+[harts](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts) of `configs/duo.toml` use `probed_data`. In
 `source/caches/probed_data/component.toml`, change the line under
 `[microarchitecture]` to:
 
@@ -716,8 +716,8 @@ Your tile manifest chooses instruction and data caches independently of the core
 The supplied instruction cache holds 128 bytes in direct-mapped eight-byte lines.
 The supplied data caches hold 256 bytes in two-way sets of sixteen-byte lines.
 [Change caches](configuration.md#change-caches) sets their sets, ways, line size
-and store-queue depth or removes either cache. The instruction cache,
-`live_data` and `probed_data` accept 1, 2, 4 or 8 ways and 8, 16, 32 or 64 bytes
+and store-queue depth or removes either cache. All supplied allocating caches
+accept 1, 2, 4 or 8 ways and 8, 16, 32 or 64 bytes
 per line. Allocating data caches on one coherent fabric use the same line size.
 Each cache manifest lists its accepted settings under
 [`microarchitecture_options`](manifests.md#cache-and-fabric-settings).
@@ -726,20 +726,22 @@ Storage origins and sizes hold whole cache lines; see
 In the data caches, only the cacheable RAM window allocates lines; ROM and MMIO
 accesses bypass them and keep their byte enables. Reset and invalidation clear line validity.
 
-A retired store can remain in a [store queue](#store-queue) or dirty in a cache. Cleaning, or eviction of its line, makes it visible to backing RAM.
+A retired store can wait in a [store queue](#store-queue) or a
+[miss slot](#nonblocking-data-cache), or leave a dirty line in a cache.
+Cleaning or evicting the line makes it visible to backing RAM.
 FENCE requests a data clean on every supplied core. On Base, [FENCE can retire during the clean](cores.md#non-blocking-fence).
 To signal a handoff, put the store that publishes the flag or starts the device after FENCE.
 That store waits for the clean. A RAM debug read sees physical storage and can still see
 old data at FENCE retirement. FENCE.I also invalidates instructions before refetch.
 
-The `probed_data` cache combines a private store queue with MSI or MESI coherence;
-[choose the coherence protocol](#choose-the-coherence-protocol) sets it per cache.
+The `probed_data` and `nonblocking_data` caches use MSI or MESI coherence.
+[Choose the coherence protocol](#choose-the-coherence-protocol) sets it per cache.
 Under MESI, a load miss installs EXCLUSIVE when every peer misses, or SHARED when a peer holds the line.
 Under MSI, every successful load refill installs SHARED.
 Before a store merges into a line, the cache acquires sole ownership. A missing
 line refills through `COHERENT_READ_EXCLUSIVE` and installs MODIFIED. A merge into
 EXCLUSIVE or MODIFIED proceeds locally; a SHARED line first invalidates peers
-with `COHERENT_UPGRADE`. A store can complete into the queue before these actions.
+with `COHERENT_UPGRADE`. A cache can accept the store before it acquires ownership.
 A completed write-back leaves the line EXCLUSIVE under MESI or SHARED under MSI.
 A read snoop downgrades a resident line to SHARED, and an ownership snoop invalidates it.
 The [coherent bus contract](interfaces.md#coherent-bus) defines these transfers.
@@ -751,6 +753,40 @@ its cache. Cacheless tiles share data the same way through
 [nonallocating beats](interfaces.md#nonallocating-beats). For shared code, clean the
 writer's dirty data before the executing hart runs FENCE.I. Instruction caches are
 not snooped; each hart that executes modified code must run FENCE.I before fetching it.
+
+### Nonblocking data cache
+
+Select `nonblocking_data` in the [tile manifest](configuration.md#change-caches)
+to let a hit complete while a store fetches its line. The tile adapter posts
+ordinary stores to installed RAM. The hart can continue once the cache accepts
+the store. The store reaches other harts when the cache owns the line and
+merges the bytes. Device accesses, line locks and maintenance wait for pending
+stores. A failed posted refill reports the lost line through [MWBERR](#memory-errors).
+
+Two request slots share one line transfer. During a refill, an independent load
+or a store to a line the cache owns can hit another way in the same set or a
+line in another set.
+A request for the victim waits. A second miss occupies the other slot until the
+first finishes. Requests for the same missing line share the refill and see
+stores in request order. A failed refill faults each waiting request that needs
+a response and reports a lost posted store once.
+
+A dirty victim waits in one of `WRITE_BUFFERS` write buffers, set in the cache's
+[component manifest](manifests.md#cache-and-fabric-settings) (1 to 8, default 2),
+and returns to memory when no miss needs the fabric. A clean victim also takes a
+buffer, as an eviction notice that leaves without a transfer, so size
+`WRITE_BUFFERS` for both kinds of victim. Requests wait while a line installs
+with one buffer free. A request that waited there can wait one more cycle when
+the victim takes that buffer. A load that first reaches the cache in the
+cycle its own line installs gets its data three cycles later, while other
+requests proceed. A store in that cycle, and any request that arrives a cycle
+later, hits at once.
+
+A hart that raises `defer_ready` on the
+[tile interface](interfaces.md#core-and-cache-channels) gets each miss back as a
+completion and can send its next access meanwhile, so a hit can finish while an
+older load waits. A hart that keeps `defer_ready` low holds a demand load on the
+port through its completion.
 
 ### Replacement order
 
@@ -790,16 +826,16 @@ the line to memory; a master write invalidates every cached copy after that
 write-back, so a byte write preserves the other bytes of a dirty line. Software
 issues no cache maintenance for DMA buffers. On the direct fabric, the tile's data
 cache answers these snoops through its [coherent bus](interfaces.md#coherent-bus)
-port, so DMA there needs `probed_data` or the uncached transport.
+port, so DMA there needs `probed_data`, `nonblocking_data` or the uncached transport.
 A DMA unit's read and write are separate transactions, so keep buffers owned by
 one producer or consumer until the transfer finishes.
 
 Apply these rules when handing buffers to DMA:
 
-1. With `probed_data` on either fabric, a hart can store a buffer and start DMA
+1. With a coherent data cache, a hart can store a buffer and start DMA
    without a FENCE between them. Its DMA register write is uncached, so it waits
-   until that hart's [store queue](#store-queue) empties; the fabric then observes
-   its dirty cache lines through snoops. Wait for DMA completion before reading
+   until pending stores reach the cache. The fabric then observes dirty lines
+   through snoops. Wait for DMA completion before reading
    or reusing its destination.
 2. Another hart's queued stores stay private until they drain into its cache.
    Have that hart publish a flag after FENCE. The flag store waits for its

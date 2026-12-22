@@ -1,0 +1,61 @@
+name = "nonblocking_data"
+test_tile = "../../core_tiles/base/tile.toml"
+dependencies = ["../../contracts/coherence.toml", "../common/component.toml", "../replacement/component.toml", "../../memory_primitives/lut_ram/component.toml", "../../memory_fabrics/atomic_snoop/fabric.toml"]
+include_dirs = ["rtl"]
+files = ["rtl/dcache_uarch_pkg.vh", "rtl/nonblocking_data_if.vh", "rtl/nonblocking_cache.sv", "rtl/nonblocking_data.sv"]
+verification = "../checks/coherent_cache_boundary.toml"
+test_dirs = ["tb"]
+unit_tests = ["nonblocking_cache_tb", "nonblocking_data_tb"]
+
+[interfaces]
+fabric = "prism_cache_fabric_v1"
+data = "prism_core_data_v1"
+coherent = "prism_coherent_bus_v1"
+
+[microarchitecture]
+REPLACEMENT_POLICY = "TREE_PLRU"
+COHERENCE_PROTOCOL = "MESI"
+DIDX_W = 3
+DWAYS = 2
+DLINE_BYTES = 16
+WRITE_BUFFERS = 2
+
+[microarchitecture_options.REPLACEMENT_POLICY]
+values = ["TREE_PLRU", "LRU", "FIFO", "RANDOM"]
+
+[microarchitecture_options.PLRU_LEVELS]
+type = "tree_levels"
+
+[microarchitecture_options.RANDOM_SEED]
+range = [1, 65535]
+default = 1
+
+[microarchitecture_options.COHERENCE_PROTOCOL]
+values = ["MSI", "MESI"]
+
+[microarchitecture_options.DIDX_W]
+range = [1, 27]
+
+[microarchitecture_options.DWAYS]
+values = [1, 2, 4, 8]
+
+[microarchitecture_options.DLINE_BYTES]
+values = [8, 16, 32, 64]
+
+[microarchitecture_options.WRITE_BUFFERS]
+range = [1, 8]
+
+[entrypoints.data_cache]
+dependencies = ["../../contracts/coherence.toml", "../common/component.toml", "../replacement/component.toml", "../../memory_primitives/lut_ram/component.toml"]
+top = "nonblocking_data"
+files = ["rtl/nonblocking_cache.sv", "rtl/nonblocking_data.sv"]
+
+[entrypoints.data_cache.integration]
+defines = ["PRISM_PROBE_DCACHE_CAPTURE_MISS"]
+
+[capabilities]
+coherence = ["MSI", "MESI"]
+snoop_lookup = true
+ownership_upgrade = true
+dirty_peer_supply = true
+evidence = ["rtl/nonblocking_cache.sv", "tb/nonblocking_cache_tb.sv", "tb/nonblocking_data_tb.sv"]

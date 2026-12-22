@@ -530,9 +530,9 @@ A data cache can declare `PRISM_PROBE_STORE_QUEUE` for its simulation
 entry point and supply `store_queue_performance_probe.svh` in its include
 path for queue waits in the [performance profile](verification.md#profile-stalls-and-compare-runs).
 
-`probed_data` consumes `COHERENCE_PROTOCOL` through the bare identifier macro
-`PRISM_DCACHE_COHERENCE_PROTOCOL` in the generated `dcache_config.vh`. Its
-manifest accepts `"MSI"` and `"MESI"` and supplies `"MESI"` as the default.
+`probed_data` and `nonblocking_data` read `COHERENCE_PROTOCOL` through
+`PRISM_DCACHE_COHERENCE_PROTOCOL` in the generated `dcache_config.vh`. Both
+accept `"MSI"` and `"MESI"` and default to `"MESI"`.
 A cache that offers this setting must declare `interfaces.coherent` and allocate
 lines. A coherent transport with `allocates_lines = false` records a null protocol.
 An inherited cache manifest keeps each source, include, check and runner path

@@ -517,6 +517,13 @@ module datapath #(
     assign data.write_data = memory_write_data;
     assign data.size = memory_size;
     assign data.lock = lock_state != LOCK_IDLE;
+    assign data.defer_ready = 1'b0;
+    assign data.access_id = 1'b0;
+    assign data.next_enable = 1'b0;
+    assign data.next_write = 1'b0;
+    assign data.next_address = '0;
+    assign data.next_size = core_memory_pkg::ACCESS_WORD;
+    assign data.next_write_data = '0;
     assign data.probe_address = access_address;
     assign data.probe_size = ctif.control.size;
     assign data.probe_accept = access_allowed && memory_access && !memory_prepared &&

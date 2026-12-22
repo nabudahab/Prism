@@ -119,6 +119,14 @@ module dcache #(
     assign coherence.lock_address = lock_address_r;
     assign dcache.lock_wait = !lock_granted || locked_written;
     assign dcache.snooped = snooped_r;
+    assign dcache.deferred = 1'b0;
+    assign dcache.completion = 1'b0;
+    assign dcache.completion_id = 1'b0;
+    assign dcache.completion_fault = 1'b0;
+    assign dcache.completion_data = '0;
+    assign dcache.next_hit = 1'b0;
+    assign dcache.next_deferred = 1'b0;
+    assign dcache.next_read_data = '0;
     assign dcache.snooped_address = snooped_address_r;
 
     if (INDEX_W < 1 || TAG_W < 1) begin : invalid_geometry
