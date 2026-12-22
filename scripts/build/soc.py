@@ -109,12 +109,17 @@ def configure(layout):
                          'private_clk', 'private_n_rst', 'ASYNC_DEVICES'}
     reserved.update(layout.memory_ports)
     reserved.update(instance_reserved)
-    generated_names = {name + suffix for name in instances
-                       for suffix in ('_bus', '_reset', '_n_rst', '_observed', '_transport', '_clk', '_source_n_rst',
-                                      '_released', '_host', '_link', '_direct', '_irq_source',
-                                      '_request_levels')}
-    if generated_names.intersection(instances):
-        raise ValueError('Generated peripheral reset/transport names collide with instance names')
+    generated_names = set()
+    collisions = set()
+    for name in instances:
+        for suffix in ('_bus', '_reset', '_n_rst', '_observed', '_transport', '_clk', '_source_n_rst',
+                       '_released', '_host', '_link', '_direct', '_irq_source', '_request_levels'):
+            if name + suffix in generated_names | instance_reserved | instances.keys():
+                collisions.add(name + suffix)
+            generated_names.add(name + suffix)
+    if collisions:
+        raise ValueError('Generated peripheral reset/transport names collide: ' + ', '.join(sorted(collisions)) +
+                         '. Rename a [peripherals.<name>] block')
     memory_collisions = layout.memory_ports.keys() & (generated_names | instances.keys())
     if memory_collisions:
         raise ValueError('Peripheral instance or generated names collide with external memory ports: ' +
@@ -231,7 +236,8 @@ def configure(layout):
             if signal in request_signals:
                 raise ValueError('Generated DMA request signal has multiple outputs: ' + signal)
             request_signals.add(signal)
-    collisions = (irq_signals | request_signals) & (ports.keys() | instances.keys()) | (irq_signals & request_signals)
+    names = ports.keys() | instances.keys() | generated_names | instance_reserved
+    collisions = (irq_signals | request_signals) & names | (irq_signals & request_signals)
     if collisions:
         raise ValueError('Generated peripheral IRQ or DMA request signals collide with names: ' +
                          ', '.join(sorted(collisions)))
