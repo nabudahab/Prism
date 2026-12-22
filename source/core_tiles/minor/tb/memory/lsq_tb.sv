@@ -922,15 +922,25 @@ module lsq_tb_fixture #(
     endfunction
 
     // Squashed accesses the commit loop drops before it can push tag: those
-    // ahead of the first other micro-op younger than the one tag waits for.
+    // ahead of the first other micro-op younger than the one tag waits for,
+    // its address producer or the youngest fence ahead of it.
     function automatic logic [$clog2(TRANSFERS+1)-1:0] squashed_ahead(input int tag);
         logic [$clog2(TRANSFERS+1)-1:0] found;
+        longint wait_seq;
         found = '0;
+        wait_seq = ops[tag].wait_seq;
+        for (int k = 0; k < count; k++) begin
+            if (ops[(head + k) % MODEL_DEPTH].kind == OP_FENCE && ops[(head + k) % MODEL_DEPTH].seq < ops[tag].seq &&
+                    ops[(head + k) % MODEL_DEPTH].seq > wait_seq) begin
+                wait_seq = ops[(head + k) % MODEL_DEPTH].seq;
+            end
+        end
+
         for (int k = 0; k < count; k++) begin
             if (ops[(head + k) % MODEL_DEPTH].in_lsq && found != squashed) begin
                 found = found + 1'b1;
             end
-            else if (ops[(head + k) % MODEL_DEPTH].seq > ops[tag].wait_seq) begin
+            else if (ops[(head + k) % MODEL_DEPTH].seq > wait_seq) begin
                 return found;
             end
         end
