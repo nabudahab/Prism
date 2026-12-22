@@ -166,6 +166,7 @@ class HandlerTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory(prefix='prism-workflow-')
         self.addCleanup(directory.cleanup)
         self.output = Path(directory.name) / 'output'
+        self.architecture = str(workflow.platform_defaults(fixture_board())['architecture'].path)
         self.commands = []
         # Slack each implementation attempt reports, by strategy; 1.0 when unlisted.
         self.slack = {}
@@ -511,7 +512,8 @@ class HandlerTests(unittest.TestCase):
     def test_soc_synthesis_uses_boundary_and_the_soc_analysis_clock(self):
         command, options = self.invoke('synth', str(BASE), PLATFORM, 'BOUNDARY=tile', 'THREADS=2')[-1]
         clock = workflow.soc_layout(BASE).config['target_clock_mhz']
-        self.assertEqual(command[-5:], [workflow.platform_part(fixture_board()), str(clock), '2', str(self.output), 'tile'])
+        self.assertEqual(command[-6:], [workflow.platform_part(fixture_board()), str(clock), '2', str(self.output), 'tile',
+                                        self.architecture])
         self.assertEqual(options['cwd'], self.output)
         verb, manifest, values = workflow.parse(['route', str(BASE), PLATFORM, f'OUTPUT={self.output}'], {})
         with redirect_stdout(io.StringIO()) as printed:
@@ -519,7 +521,7 @@ class HandlerTests(unittest.TestCase):
         commands = self.commands
         self.assertIn('routed result default', printed.getvalue())
         self.assertNotIn('synthesis estimate', printed.getvalue())
-        self.assertEqual(commands[-2][0][-1], 'soc')
+        self.assertEqual(commands[-2][0][-2:], ['soc', self.architecture])
         self.assertIn(str(ROOT / 'scripts/vivado/implement_checkpoint.tcl'), commands[-1][0])
         self.assertEqual(commands[-1][0][-3:-1], [str(self.output / 'post_synth.dcp'),
                                                    str(self.output / 'implementation/attempts/default')])
@@ -529,11 +531,11 @@ class HandlerTests(unittest.TestCase):
     def test_route_reuses_an_unchanged_synthesis_and_goal_changes_it(self):
         self.invoke('synth', str(BASE), PLATFORM)
         self.invoke('route', str(BASE), PLATFORM)
-        synthesized = [command for command, _ in self.commands if command[-1] == 'soc']
+        synthesized = [command for command, _ in self.commands if command[-2:] == ['soc', self.architecture]]
         self.assertEqual(len(synthesized), 1)
         self.invoke('route', str(BASE), PLATFORM, 'GOAL=area')
         command = self.commands[-2][0]
-        self.assertEqual(command[-3:], ['soc', '-directive', 'AreaOptimized_high'])
+        self.assertEqual(command[-4:], ['soc', self.architecture, '-directive', 'AreaOptimized_high'])
         with self.assertRaisesRegex(ValueError, 'GOAL: expected one of fmax, area'):
             self.invoke('synth', str(BASE), PLATFORM, 'GOAL=power')
 

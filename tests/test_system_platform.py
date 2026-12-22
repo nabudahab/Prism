@@ -71,7 +71,8 @@ class SystemPlatformTests(unittest.TestCase):
     def build(self, spec=None, **options):
         self.sequence += 1
         return SystemLayout(spec or self.spec, output=self.root / f'output{self.sequence}',
-                            synthesis=options.pop('synthesis', True), **options)
+                            synthesis=options.pop('synthesis', True), board=options.pop('board', self.board),
+                            **options)
 
     def reject(self, selected, board, message):
         with self.assertRaisesRegex(ValueError, message):
@@ -702,6 +703,7 @@ strobe_pad = {{ direction = "output", width = 1 }}
 
     def test_board_rejects_simulation_and_application_provenance(self):
         self.reject(self.build(synthesis=False), self.board, 'requires SystemLayout\\(synthesis=True\\)')
+        self.reject(self.build(board=None), self.board, 'requires a SystemLayout built with its board')
         selected = self.build()
         manifest = selected.generated / 'manifest.json'
         data = json.loads(manifest.read_text())

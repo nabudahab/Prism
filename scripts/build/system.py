@@ -16,6 +16,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+from scripts.build import memory_primitives
 from scripts.build.components import rtl_identifier
 from scripts.build.layout import Layout
 from scripts.build.isolation import check_units, namespace, upstream_units
@@ -144,6 +145,9 @@ class SystemLayout:
 
     def __init__(self, specification, *, output=None, synthesis=False, ram_images=None, rom_images=None, board=None):
         self.spec = specification
+        # An FPGA build takes its memory primitives from the board's architecture.
+        self.architecture = (memory_primitives.for_platform(board.platform)
+                             if synthesis and board is not None else None)
         self.synthesis = synthesis
         self.output = Path(output or ROOT / 'build/system').resolve()
         self.generated = self.output / 'generated' / ('synth' if synthesis else 'sim')
@@ -296,10 +300,11 @@ class SystemLayout:
                              f'input wire {name}_dbg_write', f'input wire [31:0] {name}_dbg_data_in',
                              f'output wire [31:0] {name}_dbg_data',
                              f'output wire {name}_halted']
+        architecture_inputs = [] if self.architecture is None else self.architecture.inputs()
         record = {'comparative': specification.comparative, 'socs': [],
                   'uart_bridges': {name: {'targets': list(item['spec'].targets), 'protocol': item['protocol'],
                                          'inputs': {str(path): hashlib.sha256(path.read_bytes()).hexdigest()
-                                                    for path in [*bridge_sources, *bridge_manifests]}}
+                                                    for path in [*bridge_sources, *bridge_manifests, *architecture_inputs]}}
                                    for name, item in self.uart_bridges.items()}}
         for index, (name, soc) in enumerate(self.instances.items()):
             layout = self.layouts[name]
@@ -359,7 +364,7 @@ endmodule
             write_changed(wrapper_path, wrapper)
             # Preprocess each layout's Prism sources separately before namespacing their private
             # design units. References to upstream units keep their names.
-            sources = [*layout.synthesis_sources(wrapper=False), wrapper_path]
+            sources = [*layout.synthesis_sources(wrapper=False, architecture=self.architecture), wrapper_path]
             prism_sources = [path for path in sources if path not in layout.vendor_files]
             text = self.preprocess(prism_sources, layout.include_dirs, '-P')
             if name in upstream:
@@ -418,7 +423,7 @@ endmodule
                                   'software_map': software_map(layout), 'namespace': names,
                                   'boot_service': self.boot_services.get(name),
                                   'inputs': {str(p): hashlib.sha256(p.read_bytes()).hexdigest()
-                                            for p in dict.fromkeys(layout.files + layout.manifests) if Path(p).suffix != '.py'},
+                                            for p in dict.fromkeys(layout.files + layout.manifests + architecture_inputs) if Path(p).suffix != '.py'},
                                   'generated_sha256': hashlib.sha256(translated.encode()).hexdigest(),
                                   'images': {kind: {'path': str(Path(mapping[name]).resolve()),
                                                   'sha256': hashlib.sha256(Path(mapping[name]).read_bytes()).hexdigest()}
@@ -431,6 +436,13 @@ endmodule
             # Compare upstream names with the names that the other sources compile under.
             self.check_units('\n'.join(path.read_text('latin-1') for path in self.sources[len(upstream_sources):]))
         write_changed(self.generated / 'manifest.json', json.dumps(record, indent=2) + '\n')
+
+    def component_sources(self, components, path, entry):
+        """Return a bridge or adapter entry's sources, with the board architecture's memory primitives."""
+        sources = components.sources(path, entry)
+        if self.architecture is None:
+            return sources
+        return self.architecture.sources(sources, memory_primitives.supplied(components))
 
     def tile_roles(self, name):
         """Reset-release roles tile_<domain> for each tile clock of name other than its CPU clock."""

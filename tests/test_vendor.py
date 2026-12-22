@@ -302,7 +302,7 @@ endmodule
                 self.assertNotEqual(implementation.digest(simulate()[1], {}), key)
 
         def synthesis():
-            hardware = SystemLayout(spec, output=output, synthesis=True)
+            hardware = SystemLayout(spec, output=output, synthesis=True, board=board)
             rendered = render_board(hardware, board)
             return hardware, rendered, implementation.digest(rendered['synthesis_inputs'], {})
         hardware, rendered, key = synthesis()

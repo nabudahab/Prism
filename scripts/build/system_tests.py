@@ -293,7 +293,7 @@ def run_platform(output, trials):
             directory = output / trial
             directory.mkdir(parents=True, exist_ok=True)
             _, spec, board, _ = load_system(manifest)
-            selected = SystemLayout(spec, output=directory, synthesis=True)
+            selected = SystemLayout(spec, output=directory, synthesis=True, board=board)
             rendered = render_board(selected, board)
             binding = directory / 'prism_system_board_bindings.svh'
             binding.write_text('\n'.join(

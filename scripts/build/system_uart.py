@@ -89,7 +89,7 @@ def validate(layout):
             membership[name] = {'name': bridge.name, 'index': index, 'targets': list(bridge.targets),
                                 'max_payload': protocol['max_payload'], 'version': protocol['version']}
         entry = components.entry(path, 'bridge')
-        sources.extend(components.sources(path, 'bridge'))
+        sources.extend(layout.component_sources(components, path, 'bridge'))
         manifests.extend(components.closure(path))
         bridges[bridge.name] = {'spec': bridge, 'protocol': protocol, 'manifest': path, 'clock': clock,
                                 'top': entry['top'], 'clock_requirement': component.get('peripheral_clock')}
