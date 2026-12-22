@@ -107,7 +107,7 @@ interface dcache_if;
     logic flushed; // Terminal scan completed; sticky until reset, independent of clean_done.
     logic clean;
     logic clean_done;
-    logic defer_ready; // Hart to cache: this access may leave the port unfinished.
+    logic defer_ready; // Hart to cache: constant high if the hart takes deferred completions.
     logic access_id; // Hart to cache: names the access on the port.
     logic deferred; // Cache to hart: the access leaves the port and completes later.
     logic completion; // Cache to hart: a deferred access finishes.
