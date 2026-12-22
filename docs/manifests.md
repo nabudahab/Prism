@@ -378,9 +378,25 @@ Prism uses the parent Git index's submodule commit and copies the HDL tree
 unmodified to `vendor/<core name>/` in the generated directory. The host
 component `name` supplies that directory name. `vendor.include_dirs` supplies
 the compiler search paths, including when the upstream file list contains
-`include` directives. In a system, all `[vendor]` cores need the same HDL tree,
-source list and include directories. Their sources cannot depend on Prism macros
-or headers.
+`include` directives. Upstream sources cannot depend on Prism macros or headers.
+
+A tile array or a system can hold several upstream cores. Cores with the same
+HDL tree, source list and include directories share one copy. The first slot or
+SoC instance with `[vendor]` sources supplies the first tree, which compiles
+unmodified. Every other tree compiles from
+`vendor/<core name>/upstream<n>.v` (or `.sv`), a copy that Prism preprocesses with
+that tree's own headers and macros. Its modules, interfaces, packages and
+primitives take the prefix `prism_upstream<n>_`, with n counted from 1, so two
+trees may use the same names. Instance, port and signal names stay the same, and
+the core's adapter names upstream modules as the upstream source does.
+
+An upstream tree can compile beside another when its sources:
+
+- declare functions, types and parameters inside modules, interfaces and
+  packages, because the whole build shares names declared outside them;
+- start each hierarchical path at an instance name, because module names change;
+- detect synthesis with `SYNTHESIS`, because macros that a synthesis tool
+  predefines for itself have no effect in a renamed copy.
 
 A configurable core declares its requested ISA with `isa = "rv32imac_zicsr_zifencei"`.
 Start with `rv32i`, `rv32e` or `rv32g`, then put single-letter extensions in

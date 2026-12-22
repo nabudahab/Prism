@@ -594,8 +594,11 @@ Declare the capabilities your adapter implements, including its interrupt
 inputs, fault handling and MMIO behavior. Set `retirement_stream = true` once the
 adapter publishes the records Prism requires.
 Builds copy `[vendor]` sources unmodified from the pinned commit, so edits in the
-submodule's working copy have no effect. [Vendor keys](manifests.md#core-components)
-describe each setting.
+submodule's working copy have no effect. In a build with other upstream cores,
+Prism may compile a [renamed copy](manifests.md#core-components) in which each
+upstream module has a prefix; write the upstream names in your adapter, and Prism
+renames them there too. [Vendor keys](manifests.md#core-components) describe each
+setting.
 
 ### 3. Write the tile adapter and bench
 

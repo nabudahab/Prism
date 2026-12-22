@@ -212,6 +212,8 @@ def configure(layout, selection, *, build_root):
     wrappers = []
     shared_views = [{}, {}]
     units = set()
+    # A slot's text names the shared primitives without declaring them.
+    primitive_text = '\n'.join(path.read_text() for path in primitives)
     # verilator -E resolves SYNTHESIS conditionals, so sources are preprocessed
     # for both views and rewrapped for the consuming tool's SYNTHESIS selection.
     view_flags = (('--timing',), ('-DSYNTHESIS', '-UVERILATOR'))
@@ -235,7 +237,8 @@ def configure(layout, selection, *, build_root):
                 # slot's Prism text may not use upstream design units or macros.
                 found = upstream_units(
                     preprocess, f'Slot {slot}', child.vendor_files, child.vendor_include_dirs, child.vendor_root,
-                    [contracts, *tile_sources], prism_sources, processed, child.include_dirs, ['-P', *defines])
+                    [contracts, *tile_sources], prism_sources, processed + primitive_text, child.include_dirs,
+                    ['-P', *defines])
                 renamed = unit_names(found, child, owners)
                 units.update(renamed.values())
                 processed = rename_units(processed, {old: new for old, new in renamed.items() if old != new})

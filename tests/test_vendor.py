@@ -519,6 +519,14 @@ files = {json.dumps([*files, "vendored_tile.sv"])}
         for core in ('vendored0', 'vendored1'):
             self.assertIn(f'WARN no dedicated benches for pinned third-party modules ({core}; 2 modules)', warnings)
 
+        with self.subTest('an upstream module cannot replace a shared memory primitive'):
+            primitive = next(iter(selected.memory_primitives().values()))
+            chip = tiles[1].parent / 'chip'
+            (chip / 'src/rtl/unit.sv').write_text(f'module {primitive}; endmodule\n')
+            self.commit(chip, 'Declare a primitive')
+            self.git(self.root, 'add', str(chip))
+            with self.assertRaisesRegex(ValueError, f'declare the same design units: {primitive}$'):
+                Layout(selected.config_path, build_root=self.root / 'replaced')
         with self.subTest('slots with one tree share its unmodified copy'):
             uniform = Layout(self.array_manifest('uniform', tiles[::2]), build_root=self.root / 'uniform')
             self.assertEqual(uniform.vendor_files, uniform.tiles[0].vendor_files)
