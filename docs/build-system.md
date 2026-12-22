@@ -567,7 +567,8 @@ intermediates after a successful build. A later run reuses a model while its
 Verilator command, apart from `JOBS`, the host tools, the names of the HDL files
 (`.v`, `.sv`, `.vh`, `.svh`) directly in its include and library directories
 and every file Verilator read for it are unchanged. Otherwise it rebuilds the
-model from scratch, without compiler output from an earlier build. Names in
+model from scratch. With [ccache](getting-started.md) installed, a rebuild takes
+each C++ file whose text, flags and compiler are unchanged from the cache. Names in
 subdirectories of those directories do not count, so a new file that an
 `` `include "<subdirectory>/<name>" `` would find first leaves the model in
 use. `make benchmark` models are reused while the sources and parameters

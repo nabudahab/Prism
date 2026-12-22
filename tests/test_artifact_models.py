@@ -411,6 +411,21 @@ for name in ('.deps', 'obj_dir'):
                 self.assertNotIn('MFLAGS', environment)
                 self.assertEqual(environment['PRISM_VERIFY_ROOT'], os.environ['PRISM_VERIFY_ROOT'])
 
+    def test_model_builds_use_an_installed_compiler_cache(self):
+        with patch.dict(os.environ), patch.object(artifacts.shutil, 'which', return_value='/usr/bin/ccache') as which:
+            for name in ('OBJCACHE', 'CCACHE_SLOPPINESS'):
+                os.environ.pop(name, None)
+            environment = artifacts.verilator_environment()
+            self.assertEqual(environment['OBJCACHE'], 'ccache')
+            self.assertIn('include_file_mtime', environment['CCACHE_SLOPPINESS'])
+            os.environ['OBJCACHE'] = ''
+            environment = artifacts.verilator_environment()
+            self.assertEqual(environment['OBJCACHE'], '')
+            self.assertNotIn('CCACHE_SLOPPINESS', environment)
+            del os.environ['OBJCACHE']
+            which.return_value = None
+            self.assertNotIn('OBJCACHE', artifacts.verilator_environment())
+
     def model_fixture(self):
         """A model directory whose fake build reads the bench and an include found by search path."""
         directory = self.root / 'models/fixture'
