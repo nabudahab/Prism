@@ -200,10 +200,12 @@ def export_netlist(project_dir, netlist_dir, snapshot, *, run, environ=None):
 def write_board_timing_sdc(design, directory):
     """Write Quartus-specific board timing exceptions (uncertainty, CDC, reset, UART bridge)."""
     min_period = min(1000.0 / source.mhz for source in design.board.clocks)
+    crossing = int(any(soc.clock != soc.peripheral_clock for soc in design.layout.instances.values()))
     lines = [
         '# Quartus board clock uncertainty, CDC, reset and UART-bridge exceptions.',
         f"set_clock_uncertainty -add -from [get_clocks *] -to [get_clocks *] {design.clock['uncertainty_ns']}",
         f'set prism_cdc_bound {min_period:.3f}',
+        f'set prism_mmio_crossing {crossing}',
         'source ' + _tcl(CDC_SDC),
         'prism_false_path_pins {*domain_*_release[*]|clrn} 1',
     ]
@@ -211,7 +213,7 @@ def write_board_timing_sdc(design, directory):
         lines += [
             'prism_false_path_pins {*_restart_sync[0]|d} 1',
             'prism_false_path_pins {*_cpu_release[*]|clrn} 1',
-            'prism_false_path_pins {*_peripheral_release[*]|clrn} 1',
+            f'prism_false_path_pins {{*_peripheral_release[*]|clrn}} {crossing}',
         ]
         if design.clock.get('reset_release'):
             lines.append('prism_false_path_pins {*_cold_release[*]|clrn} 1')
