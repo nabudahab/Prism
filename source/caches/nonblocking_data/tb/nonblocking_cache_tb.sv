@@ -7,7 +7,8 @@
 
 // A two-ID requester drives the cache against a paused fabric. The bench
 // controls every response beat and checks bypass, coalescing, a load behind a
-// posted store that waits for ownership of its line, full slots,
+// posted store that waits for ownership of its line, a store whose line a
+// peer's fabric loses while it waits for ownership, full slots,
 // subword stores, fault fanout, posted losses, uncached IO, reset and, with
 // three or more sets, the request behind the port: a hit beside a missing
 // request behind it takes both, the miss under the hit's id, and a miss beside
@@ -287,6 +288,46 @@ module nonblocking_cache_tb;
         submit(A + 4, 0, 0, data, 1);
     endtask
 
+    // A peer's read takes modified A, and a store to A waits for ownership.
+    // The peer's fabric then reports that A failed to reach memory. The
+    // ownership request ends within the next cycle, so a peer may modify its
+    // own copy, and the store refills the line.
+    task automatic failed_supply();
+        reset_cache();
+        submit(A, 0, 1, 32'h1234_5678, 0);
+        refill(A, 1);
+        reply(0, 0, 0, 1);
+        peer.snoop_command = SNOOP_READ;
+        peer.snoop_address = A;
+        do begin
+            @(negedge clk);
+        end while (peer.snoop_response == SNOOP_PENDING);
+        assert (peer.snoop_response == SNOOP_DIRTY && peer.snoop_line[0][31:0] == 32'h1234_5678)
+        else begin
+            $fatal(1, "Peer read of a modified line: %s %h", peer.snoop_response.name(), peer.snoop_line[0]);
+        end
+        peer.snoop_command = SNOOP_NONE;
+        @(negedge clk);
+        peer.upgrade_wait = 1;
+        submit(A + 4, 1, 1, 32'h89ab_cdef, 0);
+        while (peer.request != COHERENT_UPGRADE) begin
+            @(negedge clk);
+        end
+        peer.snoop_command = SNOOP_WRITE_FAILED;
+        @(negedge clk);
+        peer.snoop_command = SNOOP_NONE;
+        @(negedge clk);
+        assert (peer.request != COHERENT_UPGRADE && port.writeback_failed && port.writeback_failed_line == A)
+        else begin
+            $fatal(1, "Line lost under an ownership request: request %s, loss %b at %h", peer.request.name(),
+                port.writeback_failed, port.writeback_failed_line);
+        end
+        refill(A, 1);
+        reply(1, 0, 0, 1);
+        submit(A, 0, 0, PATTERN, 1);
+        submit(A + 4, 0, 0, 32'h89ab_cdef, 1);
+    endtask
+
     initial begin
         word_t other;
         reset_cache();
@@ -359,6 +400,8 @@ module nonblocking_cache_tb;
         @(negedge clk);
         @(negedge clk);
         reply(1, 32'h1234);
+
+        failed_supply();
 
         reset_cache();
         submit(C, 1, 0, 0, 0);
