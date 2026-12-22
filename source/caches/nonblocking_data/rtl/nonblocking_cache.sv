@@ -433,12 +433,14 @@ module nonblocking_cache (
     assign accepted = port.valid && port.ready;
     assign immediate = accepted && cached && (usable || absent_store);
 
-    // The request behind the port joins when its outcome differs.
+    // The request behind the port joins when its outcome differs. One for the
+    // port's line waits: a store that needs ownership comes first.
     assign behind_resident = probe_hit &&
         !(installing && behind.addr.idx == evict_set && probe_way == evict_way);
     assign behind_usable = behind_resident && !behind_follows_head &&
         (!behind.write || states[behind.addr.idx][probe_way] != SHARED);
     assign behind_waits = !port.behind || !cached || port.lock || port.posted ||
+        behind.addr[31:LINE_OFFSET_W] == incoming.addr[31:LINE_OFFSET_W] ||
         (installing && (behind.addr[31:LINE_OFFSET_W] == head.access.addr[31:LINE_OFFSET_W] ||
         (behind.write && probe_hit && probe_way == evict_way && behind.addr.idx != evict_set)));
     assign port.behind_hit = accepted && !immediate && !(joins && port.write) && behind_usable && !behind_waits;

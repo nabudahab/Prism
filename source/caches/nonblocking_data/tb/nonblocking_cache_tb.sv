@@ -9,7 +9,8 @@
 // controls every response beat and checks bypass, coalescing, a load behind a
 // posted store that waits for ownership of its line, a store whose line a
 // peer's fabric loses while it waits for ownership, a refill that fails as the
-// line ahead of it installs, full slots,
+// line ahead of it installs, a load behind a store to its shared line,
+// full slots,
 // subword stores, fault fanout, posted losses, uncached IO, reset and, with
 // three or more sets, the request behind the port: a hit beside a missing
 // request behind it takes both, the miss under the hit's id, and a miss beside
@@ -368,6 +369,40 @@ module nonblocking_cache_tb;
         submit(A, 0, 0, posted_second ? PATTERN : 32'h1234_5678, 1);
     endtask
 
+    // A store to shared A on the port and a load of A behind it: the load waits
+    // and returns the stored data.
+    task automatic load_behind_store();
+        reset_cache();
+        peer.shared = 1;
+        submit(A, 0, 0, 0, 0);
+        refill(A, 0);
+        reply(0, PATTERN);
+        peer.upgrade_wait = 1;
+        port.behind = 1;
+        port.behind_address = A;
+        port.valid = 1;
+        port.address = A;
+        port.id = 0;
+        port.write = 1;
+        port.write_data = 32'h1234_5678;
+        @(posedge clk);
+        assert (port.ready && !port.hit && !port.behind_hit && !port.behind_queued)
+        else begin
+            $fatal(1, "Load behind a store that needs ownership: ready %b hit %b, load hit %b data %h", port.ready,
+                port.hit, port.behind_hit, port.behind_data);
+        end
+        @(negedge clk);
+        port.valid = 0;
+        port.behind = 0;
+        while (peer.request != COHERENT_UPGRADE) begin
+            @(negedge clk);
+        end
+        peer.upgrade_wait = 0;
+        @(negedge clk);
+        reply(0, 0, 0, 1);
+        submit(A, 1, 0, 32'h1234_5678, 1);
+    endtask
+
     initial begin
         word_t other;
         reset_cache();
@@ -444,6 +479,7 @@ module nonblocking_cache_tb;
         failed_supply();
         early_failure(1'b0);
         early_failure(1'b1);
+        load_behind_store();
 
         reset_cache();
         submit(C, 1, 0, 0, 0);
