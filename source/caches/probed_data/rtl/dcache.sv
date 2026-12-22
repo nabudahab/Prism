@@ -92,6 +92,12 @@ module dcache #(
         cache_metadata_frame_t [DWAYS-1:0] frames;
     } cache_metadata_set_t;
     cache_metadata_set_t [NUM_SETS-1:0] metadata;
+    // Combinational reads of a variable way go through one of these sets.
+    // Vivado 2025.2's Xsim keeps the old value of metadata[set].frames[way]
+    // when only the way changes.
+    cache_metadata_set_t demand_set; // MEM's set
+    cache_metadata_set_t drain_set; // the queue head's set
+    cache_metadata_set_t writeback_set; // the set of the line being written back
 
     localparam int DATA_INDEX_W = DIDX_W + $clog2(LINE_BEATS); // Set and beat within the line.
     localparam line_beat_t LAST_BEAT = line_beat_t'(LINE_BEATS - 1);
@@ -755,7 +761,7 @@ module dcache #(
             DCACHE_WB_LOW, DCACHE_WB_HIGH: begin
                 memory_request_n.write = 1'b1;
                 memory_request_n.request = COHERENT_WRITEBACK;
-                memory_request_n.address = beat_address(metadata[wb_set].frames[wb_way].tag, wb_set, request_beat);
+                memory_request_n.address = beat_address(writeback_set.frames[wb_way].tag, wb_set, request_beat);
                 memory_request_n.write_data = victim_words[request_beat];
             end
 
@@ -929,6 +935,7 @@ module dcache #(
 
     assign wb_set = flushing ? flush_idx : miss_addr.idx;
     assign wb_way = flushing ? flush_way : victim_way;
+    assign writeback_set = metadata[wb_set];
 
     function automatic word_t merge_store(
             input word_t old_word,
@@ -1461,8 +1468,10 @@ module dcache #(
         .update_way(update_way)
     );
 
-    assign demand_dirty = metadata[addr.idx].frames[demand_victim_way].state == MODIFIED;
-    assign drain_dirty = metadata[head_addr.idx].frames[drain_victim_way].state == MODIFIED;
+    assign demand_set = metadata[addr.idx];
+    assign drain_set = metadata[head_addr.idx];
+    assign demand_dirty = demand_set.frames[demand_victim_way].state == MODIFIED;
+    assign drain_dirty = drain_set.frames[drain_victim_way].state == MODIFIED;
     assign start_dirty = start_demand ? demand_dirty : drain_dirty;
     assign head_tags_ready = service_valid && DIDX_W'(service_index_r >> $clog2(LINE_BEATS)) == head_addr.idx;
     assign head_data_ready = service_valid && service_index_r ==
