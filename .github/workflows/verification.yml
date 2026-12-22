@@ -15,8 +15,6 @@ concurrency:
 env:
   PYTHONPATH: .:verification
   PYTHONDONTWRITEBYTECODE: '1'
-  # Benches of components built from an upstream generator print SKIP.
-  GENERATE: '0'
   CXX: g++-13
   CCACHE_DIR: ${{ github.workspace }}/build/ccache
   CCACHE_COMPILERCHECK: content
@@ -28,6 +26,9 @@ jobs:
     name: ${{ matrix.group }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    # Only the components group runs upstream generators. Others stop or print SKIP at a missing output.
+    env:
+      GENERATE: ${{ matrix.group == 'components' && '1' || '0' }}
     strategy:
       fail-fast: false
       matrix:
@@ -265,6 +266,39 @@ jobs:
         env:
           GROUP: ${{ matrix.group }}
         run: python3 tests/ci_plan.py run --shard "${GROUP#integration-}/3" --jobs 4
+
+      # Generated sources change only with their component's pin and its generator
+      # files. An older cache still serves a pin that did not change, because each
+      # pin has its own directory and the build checks every file's SHA-256.
+      - name: Restore sources from upstream generators
+        id: generated-cache
+        if: matrix.group == 'components'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/upstream
+          key: upstream-${{ hashFiles('source/soc/peripherals/rayflex/component.toml', 'source/soc/peripherals/rayflex/generator/*', 'scripts/build/generator.py') }}
+          restore-keys: upstream-
+
+      - name: Generate the missing sources and check all of them
+        if: matrix.group == 'components'
+        run: |
+          generate='import sys
+          from scripts.build import generator
+          from scripts.build.components import Components
+          for path in sys.argv[1:]:
+              try:
+                  print(*generator.outputs(path, Components().load(path)), sep="\n")
+              except ValueError as error:
+                  sys.exit(str(error))'
+          time git grep -lz '^\[generator\]' -- 'source/*.toml' | xargs -0 python3 -c "$generate"
+
+      # Save before the tests run, so that a failing test keeps the checked sources.
+      - name: Save sources from upstream generators
+        if: matrix.group == 'components' && steps.generated-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/upstream
+          key: ${{ steps.generated-cache.outputs.cache-primary-key }}
 
       - name: Run declared component suites
         if: matrix.group == 'components'
