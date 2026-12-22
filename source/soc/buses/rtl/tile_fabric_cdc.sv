@@ -421,6 +421,11 @@ module tile_fabric_cdc #(
                 grant_valid <= 1'b1;
                 grant_epoch <= rx_head.epoch;
             end
+            // A grant serves one lock, so it cannot match a later epoch that
+            // wraps around to its value.
+            else if (!lock_live) begin
+                grant_valid <= 1'b0;
+            end
 
             // A lookup stays presented until its answer launches; a write
             // failure lasts one cycle.

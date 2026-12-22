@@ -1,7 +1,8 @@
 // Line locks: a lock held across the holder's own line read; a relock of the
 // same line and of another line after one tile cycle low; a lock dropped
-// before its grant and raised again on another line; and a lookup that
-// arrives while a lock waits for a grant the fabric withholds. The tile-side
+// before its grant and raised again on another line; a granted lock followed
+// by more ungranted locks than the bridge's four-bit epoch counts; and a
+// lookup that arrives while a lock waits for a grant the fabric withholds. The tile-side
 // monitor checks on every tile edge that a lock the tile sees granted is in
 // effect at the fabric on the same line. Checks that each relock reaches the
 // fabric as a fall and a rise, that a held lock's own read completes, and
@@ -62,8 +63,21 @@
                     tile_lock(LINE_B);
                     tile_unlock();
 
-                    // A lookup is answered while the lock waits for its grant.
+                    // The grant of LINE_B's lock must not serve a later lock
+                    // whose epoch wraps back to the granted one.
                     lock_needed = 1000;
+                    repeat (20) begin
+                        @(negedge tile_clk);
+                        tile_coherent.lock = 1'b1;
+                        tile_coherent.lock_address = LINE_A;
+                        repeat (3) begin
+                            @(negedge tile_clk);
+                            check(tile_coherent.lock_wait, "ungranted lock took an older lock's grant");
+                        end
+                        tile_coherent.lock = 1'b0;
+                    end
+
+                    // A lookup is answered while the lock waits for its grant.
                     @(negedge tile_clk);
                     tile_coherent.lock = 1'b1;
                     tile_coherent.lock_address = LINE_B;
