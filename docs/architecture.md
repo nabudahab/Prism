@@ -59,6 +59,7 @@ Each setting has one owning file. Edit it there, then follow the
 | Peripheral request routes | Your SoC manifest's peripheral `dma_requests` |
 | SoC instances, board clocks and pin routes | Your system manifest |
 | Device pads and clock-generation hardware | Platform files |
+| How an FPGA architecture builds memories | [Architecture manifest](manifests.md#architecture-manifests) |
 | Application sources and flags | Firmware project |
 
 Peripheral RTL uses logical signals; the system manifest and platform files
