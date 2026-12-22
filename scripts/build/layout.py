@@ -118,11 +118,11 @@ class Layout:
             self.build_root = Path(build_root).resolve()
         self.verify_dir = self.build_root / "verify"
         self.files, self.include_dirs, self.test_dirs = [], [], []
-        self._add(self.config_root, self.config)
+        self._add(self.config_path, self.config)
         for path in self.components.closure(self.assembly_path):
-            self._add(path.parent, self.components.records[path])
+            self._add(path, self.components.records[path])
         for path in self.components.closure(core_path):
-            self._add(path.parent, self.components.records[path])
+            self._add(path, self.components.records[path])
         self.generated = self.build_root / "generated"
         self.generated.mkdir(parents=True, exist_ok=True)
         from scripts.build.isa import configuration
@@ -146,7 +146,7 @@ class Layout:
             _, inputs = manifests.load_inherited(path, manifests.COMPONENT, ())
             self.manifests.extend(inputs)
         for path in list(self.components.order):
-            self._add(path.parent, self.components.records[path])
+            self._add(path, self.components.records[path])
         self.files.append(self.generated / 'soc_peripherals.sv')
         self.manifests.append(ROOT / 'scripts/build/soc.py')
         self.fabric_path = (self.config_root / self.config['fabric']).resolve()
@@ -234,12 +234,12 @@ class Layout:
             self.vendor_files = prepare(self)
             self.files.extend(self.vendor_files)
         for path in self.components.closure(self.fabric_path):
-            self._add(path.parent, self.components.records[path])
+            self._add(path, self.components.records[path])
         self.manifests.extend([*self.components.order, *self.components.inherited_files])
         self.manifests.extend([ROOT / 'scripts/build/components.py', ROOT / 'scripts/build/isa.py',
                                ROOT / 'scripts/build/fabric.py', ROOT / 'scripts/build/dcache.py',
                                ROOT / 'scripts/build/microarchitecture.py'])
-        self._add(self.wrapper_path.parent, self.components.records[self.wrapper_path])
+        self._add(self.wrapper_path, self.components.records[self.wrapper_path])
         if 'core_synthesis' in self.core['entrypoints']:
             self.files.extend(self.components.sources(core_path, 'core_synthesis'))
         # All wrapper sources remain discoverable for direct leaf commands.
@@ -291,7 +291,12 @@ class Layout:
         self.manifests.append(contract)
         return manifests.load(contract, manifests.CHECKS)
 
-    def _add(self, base, data):
+    def _add(self, path, data):
+        """Collect the files and search directories that the manifest at path lists or generates."""
+        base = path.parent
+        if 'generator' in data:
+            from scripts.build.generator import outputs
+            self.files.extend(outputs(path, data))
         self.files.extend((base / p).resolve() for p in data.get("files", []))
         self.include_dirs.extend((base / p).resolve() for p in data.get("include_dirs", []))
         self.test_dirs.extend((base / p).resolve() for p in data.get("test_dirs", []))

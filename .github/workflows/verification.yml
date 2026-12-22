@@ -15,6 +15,8 @@ concurrency:
 env:
   PYTHONPATH: .:verification
   PYTHONDONTWRITEBYTECODE: '1'
+  # Benches of components built from an upstream generator print SKIP.
+  GENERATE: '0'
   CXX: g++-13
   CCACHE_DIR: ${{ github.workspace }}/build/ccache
   CCACHE_COMPILERCHECK: content

@@ -303,6 +303,7 @@ A component may add any keys and TOML values to `[capabilities]`, including nest
 | `entrypoints.<entry>.dependencies` | No | Replaces the component dependency list for that entry |
 | `entrypoints.<entry>.constraints` | No | XDC files a platform entry point adds to its build |
 | `entrypoints.memory_primitive` | Memory primitives | The primitive's module and its one portable source file, which `files` also lists |
+| `[generator]` | No | Upstream program that writes some of the component's Verilog; see [generated sources](#generated-sources) |
 | `[memory_primitives]` | Architecture manifests | Table from each primitive's module name to a source file, or `"portable"`; see [architecture manifests](#architecture-manifests) |
 
 Shared dependencies compile once. Missing files and dependency cycles fail checks.
@@ -360,6 +361,38 @@ script = "../../../verification/check_system_netlist.py"
 system = "../../../verification/configs/system_uart_bridge.toml"
 requires = ["verilator", "riscv-gcc", "vivado"]
 ```
+
+### Generated sources
+
+A component can use Verilog that an upstream project generates from another
+language, as [RayFlex](rayflex.md) does. Its `[generator]` table pins the project,
+the tools and the result, so every build compiles the same Verilog.
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `generator.repository`, `.commit` | Yes | Git repository URL and full 40-digit commit |
+| `generator.host` | Yes | System and machine that the tools run on, such as `linux-x86_64` |
+| `generator.downloads.url`, `.sha256` | Per tool | Address and SHA-256 of a file the commands use |
+| `generator.downloads.unpack` | No | Directory name to unpack a tar archive into |
+| `generator.commands` | Yes | Commands to run in order, each an array of a program and its arguments |
+| `generator.inputs` | No | The component's own files that the commands read |
+| `generator.outputs` | Yes | Table from each generated `.v` or `.sv` file to its SHA-256 |
+| `generator.notices` | Yes | Upstream licence files to keep beside the outputs |
+
+The commands run in an empty directory and find programs only in `/usr/bin`,
+`/bin` and the downloads. An argument can name a location in braces: `{source}` is
+the upstream checkout, `{downloads}` holds the downloaded files, `{output}` takes the
+outputs and `{component}` is the component's directory. An argument that starts with
+`glob:`, such as `glob:{source}/hdl/*.v`, becomes the sorted list of matching files.
+
+The outputs compile before the component's `files`; leave them out of `files` and
+`entrypoints`. Commands that resolve a hardware manifest, including `check`, produce
+them when they are absent.
+
+To move to another upstream revision, change `generator.commit` and any tool
+versions that the project changed, then run the component's suite. It stops
+with the SHA-256 of the new file. Review that file's ports, store the new value in
+`generator.outputs` and run the suite again.
 
 ### Core components
 

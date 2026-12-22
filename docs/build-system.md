@@ -491,6 +491,7 @@ SoC synthesis, GLS and `sim APP=...`. A system's `[clocks]` supplies board clock
 | `YOSYS`, `NEXTPNR_XILINX`, `FASM2FRAMES`, `XC7FRAMES2BIT` | Executables of `TOOLCHAIN=openxc7`; the defaults are `yosys`, `nextpnr-xilinx`, `fasm2frames` and `xc7frames2bit`. Yosys loads the yosys-slang plugin as `slang` |
 | `OPENXC7_DB_ROOT`, `OPENXC7_CHIPDB` | The prjxray-db directory that holds one directory per device family, required for OpenXC7 place and route; and, optionally, a nextpnr-xilinx chip database that replaces the one installed for the board's part |
 | `SPIKE_ROOT`, `SPIKE_LIB` | Spike headers and libraries |
+| `GENERATE` | `0` keeps a build from running an [upstream generator](manifests.md#generated-sources). Benches that need sources not yet generated print `SKIP`, and other commands stop. Default runs it when a build first needs its output |
 | `PIO` | PlatformIO executable for SDK preparation and application Makefiles |
 | `PRISM_VERIFY_ROOT` | Test artifact store. Defaults to `build/verification`. After you change it, each output link moves to the new store on its next run unless a session using the old store holds it |
 | `PRISM_VERIFY_KEEP_MODELS` | `1` retains model compilation intermediates for debugging generated C++ and compiler output |
@@ -518,6 +519,10 @@ build directory, `build/objects/<name>-<hash>/<isa>/`, or
 `configs/duo.toml`. A system action writes to `build/systems/<name>-<hash>`. Each
 hash identifies the manifest path, so two manifests with the same name keep
 separate output.
+
+Sources that an [upstream generator](manifests.md#generated-sources) produces go
+to `build/upstream/<component name>-<hash>/`, which every build in the checkout
+shares. The log beside that directory has the same name and ends in `.log`.
 
 | Verb | SoC output | System output |
 | --- | --- | --- |
