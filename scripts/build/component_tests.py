@@ -510,9 +510,10 @@ def run_tile_default(bench, layout, output, action, values):
     top = bench.top
     private_sources = bench_cases.private_unit_sources(layout, bench.source)
     sources = private_sources or [path for path in layout.files if path.suffix in ('.sv', '.v')]
+    optimization = () if bench.runner.get('optimize', True) else ('-O0', '-O1')
     command = [os.environ.get('VERILATOR', 'verilator'), '--binary', '--timing', '--assert',
                '-Wno-fatal', '--timescale-override', '1ns/1ps', '--build-jobs', str(artifacts.verilator_jobs()),
-               *artifacts.compiler_flags(),
+               *artifacts.compiler_flags(*optimization),
                *layout.verilator_flags(), '--top-module', top, '-I' + str(bench.source.parent),
                *[f'-G{key}={value}' for key, value in layout.bench_parameters(bench.source).items()],
                '-o', 'simulate', *sources, bench.source]

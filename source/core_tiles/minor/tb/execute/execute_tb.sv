@@ -211,8 +211,11 @@ module execute_tb;
         return PROGRAM_BASE + word_t'(4 * index);
     endfunction
 
-    // Micro-op builders. Every micro-op is 4 bytes.
+    // Micro-op builders. Every micro-op is 4 bytes. The tests call them from
+    // hundreds of places, and no_inline_task saves the build from compiling a
+    // copy at each.
     function automatic uop_t base_uop(input uop_kind_t kind, input fu_class_t unit);
+        /* verilator no_inline_task */
         uop_t op;
         op = '0;
         op.valid = 1'b1;
@@ -224,6 +227,7 @@ module execute_tb;
     endfunction
 
     function automatic uop_t alu_rr(input aluop_t operation, input int rd, input int rs1, input int rs2);
+        /* verilator no_inline_task */
         uop_t op;
         op = base_uop(KIND_ALU, FU_INT);
         op.alu_op = operation;
@@ -237,6 +241,7 @@ module execute_tb;
     endfunction
 
     function automatic uop_t alu_ri(input aluop_t operation, input int rd, input int rs1, input word_t imm);
+        /* verilator no_inline_task */
         uop_t op;
         op = base_uop(KIND_ALU, FU_INT);
         op.alu_op = operation;
@@ -265,6 +270,7 @@ module execute_tb;
 
     function automatic uop_t cond_branch(input branch_condition_t condition, input int rs1, input int rs2,
             input word_t offset);
+        /* verilator no_inline_task */
         uop_t op;
         op = base_uop(KIND_BRANCH, FU_INT);
         op.condition = condition;
@@ -298,6 +304,7 @@ module execute_tb;
     endfunction
 
     function automatic uop_t multiply(input mulop_t operation, input int rd, input int rs1, input int rs2);
+        /* verilator no_inline_task */
         uop_t op;
         op = alu_rr(ALU_ADD, rd, rs1, rs2);
         op.kind = KIND_MUL;
@@ -307,6 +314,7 @@ module execute_tb;
     endfunction
 
     function automatic uop_t divide(input divop_t operation, input int rd, input int rs1, input int rs2);
+        /* verilator no_inline_task */
         uop_t op;
         op = alu_rr(ALU_ADD, rd, rs1, rs2);
         op.kind = KIND_DIV;
@@ -317,6 +325,7 @@ module execute_tb;
 
     function automatic uop_t load(input access_size_t size, input logic unsigned_load, input int rd, input int rs1,
             input word_t offset);
+        /* verilator no_inline_task */
         uop_t op;
         op = alu_ri(ALU_ADD, rd, rs1, offset);
         op.kind = KIND_LOAD;
@@ -327,6 +336,7 @@ module execute_tb;
     endfunction
 
     function automatic uop_t store(input access_size_t size, input int rs2, input int rs1, input word_t offset);
+        /* verilator no_inline_task */
         uop_t op;
         op = alu_ri(ALU_ADD, 0, rs1, offset);
         op.kind = KIND_STORE;
@@ -338,6 +348,7 @@ module execute_tb;
     endfunction
 
     function automatic uop_t no_cost(input uop_kind_t kind);
+        /* verilator no_inline_task */
         uop_t op;
         op = base_uop(kind, FU_MISC);
         op.no_cost = 1'b1;
@@ -347,6 +358,7 @@ module execute_tb;
 
     // csrrw/csrrs/csrrc rd, address, rs1
     function automatic uop_t csr(input csr_op_t operation, input int rd, input csridx_t address, input int rs1);
+        /* verilator no_inline_task */
         uop_t op;
         op = no_cost(KIND_CSR);
         op.csr_op = operation;
@@ -361,6 +373,7 @@ module execute_tb;
     endfunction
 
     function automatic uop_t mret();
+        /* verilator no_inline_task */
         uop_t op;
         op = base_uop(KIND_MRET, FU_INT);
         op.serialize_after = 1'b1;

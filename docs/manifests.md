@@ -886,6 +886,7 @@ file that supplies them.
 | `default_assembly` | Selects this bench for assembly `PROGRAM` without `BENCH`. Declare it on one bench in the tile's core suite. |
 | `accepts_latency` | Accepts `+LATENCY`. Defaults to a wait of 2. |
 | `finish_on_wfi` | Supplies `+FINISH_ON_WFI` for direct runs and Spike comparisons |
+| `optimize` | `false` builds the bench's default run in a core or cache suite without C++ optimization. Use it for a bench that takes longer to compile than to simulate. |
 | `gls_scope` | Netlist boundary of the comparison, one of `core`, `tile` or `soc` |
 | `cache_dump` | Supplies the `+CACHE_DUMP` output path for RAM programs |
 | `helpers` | Extra simulation source paths relative to this bench manifest |

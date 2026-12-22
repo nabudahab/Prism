@@ -157,7 +157,7 @@ def bench(path, layout):
     inherited = manifests.read(adjacent).get('runner', {}) if adjacent != path and adjacent.is_file() else {}
     runner = {**inherited, **data.get('runner', {})}
     helper_root = path.parent if 'helpers' in data.get('runner', {}) else adjacent.parent
-    for flag in ('default_assembly', 'accepts_latency', 'finish_on_wfi', 'cache_dump', 'integration_suite'):
+    for flag in ('default_assembly', 'accepts_latency', 'finish_on_wfi', 'cache_dump', 'integration_suite', 'optimize'):
         if flag in runner and type(runner[flag]) is not bool:
             raise ValueError(f'{path}: runner.{flag} must be true or false')
     if 'program' in runner and runner['program'] not in ('assembly', 'c'):

@@ -125,7 +125,7 @@ BENCH_CASE = fields('name case image plusargs max_cycles max_instructions memory
     parameters=Named(), matrix=Named(ANY_VALUE),
     when=BENCH_WHEN, programs=[BENCH_PROGRAM])
 BENCH = fields('name source top memory_latency case', parameters=Named(), cases=[BENCH_CASE], include=None,
-    runner=fields('program default_assembly external_memory_cases accepts_latency finish_on_wfi gls_scope cache_dump helpers integration_suite',
+    runner=fields('program default_assembly external_memory_cases accepts_latency finish_on_wfi gls_scope cache_dump helpers integration_suite optimize',
                   report=fields('required_text line_prefix title')))
 # A file that a bench description's include names: shared case records only.
 BENCH_CASES = fields('', cases=[BENCH_CASE])
