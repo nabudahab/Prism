@@ -141,6 +141,12 @@ module dcache #(
     end
 
     dcache_set_t [NUM_SETS-1:0] cache;
+    // Combinational reads of a variable way go through one of these copies.
+    // Vivado 2025.2's Xsim keeps the old value of cache[set].frames[way] when
+    // only the way changes.
+    dcache_set_t live_set; // the live address's set
+    dcache_set_t outgoing_set; // the set of outgoing_line
+    dline_t outgoing_line; // the line whose next beat a write-back sends
     dcache_state_t state;
     dcache_state_t next_state;
     daddr_t addr;
@@ -173,6 +179,8 @@ module dcache #(
     logic is_writeback;
     logic [INDEX_W-1:0] wb_set;
     logic [WAY_W-1:0] wb_way;
+    logic [INDEX_W-1:0] outgoing_idx;
+    logic [WAY_W-1:0] outgoing_way;
     word_t selected_word;
     word_t shifted_word;
     word_t miss_write_data;
@@ -321,8 +329,6 @@ module dcache #(
     always_comb begin : build_memory_request
         daddr_t refill_address;
         dcache_state_t request_state;
-        logic [INDEX_W-1:0] selected_set;
-        logic [WAY_W-1:0] selected_way;
         logic [BEAT_INDEX_W-1:0] next_beat;
         logic next_last;
         word_t line_base;
@@ -334,7 +340,7 @@ module dcache #(
         next_last = BEATS == 1 || int'(next_beat) == BEATS - 1;
         case (state)
             DCACHE_IDLE: begin
-                request_state = cache[addr.idx].frames[miss_victim].dirty ? FIRST_WB : FIRST_FILL;
+                request_state = live_set.frames[miss_victim].dirty ? FIRST_WB : FIRST_FILL;
                 next_beat = '0;
             end
 
@@ -372,9 +378,6 @@ module dcache #(
             end
         endcase
         refill_address = capture_miss ? addr : miss_addr;
-        selected_set = capture_miss ? addr.idx : wb_set;
-        selected_way = capture_miss ? miss_victim :
-            (capture_flush ? next_flush_way : wb_way);
         memory_request_n = memory_request_r;
         memory_request_n.read = 1'b0;
         memory_request_n.write = 1'b0;
@@ -391,12 +394,11 @@ module dcache #(
             end
 
             DCACHE_WB_LOW, DCACHE_WB_HIGH: begin
-                line_base = {cache[selected_set].frames[selected_way].tag, selected_set, OFFSET_W'(0)};
+                line_base = {outgoing_line.tag, outgoing_idx, OFFSET_W'(0)};
                 memory_request_n.write = 1'b1;
                 memory_request_n.address = cache_beat_address_t'(line_base >> 3) |
                     cache_beat_address_t'(next_beat);
-                memory_request_n.write_data =
-                    cache[selected_set].frames[selected_way].data[2 * next_beat +: 2];
+                memory_request_n.write_data = outgoing_line.data[2 * next_beat +: 2];
             end
 
             // Idle, scan and terminal states issue nothing.
@@ -448,13 +450,19 @@ module dcache #(
             end
         end
     end
-    assign selected_word = cache[addr.idx].frames[hit_way].data[addr.woff];
+    assign live_set = cache[addr.idx];
+    assign selected_word = live_set.frames[hit_way].data[addr.woff];
     assign shifted_word = selected_word >> (8 * addr.boff);
     assign is_fill = state == DCACHE_FILL_LOW || state == DCACHE_FILL_HIGH;
     assign is_writeback = state == DCACHE_WB_LOW || state == DCACHE_WB_HIGH;
     assign last_beat = state == DCACHE_FILL_HIGH || state == DCACHE_WB_HIGH;
     assign wb_set = flushing ? flush_idx : miss_addr.idx;
     assign wb_way = flushing ? flush_way : victim_way;
+    // The first beat launches before the victim or scan way is captured.
+    assign outgoing_idx = capture_miss ? addr.idx : wb_set;
+    assign outgoing_way = capture_miss ? miss_victim : (capture_flush ? next_flush_way : wb_way);
+    assign outgoing_set = cache[outgoing_idx];
+    assign outgoing_line = outgoing_set.frames[outgoing_way];
 
     function automatic word_t merge_store(input word_t old_word,
             input word_t write_data,
@@ -523,7 +531,7 @@ module dcache #(
                 end
                 else if (active && !uncached && !cache_error && !(|hit)) begin
                     next_victim_way = miss_victim;
-                    next_state = cache[addr.idx].frames[miss_victim].dirty ? FIRST_WB : FIRST_FILL;
+                    next_state = live_set.frames[miss_victim].dirty ? FIRST_WB : FIRST_FILL;
                 end
             end
 
