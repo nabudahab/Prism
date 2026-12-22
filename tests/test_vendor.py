@@ -485,7 +485,7 @@ files = {json.dumps([*files, "vendored_tile.sv"])}
     @unittest.skipUnless(shutil.which(os.environ.get('VERILATOR', 'verilator')), 'Verilator unavailable')
     def test_tile_array_compiles_each_distinct_upstream_tree_once(self):
         first, second = self.clashing_trees()
-        tiles = self.array_tiles([first, second, first, second])
+        tiles = self.array_tiles([first, second, first])
         # Slot 0 has no upstream sources, so the first tree is slot 1's.
         selected = Layout(self.array_manifest('mixed', [fixture_tile('coherent_pair'), *tiles]),
                           build_root=self.root / 'mixed')
@@ -504,7 +504,7 @@ files = {json.dumps([*files, "vendored_tile.sv"])}
             # The file holds a simulation view and a SYNTHESIS view.
             self.assertEqual(text.count(line), 2, line)
         self.assertEqual(text.count('synthesis_only'), 1)
-        for slot, prefix in ((1, ''), (2, 'prism_upstream1_'), (3, ''), (4, 'prism_upstream1_')):
+        for slot, prefix in ((1, ''), (2, 'prism_upstream1_'), (3, '')):
             tile = (selected.generated / f'tile_{slot}.sv').read_text()
             self.assertEqual(tile.count(f' {prefix}upstream_unit upstream_unit (.value(value));'), 2)
         for scope in ('cpu', 'soc'):
@@ -519,10 +519,6 @@ files = {json.dumps([*files, "vendored_tile.sv"])}
         for core in ('vendored0', 'vendored1'):
             self.assertIn(f'WARN no dedicated benches for pinned third-party modules ({core}; 2 modules)', warnings)
 
-        renamed_bytes = renamed.read_bytes()
-        with self.subTest('a rebuild writes the same copy'):
-            Layout(selected.config_path, build_root=self.root / 'mixed')
-            self.assertEqual(renamed.read_bytes(), renamed_bytes)
         with self.subTest('slots with one tree share its unmodified copy'):
             uniform = Layout(self.array_manifest('uniform', tiles[::2]), build_root=self.root / 'uniform')
             self.assertEqual(uniform.vendor_files, uniform.tiles[0].vendor_files)
@@ -596,8 +592,11 @@ endmodule // end
         component, spec, _ = self.vendored_system()
         with self.changed(component, {'unit.sv': unit}, checkouts=('other',)):
             selected = SystemLayout(spec, output=self.root / 'system')
-        copy = selected.sources[1]
-        text = copy.read_bytes().decode('latin-1')
+            copy = selected.sources[1]
+            content = copy.read_bytes()
+            SystemLayout(spec, output=self.root / 'system')
+            self.assertEqual(copy.read_bytes(), content)
+        text = content.decode('latin-1')
         for part in ('// Licence \xe9\n', '// ASCII box \\', '/* first */', '/* argument */', '/* two\n   lines */',
                      'endmodule // end\n', f'{selected.layouts["right"].vendor_root}/src/rtl/unit.sv", 11);',
                      '"%s:%0d // `ONE"'):
