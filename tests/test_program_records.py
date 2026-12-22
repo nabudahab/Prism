@@ -320,7 +320,7 @@ class CounterBenchmarkTests(unittest.TestCase):
 
 
 class ProgramRunnerTests(unittest.TestCase):
-    """Exercise single-hart stream and multi-hart RAM checks and their diagnostics."""
+    """Exercise the retirement stream and final RAM checks and their diagnostics."""
 
     def setUp(self):
         (ROOT / 'local').mkdir(exist_ok=True)
@@ -429,17 +429,20 @@ class ProgramRunnerTests(unittest.TestCase):
         self.mocked.final.assert_not_called()
         self.mocked.execute.assert_not_called()
 
-    def test_several_harts_without_records_compare_final_ram_inside_the_bench(self):
+    def test_harts_without_records_compare_final_ram_inside_the_bench(self):
         def simulate(command, log, **options):
             log.write_text('PASS system_tb program\n')
-        work = self.run_program(self.system, self.system_record(), harts=2, records=False, execute=simulate)
-        self.mocked.streams.assert_not_called()
-        self.mocked.final.assert_called_once()
-        command = self.mocked.execute.call_args.args[0]
-        self.assertIn(f'+EXPECTED={work / "spike.hex"}', command)
-        self.assertIn(f'+EXPECTED_MASK={work / "spike.mask"}', command)
-        self.assertNotIn('+TRACE={trace}', command)
-        self.assertFalse(any(str(value).startswith('+LATENCY') for value in command))
+        for harts in (1, 2):
+            with self.subTest(harts=harts):
+                work = self.run_program(self.system, self.system_record(), harts=harts, records=False,
+                                        execute=simulate)
+                self.mocked.streams.assert_not_called()
+                self.mocked.final.assert_called_once()
+                command = self.mocked.execute.call_args.args[0]
+                self.assertIn(f'+EXPECTED={work / "spike.hex"}', command)
+                self.assertIn(f'+EXPECTED_MASK={work / "spike.mask"}', command)
+                self.assertNotIn('+TRACE={trace}', command)
+                self.assertFalse(any(str(value).startswith('+LATENCY') for value in command))
 
     def test_a_multi_hart_mismatch_reports_the_bench_message(self):
         def simulate(command, log, **options):
