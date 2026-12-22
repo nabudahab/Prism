@@ -127,10 +127,11 @@ def module_warnings(modules, benches, covered_by=None):
         shown = source.relative_to(ROOT) if source.is_relative_to(ROOT) else source
         if name + '_tb' in names or (set(covered.get(name, ())) & names):
             continue
-        # vendor.py copies each pinned upstream tree into generated/vendor/<core name>/.
+        # vendor.py copies each pinned upstream tree into generated/vendor/<core name>/. A system
+        # writes its renamed copies into generated/sim/vendor/<core name>/.
         parts = source.parts
-        upstream = next((parts[i + 2] for i in range(len(parts) - 3)
-                         if parts[i:i + 2] == ('generated', 'vendor')), None)
+        upstream = next((parts[i + 1] for i in range(1, len(parts) - 2)
+                         if parts[i] == 'vendor' and 'generated' in parts[max(i - 2, 0):i]), None)
         if upstream is not None:
             thirdparty.setdefault(upstream, set()).add(name)
         else:

@@ -2,9 +2,9 @@
 
 load_system() reads a system TOML (with extends) into the System and Board
 records; SystemLayout validates clocks, routes, drivers and boot services and
-emits isolated SoC RTL, the prism_system top and provenance JSON, and lists
-unmodified upstream sources for direct compilation. Rejects map, route, driver,
-clock, image and upstream-source conflicts."""
+emits isolated SoC RTL, the prism_system top and provenance JSON, and lists the
+upstream sources for direct compilation. Rejects map, route, driver, clock,
+image and upstream-source conflicts."""
 from dataclasses import dataclass, replace
 import hashlib
 import json
@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.build import memory_primitives
 from scripts.build.components import rtl_identifier
 from scripts.build.layout import Layout
-from scripts.build.isolation import check_units, namespace, upstream_units
+from scripts.build.isolation import check_units, namespace, rename_units, upstream_units
 from scripts.build.manifests import write_changed
 from scripts.build.system_uart import UARTBridge
 
@@ -187,12 +187,14 @@ class SystemLayout:
         if set(memory_names) & set(top_names) or len(memory_names) != len(set(memory_names)):
             raise ValueError('External memory port names collide with system ports')
         top_names.extend(memory_names)
-        upstream = {name: layout for name, layout in self.layouts.items() if layout.vendor_files}
-        upstream_sources, self.include_dirs, self.upstream_files, self.upstream_units = [], [], [], set()
-        if upstream:
+        from scripts.build.vendor import distinct, unit_names, write_renamed
+        self.upstream_owners = distinct(self.layouts.values())
+        self.include_dirs, self.upstream_files, self.upstream_units = [], [], set()
+        if self.upstream_owners:
             # A bitstream records every imported build module as an input.
-            from scripts.build.vendor import shared
-            upstream_sources, self.include_dirs, self.upstream_files = shared(upstream)
+            first = self.upstream_owners[0]
+            self.include_dirs = first.vendor_include_dirs
+            self.upstream_files = [first.vendor_root / path for path in first.vendor_tree[2]]
         from scripts.build.system_platform import adc_routes, spi_input
         adapter_io, adapter_routes = adc_routes(self, board)
         for resource in adapter_io:
@@ -285,7 +287,7 @@ class SystemLayout:
                 raise ValueError('A ROM image override conflicts with the selected immutable boot service')
             from scripts.build.system_boot import prepare
             self.boot_services = prepare(self, board)
-        self.sources = [*upstream_sources, *bridge_sources]
+        self.sources = [*bridge_sources]
         from scripts.build.system_uart import render as render_uart_bridges
         # Start with bridge wiring, then expose each clock, logical IO and debug boundary.
         declarations, body = render_uart_bridges(self)
@@ -363,12 +365,15 @@ endmodule
             wrapper_path = self.generated / name / 'wrapper.sv'
             write_changed(wrapper_path, wrapper)
             # Preprocess each layout's Prism sources separately before namespacing their private
-            # design units. References to upstream units keep their names.
+            # design units. References to upstream units use their names in this build.
             sources = [*layout.synthesis_sources(wrapper=False, architecture=self.architecture), wrapper_path]
             prism_sources = [path for path in sources if path not in layout.vendor_files]
             text = self.preprocess(prism_sources, layout.include_dirs, '-P')
-            if name in upstream:
-                self.check_upstream(name, sources, prism_sources, text)
+            if layout.vendor_files:
+                renamed = unit_names(self.check_upstream(name, sources, prism_sources, text),
+                                     layout, self.upstream_owners)
+                self.upstream_units.update(renamed.values())
+                text = rename_units(text, {old: new for old, new in renamed.items() if old != new})
             protected = {'clk', 'n_rst', 'peripheral_clk', 'peripheral_n_rst', 'tile_clk', 'tile_n_rst',
                          'board_n_rst', 'RESTART_APPLICATION', *DEBUG_PORTS, *ports}
             translated, names = namespace(text, f'soc_{name}_', f'prism_instance_{name}', protected)
@@ -432,9 +437,11 @@ endmodule
         top = self.generated / 'prism_system.sv'
         write_changed(top, 'module prism_system(\n' + ',\n'.join(declarations) + '\n);\n' + '\n'.join(body) + '\nendmodule\n')
         self.sources.append(top)
-        if upstream:
+        if self.upstream_owners:
             # Compare upstream names with the names that the other sources compile under.
-            self.check_units('\n'.join(path.read_text('latin-1') for path in self.sources[len(upstream_sources):]))
+            self.check_units('\n'.join(path.read_text('latin-1') for path in self.sources))
+            self.sources = [*first.vendor_files, *write_renamed(
+                self.generated, self.upstream_owners, self.preprocess, self.upstream_flags()), *self.sources]
         write_changed(self.generated / 'manifest.json', json.dumps(record, indent=2) + '\n')
 
     def component_sources(self, components, path, entry):
@@ -457,14 +464,16 @@ endmodule
         return subprocess.run(command, cwd=ROOT, text=True, errors='surrogateescape',
                               capture_output=True, check=True).stdout
 
+    def upstream_flags(self):
+        """Simulation, lint and the inventory use --timing, which defines VERILATOR_TIMING."""
+        return () if self.synthesis else ('--timing',)
+
     def check_upstream(self, name, sources, prism_sources, prism_text):
-        """Find the upstream units and reject a SoC that separate compilation would change."""
+        """Return a SoC's upstream units and reject a SoC that separate compilation would change."""
         layout = self.layouts[name]
-        # Simulation, lint and the inventory use --timing, which defines VERILATOR_TIMING.
-        flags = ['-P'] if self.synthesis else ['-P', '--timing']
-        self.upstream_units = upstream_units(
+        return upstream_units(
             self.preprocess, name, layout.vendor_files, layout.vendor_include_dirs, layout.vendor_root,
-            sources, prism_sources, prism_text, layout.include_dirs, flags)
+            sources, prism_sources, prism_text, layout.include_dirs, ['-P', *self.upstream_flags()])
 
     def check_units(self, text):
         """Reject Prism text that declares an upstream unit, because either could replace the other."""

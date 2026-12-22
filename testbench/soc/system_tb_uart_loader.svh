@@ -107,7 +107,9 @@
             end
 
             n_rst=1;
-            repeat (1000) begin
+            // The ROM sets the UART divider before it can receive. The wait covers
+            // 400 instructions at 50 clocks each, the pace of a bit-serial core.
+            repeat (20000) begin
                 @(negedge clk);
             end
         endtask

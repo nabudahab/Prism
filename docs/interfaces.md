@@ -70,8 +70,9 @@ its own copy of its core's and caches' Prism sources, under slot-prefixed module
 names, with the packages and interfaces that differ between slots made private
 to the slot. `cache_fabric_if`, `coherent_bus_if` and `datapath_report_if` cross
 the slot boundary, so every slot must use identical definitions of them. Slots
-with `[vendor]` sources, such as Hazard3, share one unmodified copy of those
-sources, so their `[vendor]` tables must match. The supplied SoC assembly accepts
+with `[vendor]` sources, such as Hazard3, may use the same or different upstream
+cores; [vendor keys](manifests.md#core-components) describe the copies that the
+build compiles. The supplied SoC assembly accepts
 one tile on any other fabric. A direct-adapter core therefore runs as one tile on
 a fabric such as `direct`, whose [bus master ports](#bus-master-ports) serve DMA
 when the tile's data cache declares `interfaces.coherent`.

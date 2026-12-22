@@ -227,6 +227,7 @@ class Layout:
         self.include_dirs.insert(0, self.generated)
         self.core_inputs = [core_path.parent / f for f in self.core["files"]]
         self.vendor_files = []
+        self.vendor_owners = []
         self.vendor_root = None
         if 'vendor' in self.core:
             from scripts.build.vendor import prepare

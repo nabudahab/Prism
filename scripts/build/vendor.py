@@ -1,7 +1,9 @@
 """Prepare build copies from the Git submodule pinned by a core manifest.
 
 SoC layout calls prepare to copy the pinned HDL tree byte for byte. A tile
-array and a system call shared to choose the one copy that they compile.
+array and a system call distinct to find the different trees that they compile
+together: the first compiles from its byte-for-byte copy, and write_renamed
+writes a copy of each other tree with its design units renamed.
 Verification uses the checkout check to report missing inputs before trying
 to elaborate the core.
 """
@@ -14,6 +16,7 @@ import subprocess
 
 from scripts.build.manifests import write_changed
 from scripts.build import manifests
+from scripts.build.isolation import design_units, preprocess_with_comments, rename_units
 from scripts.build.components import Components, path_list
 
 
@@ -151,8 +154,9 @@ def _sources(spec, pinned, core_path):
 def prepare(layout):
     """Write the selected core's vendor closure and return its compilation units.
 
-    Sets layout.vendor_include_dirs, layout.vendor_root and layout.vendor_tree
-    for shared().
+    Sets layout.vendor_include_dirs, layout.vendor_root and layout.vendor_tree.
+    layout.vendor_owners lists the layouts that hold a compilation's distinct
+    trees, here only this one.
     """
     core_path, core = layout.core_path, layout.core
     spec = core['vendor']
@@ -196,25 +200,67 @@ def prepare(layout):
     layout.vendor_include_dirs = [copies / path for path in includes]
     layout.vendor_root = copies
     layout.vendor_tree = (sources, includes, pinned)
+    layout.vendor_owners = [layout]
     layout.include_dirs.extend(layout.vendor_include_dirs)
     layout.manifests.extend([Path(__file__).resolve(), core_path,
                              *(copies / path for path in pinned if path not in sources)])
     return [copies / source for source in sources]
 
 
-def shared(layouts):
-    """Choose the upstream copy that one compilation uses for every layout.
+def distinct(layouts):
+    """Return the layouts that hold the different upstream trees of one compilation, in order.
 
-    layouts maps a label for each SoC or tile-array slot with an upstream core
-    to its layout. Upstream module, macro and header names apply to the whole
-    compilation, so these layouts need the same pinned files, source order and
-    include directories. Returns the first layout's sources, include
-    directories and complete list of copied files.
+    Trees are equal when their pinned files, source order and include
+    directories match; equal trees compile once.
     """
-    first, layout = next(iter(layouts.items()))
-    for name, other in layouts.items():
-        if other.vendor_tree != layout.vendor_tree:
-            raise ValueError(f'{first} and {name}: one compilation uses one copy of its upstream sources, so their '
-                             '[vendor] HDL trees, source lists and include_dirs must be identical')
-    return (layout.vendor_files, layout.vendor_include_dirs,
-            [layout.vendor_root / path for path in layout.vendor_tree[2]])
+    owners = []
+    for layout in layouts:
+        for owner in layout.vendor_owners:
+            if all(owner.vendor_tree != other.vendor_tree for other in owners):
+                owners.append(owner)
+    return owners
+
+
+def _prefix(index):
+    # Upstream module, macro and header names apply to a whole compilation. The
+    # first tree keeps its names, and the raw Prism sources that use them.
+    return f'prism_upstream{index}_' if index else ''
+
+
+def unit_names(units, layout, owners):
+    """Map upstream units, as layout's Prism text names them, to their names in a build of owners."""
+    names = {}
+    positions = [next(index for index, other in enumerate(owners) if other.vendor_tree == owner.vendor_tree)
+                 for owner in layout.vendor_owners]
+    for unit in units:
+        local = next(index for index in reversed(range(len(positions))) if unit.startswith(_prefix(index)))
+        names[unit] = _prefix(positions[local]) + unit.removeprefix(_prefix(local))
+    return names
+
+
+def write_renamed(generated, owners, preprocess, *views):
+    """Write a preprocessed, renamed copy of every tree after the first; return the copies.
+
+    preprocess(sources, include_dirs, *flags) returns Verilator -E text. Each
+    view is a tuple of its flags: one view is written as it is, and of two the
+    second is for tools that define SYNTHESIS. Preprocessing each tree by
+    itself also keeps its macros and headers apart from the others.
+    """
+    copies = []
+    for index, owner in enumerate(owners[1:], start=1):
+        sources, includes, pinned = owner.vendor_tree
+        texts = []
+        for flags in views:
+            text = preprocess_with_comments(preprocess, owner.vendor_root, pinned, sources, includes, *flags)
+            texts.append(rename_units(text, {unit: _prefix(index) + unit for unit in design_units(text)}))
+        body = texts[0] if len(texts) == 1 else f'`ifdef SYNTHESIS\n{texts[1]}\n`else\n{texts[0]}\n`endif'
+        # Some tools ignore resetall, so default_nettype is also set by itself.
+        reset = '`resetall\n`default_nettype wire\n'
+        # Verilog tools read a .v file with Verilog's keywords.
+        suffix = '.v' if all(source.suffix == '.v' for source in sources) else '.sv'
+        copies.append(write_changed(
+            generated / 'vendor' / owner.core['name'] / f'upstream{index}{suffix}',
+            f'// Generated from the pinned [vendor] sources of core {owner.core["name"]}: preprocessed, with the\n'
+            f'// prefix {_prefix(index)} on each module, interface, package and primitive name.\n'
+            f'{reset}{body}\n{reset}'.encode(errors='surrogateescape')))
+    return copies

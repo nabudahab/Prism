@@ -680,7 +680,7 @@ The `Generated inputs:` directory's `software-target.json` gives the profile eve
 hart implements, `rv32iac_zicsr_zifencei` here, and `prism_harts.h` gives each
 hart's own profile for [code that runs on one hart](firmware.md#code-for-one-harts-isa).
 Each slot compiles its own copy of its core's Prism sources; slots with the same
-`[vendor]` sources share one unmodified copy of them. Restore Singlecycle's ISA:
+[`[vendor]` sources](manifests.md#core-components) share one copy of them. Restore Singlecycle's ISA:
 
 ```sh
 git restore source/core_tiles/singlecycle/core.toml
