@@ -20,7 +20,8 @@
 //     subsequent write-back beat), LOCK {lock, lock_address, epoch} and ANSWER
 //     {snoop_response, snoop_line, the tile's current request}. The fabric
 //     half takes every message on arrival, so a snoop answer never waits
-//     behind a request.
+//     behind a request. The tile half also sends ANSWER once its tile has
+//     handled SNOOP_WRITE_FAILED.
 //   D channel, fabric to tile: BEAT {error, data, shared}, UPGRADE_GRANT,
 //     LOCK_GRANT {epoch} and SNOOP {command, address}, in fabric order through
 //     a QUEUE_DEPTH queue. The tile half handles them strictly in that order,
@@ -32,7 +33,8 @@
 // holds data_write low after each nonfinal completion until NEXT_BEAT.
 // The fabric must declare paced_line_beats. The bridge holds
 // SNOOP_PENDING until ANSWER, then replaces its request with the answer's
-// copy on that edge, the only edge where a request can be withdrawn. A lock
+// copy on that edge. SNOOP_WRITE_FAILED withdraws the request at once, and
+// the next ANSWER presents the tile's current one. A lock
 // that changes epoch while held falls for at least one clk before it rises.
 // Tile half (the bus-side guarantees dcache.sv checks): no snoop between the
 // beats of a line, at least one SNOOP_NONE tile_clk cycle after each
@@ -230,6 +232,8 @@ module tile_fabric_cdc #(
     data_state_t data_state;
     line_kind_t line_kind; // shape of the request the fabric half holds
     line_beat_t tile_beat_index; // Position of the next completion in the line.
+    logic failure_handling; // the tile acts on SNOOP_WRITE_FAILED in this cycle
+    logic resend; // the fabric half awaits the request that follows a write failure
     localparam line_beat_t LAST_BEAT = line_beat_t'(LINE_BEATS - 1);
 
     coherent_request_t tile_request;
@@ -311,7 +315,7 @@ module tile_fabric_cdc #(
     assign lookup_presented = snoop_command == SNOOP_READ || snoop_command == SNOOP_INVALIDATE;
     assign answer_ready = lookup_presented && tile_coherent.snoop_response != SNOOP_PENDING;
     assign snoop_load = COHERENT && rx_valid && rx_head.kind == RX_SNOOP && snoop_command == SNOOP_NONE &&
-        quiet && !line_open;
+        quiet && !line_open && !resend;
     assign lock_live = tile_coherent.lock && lock_seen;
     assign lock_dirty = lock_live != sent_lock || (lock_live && lock_epoch != sent_epoch);
 
@@ -344,7 +348,7 @@ module tile_fabric_cdc #(
             response: tile_coherent.snoop_response, line: tile_coherent.snoop_line};
         tx_launch = 1'b0;
         if (!tx_busy) begin
-            if (COHERENT && answer_ready) begin
+            if (COHERENT && (answer_ready || resend)) begin
                 tx_next.kind = TX_ANSWER;
                 tx_launch = 1'b1;
             end
@@ -356,7 +360,8 @@ module tile_fabric_cdc #(
                 tx_next.kind = TX_NEXT_BEAT;
                 tx_launch = 1'b1;
             end
-            else if (data_state == DATA_IDLE && tile_active && snoop_command == SNOOP_NONE) begin
+            else if (data_state == DATA_IDLE && tile_active && snoop_command == SNOOP_NONE &&
+                    !failure_handling) begin
                 tx_launch = 1'b1;
             end
         end
@@ -379,6 +384,8 @@ module tile_fabric_cdc #(
             snoop_command <= SNOOP_NONE;
             snoop_address <= '0;
             quiet <= 1'b0;
+            failure_handling <= 1'b0;
+            resend <= 1'b0;
             lock_seen <= 1'b0;
             lock_epoch <= '0;
             sent_lock <= 1'b0;
@@ -421,6 +428,11 @@ module tile_fabric_cdc #(
                 grant_valid <= 1'b1;
                 grant_epoch <= rx_head.epoch;
             end
+            // A grant serves one lock, so it cannot match a later epoch that
+            // wraps around to its value.
+            else if (!lock_live) begin
+                grant_valid <= 1'b0;
+            end
 
             // A lookup stays presented until its answer launches; a write
             // failure lasts one cycle.
@@ -431,6 +443,16 @@ module tile_fabric_cdc #(
             end
             else if (snoop_command == SNOOP_WRITE_FAILED || (tx_launch && tx_next.kind == TX_ANSWER)) begin
                 snoop_command <= SNOOP_NONE;
+            end
+
+            // The tile's request is final on the second edge after the
+            // failure command; the answer then carries it.
+            failure_handling <= snoop_command == SNOOP_WRITE_FAILED;
+            if (failure_handling) begin
+                resend <= 1'b1;
+            end
+            else if (tx_launch && tx_next.kind == TX_ANSWER) begin
+                resend <= 1'b0;
             end
 
             // Request tracking. An answer replaces whatever the fabric half
@@ -498,6 +520,8 @@ module tile_fabric_cdc #(
     logic lookup_command;
     logic tile_live; // the tile half has sent a message since tile_in_reset
     logic forward; // snoops go to the tile half
+    logic write_failure; // SNOOP_WRITE_FAILED enters the queue on this edge
+    logic resync; // requests launched before the tile saw a write failure are void
 
     rx_message_t queue[QUEUE_DEPTH];
     localparam int COUNT_W = $clog2(QUEUE_DEPTH + 1);
@@ -530,6 +554,8 @@ module tile_fabric_cdc #(
     assign lookup_command = fabric_coherent.snoop_command == SNOOP_READ ||
         fabric_coherent.snoop_command == SNOOP_INVALIDATE;
     assign forward = !tile_in_reset || tile_live;
+    assign write_failure = COHERENT && forward && fabric_coherent.snoop_command == SNOOP_WRITE_FAILED &&
+        previous_command != SNOOP_WRITE_FAILED;
 
     if (COHERENT) begin : coherent_fabric
         assign fabric_coherent.request = fabric_state == FABRIC_IDLE ? COHERENT_NONE : presented.request;
@@ -562,8 +588,7 @@ module tile_fabric_cdc #(
             push = 1'b1;
             pushed.kind = RX_UPGRADE_GRANT;
         end
-        else if (COHERENT && forward && ((lookup_command && !lookup_active) ||
-                (fabric_coherent.snoop_command == SNOOP_WRITE_FAILED && previous_command != SNOOP_WRITE_FAILED))) begin
+        else if (write_failure || (COHERENT && forward && lookup_command && !lookup_active)) begin
             push = 1'b1;
             pushed.kind = RX_SNOOP;
             pushed.command = fabric_coherent.snoop_command;
@@ -600,6 +625,7 @@ module tile_fabric_cdc #(
             answer <= SNOOP_MISS;
             answer_line <= '0;
             previous_command <= SNOOP_NONE;
+            resync <= 1'b0;
             tile_live <= 1'b0;
             queue_count <= '0;
             for (int entry = 0; entry < QUEUE_DEPTH; entry++) begin
@@ -627,8 +653,20 @@ module tile_fabric_cdc #(
             // Request state. Completions advance it; REQUEST, NEXT_BEAT and
             // ANSWER replace it. The bus contracts keep the two apart: the
             // tile sends a request only after its completions, and a snoop
-            // reaches this requester only between its transactions.
-            if (message_valid && message.kind inside {TX_REQUEST, TX_ANSWER}) begin
+            // reaches this requester only between its transactions. A write
+            // failure voids the request held here and any still on its way,
+            // because the tile may withdraw them; ANSWER ends that.
+            if (write_failure) begin
+                presented <= '0;
+                fabric_state <= FABRIC_IDLE;
+                resync <= 1'b1;
+            end
+            else if (message_valid && message.kind == TX_ANSWER) begin
+                presented <= message.beat;
+                fabric_state <= message_active ? FABRIC_ACTIVE : FABRIC_IDLE;
+                resync <= 1'b0;
+            end
+            else if (message_valid && message.kind == TX_REQUEST && !resync) begin
                 presented <= message.beat;
                 fabric_state <= message_active ? FABRIC_ACTIVE : FABRIC_IDLE;
             end
@@ -700,7 +738,7 @@ module tile_fabric_cdc #(
                     answer <= SNOOP_MISS;
                 end
             end
-            if (COHERENT && message_valid && message.kind == TX_ANSWER) begin
+            if (COHERENT && message_valid && message.kind == TX_ANSWER && !resync) begin
                 answered <= lookup_active;
                 answer <= message.response;
                 answer_line <= message.line;

@@ -89,7 +89,8 @@ module atomic_snoop_bus #(
         TRANSFER_HIGH,
         DRAIN_LOW,      // A MODIFIED holder's line reaches memory ahead of a masked beat.
         DRAIN_HIGH,
-        LOCK            // The owner's line lock takes effect.
+        LOCK,           // The owner's line lock takes effect.
+        SETTLE          // The supplier of a line that failed to reach memory updates its request.
     } state_t;
 
     state_t state;
@@ -189,7 +190,7 @@ module atomic_snoop_bus #(
     beat_t response_data;
     beat_t target_data;
 
-    assign phase_active = state != IDLE && state != SNOOP && state != LOCK;
+    assign phase_active = !(state inside {IDLE, SNOOP, LOCK, SETTLE});
     assign transfer_phase = state inside {TRANSFER_LOW, TRANSFER_HIGH};
     assign supply_phase = state inside {FLUSH_LOW, FLUSH_HIGH, TRANSFER_LOW, TRANSFER_HIGH};
     assign memory_beat = REGISTERED_REQUEST ? request_r : selected_beat;
@@ -688,7 +689,7 @@ module atomic_snoop_bus #(
                     else begin
                         data_complete = 1'b1;
                         data_error = target_error;
-                        next_state = end_memory_transfer ? IDLE : next_flush;
+                        next_state = target_error ? SETTLE : (last_beat ? IDLE : next_flush);
                     end
                 end
             end
@@ -711,7 +712,7 @@ module atomic_snoop_bus #(
                         write_failed = 1'b1;
                         data_complete = 1'b1;
                         data_error = 1'b1;
-                        next_state = IDLE;
+                        next_state = SETTLE;
                     end
                     else begin
                         next_state = last_beat ? UNCACHED : next_drain;
@@ -721,6 +722,12 @@ module atomic_snoop_bus #(
 
             // The lock registers on this edge; no beat runs.
             LOCK: begin
+                next_state = IDLE;
+            end
+
+            // The supplier samples SNOOP_WRITE_FAILED on the edge that enters
+            // this state, so its request is final when IDLE arbitrates.
+            SETTLE: begin
                 next_state = IDLE;
             end
 
@@ -848,7 +855,7 @@ module atomic_snoop_bus #(
         (!$onehot0(dirty_holders) || (dirty_found && (clean_found || owner_request == BUS_UPGRADE)));
 
     always @(posedge clk) begin
-        if (n_rst && state != IDLE && state != FETCH && state != LOCK) begin
+        if (n_rst && !(state inside {IDLE, FETCH, LOCK, SETTLE})) begin
             assert (requests[owner] != BUS_IDLE && requests[owner] == owner_request)
             else begin
                 $fatal(1, "Requester %0d changes its request kind during its own transaction", owner);

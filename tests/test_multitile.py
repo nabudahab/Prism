@@ -26,6 +26,7 @@ from scripts.build.layout import Layout
 from scripts.build.multitile import module_sources
 from scripts.build.software import target_description
 from tests.soc_inputs import fixture_board, fixture_input, fixture_path, fixture_tile, soc_text
+from tests.source_gate import require_socs
 from tests.tile_inputs import transport_for
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -304,6 +305,7 @@ class MultitileTests(unittest.TestCase):
 
     def test_bitstream_inputs_list_the_sources_of_every_slot(self):
         from scripts import workflow
+        require_socs(fixture_path('mixed_cores'))
         selected = self.selected(fixture_path('mixed_cores'))
         cores = [set(map(str, tile.core_inputs)) for tile in selected.tiles]
         self.assertTrue(cores[1] - cores[0], 'the fixture gives its slots different cores')
