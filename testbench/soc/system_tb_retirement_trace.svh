@@ -1,6 +1,6 @@
 // Retirement trace shared by the program and coherent workload fixtures of system_tb.
 // +TRACE=<path> receives every valid retirement record and trap entry of every
-// hart, in the order the harts' reports publish them: a record is sampled 2 ns
+// hart, in the order the harts' reports publish them: a record is sampled 1 ns
 // after its hart's falling tile_clk edge, and records sampled at the same time
 // follow ascending hart number. The writer runs 1 ns after a sample and writes
 // only records sampled before that time, so tile clocks of different periods
@@ -12,7 +12,7 @@
 // Run: make sim configs/duo.toml BENCH=system_tb CASE=coherent_parallel
             string retirement_trace_path;
             int retirement_trace = 0; // file descriptor; 0 without +TRACE
-            bit [NUM_HARTS-1:0] saw_hart_halt;
+            bit [NUM_HARTS-1:0] saw_hart_halt; // terminal record queued when tracing
             // Monitors append at their sample time, so the queues stay in sampling order.
             datapath_report_pkg::retirement_t retirement_queue[$];
             int retirement_hart[$];
@@ -100,7 +100,7 @@
 
             for (genvar hart = 0; hart < NUM_HARTS; hart++) begin : retirement_trace_monitor
                 always @(negedge tile_clk[hart]) begin
-                    #2;
+                    #1; // After reports that publish on the falling edge settle.
                     if (n_rst) begin
                         for (int lane = 0; lane < $size(`PRISM_TRACE_REPORTS[hart].retired); lane++) begin
                             if (`PRISM_TRACE_REPORTS[hart].retired[lane].valid) begin

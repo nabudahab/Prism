@@ -266,7 +266,7 @@
 
     always @(negedge tile_clk[0]) begin
         retirement_t entry;
-        #2; // After falling-edge reports settle and hart_traces records this edge.
+        #2; // After retirement_trace_monitor samples this edge at 1 ns.
         if (n_rst) begin
             cycles++;
             // Base's MEM stall, when probed, replaces the channel count of data
@@ -316,10 +316,11 @@
                     end
                 end
             end
-            // halted covers cleanup on every hart. Retirement checks also
-            // require every hart's terminal record from the report stream.
+            // halted covers cleanup on every hart. Retirement checks also wait for
+            // retirement_trace_monitor to queue every hart's terminal record,
+            // because retirement_trace_finish() closes the trace.
             if (system_tb.program_mode.halted &&
-                (!CHECK_RETIREMENT || (NUM_HARTS == 1 ? saw_halt : (&saw_hart_halt)))) begin
+                (!CHECK_RETIREMENT || (&saw_hart_halt))) begin
                 if (interrupt_schedule_enabled) begin
                     check_interrupt_schedule();
                 end
