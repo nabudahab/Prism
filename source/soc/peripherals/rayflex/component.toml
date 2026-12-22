@@ -1,0 +1,258 @@
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+# Register semantics and firmware obligations: docs/rayflex.md.
+name = "rayflex"
+dependencies = ["../../contracts.toml"]
+include_dirs = ["rtl"]
+files = ["rtl/rayflex.sv"]
+test_dirs = ["tb"]
+unit_tests = ["rayflex_tb"]
+# Decoded register extent; the base must satisfy address_alignment below.
+register_bytes = 120
+address_alignment = 128
+
+[[bench_roles]]
+name = "rayflex"
+pins = {}
+
+[interfaces]
+mmio = "prism_mmio64_v1"
+software = "prism_rayflex_registers_v1"
+
+[entrypoints.peripheral]
+top = "rayflex"
+files = ["rtl/rayflex.sv"]
+
+# RayFlex's floating-point stages take up to 25 ns on the Nexys Video's Artix-7.
+[peripheral_clock]
+min_hz = 1
+max_hz = 33333334
+
+[interrupt]
+interface = "prism_level_irq_v1"
+port = "irq"
+kind = "external"
+
+# The SoC's fabric must offer a master port with this interface.
+[bus_master]
+interface = "prism_mmio64_v1"
+port = "memory"
+
+[capabilities]
+operations = ["ray_box_4", "ray_triangle"]
+number_format = "ieee754_binary32"
+address_bits = 32
+count_bits = 32
+bus_master = true
+# Coherence comes from the fabric, which snoops every master beat in a cacheable region.
+hardware_coherent = "fabric"
+interrupt = "completion_and_error"
+evidence = ["rtl/rayflex.sv", "tb/rayflex_tb.sv"]
+
+# RayFlex (BSD-3-Clause) with Berkeley HardFloat (BSD-3-Clause), built from Chisel.
+# The build compiles the pinned sources with generator/Generate.scala.
+[generator]
+repository = "https://github.com/purdue-aalp/rayflex"
+commit = "de9d80c1e1a0a3a1d776f265bfe224b8eea0e183"
+host = "linux-x86_64"
+inputs = ["generator/Generate.scala"]
+# HardFloat's licence is the leading comment of each of its files.
+notices = ["LICENSE.txt", "external/hardfloat/src/main/scala/AddRecFN.scala"]
+commands = [
+  ["mkdir", "classes"],
+  ["{downloads}/java/jdk-17.0.21.1+2-jre/bin/java", "-Xss8m", "-cp", "{downloads}/*", "scala.tools.nsc.Main",
+   "-nowarn", "-language:reflectiveCalls", "-Xplugin:{downloads}/chisel-plugin_2.13.8-5.0.0.jar",
+   "-cp", "{downloads}/*", "-d", "classes", "glob:{source}/src/main/scala/**/*.scala",
+   "glob:{source}/external/hardfloat/src/main/scala/*.scala", "{component}/generator/Generate.scala"],
+  ["env", "PATH={downloads}/firtool/firtool-1.40.0/bin:/usr/bin:/bin",
+   "{downloads}/java/jdk-17.0.21.1+2-jre/bin/java", "-cp", "classes:{downloads}/*", "Generate", "{output}"],
+]
+downloads = [
+  { url = "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jre_x64_linux_hotspot_17.0.21.1_2.tar.gz", sha256 = "5a092a0bc21de4c3d855480edd7945be9cfe157b38cdb84dac280511893bb009", unpack = "java" },
+  { url = "https://github.com/llvm/circt/releases/download/firtool-1.40.0/firrtl-bin-ubuntu-20.04.tar.gz", sha256 = "9a090bf1a6033a1683482bcf3cb89a9585541cdfeb4eff0f6ea7c8e9ecc1dd98", unpack = "firtool" },
+  { url = "https://repo1.maven.org/maven2/com/github/nscala-time/nscala-time_2.13/2.22.0/nscala-time_2.13-2.22.0.jar", sha256 = "7fcdf69482982f0dd3f48b7dac27f091e3f1e3cb80eae4c7ac73890d51095c9c" },
+  { url = "https://repo1.maven.org/maven2/com/github/scopt/scopt_2.13/3.7.1/scopt_2.13-3.7.1.jar", sha256 = "6592cd15368f6e26d1d73f81ed5bc93cf0dea713b8b2936a8f2f0edd3b392820" },
+  { url = "https://repo1.maven.org/maven2/com/lihaoyi/geny_2.13/0.7.1/geny_2.13-0.7.1.jar", sha256 = "fc01dab696f7b84ba5ac28bbf2e60d8bcbd9ab96717e50fdbeb4e8acf3452a56" },
+  { url = "https://repo1.maven.org/maven2/com/lihaoyi/os-lib_2.13/0.8.1/os-lib_2.13-0.8.1.jar", sha256 = "5036c31a889a702a107f30124efb5fd8ca462818723db001e96494c4360ff96f" },
+  { url = "https://repo1.maven.org/maven2/com/lihaoyi/ujson_2.13/2.0.0/ujson_2.13-2.0.0.jar", sha256 = "21fa44570919e40d1d2c2e4bd81fada751c41cd0454fb56ba94db9c6a8e9b775" },
+  { url = "https://repo1.maven.org/maven2/com/lihaoyi/upack_2.13/2.0.0/upack_2.13-2.0.0.jar", sha256 = "156fb9e2f67ca9bfb9c01b1480e85a45fe69f62f279222e09c8e77c67c1127eb" },
+  { url = "https://repo1.maven.org/maven2/com/lihaoyi/upickle-core_2.13/2.0.0/upickle-core_2.13-2.0.0.jar", sha256 = "be2180a140bfb0bf54b661f600042dc8b6986f704ba86d0f76e12010c0d8f108" },
+  { url = "https://repo1.maven.org/maven2/com/lihaoyi/upickle-implicits_2.13/2.0.0/upickle-implicits_2.13-2.0.0.jar", sha256 = "9bc804610cab6b1c1b82404200548782e283a305e93adaa9bf73dcd49708e390" },
+  { url = "https://repo1.maven.org/maven2/com/lihaoyi/upickle_2.13/2.0.0/upickle_2.13-2.0.0.jar", sha256 = "e372ec234360a794eca87124a52a7bfbea4c13556ba3c5eada5243733b6bb77f" },
+  { url = "https://repo1.maven.org/maven2/com/thoughtworks/paranamer/paranamer/2.8/paranamer-2.8.jar", sha256 = "688cb118a6021d819138e855208c956031688be4b47a24bb615becc63acedf07" },
+  { url = "https://repo1.maven.org/maven2/io/github/alexarchambault/data-class_2.13/0.2.5/data-class_2.13-0.2.5.jar", sha256 = "debdf4eca3430173c5af8300276e194437b2c6c6608aca3a285fd3d98be54ce7" },
+  { url = "https://repo1.maven.org/maven2/joda-time/joda-time/2.10.1/joda-time-2.10.1.jar", sha256 = "d269671656767e05a58dd634cbafc36ed70d417220b058d11c0d88dfd281616d" },
+  { url = "https://repo1.maven.org/maven2/net/jcazevedo/moultingyaml_2.13/0.4.2/moultingyaml_2.13-0.4.2.jar", sha256 = "a304da2389f760f1a36513d8b10ba546d50243cf0b94415ea2a76906114d7197" },
+  { url = "https://repo1.maven.org/maven2/org/apache/commons/commons-lang3/3.12.0/commons-lang3-3.12.0.jar", sha256 = "d919d904486c037f8d193412da0c92e22a9fa24230b9d67a57855c5c31c7e94e" },
+  { url = "https://repo1.maven.org/maven2/org/apache/commons/commons-text/1.10.0/commons-text-1.10.0.jar", sha256 = "770cd903fa7b604d1f7ef7ba17f84108667294b2b478be8ed1af3bffb4ae0018" },
+  { url = "https://repo1.maven.org/maven2/org/chipsalliance/chisel-plugin_2.13.8/5.0.0/chisel-plugin_2.13.8-5.0.0.jar", sha256 = "6ee983658969da09162e3210694df376755934655dc192772fb8cc51caf6ffd2" },
+  { url = "https://repo1.maven.org/maven2/org/chipsalliance/chisel_2.13/5.0.0/chisel_2.13-5.0.0.jar", sha256 = "c92e75ca71d6a81d658f08a52f434a6cd16ce2ef7c64311cbdca896e4d977c1a" },
+  { url = "https://repo1.maven.org/maven2/org/joda/joda-convert/2.2.0/joda-convert-2.2.0.jar", sha256 = "6d9c8050943dce3e6e6cfb028a7cbd5fd46555c7edf89bf0d829061ff5d2ade6" },
+  { url = "https://repo1.maven.org/maven2/org/json4s/json4s-ast_2.13/4.0.6/json4s-ast_2.13-4.0.6.jar", sha256 = "c9fa3c4799615ebf299f616e4817efd16dcff341e1ee04e51e741d8add68bb43" },
+  { url = "https://repo1.maven.org/maven2/org/json4s/json4s-core_2.13/4.0.6/json4s-core_2.13-4.0.6.jar", sha256 = "7f7a6b7802a05d75a7612d0f5c54832bd473a7c60118192713f45d80d1d51e71" },
+  { url = "https://repo1.maven.org/maven2/org/json4s/json4s-native-core_2.13/4.0.6/json4s-native-core_2.13-4.0.6.jar", sha256 = "e51e542f5c5ef25495918dfe15bfebb417cee6a56f13b188e8088f2d50df1c65" },
+  { url = "https://repo1.maven.org/maven2/org/json4s/json4s-native_2.13/4.0.6/json4s-native_2.13-4.0.6.jar", sha256 = "f7089df299f43c6f76cfa2876d3a9cf9fd4d983e952f6ecfe11ed4b5f129e0c6" },
+  { url = "https://repo1.maven.org/maven2/org/json4s/json4s-scalap_2.13/4.0.6/json4s-scalap_2.13-4.0.6.jar", sha256 = "4ff2f359e2a6595d7b709ca1de43ed6da8c2cf67fe8b78f334e10f27c21c4361" },
+  { url = "https://repo1.maven.org/maven2/org/scala-lang/modules/scala-parallel-collections_2.13/1.0.4/scala-parallel-collections_2.13-1.0.4.jar", sha256 = "68f266c4fa37cb20a76e905ad940e241190ce288b7e4a9877f1dd1261cd1a9a7" },
+  { url = "https://repo1.maven.org/maven2/org/scala-lang/scala-compiler/2.13.8/scala-compiler-2.13.8.jar", sha256 = "b248cb6f390ee8bceb912af3da471146fdf003702a173d750f986b1d4a3362e6" },
+  { url = "https://repo1.maven.org/maven2/org/scala-lang/scala-library/2.13.8/scala-library-2.13.8.jar", sha256 = "a0882b82514190c2bac7d1a459872a75f005fc0f3e88b2bc0390367146e35db7" },
+  { url = "https://repo1.maven.org/maven2/org/scala-lang/scala-reflect/2.13.8/scala-reflect-2.13.8.jar", sha256 = "fdfbcc92e87f424578b303bcb47e0f55fee990c4b6da0006c9e75879d1e442e4" },
+  { url = "https://repo1.maven.org/maven2/org/yaml/snakeyaml/1.26/snakeyaml-1.26.jar", sha256 = "d87d607e500885356c03c1cae61e8c2e05d697df8787d5aba13484c2eb76a844" },
+]
+
+[generator.outputs]
+"UnifiedDatapath.sv" = "0a07a646fbd8a75aa8e98b5308075ad6dc2c1656ce3df565178a8707b2dff0cb"
+
+[[registers]]
+name = "control"
+offset = 0
+access = "rw"
+[registers.fields]
+enable = { lsb = 0, width = 1 }
+triangle = { lsb = 1, width = 1 }
+
+[[registers]]
+name = "status"
+offset = 4
+# The rw schema encodes read/W1C access; BUSY is read-only.
+access = "rw"
+[registers.fields]
+busy = { lsb = 0, width = 1 }
+done = { lsb = 1, width = 1 }
+read_error = { lsb = 2, width = 1 }
+write_error = { lsb = 3, width = 1 }
+configuration_error = { lsb = 4, width = 1 }
+
+[[registers]]
+name = "source"
+offset = 8
+access = "rw"
+[registers.fields]
+address = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "destination"
+offset = 12
+access = "rw"
+[registers.fields]
+address = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "count"
+offset = 16
+access = "rw"
+[registers.fields]
+records = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "irq_enable"
+offset = 20
+access = "rw"
+[registers.fields]
+completion = { lsb = 0, width = 1 }
+
+[[registers]]
+name = "irq_pending"
+offset = 24
+access = "ro"
+[registers.fields]
+completion = { lsb = 0, width = 1 }
+
+[[registers]]
+name = "origin_x"
+offset = 64
+access = "rw"
+[registers.fields]
+value = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "origin_y"
+offset = 68
+access = "rw"
+[registers.fields]
+value = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "origin_z"
+offset = 72
+access = "rw"
+[registers.fields]
+value = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "direction_x"
+offset = 76
+access = "rw"
+[registers.fields]
+value = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "direction_y"
+offset = 80
+access = "rw"
+[registers.fields]
+value = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "direction_z"
+offset = 84
+access = "rw"
+[registers.fields]
+value = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "inverse_x"
+offset = 88
+access = "rw"
+[registers.fields]
+value = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "inverse_y"
+offset = 92
+access = "rw"
+[registers.fields]
+value = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "inverse_z"
+offset = 96
+access = "rw"
+[registers.fields]
+value = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "extent"
+offset = 100
+access = "rw"
+[registers.fields]
+value = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "shear_x"
+offset = 104
+access = "rw"
+[registers.fields]
+value = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "shear_y"
+offset = 108
+access = "rw"
+[registers.fields]
+value = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "shear_z"
+offset = 112
+access = "rw"
+[registers.fields]
+value = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "axes"
+offset = 116
+access = "rw"
+[registers.fields]
+x = { lsb = 0, width = 2 }
+y = { lsb = 2, width = 2 }
+z = { lsb = 4, width = 2 }

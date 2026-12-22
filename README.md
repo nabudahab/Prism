@@ -31,6 +31,7 @@ Prism supplies four cores, Base, Singlecycle, Hazard3 and SERV; [Choose a core](
 | Use built-in peripherals | [Timer, interrupts, GPIO, UART, SPI and PWM](docs/peripherals.md), [onboard buttons](docs/nexys_video_quickstart.md#4-edit-your-hardware) |
 | Use other peripherals | [I2C](docs/i2c.md), [QSPI](docs/qspi.md), [watchdog](docs/watchdog.md), [ADC](docs/adc.md) |
 | Copy RAM and send UART data with DMA | [DMA](docs/dma.md) |
+| Test rays against boxes and triangles in hardware | [RayFlex](docs/rayflex.md) |
 | Add a peripheral | [PWM walkthrough](docs/integration.md) |
 | Build firmware and upload it | [Firmware](docs/firmware.md), [UART upload](docs/uart_upload.md) |
 | Build hardware for a Nexys Video or RealDigital Urbana, or port a board | [FPGA](docs/fpga.md) |
@@ -44,6 +45,7 @@ Prism supplies four cores, Base, Singlecycle, Hazard3 and SERV; [Choose a core](
 Prism is distributed under the terms in [LICENSE](LICENSE).
 [Hazard3](docs/hazard3.md), which Prism fetches as a submodule, keeps its own Apache-2.0 licence.
 [SERV](docs/serv.md), also a submodule, keeps its own ISC licence.
+[RayFlex](docs/rayflex.md#connect-it-to-board-pins), which the build fetches for a SoC that uses it, keeps its own BSD 3-Clause licence.
 The Nexys Video pin constraints keep Digilent's [MIT licence](source/platform/nexys_video/pins/LICENSE).
 The Urbana pin constraints list their RealDigital sources in [their notice](source/platform/urbana/pins/LICENSE).
 The [LiteDRAM integration](source/platform/nexys_video/litedram/README.md)
