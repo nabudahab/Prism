@@ -1,0 +1,9 @@
+# Read-only memory with a clocked read. Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "block_rom"
+files = ["rtl/block_rom.sv"]
+test_dirs = ["tb"]
+unit_tests = ["block_rom_tb"]
+
+[entrypoints.memory_primitive]
+top = "block_rom"
+files = ["rtl/block_rom.sv"]
