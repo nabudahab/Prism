@@ -11,7 +11,7 @@ execute() runs one command with a deadline, keeps the last LOG_LIMIT bytes of
 its output and stops it when the store exceeds PRISM_VERIFY_BUDGET_MIB
 (default 2048) or FILE_COUNT_LIMIT. Unsafe bindings, tool failures and an
 exhausted budget raise."""
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from collections import deque
 import fcntl
 from functools import lru_cache
@@ -63,26 +63,39 @@ def emit_bench_skips(text):
 
 
 def measure(path):
+    """Return the disk bytes and the number of files and directories under path.
+
+    Linked files count their bytes once. execute calls this around every
+    command, so it takes entry types from the directory listing."""
     total = 0
     count = 0
     seen = set()
-    for directory, _, files in os.walk(path, followlinks=False):
-        count += 1 + len(files)
+    pending = [path]
+    while pending:
+        directory = pending.pop()
         try:
-            total += Path(directory).stat().st_blocks * 512
-        except FileNotFoundError:
-            pass
-        for name in files:
+            with os.scandir(directory) as listing:
+                entries = list(listing)
+            total += os.stat(directory).st_blocks * 512
+        except OSError:
+            continue
+        count += 1
+        for entry in entries:
+            if entry.is_dir(follow_symlinks=False):
+                pending.append(entry.path)
+                continue
+            if entry.is_symlink():
+                count += not entry.is_dir()
+                continue
+            count += 1
             try:
-                p = Path(directory) / name
-                if not p.is_symlink():
-                    status = p.stat()
-                    key = (status.st_dev, status.st_ino)
-                    if key not in seen:
-                        seen.add(key)
-                        total += status.st_blocks * 512
+                status = entry.stat(follow_symlinks=False)
             except FileNotFoundError:
-                pass
+                continue
+            key = (status.st_dev, status.st_ino)
+            if key not in seen:
+                seen.add(key)
+                total += status.st_blocks * 512
     return total, count
 
 
@@ -503,7 +516,9 @@ def execute(command, log, *, cwd=ROOT, timeout=180, env=None, live=False, check_
                 budget.check(interval=.1)
                 if time.monotonic() > deadline:
                     raise subprocess.TimeoutExpired(command, timeout)
-                time.sleep(.1)
+                # Return as soon as a short command exits.
+                with suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=.1)
         finally:
             terminate(process)
             if tail is not None:
