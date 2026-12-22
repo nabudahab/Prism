@@ -175,15 +175,19 @@ class SoftwareTargetTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('make') and
                          shutil.which(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'),
                          'make or RISC-V GCC unavailable')
-    def test_make_example_links_libgcc_and_rebuilds_when_its_inputs_change(self):
+    def test_make_example_links_compiler_calls_and_rebuilds_when_its_inputs_change(self):
         project = self.directory / 'project'
         project.mkdir()
         # The project passes a define into the shared Makefile, as examples/gpio_leds does.
         (project / 'Makefile').write_text('DIVISOR ?= 12345\nCPPFLAGS += -DDIVISOR=$(DIVISOR)u\n'
                                           'include $(PRISM_ROOT)/examples/standalone/Makefile\n')
-        # A run-time 64-bit division calls libgcc's __udivdi3 on RV32.
+        # On RV32 a run-time 64-bit division calls libgcc's __udivdi3, the
+        # structure copy calls memcpy and the array initializer calls memset.
         (project / 'main.c').write_text('#include <stdint.h>\nvolatile uint64_t value = 0x123456789ull;\n'
-                                        'int main(void) { value /= DIVISOR; for (;;) {} }\n')
+                                        'struct block { uint32_t words[64]; } from, to;\n'
+                                        'int main(void) { uint32_t zeros[64] = {0}; to = from;\n'
+                                        '__asm__ volatile ("" :: "r"(zeros) : "memory");\n'
+                                        'value /= DIVISOR; for (;;) {} }\n')
         (project / 'helper.c').write_text('int helper(void) { return 17; }\n')
         environment = {key: value for key, value in os.environ.items()
                        if key not in ('MAKEFLAGS', 'MAKELEVEL', 'MFLAGS')}
@@ -204,6 +208,7 @@ class SoftwareTargetTests(unittest.TestCase):
             return subprocess.run([prefix + 'nm', elf_path], check=True, capture_output=True, text=True).stdout.split()
 
         first = build()
+        self.assertTrue({'__udivdi3', 'memcpy', 'memset'} <= set(symbols()))
         self.assertEqual(build(), first, 'unchanged inputs rebuilt')
         defined = build('DIVISOR=777')
         self.assertTrue(all(new != old for new, old in zip(defined, first)), 'define change did not rebuild')
