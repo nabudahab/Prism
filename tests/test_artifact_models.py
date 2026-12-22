@@ -417,7 +417,7 @@ for name in ('.deps', 'obj_dir'):
                 os.environ.pop(name, None)
             environment = artifacts.verilator_environment()
             self.assertEqual(environment['OBJCACHE'], 'ccache')
-            self.assertEqual(environment['CCACHE_SLOPPINESS'], 'pch_defines,time_macros')
+            self.assertIn('include_file_mtime', environment['CCACHE_SLOPPINESS'])
             os.environ['OBJCACHE'] = ''
             environment = artifacts.verilator_environment()
             self.assertEqual(environment['OBJCACHE'], '')

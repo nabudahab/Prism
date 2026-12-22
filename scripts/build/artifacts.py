@@ -790,8 +790,9 @@ def verilator_environment():
     jobserver cannot replace the --build-jobs count (JOBS).
     OBJCACHE prefixes every compiler command in Verilator's makefile. It
     defaults to ccache when that is installed; an empty value turns it off.
-    ccache caches files that use Verilator's precompiled header only with
-    these sloppiness settings."""
+    The sloppiness settings let ccache store files that use Verilator's
+    precompiled header and include headers written just before the compile.
+    Verilator finishes every generated header before Make starts the compiler."""
     environment = {key: value for key, value in os.environ.items() if key not in ('MAKEFLAGS', 'MFLAGS')}
     assignments = compiler_assignments()
     if assignments:
@@ -799,7 +800,8 @@ def verilator_environment():
     if 'OBJCACHE' not in environment and shutil.which('ccache'):
         environment['OBJCACHE'] = 'ccache'
     if environment.get('OBJCACHE'):
-        environment.setdefault('CCACHE_SLOPPINESS', 'pch_defines,time_macros')
+        environment.setdefault('CCACHE_SLOPPINESS',
+                               'pch_defines,time_macros,include_file_mtime,include_file_ctime')
     return environment
 
 
