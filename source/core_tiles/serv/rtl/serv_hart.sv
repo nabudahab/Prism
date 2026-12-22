@@ -254,6 +254,7 @@ module serv_hart #(
         !(halted || data_failed || fence_pending || sleeping || interrupt));
     assign fetch.read_enable = fetch_allowed;
     assign fetch.address = ibus_address;
+    assign fetch.defer_ready = 1'b0;
     assign fetch.invalidate = state == INVALIDATE;
     assign data.clean = state == CLEAN;
     assign data.halt = halted;

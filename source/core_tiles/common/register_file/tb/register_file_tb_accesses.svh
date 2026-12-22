@@ -10,7 +10,7 @@
         localparam string RESET_MODE = RESET_MODES[trial];
         localparam bit CLEAR_ON_RESET = RESET_MODE != "none";
         localparam bit FORWARD = FORWARDING_MODES[trial];
-        localparam bit WRITE_ENABLE_LOW_IN_RESET = trial == 1;
+        localparam bit WRITE_ENABLE_LOW_IN_RESET = trial == 1 || trial == POSITIONAL_TRIAL;
         localparam bit [N-1:0] MASK = N'(MASKS[trial]);
         localparam int CONSTANT_COUNT = $countones(MASK) == 0 ? 1 : $countones(MASK);
         typedef logic [WIDTH-1:0] data_t;
@@ -25,7 +25,7 @@
         endfunction
 
         localparam data_t FIRST_CONSTANT = (data_t'(1) << (WIDTH - 1)) | data_t'(5);
-        localparam bit RISCV_PROFILE = trial < 4 || trial >= 11;
+        localparam bit RISCV_PROFILE = trial < 4 || (trial >= 11 && trial <= 15);
         localparam constants_t VALUES = RISCV_PROFILE ? '0 :
             constants_t'({data_t'(19), data_t'(13), FIRST_CONSTANT});
         logic clk = 1'b0;
@@ -39,14 +39,23 @@
             .WRITE_PORTS(WRITES), .ADDRESS_WIDTH(ADDR_WIDTH)
         ) rfif();
 
-        register_file #(
-            .REGISTER_COUNT(N), .DATA_WIDTH(WIDTH), .READ_PORTS(READS),
-            .WRITE_PORTS(WRITES), .ADDRESS_WIDTH(ADDR_WIDTH),
-            .RESET_MODE(RESET_MODE), .FORWARD_WRITES(FORWARD),
-            .CONSTANT_MASK(MASK), .CONSTANT_VALUES(VALUES),
-            .INIT_RAM_CONSTANTS(RAM_CONSTANT_MODES[trial]),
-            .WRITE_ENABLE_LOW_IN_RESET(WRITE_ENABLE_LOW_IN_RESET)
-        ) dut (.clk(clk), .n_rst(n_rst), .rfif(rfif));
+        if (trial == POSITIONAL_TRIAL) begin : positional_parameters
+            register_file #(
+                N, WIDTH, READS, WRITES, ADDR_WIDTH, RESET_MODE, FORWARD, MASK, VALUES,
+                RAM_CONSTANT_MODES[trial], WRITE_ENABLE_LOW_IN_RESET
+            ) dut (.clk(clk), .n_rst(n_rst), .rfif(rfif));
+        end
+        else begin : named_parameters
+            register_file #(
+                .REGISTER_COUNT(N), .DATA_WIDTH(WIDTH), .READ_PORTS(READS),
+                .WRITE_PORTS(WRITES), .ADDRESS_WIDTH(ADDR_WIDTH),
+                .RESET_MODE(RESET_MODE), .FORWARD_WRITES(FORWARD),
+                .CONSTANT_MASK(MASK), .CONSTANT_VALUES(VALUES),
+                .INIT_RAM_CONSTANTS(RAM_CONSTANT_MODES[trial]),
+                .WRITE_ENABLE_LOW_IN_RESET(WRITE_ENABLE_LOW_IN_RESET),
+                .BANKED_RAM(trial >= FIRST_BANKED_TRIAL && trial < POSITIONAL_TRIAL)
+            ) dut (.clk(clk), .n_rst(n_rst), .rfif(rfif));
+        end
 
         logic [READS-1:0][ADDR_WIDTH-1:0] read_address;
         logic [READS-1:0][WIDTH-1:0] read_data;
@@ -137,6 +146,17 @@
             @(negedge clk);
         endtask
 
+        // Read every encoded address on every port without writing.
+        task automatic read_all();
+            write_enable = '0;
+            for (int address = 0; address < ADDRESS_SPACE; address++) begin
+                for (int reader = 0; reader < READS; reader++) begin
+                    read_address[reader] = address_t'(address + reader);
+                end
+                step();
+            end
+        endtask
+
         initial begin
             read_address = '0;
             write_address = '0;
@@ -147,6 +167,7 @@
             n_rst = 1'b0;
             @(negedge clk);
             n_rst = 1'b1;
+            read_all();
 
             // Check distinct simultaneous writes and cycle through every encoded address.
             for (int offset = 0; offset < ADDRESS_SPACE; offset++) begin
@@ -174,6 +195,25 @@
                 end
             end
 
+            // Let every port collide on each address, then let one port alone
+            // rewrite the odd addresses, and read the file once both are done.
+            for (int last = 0; last < WRITES; last++) begin
+                for (int address = 0; address < ADDRESS_SPACE; address++) begin
+                    write_address = {WRITES{address_t'(address)}};
+                    for (int writer = 0; writer < WRITES; writer++) begin
+                        write_data[writer] = pattern(8 * address + 4 * last + writer + 1);
+                    end
+                    write_enable = '1;
+                    step();
+                    if (address[0]) begin
+                        write_data = ~write_data;
+                        write_enable[last] = 1'b1;
+                        step();
+                    end
+                end
+                read_all();
+            end
+
             // Write zero on the edge after a nonzero write to the same address.
             for (int address = 0; address < ADDRESS_SPACE; address++) begin
                 read_address = {READS{address_t'(address)}};
@@ -192,7 +232,13 @@
                 step();
             end
 
-            // Sample a writable word through a reset pulse between clock edges.
+            // Sample a nonzero writable word through a reset pulse between clock edges.
+            for (int address = 0; address < N; address++) begin
+                write_address = {WRITES{address_t'(address)}};
+                write_data = '1;
+                write_enable = '1;
+                step();
+            end
             for (int address = 0; address < N; address++) begin
                 if (!MASK[address]) begin
                     read_address = {READS{address_t'(address)}};
@@ -210,6 +256,7 @@
             #1;
             check_reads(1'b0);
             @(negedge clk);
+            read_all();
 
             // Hold reset through each write edge to check reset priority.
             n_rst = 1'b0;
@@ -223,5 +270,7 @@
                 write_enable = WRITE_ENABLE_LOW_IN_RESET ? '0 : '1;
                 step();
             end
+            n_rst = 1'b1;
+            read_all();
             done[trial] = 1'b1;
         end

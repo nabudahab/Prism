@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [python, rtl, components, integration-1, integration-2, integration-3, reference]
+        group: [python, rtl, core-tiles, components, integration-1, integration-2, integration-3, reference]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,7 +74,9 @@ jobs:
         with:
           path: build/ccache
           key: ccache-${{ matrix.group }}-${{ github.sha }}-${{ github.run_attempt }}
-          restore-keys: ccache-${{ matrix.group }}-
+          restore-keys: |
+            ccache-${{ matrix.group }}-
+            ccache-components-
 
       # Steps that run several commands at once give each a verification store,
       # because commands that share a store wait for each other. SLOT numbers the
@@ -117,7 +119,7 @@ jobs:
           make -C examples/ddr_memory SWEEP=1
 
       - name: Initialize the pinned upstream core submodules
-        if: matrix.group == 'rtl' || matrix.group == 'components' || startsWith(matrix.group, 'integration-')
+        if: matrix.group == 'rtl' || matrix.group == 'core-tiles' || matrix.group == 'components' || startsWith(matrix.group, 'integration-')
         run: git submodule update --init --depth 1
 
       - name: Validate and elaborate supplied configurations
@@ -171,7 +173,7 @@ jobs:
       # prefix of another.
       - name: Identify the pinned Spike build
         id: spike
-        if: matrix.group == 'components' || matrix.group == 'reference' || startsWith(matrix.group, 'integration-')
+        if: matrix.group == 'core-tiles' || matrix.group == 'components' || matrix.group == 'reference' || startsWith(matrix.group, 'integration-')
         run: |
           sudo apt-get install -y --no-install-recommends device-tree-compiler libboost-regex-dev libboost-system-dev
           {
@@ -265,19 +267,30 @@ jobs:
           GROUP: ${{ matrix.group }}
         run: python3 tests/ci_plan.py run --shard "${GROUP#integration-}/3" --jobs 4
 
+      # A core's suite is one long command, so the core-tiles group lets each use
+      # every CPU of the runner.
       - name: Run declared component suites
-        if: matrix.group == 'components'
+        if: matrix.group == 'core-tiles' || matrix.group == 'components'
         shell: bash
+        env:
+          GROUP: ${{ matrix.group }}
         run: |
+          if [ "$GROUP" = core-tiles ]; then
+            manifests=('source/core_tiles/*.toml')
+            jobs=4
+          else
+            manifests=('source/*.toml' ':!source/core_tiles/')
+            jobs=2
+          fi
           suites='import sys, tomllib
           for path in sys.argv[1:]:
               with open(path, "rb") as handle:
                   if {"unit_tests", "test_tile_benches", "test_runners", "examples"} & tomllib.load(handle).keys():
                       print(path)'
-          git ls-files -z -- 'source/*.toml' |
+          git ls-files -z -- "${manifests[@]}" |
             xargs -0 -r python3 -c "$suites" |
             LC_ALL=C sort |
-            xargs -P 4 -I{} --process-slot-var=SLOT "$RUNNER_TEMP/in-slot" make sim {} JOBS=2
+            xargs -P 4 -I{} --process-slot-var=SLOT "$RUNNER_TEMP/in-slot" make sim {} JOBS="$jobs"
 
       - name: Exercise Base prediction policies and target tables
         if: matrix.group == 'components'
@@ -309,15 +322,21 @@ jobs:
           python3 -m unittest tests.test_spike_reference
           make sim configs/base.toml PROGRAM=benchmarks/binary_search.c MAX_CYCLES=5000000 MAX_INSTRUCTIONS=5000000
 
-      # Dropping entries this run did not use keeps the cache to one working set.
-      - name: Trim compiled simulation objects
-        if: always()
+      # The runs of all branches share 10 GB of cache storage. in-slot was written
+      # just after the restore, so its age separates the entries this run used from
+      # the rest. A failed run may have used only some of its entries and keeps all.
+      - name: Drop compiled simulation objects this run did not use
         run: |
-          ccache --evict-older-than 7200s
-          ccache --show-stats
+          started=$(stat -c %Y "$RUNNER_TEMP/in-slot")
+          ccache --evict-older-than "$(($(date +%s) - started))s"
 
-      - name: Save compiled simulation objects
+      - name: Show the compiler cache's hit rate
         if: always()
+        run: ccache --show-stats
+
+      # The next run restores the most recent entry, so a cancelled run saves nothing.
+      - name: Save compiled simulation objects
+        if: ${{ !cancelled() }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache

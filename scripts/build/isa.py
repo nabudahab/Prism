@@ -192,9 +192,11 @@ def configuration(core, package):
 
 
 def evaluate(package, include_dirs, *, privilege_modes=()):
-    """Return ISA_MARCH, ISA_EXTENSIONS, ISA_CUSTOM_EXTENSIONS and RESERVATION_BYTES.
+    """Return ISA_MARCH, ISA_EXTENSIONS, ISA_CUSTOM_EXTENSIONS, RESERVATION_BYTES and RETIREMENT_LANES.
 
-    RESERVATION_BYTES is None for a package that does not declare it."""
+    RESERVATION_BYTES is None for a package that does not declare it.
+    RETIREMENT_LANES, the most retirement records the core publishes in one
+    report cycle, is 1 for a package that does not declare it."""
     package = Path(package).resolve()
     if package.name != 'core_uarch_pkg.vh' or not package.is_file():
         raise ValueError(f'{package}: uarch must name the core\'s core_uarch_pkg.vh')
@@ -205,25 +207,38 @@ def evaluate(package, include_dirs, *, privilege_modes=()):
         root = Path(directory)
         probe = root / 'prism_uarch_probe.sv'
         xml = root / 'probe.xml'
-        probe.write_text(f'`include {json.dumps(str(package))}\n'
+        source = (f'`include {json.dumps(str(package))}\n'
             'module prism_uarch_probe;\n'
             '    localparam string PRISM_MARCH = core_uarch_pkg::ISA_MARCH;\n'
             '    localparam logic [25:0] PRISM_EXTENSIONS = core_uarch_pkg::ISA_EXTENSIONS;\n'
             '    localparam string PRISM_CUSTOM = core_uarch_pkg::ISA_CUSTOM_EXTENSIONS;\n'
             + ('    localparam int PRISM_RESERVATION = core_uarch_pkg::RESERVATION_BYTES;\n'
                if declares_reservation else '')
-            + 'endmodule\n')
+            )
+        # An untyped parameter preserves the declaration's elaborated width.
+        probe.write_text(source + '    localparam PRISM_LANES = core_uarch_pkg::RETIREMENT_LANES;\nendmodule\n')
         command = [os.environ.get('VERILATOR', 'verilator'), '--xml-only', '--xml-output', str(xml),
                    '--top-module', 'prism_uarch_probe', '-Wno-fatal',
                    *('-I' + str(path) for path in include_dirs), str(probe)]
+        declares_lanes = True
         try:
             result = subprocess.run(command, capture_output=True, text=True)
+            # XML drops packages whose constants have been inlined. Retry
+            # without the optional reference only for a missing-symbol error.
+            errors = [line for line in result.stderr.splitlines()
+                      if line.startswith('%Error:') and 'Exiting due to' not in line]
+            if (result.returncode and len(errors) == 1 and str(probe) in errors[0] and
+                    'RETIREMENT_LANES' in errors[0] and "Can't find definition" in errors[0]):
+                declares_lanes = False
+                probe.write_text(source + 'endmodule\n')
+                result = subprocess.run(command, capture_output=True, text=True)
         except OSError as error:
             raise ValueError(f'{package}: ISA derivation requires Verilator: {error}') from error
         if result.returncode:
             raise ValueError(f'{package}: cannot elaborate microarchitecture package:\n{result.stderr}')
+        netlist = ET.parse(xml).getroot().find('netlist')
         values = {node.get('name'): node.find('const').get('name')
-                  for node in ET.parse(xml).findall('./netlist/module/var')
+                  for node in netlist.findall('module/var')
                   if node.get('name', '').startswith('PRISM_') and node.find('const') is not None}
         try:
             march = json.loads(values['PRISM_MARCH'])
@@ -238,6 +253,12 @@ def evaluate(package, include_dirs, *, privilege_modes=()):
             if not size:
                 raise ValueError(f'{package}: RESERVATION_BYTES must elaborate to a 32-bit integer')
             reservation = int(size[1], 16)
+        lanes = 1
+        if declares_lanes:
+            count = re.fullmatch(r"32'[hs]?h?([0-9a-fA-F]+)", values.get('PRISM_LANES', ''))
+            if not count or not 1 <= int(count[1], 16) < 2**31:
+                raise ValueError(f'{package}: RETIREMENT_LANES must elaborate to a positive 32-bit integer')
+            lanes = int(count[1], 16)
     try:
         native = implied_extensions(parse(march))
     except ValueError as error:
@@ -249,7 +270,7 @@ def evaluate(package, include_dirs, *, privilege_modes=()):
     for bit, letter in enumerate(ascii_lowercase):
         if bool(extensions & (1 << bit)) != (letter in misa):
             raise ValueError(f'{package}: ISA_MARCH and ISA_EXTENSIONS disagree about {letter.upper()}')
-    return march, extensions, custom, reservation
+    return march, extensions, custom, reservation, lanes
 
 
 def resolve(core, component_root, include_dirs):
@@ -275,14 +296,14 @@ def resolve(core, component_root, include_dirs):
     with tempfile.TemporaryDirectory(prefix='prism-core-config-') as directory:
         generated = Path(directory)
         (generated / 'core_config.vh').write_text(configuration(core, package))
-        march, extensions, custom, reservation = evaluate(
+        march, extensions, custom, reservation, lanes = evaluate(
             package, [generated, *include_dirs], privilege_modes=modes)
     declared = parse(march)
     base = 'rv32' + ''.join(letter for letter in declared if len(letter) == 1)
     native = list(implied_extensions((*declared, *custom)))
     requested = core.get('isa', march)
     capabilities.update(native_extensions=native, custom_extensions=custom,
-                        compiler_march=requested, native_march=march)
+                        compiler_march=requested, native_march=march, retirement_lanes=lanes)
     compiler = validate_compiler(capabilities, requested, capabilities.get('compiler_abi'))
     capabilities['compiler_abi'] = compiler['abi']
     if reservation is not None:

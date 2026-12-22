@@ -177,16 +177,12 @@ module verification_env #(
 
 `ifdef PRISM_HAS_ICACHE
             // Views of each way's memories that the cache dump can index by a loop variable.
-            localparam int ICACHE_BEATS = (1 << IIDX_W) * (ILINE_BYTES / 8);
             logic [31:0] icache_tags [IWAYS][1 << IIDX_W];
-            logic [63:0] icache_beats [IWAYS][ICACHE_BEATS]; // Indexed by {set, beat}.
+            logic [ILINE_BYTES/8-1:0][63:0] icache_lines [IWAYS][1 << IIDX_W];
             for (genvar way = 0; way < IWAYS; way++) begin : icache_views
-                for (genvar set_idx = 0; set_idx < (1 << IIDX_W); set_idx++) begin : tags
+                for (genvar set_idx = 0; set_idx < (1 << IIDX_W); set_idx++) begin : sets
                     assign icache_tags[way][set_idx] = 32'(DUT.instruction_cache.storage[way].tags.storage[set_idx]);
-                end
-
-                for (genvar beat = 0; beat < ICACHE_BEATS; beat++) begin : beats
-                    assign icache_beats[way][beat] = DUT.instruction_cache.storage[way].lines.storage[beat];
+                    assign icache_lines[way][set_idx] = DUT.instruction_cache.storage[way].lines.storage[set_idx];
                 end
             end
 `endif
@@ -250,7 +246,7 @@ module verification_env #(
                                         logic [63:0] beat;
                                         address = (icache_tags[way][set_idx] <<
                                             (IIDX_W + IBYT_W)) | (set_idx << IBYT_W) | (word_idx << 2);
-                                        beat = icache_beats[way][address[IIDX_W + IBYT_W - 1:3]];
+                                        beat = icache_lines[way][set_idx][word_idx / 2];
                                         assert (word_index(address) < WORDS)
                                         else begin
                                             $fatal(1, "I-cache tag outside RAM");
@@ -322,6 +318,8 @@ module verification_env #(
         direct_fetch.invalidate_done = direct_fetch.invalidate;
         direct_data.clean_done = direct_data.clean;
         direct_fetch.read_data = direct_fetch.hit ? read_word(direct_fetch.address) : '0;
+        direct_fetch.read_beat = direct_fetch.hit ?
+            {read_word((direct_fetch.address & ~32'h7) + 4), read_word(direct_fetch.address & ~32'h7)} : '0;
         direct_data.hit = n_rst && direct_ready;
         direct_data.access_fault = 0;
         direct_data.writeback_failed = 0;

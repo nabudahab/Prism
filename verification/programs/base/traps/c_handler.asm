@@ -1,5 +1,6 @@
 # The resident ROM restarts this RAM application through its header and
-# handles ECALL and EBREAK. Verify the returned arguments and saved fault details.
+# handles ECALL and EBREAK. Verify returned arguments and save each entry
+# at signature byte 64 + 16 * entry, as in trap_test.inc.
 .option norvc
 .option norelax
 .option arch, +zicsr
@@ -21,14 +22,17 @@ c_ecall:
     bne a7, t0, c_fail
     la t0, last_fault
     lw t1, 0(t0)
+    sw t1, 64(s0)
     li t2, 11
     li t6, 1
     bne t1, t2, c_fail
     lw t1, 4(t0)
+    sw t1, 68(s0)
     la t2, c_ecall
     li t6, 2
     bne t1, t2, c_fail
     lw t1, 8(t0)
+    sw t1, 72(s0)
     li t6, 3
     bnez t1, c_fail
     lw t1, 12(t0)
@@ -38,14 +42,17 @@ c_ebreak:
     ebreak
     la t0, last_fault
     lw t1, 0(t0)
+    sw t1, 80(s0)
     li t2, 3
     li t6, 1
     bne t1, t2, c_fail
     lw t1, 4(t0)
+    sw t1, 84(s0)
     la t2, c_ebreak
     li t6, 2
     bne t1, t2, c_fail
     lw t1, 8(t0)
+    sw t1, 88(s0)
     li t6, 3
     bnez t1, c_fail
     li t0, 2

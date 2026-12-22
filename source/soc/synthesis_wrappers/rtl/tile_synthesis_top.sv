@@ -6,6 +6,7 @@
 
 // Scalar tile/cache boundary for make synth <SoC manifest> BOUNDARY=tile and gate-level comparison.
 // clk/n_rst serve the tile; memory responses follow cache_fabric_if.vh.
+// retired carries PRISM_RETIREMENT_LANES records, lane 0 in the low bits.
 module tile_synthesis_top (
     input logic clk,
     input logic n_rst,
@@ -27,7 +28,7 @@ module tile_synthesis_top (
     input logic [63:0] data_read_data,
     output logic halted,
     output logic flushed,
-    output logic [$bits(datapath_report_pkg::retirement_t)-1:0] retired
+    output logic [`PRISM_RETIREMENT_LANES * $bits(datapath_report_pkg::retirement_t)-1:0] retired
 );
     cache_fabric_if memory();
     coherent_bus_if coherent();
@@ -36,7 +37,7 @@ module tile_synthesis_top (
     assign coherent.lock_wait = 1'b0;
     assign coherent.snoop_command = coherence_pkg::SNOOP_NONE;
     assign coherent.snoop_address = '0;
-    datapath_report_if #(.LANES(1)) report();
+    datapath_report_if #(.LANES(`PRISM_RETIREMENT_LANES)) report();
     `PRISM_TILE_MODULE #(.CORE_ID(0), .RESET_PC(memory_map_pkg::RAM_BASE) `PRISM_TILE_ISA_ARG) tile (
         .clk(clk), .n_rst(n_rst),
         .soft_irq(soft_irq), .timer_irq(timer_irq), .external_irq(external_irq),

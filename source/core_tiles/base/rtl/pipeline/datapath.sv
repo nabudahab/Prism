@@ -615,6 +615,7 @@ module datapath #(
     assign memory_trap = exmem_r.valid && exmem_exception.valid;
     assign icache.read_enable  = !front_end_stop && !wfi_hold;
     assign icache.address = {pc[31:2], 2'b00};
+    assign icache.defer_ready = 1'b0;
 
     // ID
     // ID decodes the registered encoding. With C, compressed_control decodes

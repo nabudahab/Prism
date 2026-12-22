@@ -51,18 +51,22 @@
                 always @(negedge tile_clk[hart]) begin
                     #1;
                     if (n_rst && !case_done) begin
-                        if (system_tb.directed.tile_array.cpu_dut.reports[hart].retired[0].valid &&
-                            !system_tb.directed.tile_array.cpu_dut.reports[hart].retired[0].trap) begin
-                            cpu_retired[hart]++;
+                        for (int lane = 0; lane < $size(system_tb.directed.tile_array.cpu_dut.reports[hart].retired); lane++) begin
+                            if (system_tb.directed.tile_array.cpu_dut.reports[hart].retired[lane].valid &&
+                                !system_tb.directed.tile_array.cpu_dut.reports[hart].retired[lane].trap) begin
+                                cpu_retired[hart]++;
+                            end
                         end
                     end
                 end
                 always @(negedge clk) begin
                     #1;
                     if (n_rst && !case_done) begin
-                        if (system_tb.directed.tile_array.soc_dut.soc.CPU.reports[hart].retired[0].valid &&
-                            !system_tb.directed.tile_array.soc_dut.soc.CPU.reports[hart].retired[0].trap) begin
-                            soc_retired[hart]++;
+                        for (int lane = 0; lane < $size(system_tb.directed.tile_array.soc_dut.soc.CPU.reports[hart].retired); lane++) begin
+                            if (system_tb.directed.tile_array.soc_dut.soc.CPU.reports[hart].retired[lane].valid &&
+                                !system_tb.directed.tile_array.soc_dut.soc.CPU.reports[hart].retired[lane].trap) begin
+                                soc_retired[hart]++;
+                            end
                         end
                     end
                 end

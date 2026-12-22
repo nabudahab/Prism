@@ -40,6 +40,9 @@
             fetch_fault_t faults[$];
 
             assign fetch.read_data = {memory[{fetch.address[10:2], 1'b1}], memory[{fetch.address[10:2], 1'b0}]};
+            assign fetch.read_beat = {memory[{fetch.address[10:3], 2'b11}],
+                memory[{fetch.address[10:3], 2'b10}], memory[{fetch.address[10:3], 2'b01}],
+                memory[{fetch.address[10:3], 2'b00}]};
             assign fetch.access_fault = fetch.read_enable && fault_armed && fetch.address == fault_word;
             assign fetch.hit = fetch.read_enable && !fetch.access_fault;
             assign fetch.invalidate_done = fetch.invalidate;

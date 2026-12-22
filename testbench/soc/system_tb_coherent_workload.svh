@@ -6,6 +6,8 @@
 // DMA_HALF_PS moves the DMA alone to a clock of that half-period.
 // DMA_UART_LOOPBACK checks eight 8N1 frames at 64 device clocks per bit;
 // DMA_RESET_TEST interrupts a stalled cacheable write before serial traffic.
+// +TRACE writes every hart's retirement records for a Spike comparison
+// (system_tb_retirement_trace.svh); +DUMP writes final RAM after the report check.
 // Run: make sim verification/configs/base_peripherals.toml BENCH=system_tb CASE=dma_workload_ram1_async0
             import riscv_pkg::*;
             import datapath_report_pkg::*;
@@ -218,6 +220,7 @@
                     diagnostics();
                     $fatal(1, "FAIL coherent workload status=%08x", report_word(4));
                 end
+                retirement_trace_finish();
                 $display("PASS system_tb CASE=coherent_program CHECK_FIXTURE=0");
             endtask
 
@@ -280,26 +283,28 @@
                 end
             end
 
+`define PRISM_TRACE_REPORTS system_tb.coherent_program.workload.DUT.CPU.reports
+`include "system_tb_retirement_trace.svh"
+`undef PRISM_TRACE_REPORTS
+
             for (genvar hart = 0; hart < NUM_HARTS; hart++) begin : monitor
                 always @(negedge tile_clk[hart]) begin
                     #2;
-                    if (n_rst && system_tb.coherent_program.workload.DUT.CPU.reports[hart].retired[0].valid &&
-                        !system_tb.coherent_program.workload.DUT.CPU.reports[hart].retired[0].trap) begin
-                        recent[hart][retired[hart] % HISTORY] = system_tb.coherent_program.workload.DUT.CPU.reports[hart].retired[0];
-                        recent_cycle[hart][retired[hart] % HISTORY] = cycles;
-                        retired[hart]++;
-                        if (system_tb.coherent_program.workload.DUT.CPU.reports[hart].retired[0].halt) begin
-                            halt_cycle[hart] = cycles;
-                        end
-                        if (cycles >= TRACE_START && cycles < TRACE_START + TRACE_CYCLES) begin
-                            $display("TRACE cycle=%0d hart=%0d pc=%08x insn=%08x addr=%08x rm=%x wm=%x read=%08x write=%08x",
-                                cycles, hart, system_tb.coherent_program.workload.DUT.CPU.reports[hart].retired[0].pc,
-                                system_tb.coherent_program.workload.DUT.CPU.reports[hart].retired[0].instruction,
-                                system_tb.coherent_program.workload.DUT.CPU.reports[hart].retired[0].memory_address,
-                                system_tb.coherent_program.workload.DUT.CPU.reports[hart].retired[0].read_mask,
-                                system_tb.coherent_program.workload.DUT.CPU.reports[hart].retired[0].write_mask,
-                                system_tb.coherent_program.workload.DUT.CPU.reports[hart].retired[0].read_value,
-                                system_tb.coherent_program.workload.DUT.CPU.reports[hart].retired[0].write_value);
+                    for (int lane = 0; lane < $size(system_tb.coherent_program.workload.DUT.CPU.reports[hart].retired); lane++) begin
+                        automatic datapath_report_pkg::retirement_t entry =
+                            system_tb.coherent_program.workload.DUT.CPU.reports[hart].retired[lane];
+                        if (n_rst && entry.valid && !entry.trap) begin
+                            recent[hart][retired[hart] % HISTORY] = entry;
+                            recent_cycle[hart][retired[hart] % HISTORY] = cycles;
+                            retired[hart]++;
+                            if (entry.halt) begin
+                                halt_cycle[hart] = cycles;
+                            end
+                            if (cycles >= TRACE_START && cycles < TRACE_START + TRACE_CYCLES) begin
+                                $display("TRACE cycle=%0d hart=%0d pc=%08x insn=%08x addr=%08x rm=%x wm=%x read=%08x write=%08x",
+                                    cycles, hart, entry.pc, entry.instruction, entry.memory_address, entry.read_mask,
+                                    entry.write_mask, entry.read_value, entry.write_value);
+                            end
                         end
                     end
                 end
