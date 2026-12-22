@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [python, rtl, core-tiles, components, integration-1, integration-2, integration-3, reference]
+        group: [python, rtl, core-tiles, components, integration-1, integration-2, integration-3, integration-4, reference]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -268,7 +268,7 @@ jobs:
         if: startsWith(matrix.group, 'integration-')
         env:
           GROUP: ${{ matrix.group }}
-        run: python3 tests/ci_plan.py run --shard "${GROUP#integration-}/3" --jobs 4
+        run: python3 tests/ci_plan.py run --shard "${GROUP#integration-}/4" --jobs 4
 
       # Generated sources change only with their component's pin and its generator
       # files. An older cache still serves a pin that did not change, because each
@@ -303,30 +303,43 @@ jobs:
           path: build/upstream
           key: ${{ steps.generated-cache.outputs.cache-primary-key }}
 
-      # A core's suite is one long command, so the core-tiles group lets each use
-      # every CPU of the runner.
       - name: Run declared component suites
-        if: matrix.group == 'core-tiles' || matrix.group == 'components'
+        if: matrix.group == 'components'
         shell: bash
-        env:
-          GROUP: ${{ matrix.group }}
         run: |
-          if [ "$GROUP" = core-tiles ]; then
-            manifests=('source/core_tiles/*.toml')
-            jobs=4
-          else
-            manifests=('source/*.toml' ':!source/core_tiles/')
-            jobs=2
-          fi
           suites='import sys, tomllib
           for path in sys.argv[1:]:
               with open(path, "rb") as handle:
                   if {"unit_tests", "test_tile_benches", "test_runners", "examples"} & tomllib.load(handle).keys():
                       print(path)'
-          git ls-files -z -- "${manifests[@]}" |
+          git ls-files -z -- 'source/*.toml' ':!source/core_tiles/' |
             xargs -0 -r python3 -c "$suites" |
             LC_ALL=C sort |
-            xargs -P 4 -I{} --process-slot-var=SLOT "$RUNNER_TEMP/in-slot" make sim {} JOBS="$jobs"
+            xargs -P 4 -I{} --process-slot-var=SLOT "$RUNNER_TEMP/in-slot" make sim {} JOBS=2
+
+      # A core's suite runs its benches one after another and takes longer than
+      # the rest of the group, so each bench is a command of its own. Manifests
+      # list their whole-core benches last; those take longest and start first.
+      # A BENCH command leaves out runners and examples, so a manifest that
+      # declares either runs as one suite. Commands for one manifest would share
+      # its default output directory, so each uses its slot's store.
+      - name: Run the core benches
+        if: matrix.group == 'core-tiles'
+        shell: bash
+        run: |
+          benches='import pathlib, sys, tomllib
+          for path in sys.argv[1:]:
+              record = tomllib.loads(pathlib.Path(path).read_text())
+              names = dict.fromkeys(record.get("unit_tests", []) + record.get("test_tile_benches", []))
+              if {"test_runners", "examples"} & record.keys():
+                  names = [""]
+              for name in names:
+                  print(path + (" BENCH=" + name if name else ""))'
+          run='make sim "$@" JOBS=2 OUTPUT="$PRISM_VERIFY_ROOT/outputs/$(dirname "$1")"'
+          git ls-files -z -- 'source/core_tiles/*.toml' |
+            xargs -0 -r python3 -c "$benches" |
+            LC_ALL=C sort -s -k1,1 | tac |
+            xargs -P 4 -L 1 --process-slot-var=SLOT "$RUNNER_TEMP/in-slot" bash -c "$run" bench
 
       - name: Exercise Base prediction policies and target tables
         if: matrix.group == 'components'
