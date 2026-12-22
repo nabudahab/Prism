@@ -26,3 +26,7 @@ Pin locations, I/O standards and SDM/power configuration assignments follow Arro
 
 LED1 and the RGB channels light when their pin is low, so a GPIO bit of 1 turns its LED off.
 A DIP switch reads 0 in its ON position and 1 when open.
+
+`i2c_scl` and `i2c_sda` reach the accelerometer, an LIS3DH, at 7-bit address `0x18`. Other board
+devices share this bus and acknowledge addresses `0x08`–`0x0e` and `0x48`–`0x4e`. Write only to the
+address of a device you have identified.
