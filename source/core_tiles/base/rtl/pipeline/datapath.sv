@@ -764,8 +764,17 @@ module datapath #(
         end
         else begin : word_decode
             assign decode_control = ctif.control;
+            // Low bits other than 2'b11 mark a 16-bit encoding, which is illegal
+            // here. MTVAL reports that encoding without the word's upper half.
+            word_t fault_value;
+            always_comb begin
+                fault_value = ctif.exception_mtval;
+                if (ctif.instruction.raw[1:0] != 2'b11) begin
+                    fault_value[31:16] = '0;
+                end
+            end
             assign decode_fault = '{valid: ctif.exception_valid, cause: ctif.exception_cause,
-                mtval: ctif.exception_mtval};
+                mtval: fault_value};
             assign imm_id = decode_imm;
         end
     endgenerate
