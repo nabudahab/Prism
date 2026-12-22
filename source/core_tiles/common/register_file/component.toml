@@ -1,5 +1,6 @@
 # Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
 name = "register_file"
+dependencies = ["../../../memory_primitives/lut_ram/component.toml"]
 include_dirs = ["rtl"]
 files = ["rtl/register_file_if.vh", "rtl/register_file.sv"]
 test_dirs = ["tb"]
