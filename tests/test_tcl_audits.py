@@ -30,6 +30,7 @@ foreach {cache count} {data_cache 103 instruction_cache 30} {
         lappend cells [format {soc/CPU/tile/%s/memory_request_r_reg[%d]} $cache $i]
     }
 }
+if {$fault eq "nested"} {set cells [string map {data_cache/ data_cache/engine/} $cells]}
 if {$fault eq "empty"} {set cells [lsearch -all -inline -glob $cells *CPU*]}
 # The stub matches every NAME clause against the cell name, so the bridge
 # query (ORIG_REF_NAME/REF_NAME =~ *tile_fabric_cdc) finds this cell only.
@@ -123,6 +124,10 @@ proc report_timing {args} {}
         result = self.run_audit()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('zero bypass paths', result.stdout)
+
+    def test_request_bank_may_sit_in_a_cache_submodule(self):
+        result = self.run_audit('nested')
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_each_failing_path_category_is_named(self):
         inbound = 'system/RAM registers reach CPU inputs'

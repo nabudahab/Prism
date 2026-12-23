@@ -4,7 +4,7 @@ test_tile_benches = ["nonblocking_cache_tb", "nonblocking_data_tb", "core_tile_t
 dependencies = ["../../contracts/coherence.toml", "../common/component.toml", "../replacement/component.toml", "../../memory_primitives/lut_ram/component.toml", "../../memory_fabrics/atomic_snoop/fabric.toml"]
 include_dirs = ["rtl"]
 files = ["rtl/dcache_uarch_pkg.vh", "rtl/nonblocking_data_if.vh", "rtl/nonblocking_cache.sv", "rtl/nonblocking_data.sv"]
-verification = "../checks/coherent_cache_boundary.toml"
+verification = "../checks/cacheless_boundary.toml" # A line that arrives answers a request in the same cycle.
 test_dirs = ["tb"]
 unit_tests = ["nonblocking_cache_tb", "nonblocking_data_tb"]
 

@@ -1,6 +1,7 @@
 # Post-synthesis audit that memory timing paths between the hart side (*/CPU/*)
 # and the system/RAM side pass through a cache register. Outbound paths may
-# leave only from each cache's registered request bank (memory_request_r_reg*);
+# leave only from each cache's registered request bank (memory_request_r_reg*, at
+# any depth in the cache);
 # inbound paths may end only in cache array/control registers or in the listed
 # response-capture registers. The audit reads timing paths and creates no
 # timing exceptions. Sourced by synthesize.tcl (SoC hierarchy, when the tile
@@ -74,7 +75,7 @@ proc check_cache_request_boundary {output {tile_count 1} {stateless 1} {data_req
         set cache_cells [get_cells -hier -filter "IS_SEQUENTIAL == 1 && NAME =~ */$hierarchy/*"]
         set cache_q [get_pins -of_objects $cache_cells -filter {DIRECTION == OUT}]
         set cache_inputs [get_pins -of_objects $cache_cells -filter {DIRECTION == IN && IS_CLOCK == 0}]
-        set request_cells [get_cells -quiet -hier -filter "IS_SEQUENTIAL == 1 && NAME =~ */$hierarchy/memory_request_r_reg*"]
+        set request_cells [get_cells -quiet -hier -filter "IS_SEQUENTIAL == 1 && NAME =~ */$hierarchy/*memory_request_r_reg*"]
         set request_q [get_pins -quiet -of_objects $request_cells -filter {DIRECTION == OUT && REF_PIN_NAME =~ Q*}]
         if {[llength $cache_q] == 0 || [llength $cache_inputs] == 0} {
             error "Missing $label endpoints; refusing a vacuous boundary check"
