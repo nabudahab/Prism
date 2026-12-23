@@ -182,7 +182,7 @@ connections = {{ gpio_in = "gpio_in", gpio_out = "gpio_out", gpio_oe = "gpio_oe"
         parent = platform_path(self.board.platform)
         manifest = self.root / 'fixture-platform.toml'
         fragment = self.root / 'clock.xdc'
-        fragment.write_text('create_clock -name oscillator -period 12.5 [get_ports OSC]\n')
+        fragment.write_text('set_property PACKAGE_PIN A1 [get_ports OSC]\n')
         manifest.write_text(f'extends = {json.dumps(str(parent))}\n'
                             '[system_clock]\ninput_port = "OSC"\nreset_port = "RESET_N"\n'
                             'input_hz = 80000000\nvco_hz = 800000000\nmin_divider = 5\nmax_divider = 40\n'
@@ -196,7 +196,12 @@ connections = {{ gpio_in = "gpio_in", gpio_out = "gpio_out", gpio_oe = "gpio_oe"
             declaration = json.loads(result['manifest'].read_text())['board']
             spec = json.loads((selected.generated / 'manifest.json').read_text())
             audit = '\n'.join(check_system_netlist.audit_script(self.root / 'checkpoint', declaration, spec, self.root))
-        source, xdc = (result[key].read_text() for key in ('source', 'xdc'))
+            source, xdc = (result[key].read_text() for key in ('source', 'xdc'))
+            fragment.write_text('create_clock -period 10 [get_ports {OSC}]\n')
+            with self.assertRaisesRegex(ValueError, 'clock.xdc: remove create_clock on OSC; .*input_hz sets its period'):
+                render_board(selected, board)
+        self.assertEqual(xdc.count('create_clock'), 1)
+        self.assertIn('create_clock -name board_clk -period 12.500 [get_ports OSC]\n', xdc)
         self.assertIn('input wire OSC, RESET_N', source)
         self.assertIn('.CLKIN1_PERIOD(12.5)', source)
         self.assertIn('.CLKOUT0_DIVIDE_F(20.0)', source)

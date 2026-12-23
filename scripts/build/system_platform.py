@@ -1022,8 +1022,16 @@ def board_design(layout, board):
         '# Generated from platform-owned constraint fragments.'
     ]
     physical_lines = qsf_lines if is_quartus else constraint_lines
+    if not is_quartus:
+        constraint_lines.append(f'create_clock -name board_clk -period {1e9 / clock["input_hz"]:.3f} '
+                                f'[get_ports {clock["input_port"]}]')
     for path in constraints:
-        physical_lines += ['# Derived from ' + str(path), path.read_text()]
+        text = path.read_text()
+        if not is_quartus and any(words[0] == 'create_clock' and _port_pads(words[-1], {clock['input_port']: 1})
+                                  for _, words in xdc_commands(text.splitlines())):
+            raise ValueError(f'{path}: remove create_clock on {clock["input_port"]}; '
+                             'the platform\'s system_clock.input_hz sets its period')
+        physical_lines += ['# Derived from ' + str(path), text]
     value_pattern = r'[A-Za-z0-9_.+ -]+' if is_quartus else r'[A-Za-z0-9_.+-]+'
     for key, value in platform.get('configuration_properties', {}).items():
         if (not IDENTIFIER.fullmatch(key) or not isinstance(value, str) or

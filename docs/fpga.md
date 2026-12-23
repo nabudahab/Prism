@@ -442,7 +442,7 @@ replace each with your board's, from its reference manual and schematic.
    architecture = "../../memory_primitives/architectures/series7/architecture.toml" # Files that build its memories.
 
    [system_clock] # Static clock generator; requested clocks are vco_hz / N.
-   input_port = "CLK_100MHZ" # Oscillator input port, constrained in clock_reset.xdc.
+   input_port = "CLK_100MHZ" # Oscillator input port; clock_reset.xdc assigns its pin.
    reset_port = "CPU_RESETN" # Reset button port, constrained in clock_reset.xdc.
    reset_active = "low" # The button reads low while pressed; use "high" for the opposite.
    input_hz = 100000000 # Oscillator frequency.
@@ -512,7 +512,6 @@ replace each with your board's, from its reference manual and schematic.
 
    ```tcl
    set_property -dict {PACKAGE_PIN R4 IOSTANDARD LVCMOS33} [get_ports CLK_100MHZ]
-   create_clock -name board_clk -period 10.000 [get_ports CLK_100MHZ]
    set_property -dict {PACKAGE_PIN G4 IOSTANDARD LVCMOS15} [get_ports CPU_RESETN]
    ```
 

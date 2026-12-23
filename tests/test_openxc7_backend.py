@@ -42,10 +42,12 @@ def quiet(function, *args, **kwargs):
 
 
 def fragments():
-    """Lines of every constraint fragment of the fixture platform: clock pads and each resource."""
+    """Fixture platform constraints: the oscillator clock, then the pads of the clock and each resource."""
     platform = load_platform(fixture_platform())[0]
-    owners = [platform['system_clock'], *platform['resources'].values()]
-    return [line for owner in owners for path in owner['constraints'] for line in Path(path).read_text().splitlines()]
+    clock = platform['system_clock']
+    owners = [clock, *platform['resources'].values()]
+    return [f'create_clock -name board_clk -period {1e9 / clock["input_hz"]:.3f} [get_ports {clock["input_port"]}]'] + [
+            line for owner in owners for path in owner['constraints'] for line in Path(path).read_text().splitlines()]
 
 
 def design(**changes):
