@@ -886,7 +886,8 @@ def program(verb, manifest, kind, values):
         bitstream = values['BITSTREAM']
     else:
         bitstream = Path(matching_descriptor(manifest, output)['bitstream']['path'])
-    command, _ = toolchains.program_command(programmer, bitstream, values, cable=defaults['openfpgaloader_cable'])
+    command, _ = toolchains.program_command(programmer, bitstream, values, part=defaults['part'],
+                                            cable=defaults['openfpgaloader_cable'])
     with Action(verb, manifest, values, output / 'program') as action:
         action.run(command, cwd=output / 'program')
         action.record['programmed_bitstream'] = str(bitstream)

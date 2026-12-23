@@ -508,12 +508,18 @@ class WorkflowTests(unittest.TestCase):
         # The default programmer stays Vivado with its own target variables.
         self.make('program', self.system, f'OUTPUT={self.output}', 'HW_TARGET=probe')
         self.assertEqual(Path(self.commands[-1][0][0]).name, os.environ.get('VIVADO', 'vivado'))
-        self.assertEqual(self.commands[-1][0][-3:], [str(image), 'probe', 'localhost:3121'])
+        self.assertEqual(self.commands[-1][0][-4:], [str(image), 'probe', 'localhost:3121', PART])
 
     def test_programmer_variables_and_descriptor_schema_are_checked(self):
         self.descriptor('prism_bitstream_v0')
+        images = {suffix: self.output / f'design{suffix}' for suffix in ('.bit', '.sof')}
+        for image in images.values():
+            image.write_bytes(b'image')
         cases = ((('PROGRAMMER=openfpgaloader', 'HW_TARGET=x'), 'HW_TARGET selects a device for another programmer'),
                  (('CABLE=x',), 'PROGRAMMER=vivado does not accept it'),
+                 ((f'BITSTREAM={images[".sof"]}',), 'PROGRAMMER=vivado cannot load .*design.sof'),
+                 (('PROGRAMMER=openfpgaloader', f'BITSTREAM={images[".sof"]}'), 'openfpgaloader cannot load .*design.sof'),
+                 (('PROGRAMMER=quartus', f'BITSTREAM={images[".bit"]}'), 'PROGRAMMER=quartus cannot load .*design.bit'),
                  (('PROGRAMMER=openfpgaloader', 'CABLE=x'), 'PROGRAMMER=openfpgaloader does not accept it'),
                  (('PROGRAMMER=openfpgaloader',), 'not a prism_bitstream_v1 or prism_bitstream_v2 descriptor'))
         for settings, message in cases:

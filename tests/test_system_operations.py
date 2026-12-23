@@ -404,7 +404,7 @@ class SystemOperationTests(unittest.TestCase):
         self.make('check')
         self.assertEqual(workflow.matching_descriptor(self.system, self.output), descriptor)
         self.make('program')
-        self.assertEqual(self.commands[-1][-3], descriptor['bitstream']['path'])
+        self.assertEqual(self.commands[-1][-4], descriptor['bitstream']['path'])
 
     def test_reused_synthesis_preserves_bitstream_but_changed_synthesis_invalidates_it(self):
         self.make('bitstream')
@@ -450,13 +450,14 @@ class SystemOperationTests(unittest.TestCase):
         (self.output / 'bitstream.json').write_text(original)
         self.assertEqual(descriptor['clocks'], {'cpu': 25, 'peripheral': 100})
         self.make('program', 'HW_TARGET=TEST_CABLE')
-        self.assertEqual(self.commands[-1][-3:], [descriptor['bitstream']['path'], 'TEST_CABLE', 'localhost:3121'])
+        self.assertEqual(self.commands[-1][-4:], [descriptor['bitstream']['path'], 'TEST_CABLE', 'localhost:3121',
+                                                      workflow.platform_part(fixture_board())])
         # An edited SoC manifest invalidates the bitstream until it is rebuilt.
         self.soc.write_text(self.soc.read_text() + '# edited\n')
         with self.assertRaisesRegex(ValueError, f'stale.*{self.soc.name}'):
             self.make('program')
         self.make('program', f'BITSTREAM={descriptor["bitstream"]["path"]}')
-        self.assertEqual(self.commands[-1][-3], descriptor['bitstream']['path'])
+        self.assertEqual(self.commands[-1][-4], descriptor['bitstream']['path'])
         # A different manifest with the same name has its own default output and
         # cannot use this one's descriptor.
         other = self.root / 'other' / 'fixture-system.toml'

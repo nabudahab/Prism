@@ -161,15 +161,21 @@ def executable_identity(command, version_argument):
     return dict(record)
 
 
-def program_command(programmer, bitstream, values, environ=None, *, cable=None):
+def program_command(programmer, bitstream, values, environ=None, *, cable=None, part=''):
     """argv that loads BITSTREAM into the FPGA with PROGRAMMER, and the variables it rejects.
 
     Returns (argv, rejected): HW_TARGET and HW_SERVER select a Vivado hardware
     server target and CABLE one of the connected Quartus programmers, so each
     programmer rejects the other's variables. cable is the platform's
-    openfpgaloader_cable; None lets openFPGALoader choose.
+    openfpgaloader_cable; None lets openFPGALoader choose. Vivado programs the
+    one connected FPGA that matches part. Only quartus loads a .sof image, and it
+    loads no other kind.
     """
     environ = os.environ if environ is None else environ
+    if programmer not in PROGRAMMERS:
+        raise ValueError('PROGRAMMER must be one of ' + ', '.join(PROGRAMMERS))
+    if bitstream and (Path(bitstream).suffix == '.sof') != (programmer == 'quartus'):
+        raise ValueError(f'PROGRAMMER={programmer} cannot load {bitstream}')
     if programmer == 'openfpgaloader':
         command = [environ.get('OPENFPGALOADER', 'openFPGALoader')]
         if cable:
@@ -178,7 +184,5 @@ def program_command(programmer, bitstream, values, environ=None, *, cable=None):
     if programmer == 'quartus':
         from scripts.build.toolchains.quartus import program_command as quartus_program
         return quartus_program(bitstream, values, environ), ('HW_TARGET', 'HW_SERVER')
-    if programmer == 'vivado':
-        from scripts.build.toolchains.vivado import program_command as vivado_program
-        return vivado_program(bitstream, values, environ), ('CABLE',)
-    raise ValueError('PROGRAMMER must be one of ' + ', '.join(PROGRAMMERS))
+    from scripts.build.toolchains.vivado import program_command as vivado_program
+    return vivado_program(bitstream, values, environ, part=part), ('CABLE',)

@@ -342,7 +342,7 @@ opens the hardware server.
 | Message | Action |
 | --- | --- |
 | `No JTAG target matches '*' on localhost:3121; check the PROG/JTAG cable and power` | Connect J12 with a data cable, turn the board on, install the [cable drivers](getting-started.md#2-install-the-tools), then retry |
-| `Expected one JTAG target with one FPGA matching '*', found: …; select one with HW_TARGET` | Several cables are connected; choose one with `HW_TARGET`, as below |
+| `Expected one JTAG target with one xc7a200tsbg484-1 matching '*', found: …; select one with HW_TARGET` | The board is not connected, or several boards with this FPGA are; choose one with `HW_TARGET`, as below |
 | `The bitstream in … is stale; changed or missing since it was built: …` | An input changed after the build; run `make bitstream` with the `EFFORT` that met timing, then program |
 | `No bitstream for … in …; run make bitstream … (with the same OUTPUT)` | Build the bitstream for this system manifest, with the same `OUTPUT` if you relocated it |
 
@@ -354,7 +354,8 @@ make program configs/system.toml HW_TARGET=CABLE_SERIAL
 
 Replace `CABLE_SERIAL` with the identifier from the message. The command matches
 that substring within target names; the default `*` matches every cable. Exactly
-one matching cable must open and contain one FPGA.
+one matching cable must open and contain one FPGA of the board's part, so other
+boards can stay connected.
 `HW_SERVER` names another Vivado hardware server; the default is `localhost:3121`.
 `BITSTREAM=<file>` programs that image without matching it to the manifest.
 A build relocated with `OUTPUT` needs the same `OUTPUT` on `program` and `upload`.

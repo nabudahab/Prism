@@ -175,12 +175,14 @@ def write_board(design, *, stage, goal):
             'top': design.top}
 
 
-def program_command(bitstream, values, environ=None):
-    """Vivado batch argv that programs BITSTREAM through the hardware server; run it in the program directory."""
+def program_command(bitstream, values, environ=None, *, part=''):
+    """Vivado batch argv that programs BITSTREAM into the connected PART through the hardware server.
+
+    Run it in the program directory."""
     environ = os.environ if environ is None else environ
     return [environ.get('VIVADO', 'vivado'), '-mode', 'batch', '-notrace', '-nojournal',
             '-log', 'program_board.log', '-source', VIVADO_SCRIPTS / 'program_board.tcl',
-            '-tclargs', bitstream, values.get('HW_TARGET', '*'), values.get('HW_SERVER', 'localhost:3121')]
+            '-tclargs', bitstream, values.get('HW_TARGET', '*'), values.get('HW_SERVER', 'localhost:3121'), part]
 
 
 class Vivado:
