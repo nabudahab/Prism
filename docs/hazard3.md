@@ -164,7 +164,7 @@ or `%Error` lines. Rebuild the SDK and firmware for `configs/duo.toml`, because 
 step 3 application was built for `configs/base.toml`:
 
 ```sh
-make sdk configs/duo.toml OUTPUT_DIR=local/hazard3-app
+make sdk configs/system.toml OUTPUT_DIR=local/hazard3-app
 make -C local/hazard3-app
 ```
 

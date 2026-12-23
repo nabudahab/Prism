@@ -1048,7 +1048,7 @@ Use this table after every recipe. Every system that uses your SoC manifest gets
 | After you change | Redo |
 | --- | --- |
 | Core, microarchitecture, cache, hart count (`num_tiles`), [fabric](glossary.md), memory, devices or DMA request routes | Bitstream, programming, SDK export, firmware build and upload |
-| CPU, tile or device clocks | Bitstream, programming and upload |
+| CPU, peripheral, tile or device clocks | Bitstream, programming, SDK export, firmware build and upload |
 | Board pins | Bitstream, programming and upload |
 | SoC instances or UART routing | Bitstream, programming and upload |
 | Application code | Firmware build and upload |

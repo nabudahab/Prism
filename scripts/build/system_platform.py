@@ -209,7 +209,7 @@ def reset_levels(clock):
 
 
 def clock_hz(clock, divider):
-    """Return the clock's integer frequency in Hz for the boot service."""
+    """Return the clock's integer frequency in Hz for firmware."""
     if isinstance(divider, ControllerClock):
         return divider.hz
     return clock['input_hz'] if divider is None else clock['vco_hz'] // divider
@@ -423,27 +423,19 @@ def memory_controller(layout, board, platform, clock):
     return components, data
 
 
-def bind_board(layout, board):
-    """Validate a board declaration against the platform manifest and system IO.
+def bind_clocks(sources, domains, clock, controlled):
+    """Return {domain: VCO divider, None for the oscillator, or ControllerClock} for the requested rates.
 
-    system_boot.prepare calls this before compiling boot services, and
-    board_design before emitting the adapter. Returns (manifest path, part,
-    {domain: VCO divider}, domains that need an MMCM output, selected resources,
-    [(pin, resource, width)], constraint fragment paths, driven (port, bit) set).
+    controlled maps a domain that a memory controller generates to its rate in Hz.
     """
-    manifest = platform_path(board.platform)
-    data, platform_files = load_platform(manifest)
-    clock = clock_resources(data)
-    part = part_number(data)
-    controller = memory_controller(layout, board, data, clock)
     bindings = {}
-    for source in board.clocks:
-        if source.domain not in layout.clocks or source.domain in bindings:
+    for source in sources:
+        if source.domain not in domains or source.domain in bindings:
             raise ValueError(f'{source.domain}: unknown or duplicate clock-domain binding')
         if type(source.mhz) not in (int, float) or (type(source.mhz) is float and not math.isfinite(source.mhz)) or source.mhz <= 0:
             raise ValueError(f'{source.domain}: requested MHz must be a finite positive number')
-        if controller and source.domain == layout.instances[board.memory.soc].clock:
-            bindings[source.domain] = ControllerClock(controller[1]['memory_controller']['user_hz'])
+        if source.domain in controlled:
+            bindings[source.domain] = ControllerClock(controlled[source.domain])
             continue
         if source.mhz == clock['input_hz'] / 1000000:
             bindings[source.domain] = None
@@ -463,6 +455,39 @@ def bind_board(layout, board):
                              f"{clock['min_divider']}..{clock['max_divider']}; "
                              + _clock_alternatives(source.domain, source.mhz, clock))
         bindings[source.domain] = divider
+    return bindings
+
+
+def domain_rates(system, board):
+    """Return {domain: integer Hz} that the board realizes for a load_system() result."""
+    data, _ = load_platform(platform_path(board.platform))
+    clock = clock_resources(data)
+    controlled = {}
+    if board.memory:
+        controller = Components().load(Path(board.memory.controller))
+        domain = next(soc.clock for soc in system.socs if soc.name == board.memory.soc)
+        controlled = {domain: controller['memory_controller']['user_hz']}
+    bindings = bind_clocks(board.clocks, {domain.name for domain in system.clocks}, clock, controlled)
+    return {domain: clock_hz(clock, divider) for domain, divider in bindings.items()}
+
+
+def bind_board(layout, board):
+    """Validate a board declaration against the platform manifest and system IO.
+
+    system_boot.prepare calls this before compiling boot services, and
+    board_design before emitting the adapter. Returns (manifest path, part,
+    {domain: VCO divider}, domains that need an MMCM output, selected resources,
+    [(pin, resource, width)], constraint fragment paths, driven (port, bit) set).
+    """
+    manifest = platform_path(board.platform)
+    data, platform_files = load_platform(manifest)
+    clock = clock_resources(data)
+    part = part_number(data)
+    controller = memory_controller(layout, board, data, clock)
+    controlled = {}
+    if controller:
+        controlled = {layout.instances[board.memory.soc].clock: controller[1]['memory_controller']['user_hz']}
+    bindings = bind_clocks(board.clocks, layout.clocks, clock, controlled)
     if set(bindings) != set(layout.clocks):
         raise ValueError('Every system clock domain requires exactly one board binding')
     generated = [name for name, divider in bindings.items() if isinstance(divider, int)]

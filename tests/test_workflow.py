@@ -151,7 +151,7 @@ class ParseTests(unittest.TestCase):
 
     def test_manifest_kind_must_match_the_verb(self):
         for argv, message in ((['bitstream', str(BASE)], 'takes a system manifest'),
-                              (['sdk', str(SYSTEM), 'OUTPUT_DIR=local/x'], 'takes a soc manifest'),
+                              (['editor-sv', str(SYSTEM)], 'takes a soc manifest'),
                               (['lint', str(fixture_input('scalar', 'peripherals', 'gpio_a', 'component'))], 'is a component')):
             with self.subTest(argv=argv), patch.object(workflow, 'HANDLERS', {}):
                 verb, manifest, values = workflow.parse(argv, {})

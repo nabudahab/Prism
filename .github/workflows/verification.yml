@@ -115,7 +115,7 @@ jobs:
       - name: Build an SDK application, the PlatformIO example and the Make examples
         if: matrix.group == 'python'
         run: |
-          make sdk configs/duo.toml OUTPUT_DIR="$RUNNER_TEMP/sdk-application"
+          make sdk configs/system.toml OUTPUT_DIR="$RUNNER_TEMP/sdk-application"
           python3 tests/check_platformio.py --scons "$PLATFORMIO_CORE_DIR/packages/tool-scons"
           make -C examples/pwm SOC=configs/duo.toml
           make -C examples/gpio_leds SOC=configs/duo.toml

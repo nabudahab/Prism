@@ -131,7 +131,7 @@ def export(memory_map, march, output, *, abi=None, runtime=None, selected_layout
               for group in ('sources', 'headers') for name in profile.get(group, [])]
     if len({p.name for p in extras}) != len(extras) or any(p.name in
             ('ram_start.S', 'linker.ld', 'riscv.h', 'unchecked.h', 'prism_memory_map.h',
-             'prism_irq_handlers.h', 'prism_irq_dispatch.c', 'prism_harts.h') for p in extras):
+             'prism_irq_handlers.h', 'prism_irq_dispatch.c', 'prism_harts.h', 'prism_clocks.h') for p in extras):
         raise ValueError('Runtime source/header basenames must be unique and not reserved')
     for path in extras:
         if not path.is_file():

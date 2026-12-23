@@ -518,7 +518,7 @@ Expect `PASS pwm_lab_tb` and a final `PASS sim` line. The SoC suite also runs th
 Refresh the [blink application](nexys_video_quickstart.md#3-build-and-upload-blink) so its SDK includes the device:
 
 ```sh
-make sdk configs/duo.toml OUTPUT_DIR=local/blink
+make sdk configs/system.toml OUTPUT_DIR=local/blink
 ```
 
 Expect `SDK: …/local/blink (base, rv32imac_zicsr_zifencei)`. The refreshed
@@ -537,6 +537,7 @@ Replace `local/blink/main.c` with:
 ```c
 #include <stdint.h>
 #include "prism_irq_handlers.h"
+#include "prism_clocks.h"
 #include "prism_memory_map.h"
 #include "riscv.h"
 #include "trap.h"
@@ -562,8 +563,8 @@ static void puts_uart(const char *text)
 int main(void)
 {
     PRISM_PWM_LAB->ctrl = 0;
-    PRISM_PWM_LAB->period = 1000000u; // 100 MHz / 1,000,000 = 100 Hz
-    PRISM_PWM_LAB->duty = 250000u; // 25% duty
+    PRISM_PWM_LAB->period = PRISM_PWM_LAB_CLOCK_HZ / 100u; // 100 Hz
+    PRISM_PWM_LAB->duty = PRISM_PWM_LAB_CLOCK_HZ / 400u; // 25% duty
     PRISM_PWM_LAB->irq_pending = PRISM_PWM_LAB_IRQ_PENDING_WRAP_MASK;
     PRISM_PWM_LAB->irq_enable = PRISM_PWM_LAB_IRQ_ENABLE_WRAP_MASK;
     PRISM_IRQ->enable_set = PRISM_IRQ_PWM_LAB_MASK;

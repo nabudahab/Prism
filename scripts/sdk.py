@@ -1,8 +1,8 @@
-"""Create an independent firmware application from a validated SoC manifest.
+"""Create an independent firmware application from a validated SoC or system manifest.
 
-Run: make sdk SOC.toml OUTPUT_DIR=DIR (workflow.py calls create()).
+Run: make sdk SOC_OR_SYSTEM.toml OUTPUT_DIR=DIR (workflow.py calls create()).
 The core's elaborated ISA and installed peripheral bindings supply the software
-contract. PlatformIO prepares its compiler and compilation database without
+contract; a system also supplies the clock rates in prism_clocks.h. PlatformIO prepares its compiler and compilation database without
 compiling the application. Re-export preserves application sources and rejects
 edits to managed SDK files before changing the destination.
 """
@@ -54,12 +54,35 @@ def starter(layout):
 '''
 
 
-def export_target(layout, target_dir):
+def system_clocks(system, board, instance, layout):
+    """Return the Hz of each hart and each installed device of one SoC instance."""
+    from scripts.build.system import device_clock_domains, tile_clock_domains
+    from scripts.build.system_platform import domain_rates
+    soc = next(soc for soc in system.socs if soc.name == instance)
+    rates = domain_rates(system, board)
+    devices = device_clock_domains(instance, soc, layout)
+    return {'harts': [rates[domain] for domain in tile_clock_domains(instance, soc, layout)],
+            'devices': {device['name']: rates[domain]
+                        for device, domain in zip(layout.peripherals, devices, strict=True)}}
+
+
+def clocks_header(clocks):
+    """Render prism_clocks.h from system_clocks()."""
+    lines = ['/* Generated clock rates in Hz; regenerate them with the system. */',
+             '#ifndef PRISM_CLOCKS_H', '#define PRISM_CLOCKS_H', '']
+    lines += [f'#define PRISM_HART{hart}_CLOCK_HZ {hz}u' for hart, hz in enumerate(clocks['harts'])]
+    lines += ['', '/* The clock that each device counts. */']
+    lines += [f'#define PRISM_{name.upper()}_CLOCK_HZ {hz}u' for name, hz in clocks['devices'].items()]
+    return '\n'.join([*lines, '', '#endif']) + '\n'
+
+
+def export_target(layout, target_dir, clocks=None):
     """Write the SoC's software target with checkout-independent paths.
 
     The installed peripherals supply the device bindings and interrupt names,
     so a renamed device keeps its SoC name. make sdk and the packaged --soc
-    starter both build against this directory.
+    starter both build against this directory. clocks is system_clocks() of the
+    SoC's system; without it the target has no prism_clocks.h.
     """
     service = boot_service(layout)
     profile = runtime_profile(layout, service['runtime'])
@@ -72,6 +95,10 @@ def export_target(layout, target_dir):
                   peripherals=layout.software_target['peripherals'])
     target['runtime']['sources'] = [Path(source).name for source in target['runtime']['sources']]
     target['artifacts'] = {key: Path(value).name for key, value in target['artifacts'].items()}
+    if clocks is not None:
+        (target_dir / 'prism_clocks.h').write_text(clocks_header(clocks))
+        target['clocks'] = clocks
+        target['artifacts']['clocks_header'] = 'prism_clocks.h'
     inputs = {}
     for index, (source, digest) in enumerate(target['inputs'].items()):
         path = Path(source)
@@ -84,9 +111,9 @@ def export_target(layout, target_dir):
     return target
 
 
-def stage_project(layout, directory):
+def stage_project(layout, directory, clocks=None):
     """Write a portable SDK snapshot; application sources stay outside sdk/."""
-    export_target(layout, directory / 'sdk/target')
+    export_target(layout, directory / 'sdk/target', clocks)
     compiler = layout.software_target['compiler']
     stage_platform(directory / 'sdk/platform')
     (directory / 'main.c').write_text(starter(layout))
@@ -145,7 +172,7 @@ clean:
         'The boot service supplies stack setup, BSS clearing and trap dispatch. '
         'Define callbacks from `trap.h` and acknowledge enabled device interrupts.\n\n'
         'The `sdk/` directory contains the hardware contract and build tools. '
-        'Regenerate it from the matching SoC manifest after hardware changes. '
+        'Regenerate it from the matching SoC or system manifest after hardware changes. '
         'SDK setup preserves `main.c` and other application sources. '
         'Application cleanup preserves the SDK and editor metadata.\n')
 
@@ -200,7 +227,18 @@ def publish(directory, output):
                                           for name, content in files.items()}, indent=2) + '\n')
 
 
-def create(config, output):
+def select_instance(system, instance):
+    """Return the SoC that instance names, or the only one."""
+    socs = {soc.name: soc for soc in system.socs}
+    if instance is None and len(socs) > 1:
+        raise ValueError('sdk: set INSTANCE to one of ' + ', '.join(socs))
+    if instance is not None and instance not in socs:
+        raise ValueError(f'sdk: INSTANCE must be one of {", ".join(socs)}')
+    return socs[instance] if instance else next(iter(socs.values()))
+
+
+def create(config, output, *, system=False, instance=None):
+    """Create or refresh OUTPUT from a SoC manifest, or from one SoC instance of a system manifest."""
     config = Path(config).expanduser().resolve()
     output = Path(output).expanduser().absolute()
     if output.is_symlink() or output == ROOT or output in ROOT.parents:
@@ -224,12 +262,20 @@ def create(config, output):
     if platforms.is_symlink() or not platforms.resolve().is_relative_to(output):
         raise ValueError('The application PlatformIO directory must stay inside OUTPUT_DIR')
 
+    if system:
+        from scripts.build.system import load_system
+        _, specification, board, _ = load_system(config)
+        soc = select_instance(specification, instance)
+        config = Path(soc.config)
+    elif instance is not None:
+        raise ValueError('sdk: INSTANCE selects a SoC of a system manifest; this is a SoC manifest')
     with tempfile.TemporaryDirectory(prefix='prism-sdk-') as temporary:
         temporary = Path(temporary)
         layout = Layout(config, build_root=temporary / 'layout')
+        clocks = system_clocks(specification, board, soc.name, layout) if system else None
         directory = temporary / 'application'
         directory.mkdir()
-        stage_project(layout, directory)
+        stage_project(layout, directory, clocks)
         publish(directory, output)
     command = [pio, 'run', '--project-dir', str(output), '--target', 'compiledb']
     if platforms.is_dir():

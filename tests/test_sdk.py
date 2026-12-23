@@ -17,7 +17,7 @@ import zipfile
 from scripts.build.layout import Layout
 from scripts.firmware import build
 from scripts.sdk import create, publish, stage_project
-from tests.soc_inputs import fixture_input, fixture_path, soc_text
+from tests.soc_inputs import fixture_board, fixture_input, fixture_path, soc_text
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -75,6 +75,75 @@ class SDKTests(unittest.TestCase):
         for name in ('platformio.ini', 'Makefile', '.clangd', '.vscode/c_cpp_properties.json',
                      'sdk/platform/platform.json', 'sdk/platform/builder/main.py'):
             self.assertTrue((directory / name).is_file(), name)
+
+    def write_system(self, peripheral=50):
+        """Two SoC instances; the second runs its CPU and its DMA controller on the fast domain."""
+        path = self.root / 'fixture-system.toml'
+        path.write_text(f'''name = "system"
+comparative = false
+[clocks]
+cpu = 25
+peripheral = {peripheral}
+fast = 100
+[socs.first]
+manifest = "{fixture_path('scalar')}"
+clock = "cpu"
+peripheral_clock = "peripheral"
+[socs.second]
+manifest = "{fixture_path('dma_pair')}"
+clock = "fast"
+peripheral_clock = "peripheral"
+device_clocks = {{ dma = "fast" }}
+[board]
+platform = "{fixture_board()}"
+''')
+        return path
+
+    def create(self, manifest, output='application', **options):
+        """Run create() with a stand-in for PlatformIO and return the application directory."""
+        pio = self.root / 'pio'
+        pio.write_text('#!/bin/sh\nexit 0\n')
+        pio.chmod(0o755)
+        with patch.dict(os.environ, {'PIO': str(pio)}):
+            return create(manifest, self.root / output, **options)
+
+    def test_a_system_supplies_each_instance_clock_rates(self):
+        system = self.write_system()
+        for instance, cpu, dma in (('first', 25_000_000, None), ('second', 100_000_000, 100_000_000)):
+            with self.subTest(instance=instance):
+                application = self.create(system, instance, system=True, instance=instance)
+                header = (application / 'sdk/target/prism_clocks.h').read_text()
+                self.assertIn(f'#define PRISM_HART0_CLOCK_HZ {cpu}u\n', header)
+                self.assertIn('#define PRISM_UART_CLOCK_HZ 50000000u\n', header)
+                self.assertEqual(f'#define PRISM_DMA_CLOCK_HZ {dma}u\n' in header, dma is not None)
+                target = json.loads((application / 'sdk/target/software-target.json').read_text())
+                self.assertEqual(target['clocks']['harts'], [cpu] * target['hart_count'])
+                self.assertEqual(target['clocks']['devices'].keys(), target['memory_map']['mmio']['regions'].keys())
+
+    def test_clock_rates_round_down_and_must_be_realizable(self):
+        # 1 GHz / 14 is 71428571.43 Hz; the boot service build uses the same floor.
+        application = self.create(self.write_system(1000 / 14), system=True, instance='first')
+        self.assertIn('#define PRISM_UART_CLOCK_HZ 71428571u\n',
+                      (application / 'sdk/target/prism_clocks.h').read_text())
+        with self.assertRaisesRegex(ValueError, 'cannot be generated exactly'):
+            self.create(self.write_system(51), 'rejected', system=True, instance='first')
+
+    def test_instance_selects_one_soc_of_a_system(self):
+        system = self.write_system()
+        with self.assertRaisesRegex(ValueError, 'set INSTANCE to one of first, second'):
+            self.create(system, system=True)
+        with self.assertRaisesRegex(ValueError, 'INSTANCE must be one of first, second'):
+            self.create(system, system=True, instance='third')
+        with self.assertRaisesRegex(ValueError, 'INSTANCE selects a SoC of a system manifest'):
+            self.create(fixture_path('scalar'), instance='first')
+
+    def test_a_soc_refresh_removes_the_system_clock_rates(self):
+        application = self.create(self.write_system(), system=True, instance='first')
+        clocks = application / 'sdk/target/prism_clocks.h'
+        self.assertTrue(clocks.is_file())
+        self.create(fixture_path('scalar'))
+        self.assertFalse(clocks.exists())
+        self.assertNotIn('clocks', json.loads((clocks.parent / 'software-target.json').read_text()))
 
     def test_sdk_platform_is_the_release_tarball_content_without_a_starter_bundle(self):
         from scripts import package_platformio

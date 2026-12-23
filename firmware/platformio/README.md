@@ -1,9 +1,9 @@
 # Prism RISC-V PlatformIO tools
 
-In a Prism source checkout, create an application from your SoC manifest, such as the supplied `configs/duo.toml`. Run from the checkout root:
+In a Prism source checkout, create an application from your system manifest, such as the supplied `configs/system.toml`. A SoC manifest also works and leaves out `prism_clocks.h`, the header with the clock rates. Run from the checkout root:
 
 ```sh
-make sdk configs/duo.toml OUTPUT_DIR=local/blink
+make sdk configs/system.toml OUTPUT_DIR=local/blink
 ```
 
 Open the application folder in Zed or VS Code and edit `main.c`. SDK setup

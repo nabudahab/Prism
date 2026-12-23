@@ -160,7 +160,7 @@ interrupted; inspect its state before retrying that operation
 Refresh the SDK so the application sees `PRISM_WATCHDOG` in `prism_memory_map.h`:
 
 ```sh
-make sdk configs/duo.toml OUTPUT_DIR=local/blink
+make sdk configs/system.toml OUTPUT_DIR=local/blink
 ```
 
 Expect `SDK: …/local/blink (base, rv32imac_zicsr_zifencei)`. The refresh keeps your `main.c`.
@@ -170,6 +170,7 @@ watchdog reset, and the LEDs count the resets in binary. Replace `local/blink/ma
 
 ```c
 #include <stdint.h>
+#include "prism_clocks.h"
 #include "prism_memory_map.h"
 
 int main(void)
@@ -184,8 +185,8 @@ int main(void)
         PRISM_GPIO_A->output = 0;
     }
     PRISM_GPIO_A->output_enable = 0xffu;
-    PRISM_WATCHDOG->timeout = 100000000u; // One second at 100 MHz
-    PRISM_WATCHDOG->pretimeout = 10000000u; // Warning 0.1 s before expiry
+    PRISM_WATCHDOG->timeout = PRISM_WATCHDOG_CLOCK_HZ; // One second
+    PRISM_WATCHDOG->pretimeout = PRISM_WATCHDOG_CLOCK_HZ / 10u; // Warning 0.1 s before expiry
     PRISM_WATCHDOG->irq_pending = 3u; // Clear warning and expiry events
     PRISM_WATCHDOG->irq_enable = 0;
     // Keep GPIO A's registers through a watchdog reset.
@@ -217,13 +218,14 @@ For interrupt-only operation, replace `local/blink/main.c` with:
 
 ```c
 #include <stdint.h>
+#include "prism_clocks.h"
 #include "prism_memory_map.h"
 
 int main(void)
 {
     PRISM_WATCHDOG->control = 0;
     PRISM_GPIO_A->output = 0;
-    PRISM_WATCHDOG->timeout = 100000000u; // One second at 100 MHz
+    PRISM_WATCHDOG->timeout = PRISM_WATCHDOG_CLOCK_HZ; // One second
     PRISM_WATCHDOG->pretimeout = 0;
     PRISM_WATCHDOG->irq_pending = PRISM_WATCHDOG_IRQ_PENDING_EXPIRY_MASK;
     PRISM_WATCHDOG->irq_enable = PRISM_WATCHDOG_IRQ_ENABLE_EXPIRY_MASK;

@@ -64,13 +64,14 @@ and `<COMPONENT>` is that name in uppercase.
 | `prism_<component>_regs_t` | Component name | `prism_gpio_regs_t`, shared by GPIO A and GPIO B |
 | `PRISM_<COMPONENT>_<REGISTER>_OFFSET`, `_<FIELD>_MASK`, `_<FIELD>_SHIFT` | Component name | `PRISM_UART_STATUS_TX_READY_MASK` |
 | `PRISM_IRQ_<NAME>_BIT`, `_MASK`, `_CLAIM_ID` | Device name, with a routed interrupt | `PRISM_IRQ_GPIO_A_MASK` |
+| `PRISM_<NAME>_CLOCK_HZ`, in [`prism_clocks.h`](firmware.md#clock-rates) | Device name, with an SDK made from a system manifest | `PRISM_UART_CLOCK_HZ` |
 | `<name>_irq_handler` | Device name, with a routed interrupt | `gpio_a_irq_handler` |
 | `PRISM_WATCHDOG_EXEMPT_<NAME>` | Device name, with an `[exempt]` entry | `PRISM_WATCHDOG_EXEMPT_GPIO_A` |
 
 [Add or remove a peripheral](configuration.md#5-add-or-remove-a-peripheral)
 explains how the device name selects the device's region and interrupt source.
-After you change your SoC manifest, [refresh the SDK](firmware.md#5-refresh-the-sdk)
-so the header matches it.
+After you change your SoC or system manifest, [refresh the SDK](firmware.md#5-refresh-the-sdk)
+so the headers match it.
 
 ### Interrupts
 
@@ -145,8 +146,8 @@ Read high/low/high across rollover; write compare low=`UINT32_MAX`, high, then f
 Replace `local/blink/main.c` with the timer-driven blink in
 [Handle interrupts](firmware.md#3-handle-interrupts), then build and upload it as in
 [Build and upload blink](nexys_video_quickstart.md#3-build-and-upload-blink).
-Expect LED 0 to toggle every half second. Edit its `50000000u` interval
-(0.5 s at 100 MHz) for a different delay.
+Expect LED 0 to toggle every half second. Edit its
+`PRISM_TIMER_CLOCK_HZ / 2u` interval for a different delay.
 
 ### Connect it to board pins
 
@@ -557,11 +558,12 @@ Replace `local/blink/main.c` with:
 
 ```c
 #include <stdint.h>
+#include "prism_clocks.h"
 #include "prism_memory_map.h"
 
 int main(void)
 {
-    PRISM_SPI->divider = 50; // 100 MHz / (2 * 50) = 1 MHz SCK
+    PRISM_SPI->divider = (PRISM_SPI_CLOCK_HZ + 1999999u) / 2000000u; // SCK at most 1 MHz
     PRISM_SPI->config = 9;
     PRISM_SPI->data = 0x141;
     uint32_t received = PRISM_SPI->data;
@@ -674,13 +676,15 @@ Replace `local/blink/main.c` with:
 
 ```c
 #include <stdint.h>
+#include "prism_clocks.h"
 #include "prism_memory_map.h"
 
 int main(void)
 {
+    const uint32_t period = PRISM_PWM_CLOCK_HZ / 20000u; // 20 kHz
     PRISM_PWM->timer_enable = 0;
-    PRISM_PWM->timer0_config = 5000u << 16; // 100 MHz / 5000 = 20 kHz
-    PRISM_PWM->timer0_duty01 = 1250u; // Channel 0: 25% duty
+    PRISM_PWM->timer0_config = period << 16;
+    PRISM_PWM->timer0_duty01 = period / 4u; // Channel 0: 25% duty
     PRISM_PWM->update = 1u;
     PRISM_PWM->channel_enable = 1u;
     PRISM_PWM->timer_enable = 1u;

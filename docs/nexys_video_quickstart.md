@@ -90,12 +90,12 @@ shows where each button is.
 ## 3. Build and upload blink
 
 ```sh
-make sdk configs/duo.toml OUTPUT_DIR=local/blink
+make sdk configs/system.toml OUTPUT_DIR=local/blink
 ```
 
 `make sdk` creates a firmware application for your SoC in `local/blink`: a header
-with the registers of every installed device, the linker script and runtime for
-duo's memory map, PlatformIO and Make build files, editor settings and a starter
+with the registers of every installed device, a header with your system's clock
+rates, the linker script and runtime for duo's memory map, PlatformIO and Make build files, editor settings and a starter
 `main.c`. It then runs PlatformIO once to prepare the application. Expect
 `SDK: …/local/blink (base, rv32imac_zicsr_zifencei)`. If that preparation fails,
 the command prints `PlatformIO setup failed; inspect …/local/blink/sdk/setup.log`;
@@ -220,7 +220,7 @@ before a manifest edit, so run `make bitstream` first.
 Refresh the SDK so its header defines `PRISM_GPIO_B`:
 
 ```sh
-make sdk configs/duo.toml OUTPUT_DIR=local/blink
+make sdk configs/system.toml OUTPUT_DIR=local/blink
 ```
 
 A refresh replaces the generated files and keeps your `main.c`. Replace

@@ -111,7 +111,7 @@ VARIABLES = {
     'JOBS': ('parallel C++ compile jobs per Verilator model; default: CPUs available', _positive),
     'GOAL': (f'synthesis goal: {", ".join(GOALS)}; default {DEFAULT_GOAL}', _choice(*GOALS)),
     'EFFORT': (f'place-and-route effort: {", ".join(EFFORTS)}; default {DEFAULT_EFFORT}', _choice(*EFFORTS)),
-    'INSTANCE': ('system SoC instance or UART bridge to upload to', _text),
+    'INSTANCE': ('system SoC instance for sdk, or SoC instance or UART bridge to upload to', _text),
     'PORT': ('serial device of the boot service UART', _text),
     'MONITOR': ('1 prints application UART output after upload', _flag),
     'RESTART': ('1 restarts retained applications through a UART bridge', _flag),
@@ -159,7 +159,7 @@ VERBS = {
                     'Program the matching bitstream through JTAG'),
     'upload': Verb(('soc', 'system'), ('APP', 'PORT', 'INSTANCE', 'MONITOR', 'RESTART', 'OUTPUT'),
                    'Upload an application to the boot service, or restart bridge applications', required=('PORT',)),
-    'sdk': Verb(('soc',), ('OUTPUT_DIR',), 'Create or refresh a firmware application with its SDK',
+    'sdk': Verb(('soc', 'system'), ('OUTPUT_DIR', 'INSTANCE'), 'Create or refresh a firmware application with its SDK',
                 required=('OUTPUT_DIR',)),
     'editor-sv': Verb(('soc',), (), 'Write slang-server settings for this SoC'),
     'clean': Verb((), (), 'Remove generated framework output'),
@@ -1011,7 +1011,7 @@ def sim_suite(verb, manifest, kind, values):
 
 def sdk(verb, manifest, kind, values):
     from scripts.sdk import create
-    create(manifest, values['OUTPUT_DIR'])
+    create(manifest, values['OUTPUT_DIR'], system=kind == 'system', instance=values.get('INSTANCE'))
 
 
 def editor_sv(verb, manifest, kind, values):

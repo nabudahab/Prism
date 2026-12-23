@@ -15,7 +15,7 @@ Create the application, or refresh the one that the
 [quickstart](nexys_video_quickstart.md#3-build-and-upload-blink) created:
 
 ```sh
-make sdk configs/duo.toml OUTPUT_DIR=local/blink
+make sdk configs/system.toml OUTPUT_DIR=local/blink
 ```
 
 Expect `SDK: …/local/blink (base, rv32imac_zicsr_zifencei)`. A refresh keeps
@@ -24,7 +24,7 @@ Expect `SDK: …/local/blink (base, rv32imac_zicsr_zifencei)`. A refresh keeps
 | Path | Contents |
 | --- | --- |
 | `main.c` | Your program; add other sources beside it |
-| `sdk/target/` | Register headers, linker script and runtime for your SoC |
+| `sdk/target/` | Register and [clock-rate](#clock-rates) headers, linker script and runtime for your SoC |
 | `sdk/platform/` | PlatformIO platform and uploader |
 | `platformio.ini`, `Makefile` | Build, upload and monitor settings |
 | `.clangd`, `.vscode/`, `compile_commands.json` | Editor settings |
@@ -132,6 +132,7 @@ For timer-driven blinking, replace `local/blink/main.c` with:
 
 ```c
 #include <stdint.h>
+#include "prism_clocks.h"
 #include "prism_memory_map.h"
 #include "riscv.h"
 #include "trap.h"
@@ -151,7 +152,7 @@ static uint64_t time_now(void)
 
 static void arm_timer(void)
 {
-    uint64_t deadline = time_now() + 50000000u; // 0.5 s at the 100-MHz peripheral clock
+    uint64_t deadline = time_now() + PRISM_TIMER_CLOCK_HZ / 2u; // 0.5 s
     PRISM_TIMER->mtimecmp_low = UINT32_MAX;
     PRISM_TIMER->mtimecmp_high = (uint32_t)(deadline >> 32);
     PRISM_TIMER->mtimecmp_low = (uint32_t)deadline;
@@ -177,8 +178,8 @@ int main(void)
 ```
 
 Build and upload it as in [step 1](#1-build-and-upload-an-application).
-Expect LED 0 to toggle every half second. MTIME counts the 100-MHz
-peripheral clock, so the interval is independent of the CPU clock.
+Expect LED 0 to toggle every half second. MTIME counts the timer's clock,
+`PRISM_TIMER_CLOCK_HZ`, so the interval is independent of the CPU clock.
 High/low/high reads handle counter rollover; the compare update avoids an intermediate early deadline.
 
 For a device, define its `<name>_irq_handler` from `prism_irq_handlers.h`, then
@@ -250,10 +251,10 @@ before publishing `done`, and `main` fences after observing it before reading
 
 ## 5. Refresh the SDK
 
-After changing the core ISA, hart count, memory map or installed peripherals, run:
+After changing the core ISA, hart count, memory map, installed peripherals or clocks, run:
 
 ```sh
-make sdk configs/duo.toml OUTPUT_DIR=local/blink
+make sdk configs/system.toml OUTPUT_DIR=local/blink
 make -C local/blink
 ```
 
@@ -420,6 +421,23 @@ wake set during the handler traps again after MRET, and several sets while a bit
 is pending run the handler once, so serialize producers when each job needs its
 own run. Hart 0 can wake itself after enabling `mie.MSIE` and `mstatus.MIE`.
 
+## Clock rates
+
+Devices count clock cycles, so a delay, baud rate or PWM period depends on the
+device's clock. An SDK made from a system manifest has `prism_clocks.h`, which
+gives each rate in Hz as the board generates it, rounded down:
+
+| Name | Meaning |
+| --- | --- |
+| `PRISM_<NAME>_CLOCK_HZ` | Clock that device `<name>` counts, such as `PRISM_TIMER_CLOCK_HZ` |
+| `PRISM_HART<n>_CLOCK_HZ` | Hart n's CPU clock |
+
+Compute counts from these names, so that the program keeps its timing on a system with
+other clocks: `PRISM_TIMER_CLOCK_HZ / 1000u` timer counts are one millisecond.
+A system with several SoCs needs `INSTANCE`, as in
+`make sdk <system manifest> INSTANCE=<name> OUTPUT_DIR=<directory>`. `make sim APP=...`
+runs peripherals at 100 MHz, whichever rates the SDK holds.
+
 ## Code for one hart's ISA
 
 In a SoC whose slots use different cores, `software-target.json` gives the
@@ -494,7 +512,8 @@ to point it at your SoC manifest.
 
 | Option | Meaning |
 | --- | --- |
-| SoC manifest | First argument to `make sdk` |
+| System or SoC manifest | First argument to `make sdk`; a system manifest also supplies the [clock rates](#clock-rates) |
+| `INSTANCE` | SoC instance to target when the system manifest has several |
 | `OUTPUT_DIR` | Application directory created by `make sdk` |
 | `PORT` | UART device for application Make upload and monitor |
 | `CROSS_COMPILE` environment variable | Compiler prefix for applications and the boot service; see [Set CROSS_COMPILE](getting-started.md#3-set-cross_compile) |
@@ -508,5 +527,6 @@ to point it at your SoC manifest.
 | --- | --- |
 | Upload fails | Look up the message in [UART recovery](uart_upload.md#2-recover-an-upload) |
 | GPIO writes produce no light | Check installed GPIO, system pin routes and output enables |
-| Stale register definitions | Repeat `make sdk` for your SoC and rebuild the application |
+| Stale register definitions or clock rates | Repeat `make sdk` for your system and rebuild the application |
+| `prism_clocks.h` is missing | Run `make sdk` with your system manifest; a SoC manifest does not set the board's clocks |
 | A device handler never runs | Check the device's IRQ_ENABLE, the controller's ENABLE, `mie.MEIE` and `mstatus.MIE`, and that `prism_irq_handlers.h` declares the handler |

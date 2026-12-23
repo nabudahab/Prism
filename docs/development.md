@@ -38,7 +38,7 @@ With the Zed launcher configured, restarting the SystemVerilog language server r
 `make sdk` writes the editor files of a firmware application. For the application in `local/blink`:
 
 ```sh
-make sdk configs/duo.toml OUTPUT_DIR=local/blink
+make sdk configs/system.toml OUTPUT_DIR=local/blink
 ```
 
 Expect `SDK:` with the application directory, its core and its `-march` value.

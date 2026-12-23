@@ -172,7 +172,7 @@ Writes to RX_DATA or STATUS, a beat that enables no bytes or bytes of both words
 Refresh the SDK so the application sees `PRISM_I2C` in `prism_memory_map.h`:
 
 ```sh
-make sdk configs/duo.toml OUTPUT_DIR=local/blink
+make sdk configs/system.toml OUTPUT_DIR=local/blink
 ```
 
 Expect `SDK: …/local/blink (base, rv32imac_zicsr_zifencei)`. The refresh keeps your `main.c`.
@@ -192,6 +192,7 @@ Replace `local/blink/main.c` with:
 ```c
 #include <stdbool.h>
 #include <stdint.h>
+#include "prism_clocks.h"
 #include "prism_memory_map.h"
 #include "riscv.h"
 
@@ -212,13 +213,14 @@ static bool command(uint32_t value)
 }
 int main(void)
 {
+    const uint32_t half_period = PRISM_I2C_CLOCK_HZ / 200000u; // Nominal 100 kHz SCL
     PRISM_GPIO_A->output = 0;
     PRISM_I2C->command = PRISM_I2C_COMMAND_ABORT_MASK;
     fence();
     (void)PRISM_I2C->rx_data;
     PRISM_I2C->irq_enable = 0;
-    PRISM_I2C->divider = (500u << 16) | 500u; // Nominal 100 kHz at 100 MHz
-    PRISM_I2C->timeout = 1000000u; // 10 ms at 100 MHz
+    PRISM_I2C->divider = (half_period << 16) | half_period;
+    PRISM_I2C->timeout = PRISM_I2C_CLOCK_HZ / 100u; // 10 ms
     PRISM_I2C->tx_data = 0x53u << 1; // Target address 0x53, write direction
     if (!command(PRISM_I2C_COMMAND_START_MASK | PRISM_I2C_COMMAND_WRITE_MASK)) {
         goto failed;

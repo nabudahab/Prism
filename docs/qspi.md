@@ -120,6 +120,7 @@ Replace `local/blink/main.c` with:
 
 ```c
 #include <stdint.h>
+#include "prism_clocks.h"
 #include "prism_memory_map.h"
 #include "riscv.h"
 
@@ -149,7 +150,7 @@ static uint32_t segment(uint32_t config, uint32_t clocks, uint32_t payload)
 int main(void)
 {
     PRISM_SPI->irq_enable = 0;
-    PRISM_SPI->divider = 5; // 100 MHz / (2 * 5) = 10 MHz SCK
+    PRISM_SPI->divider = (PRISM_SPI_CLOCK_HZ + 19999999u) / 20000000u; // SCK at most 10 MHz
     PRISM_SPI->cs_hold = PRISM_SPI_CS_HOLD_ENABLE_MASK;
     fence();
     segment(TRANSMIT, 8, 0x6b); // Quad-output read opcode

@@ -160,7 +160,7 @@ operations a target already accepted keep their effects.
 Create or refresh your application with the addresses and register fields from your SoC manifest:
 
 ```sh
-make sdk configs/duo.toml OUTPUT_DIR=local/blink
+make sdk configs/system.toml OUTPUT_DIR=local/blink
 ```
 
 Expect `SDK: …/local/blink (base, rv32imac_zicsr_zifencei)`; the refreshed SDK includes the DMA bindings.

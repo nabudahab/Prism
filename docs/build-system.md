@@ -83,7 +83,7 @@ Keep each assignment in one argument, with no spaces around `=`. For example,
 | `bitstream` | System | — | Build a timing-checked FPGA image and `bitstream.json` |
 | `program` | System | — | Program the matching image through JTAG |
 | `upload` | SoC or system | `PORT` plus either `APP` or `RESTART=1` | Upload or restart an application |
-| `sdk` | SoC | `OUTPUT_DIR` | Create or refresh a firmware application |
+| `sdk` | SoC or system | `OUTPUT_DIR` | Create or refresh a firmware application; a system also supplies its clock rates |
 | `editor-sv` | SoC | — | Generate headers and [slang-server settings](development.md#1-prepare-systemverilog-editing) |
 | `help` | None | — | Show command help |
 | `clean` | None | — | Remove generated framework output |
@@ -457,7 +457,7 @@ strategy adds Fitter QSF assignments:
 | `JOBS` | `sim`, `benchmark` | Parallel C++ compile jobs for each Verilator model. Default is the number of CPUs the command may use. A model built with another value is reused |
 | `GOAL` | `synth`, `route`, `gls`, `bitstream` | [Synthesis goal](#synthesis-goal-and-effort): `fmax` (default) or `area` |
 | `EFFORT` | `route`, `gls`, `bitstream` | [Place-and-route effort](#synthesis-goal-and-effort): `low`, `medium`, `high` (default) or `max` |
-| `INSTANCE` | `upload` | System SoC instance or UART bridge |
+| `INSTANCE` | System `upload`, `sdk` | SoC instance; `upload` also takes a UART bridge. Required when the system has several |
 | `PORT` | `upload` | Serial device; required |
 | `MONITOR`, `RESTART` | `upload` | Both default to `0`. Set `MONITOR=1` to read UART output or `RESTART=1` to restart a retained bridge application |
 | `PROGRAMMER` | `program` | `vivado`, `quartus` or `openfpgaloader`. Defaults to the platform's `programmer` (`vivado` when omitted) |

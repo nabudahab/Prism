@@ -124,7 +124,7 @@ Writing the current value leaves the slot alone. Writes to STATUS or SAMPLE retu
 Refresh the SDK so the application sees `PRISM_ADC` in `prism_memory_map.h`:
 
 ```sh
-make sdk configs/duo.toml OUTPUT_DIR=local/blink
+make sdk configs/system.toml OUTPUT_DIR=local/blink
 ```
 
 Expect `SDK: …/local/blink (base, rv32imac_zicsr_zifencei)`. The refresh keeps your `main.c`.
