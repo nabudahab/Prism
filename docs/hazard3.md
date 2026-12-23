@@ -174,7 +174,7 @@ keeps your `main.c`. Turn on the board and connect J12 and J13, as in
 Then build the bitstream:
 
 ```sh
-make bitstream configs/system.toml EFFORT=high
+make bitstream configs/system.toml
 ```
 
 Expect a `bitstream:` line. If timing fails, the build writes no bitstream: follow

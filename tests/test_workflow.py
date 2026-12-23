@@ -611,7 +611,7 @@ class HandlerTests(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs['part'], workflow.platform_part(fixture_board()))
             self.assertEqual(run.call_args.kwargs['cpu_mhz'], workflow.soc_layout(BASE).config['target_clock_mhz'])
             self.assertEqual(run.call_args.kwargs['mode'], 'timing')
-            self.assertEqual((run.call_args.kwargs['goal'], run.call_args.kwargs['effort']), ('fmax', 'medium'))
+            self.assertEqual((run.call_args.kwargs['goal'], run.call_args.kwargs['effort']), ('fmax', 'high'))
             self.invoke('gls', str(BASE), PLATFORM, 'BOUNDARY=tile', 'NETLIST=routed', 'CYCLES=100')
             self.assertEqual(run.call_args.args[1], 'tile')
             self.assertEqual((run.call_args.kwargs['mode'], run.call_args.kwargs['cycles']), ('routed', 100))

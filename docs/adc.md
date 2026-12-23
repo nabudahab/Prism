@@ -188,7 +188,7 @@ Rebuild and program as in [Build and program the FPGA](nexys_video_quickstart.md
 
 ```sh
 make check configs/system.toml
-make bitstream configs/system.toml EFFORT=high
+make bitstream configs/system.toml
 make program configs/system.toml
 ```
 

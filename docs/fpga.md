@@ -20,7 +20,7 @@ Check your system manifest before starting the FPGA build:
 ```sh
 make check configs/system.toml
 make lint configs/system.toml
-make bitstream configs/system.toml EFFORT=high
+make bitstream configs/system.toml
 ```
 
 Expect `PASS check:` and lint output with no `%Warning` or `%Error` lines, then
@@ -28,8 +28,8 @@ synthesis, placement and routing. The build checks setup and hold timing before
 writing the bitstream. Each place-and-route attempt prints
 `Strategy <name>: meets timing` or `Strategy <name>: misses timing`. At the end,
 expect `bitstream: …/prism_system.bit` and `Bitstream descriptor: …/bitstream.json`.
-`EFFORT=high` tries `explore` when the `default` strategy misses timing; the
-default `EFFORT=medium` tries `default` only. See
+When the `default` strategy misses timing, the build tries `explore`; `EFFORT`
+chooses how many strategies it may try. See
 [Synthesis goal and effort](build-system.md#synthesis-goal-and-effort).
 The timing and utilization reports sit beside the bitstream.
 
@@ -42,7 +42,7 @@ To inspect a design without building an image, run one of these commands:
 
 ```sh
 make synth configs/system.toml
-make route configs/system.toml EFFORT=high
+make route configs/system.toml
 ```
 
 `synth` produces a netlist and a timing estimate. `route` places and routes the
@@ -115,7 +115,7 @@ the Nexys Video system:
 
 ```sh
 make check verification/configs/system_urbana.toml
-make bitstream verification/configs/system_urbana.toml EFFORT=high
+make bitstream verification/configs/system_urbana.toml
 make program verification/configs/system_urbana.toml
 ```
 
@@ -132,7 +132,7 @@ The [AXC3000 system manifest](../verification/configs/system_axc3000.toml) runs 
 
 ```sh
 make check verification/configs/system_axc3000.toml
-make bitstream verification/configs/system_axc3000.toml EFFORT=high
+make bitstream verification/configs/system_axc3000.toml
 ```
 
 Expect `PASS check:`, `bitstream: …/generated/synth/board/quartus/implementation/prism_system.sof` and `Bitstream descriptor: …/bitstream.json`. Load the `.sof` onto a connected board with `make program verification/configs/system_axc3000.toml`. The board has no `CPU_RESETN` label; `USER_BTN` (active-low) resets the SoC. The [platform notes](../source/platform/axc3000/README.md) list its resources and header pins.
@@ -236,10 +236,10 @@ hardware:
 make bitstream configs/system.toml EFFORT=max
 ```
 
-`max` adds the `extratiming` and `netdelay` strategies after the two `high`
-strategies, and one of them may meet timing. The `default` and `explore` attempts
-of the `EFFORT=high` run print `Reusing strategy <name>` instead of running again
-while their inputs are unchanged. Expect `Strategy <name>: meets timing` and the
+`max` adds the `extratiming` and `netdelay` strategies after the two that the
+default `EFFORT=high` tries, and one of them may meet timing. The `default` and
+`explore` attempts of the earlier run print `Reusing strategy <name>` instead of
+running again while their inputs are unchanged. Expect `Strategy <name>: meets timing` and the
 `bitstream:` line, or the same stop message with `EFFORT=max`.
 
 When setup still fails, change the manifest value that sets the failing path's
@@ -247,7 +247,7 @@ budget, then check the manifest and build again:
 
 ```sh
 make check configs/system.toml
-make bitstream configs/system.toml EFFORT=high
+make bitstream configs/system.toml
 ```
 
 Choose the value from where the diagnostics place the worst setup path:
@@ -561,7 +561,7 @@ replace each with your board's, from its reference manual and schematic.
    ```sh
    make check configs/system.toml
    make lint configs/system.toml
-   make bitstream configs/system.toml EFFORT=high
+   make bitstream configs/system.toml
    make program configs/system.toml
    ```
 

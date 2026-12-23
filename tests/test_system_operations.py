@@ -208,7 +208,7 @@ class SystemOperationTests(unittest.TestCase):
         # An error after timing.json with negative slack is a Vivado failure.
         self.routes = {'default': (1, -0.1)}
         with self.assertRaisesRegex(RuntimeError, 'Implementation failed in every attempt'):
-            self.make('route')
+            self.make('route', 'EFFORT=medium')
         # A run killed after writing its checkpoint and negative slack runs
         # again; the timing assertion's miss is the reported failure.
         self.routes = {'default': (-9, -0.1), 'explore': (1, -0.2, 'asserted')}

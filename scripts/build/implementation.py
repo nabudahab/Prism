@@ -49,7 +49,7 @@ TABLE = ROOT / 'scripts/vivado/strategies.toml'
 GOALS = ('fmax', 'area')
 EFFORTS = ('low', 'medium', 'high', 'max')
 DEFAULT_GOAL = 'fmax'
-DEFAULT_EFFORT = 'medium'
+DEFAULT_EFFORT = 'high'
 # Inputs of scripts/vivado/synthesize.tcl besides the design sources and
 # manifests; layout.py gives it the source list.
 SYNTHESIS_SCRIPTS = (*(ROOT / 'scripts/vivado' / name for name in (

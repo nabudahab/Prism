@@ -39,7 +39,7 @@ After you edit your system manifest, run the board build:
 
 ```sh
 make check configs/system.toml
-make bitstream configs/system.toml EFFORT=high
+make bitstream configs/system.toml
 make program configs/system.toml
 ```
 

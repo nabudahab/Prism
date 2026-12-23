@@ -55,7 +55,7 @@ labeled PROG, and J13, labeled UART, to your computer with micro-USB data cables
 J12 programs the FPGA, and J13 carries your programs and their serial output.
 
 ```sh
-make bitstream configs/system.toml EFFORT=high
+make bitstream configs/system.toml
 ```
 
 `make bitstream` runs Vivado synthesis, placement and routing for the whole system,
@@ -210,7 +210,7 @@ Rebuild the hardware and program it:
 ```sh
 make check configs/duo.toml
 make check configs/system.toml
-make bitstream configs/system.toml EFFORT=high
+make bitstream configs/system.toml
 make program configs/system.toml
 ```
 

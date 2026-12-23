@@ -90,7 +90,7 @@ Keep each assignment in one argument, with no spaces around `=`. For example,
 
 Where the required-variables column shows a dash, the verb and manifest suffice.
 For example, `make route configs/system.toml` builds the board top at the clocks
-in your system manifest with `GOAL=fmax`, `EFFORT=medium` and `THREADS=4`.
+in your system manifest with `GOAL=fmax`, `EFFORT=high` and `THREADS=4`.
 SoC-level `synth`, `route` and `gls` take `PLATFORM=nexys_video`, the directory
 under `source/platform/` that supplies the FPGA part. A system manifest's `[board]`
 table selects its platform, so system builds reject `PLATFORM`.
@@ -367,8 +367,8 @@ largest setup slack; it never keeps an attempt whose Vivado run failed.
 | `EFFORT` | Strategies tried | Use it to |
 | --- | --- | --- |
 | `low` | `quick` | Check that a design builds |
-| `medium` (default) | `default` | Build normally |
-| `high` | `default`, `explore` | Close a small timing miss |
+| `medium` | `default` | Stop after one full attempt |
+| `high` (default) | `default`, `explore` | Build normally and close a small timing miss |
 | `max` | `default`, `explore`, `extratiming`, `netdelay` | Close a design at its limit |
 
 Each strategy passes these `place_design` and `route_design` directives; the
@@ -456,7 +456,7 @@ strategy adds Fitter QSF assignments:
 | `THREADS` | `synth`, `route`, `gls`, `bitstream` | Vivado, Quartus, Placebo or nextpnr-xilinx threads, 1–8, default 4. Vivado SoC place and route uses a fixed limit of four |
 | `JOBS` | `sim`, `benchmark` | Parallel C++ compile jobs for each Verilator model. Default is the number of CPUs the command may use. A model built with another value is reused |
 | `GOAL` | `synth`, `route`, `gls`, `bitstream` | [Synthesis goal](#synthesis-goal-and-effort): `fmax` (default) or `area` |
-| `EFFORT` | `route`, `gls`, `bitstream` | [Place-and-route effort](#synthesis-goal-and-effort): `low`, `medium` (default), `high` or `max` |
+| `EFFORT` | `route`, `gls`, `bitstream` | [Place-and-route effort](#synthesis-goal-and-effort): `low`, `medium`, `high` (default) or `max` |
 | `INSTANCE` | `upload` | System SoC instance or UART bridge |
 | `PORT` | `upload` | Serial device; required |
 | `MONITOR`, `RESTART` | `upload` | Both default to `0`. Set `MONITOR=1` to read UART output or `RESTART=1` to restart a retained bridge application |

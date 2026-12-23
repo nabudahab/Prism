@@ -615,7 +615,7 @@ on JC together;
 
 ```sh
 make check configs/system.toml
-make bitstream configs/system.toml EFFORT=high
+make bitstream configs/system.toml
 make program configs/system.toml
 make upload configs/system.toml APP=local/blink/.pio/build/prism/firmware.elf PORT=/dev/serial/by-id/YOUR_DEVICE MONITOR=1
 ```
