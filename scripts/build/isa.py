@@ -163,6 +163,10 @@ def configuration(core, package):
             raise ValueError(f'{package}: missing microarchitecture settings: {", ".join(sorted(missing))}')
     march = core.get('isa')
     source = Path(package).read_text()
+    if 'microarchitecture_options' not in core:
+        unread = [name for name in values if not re.search(rf'`PRISM_CORE_{re.escape(name)}\b', source)]
+        if unread:
+            raise ValueError(f'{package}: reads no microarchitecture setting named ' + ', '.join(sorted(unread)))
     lines = ['`ifndef PRISM_CORE_CONFIG_VH', '`define PRISM_CORE_CONFIG_VH']
     if march is not None:
         try:

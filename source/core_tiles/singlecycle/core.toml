@@ -31,8 +31,6 @@ defines = ["PRISM_PROBE_TILE_CHANNELS", "PRISM_PROBE_PERFORMANCE"]
 data_cache_instance = "data_cache"
 
 [microarchitecture]
-# No Singlecycle RTL reads DIV_BITS; this core has no divider.
-DIV_BITS = 3
 RESERVATION_BYTES = 4
 
 [interfaces]

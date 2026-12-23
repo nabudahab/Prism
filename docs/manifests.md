@@ -488,9 +488,8 @@ constants: Prism accepts only a 32-bit value, and a lane count of at least 1. A 
 such as `zmmul` on a core with M. SDK compiler flags use the requested profile.
 Base, Minor and Hazard3 use the generated M flag to include or remove multiply and
 divide instruction support, and Base, Singlecycle, Minor and Hazard3 use the C flag to
-select 16-bit fetch and decode logic. Settings that a package does not consume
-have no hardware effect; Singlecycle and Hazard3 accept `DIV_BITS` without
-changing their implementations. List exactly one
+select 16-bit fetch and decode logic. Without `[microarchitecture_options]`, every
+setting must name a macro that the package reads; any other name is an error. List exactly one
 `core_uarch_pkg.vh` in the source inventory and include paths; `uarch` must name
 it. Base rejects an `EXTENSIONS` override that differs from that package.
 

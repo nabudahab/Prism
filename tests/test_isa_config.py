@@ -152,11 +152,17 @@ package core_uarch_pkg;
                             'retirement_stream = false\n'
                             + (f'isa = "{requested}"\n' if requested is not None else '')
                             + f'[microarchitecture]\nSCALE = {2 if f_enabled else 1}\n'
-                            f'RESERVATION_BYTES = {reservation}\nUNUSED_SETTING = 123\n'
+                            f'RESERVATION_BYTES = {reservation}\n'
                             '[capabilities]\nxlen = 32\nstatus = "partial"\n'
                             'evidence = ["core_uarch_pkg.vh"]\nlimitations = []\n'
                             + (f'compiler_abi = "{abi}"\n' if abi is not None else ''))
         return manifests.load(manifest, manifests.COMPONENT)
+
+    def test_a_setting_that_no_package_macro_reads_is_rejected(self):
+        core = self.fixture_core(f_enabled=False, reservation=4)
+        core['microarchitecture']['RESERVATION_BYTE'] = 8
+        with self.assertRaisesRegex(ValueError, 'reads no microarchitecture setting named RESERVATION_BYTE$'):
+            isa.configuration(core, self.root / 'core_uarch_pkg.vh')
 
     def test_each_core_can_drop_optional_single_letter_extensions(self):
         paths = sorted((ROOT / 'source/core_tiles').glob('*/core.toml'))
