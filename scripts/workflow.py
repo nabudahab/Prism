@@ -131,7 +131,7 @@ VARIABLES = {
 
 # Host tool selections that Make exports to every command; accepted on any verb.
 ENVIRONMENT = {'CROSS_COMPILE', 'CXX', 'VERILATOR', 'VIVADO', 'XVLOG', 'XELAB', 'XSIM', 'SPIKE_ROOT', 'SPIKE_LIB',
-               'PIO', 'PRISM_VERIFY_ROOT', 'PRISM_VERIFY_KEEP_MODELS', 'PRISM_VERIFY_BUDGET_MIB',
+               'GENERATE', 'PIO', 'PRISM_VERIFY_ROOT', 'PRISM_VERIFY_KEEP_MODELS', 'PRISM_VERIFY_BUDGET_MIB',
                'PLACEBO', 'PLACEBO_GRAPH', 'PLACEBO_DB_ROOT', 'PLACEBO_FRONTEND', 'PLACEBO_YOSYS', 'OPENFPGALOADER',
                'YOSYS', 'NEXTPNR_XILINX', 'OPENXC7_CHIPDB', 'OPENXC7_DB_ROOT', 'FASM2FRAMES', 'XC7FRAMES2BIT',
                'QUARTUS_ROOTDIR', 'QUARTUS_SH', 'QUARTUS_PGM', 'QUESTA_BIN', 'VLIB', 'VLOG', 'VSIM'}
@@ -207,7 +207,7 @@ def help_text():
     for verb in ('synth', 'gls'):
         label = 'synth/route' if verb == 'synth' else verb
         lines.append(f'  {label}: ' + '; '.join(f'{key} = {value}' for key, value in BOUNDARIES[verb].items()))
-    lines += ['', 'Host tools: ' + ' '.join(sorted(ENVIRONMENT)), 'Reference: docs/build-system.md']
+    lines += ['', 'Host tools and environment: ' + ' '.join(sorted(ENVIRONMENT)), 'Reference: docs/build-system.md']
     return '\n'.join(lines)
 
 
@@ -650,7 +650,7 @@ def synthesize(verb, manifest, kind, values):
 
             def command(target, strategy):
                 return [vivado, '-mode', 'batch', '-notrace', '-log', 'vivado.log', '-journal', 'vivado.jou',
-                        '-source', script, '-tclargs', checkpoint, target, strategy]
+                        '-source', script, '-tclargs', checkpoint, target, values.get('THREADS', 4), strategy]
             directory = output / 'implementation'
             implementation.implement(
                 directory, values.get('EFFORT', DEFAULT_EFFORT), 'internal', command, run=run,

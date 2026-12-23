@@ -363,7 +363,7 @@ def implement(layout, scope, plan, args, work):
 
         def command(target, strategy):
             return [vivado, "-mode", "batch", "-notrace", "-log", "vivado.log", "-journal", "vivado.jou",
-                    "-source", script, "-tclargs", constrained, target, strategy]
+                    "-source", script, "-tclargs", constrained, target, args.threads, strategy]
         kept = implementation.implement(
             route, args.effort, "all", command, run=run_logged,
             inputs=[constrained, script, ROOT / "scripts/vivado/strategy_steps.tcl"],

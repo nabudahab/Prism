@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 from types import SimpleNamespace
@@ -75,6 +76,16 @@ class ParseTests(unittest.TestCase):
                 dispatch.assert_not_called()
                 with self.assertRaisesRegex(ValueError, 'must not contain whitespace'):
                     artifacts.store()
+
+    def test_every_documented_variable_is_accepted(self):
+        guide = (ROOT / 'docs/build-system.md').read_text()
+        for section, accepted in (('Variables', set(workflow.VARIABLES)), ('Environment', workflow.ENVIRONMENT)):
+            with self.subTest(section=section):
+                table = re.search(rf'^## {section}\n(.*?)(?=^## )', guide, re.M | re.S)[1]
+                names = {name for row in re.findall(r'^\| (`[^|]*) \|', table, re.M)
+                         for name in re.findall(r'`([A-Z][A-Z0-9_]*)`', row)}
+                self.assertTrue(names)
+                self.assertEqual(names - accepted, set())
 
     def test_unknown_or_inapplicable_spellings_fail_before_any_tool(self):
         cases = ((['fpga', str(SYSTEM)], 'Unknown verb'),
@@ -523,8 +534,8 @@ class HandlerTests(unittest.TestCase):
         self.assertNotIn('synthesis estimate', printed.getvalue())
         self.assertEqual(commands[-2][0][-2:], ['soc', self.architecture])
         self.assertIn(str(ROOT / 'scripts/vivado/implement_checkpoint.tcl'), commands[-1][0])
-        self.assertEqual(commands[-1][0][-3:-1], [str(self.output / 'post_synth.dcp'),
-                                                   str(self.output / 'implementation/attempts/default')])
+        self.assertEqual(commands[-1][0][-4:-1], [str(self.output / 'post_synth.dcp'),
+                                                   str(self.output / 'implementation/attempts/default'), '4'])
         with self.assertRaisesRegex(ValueError, 'core, tile, cpu, soc'):
             self.invoke('synth', str(BASE), PLATFORM, 'BOUNDARY=all')
 

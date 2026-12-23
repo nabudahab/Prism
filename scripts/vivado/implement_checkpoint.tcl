@@ -4,17 +4,17 @@
 # setup_by_edge.csv, summary.txt and timing.json into the output directory.
 # scripts/build/implementation.py runs it once per attempt for make route and
 # scripts/gate_level.py (timing and routed modes) and writes the strategy file.
-# vivado -mode batch -source scripts/vivado/implement_checkpoint.tcl -tclargs checkpoint output strategy_file
+# vivado -mode batch -source scripts/vivado/implement_checkpoint.tcl -tclargs checkpoint output threads strategy_file
 # Environment, set by hand:
 #   PRISM_RESUME_ROUTED=1   treat the input checkpoint as routed and skip
 #                           the strategy's steps
 
 proc implement_checkpoint {arguments} {
-    if {[llength $arguments] != 3} {error "Expected checkpoint output_directory strategy_file"}
+    if {[llength $arguments] != 4} {error "Expected checkpoint output_directory threads strategy_file"}
     set checkpoint [file normalize [lindex $arguments 0]]
     set output [file normalize [lindex $arguments 1]]
     # The strategy file sets globals; source it at global scope.
-    uplevel #0 [list source [file normalize [lindex $arguments 2]]]
+    uplevel #0 [list source [file normalize [lindex $arguments 3]]]
     source [file join [file dirname [file normalize [info script]]] strategy_steps.tcl]
     set resume_routed [expr {[info exists ::env(PRISM_RESUME_ROUTED)] && $::env(PRISM_RESUME_ROUTED) == 1}]
     file mkdir $output
@@ -26,7 +26,7 @@ proc implement_checkpoint {arguments} {
             file delete -force [file join $output $artifact]
         }
     }
-    set_param general.maxThreads 4
+    set_param general.maxThreads [lindex $arguments 2]
     open_checkpoint $checkpoint
     # HD.CLK_SRC names the global buffer that drives each out-of-context clock
     # port, so clock routing is timed. The sites stand in for a board clock
