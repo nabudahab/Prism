@@ -161,19 +161,20 @@ def executable_identity(command, version_argument):
     return dict(record)
 
 
-def program_command(programmer, bitstream, values, environ=None):
+def program_command(programmer, bitstream, values, environ=None, *, cable=None):
     """argv that loads BITSTREAM into the FPGA with PROGRAMMER, and the variables it rejects.
 
     Returns (argv, rejected): HW_TARGET and HW_SERVER select a Vivado hardware
-    server target and CABLE an openFPGALoader or Quartus programmer cable, so
-    each programmer rejects the other's variables.
+    server target and CABLE one of the connected Quartus programmers, so each
+    programmer rejects the other's variables. cable is the platform's
+    openfpgaloader_cable; None lets openFPGALoader choose.
     """
     environ = os.environ if environ is None else environ
     if programmer == 'openfpgaloader':
         command = [environ.get('OPENFPGALOADER', 'openFPGALoader')]
-        if 'CABLE' in values:
-            command += ['--cable', values['CABLE']]
-        return [*command, str(bitstream)], ('HW_TARGET', 'HW_SERVER')
+        if cable:
+            command += ['--cable', cable]
+        return [*command, str(bitstream)], ('HW_TARGET', 'HW_SERVER', 'CABLE')
     if programmer == 'quartus':
         from scripts.build.toolchains.quartus import program_command as quartus_program
         return quartus_program(bitstream, values, environ), ('HW_TARGET', 'HW_SERVER')

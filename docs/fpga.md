@@ -359,19 +359,18 @@ one matching cable must open and contain one FPGA.
 `BITSTREAM=<file>` programs that image without matching it to the manifest.
 A build relocated with `OUTPUT` needs the same `OUTPUT` on `program` and `upload`.
 
-To program without Vivado, use [openFPGALoader](https://trabucayre.github.io/openFPGALoader/)
-with the board's cable name:
+To program without Vivado, use [openFPGALoader](https://trabucayre.github.io/openFPGALoader/):
 
 ```sh
-make program configs/system.toml PROGRAMMER=openfpgaloader CABLE=digilent
+make program configs/system.toml PROGRAMMER=openfpgaloader
 ```
 
-Expect `Running: openFPGALoader --cable digilent …/prism_system.bit`, then the
+Expect `Running: openFPGALoader --cable digilent_b …/prism_system.bit`, then the
 harts start in the boot service as with Vivado. `program` checks
 `bitstream.json` the same way for either programmer and stops when
-openFPGALoader fails. `CABLE` is optional;
-[openFPGALoader's cable list](https://trabucayre.github.io/openFPGALoader/compatibility/cable.html)
-names the values. `HW_TARGET` and `HW_SERVER` apply only to `PROGRAMMER=vivado`.
+openFPGALoader fails. The cable name comes from `openfpgaloader_cable` in the
+board's [platform manifest](manifests.md#platforms).
+`HW_TARGET` and `HW_SERVER` apply only to `PROGRAMMER=vivado`.
 
 Use J13 for applications: [firmware](firmware.md) covers builds and
 [UART upload](uart_upload.md) covers upload and recovery. Press CPU_RESETN to

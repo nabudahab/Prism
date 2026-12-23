@@ -46,7 +46,8 @@ ENTRY = fields('top files dependencies interface boundary components constraints
 COMPONENT = fields('''name extends dependencies files include_dirs test_dirs verification retirement_stream
     unit_tests unit_full_sources lint_waivers test_tile test_soc test_tile_benches examples
     max_harts max_tiles register_bytes
-    address_alignment base_parameter part family toolchain programmer architecture uarch isa serial_enable synthesis_component''',
+    address_alignment base_parameter part family toolchain programmer openfpgaloader_cable architecture uarch isa serial_enable
+    synthesis_component''',
     vendor=fields('submodule hdl file_list files include_dirs'),
     generator=fields('repository commit host inputs commands notices', outputs=Named(),
                      downloads=[fields('url sha256 unpack')]),

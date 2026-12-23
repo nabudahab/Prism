@@ -462,7 +462,7 @@ strategy adds Fitter QSF assignments:
 | `MONITOR`, `RESTART` | `upload` | Both default to `0`. Set `MONITOR=1` to read UART output or `RESTART=1` to restart a retained bridge application |
 | `PROGRAMMER` | `program` | `vivado`, `quartus` or `openfpgaloader`. Defaults to the platform's `programmer` (`vivado` when omitted) |
 | `HW_TARGET`, `HW_SERVER` | `program` | With `PROGRAMMER=vivado`: cable-name filter (default `*`) and hardware server (default `localhost:3121`) |
-| `CABLE` | `program` | With `PROGRAMMER=openfpgaloader` or `PROGRAMMER=quartus`: cable name. Default lets the programmer choose |
+| `CABLE` | `program` | With `PROGRAMMER=quartus`: which connected cable to use; the programmer chooses when omitted |
 | `BITSTREAM` | `program` | Explicit image; bypasses manifest matching |
 | `OUTPUT_DIR` | `sdk` | Application directory; required |
 | `ARGS` | Directed SoC runs, `benchmark` | Extra script options |

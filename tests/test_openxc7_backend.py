@@ -27,7 +27,7 @@ from scripts.build import implementation
 from scripts.build.platforms import load_platform, platform_part
 from scripts.build.system_platform import ControllerClock
 from scripts.build.toolchains import openxc7 as backend
-from tests.soc_inputs import fixture_board, fixture_path, fixture_platform
+from tests.soc_inputs import fixture_board, fixture_cable_options, fixture_path, fixture_platform
 
 ROOT = Path(__file__).resolve().parents[1]
 STUB = ROOT / 'tests/openxc7_stub.py'
@@ -434,8 +434,8 @@ class WorkflowTests(unittest.TestCase):
                   'bitstream': {'path': str(image), 'sha256': hashlib.sha256(b'image').hexdigest()},
                   'inputs': {}, 'upload_targets': {}, 'bridges': {}}
         (self.output / 'bitstream.json').write_text(json.dumps(record))
-        self.make('program', self.system, 'PROGRAMMER=openfpgaloader', 'CABLE=probe_cable', f'OUTPUT={self.output}')
-        self.assertEqual(self.commands[-1][0], ['openFPGALoader', '--cable', 'probe_cable', str(image)])
+        self.make('program', self.system, 'PROGRAMMER=openfpgaloader', f'OUTPUT={self.output}')
+        self.assertEqual(self.commands[-1][0], ['openFPGALoader', *fixture_cable_options(), str(image)])
 
 
 if __name__ == '__main__':

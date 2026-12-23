@@ -149,6 +149,7 @@ class QuartusToolchainTests(unittest.TestCase):
             self.assertEqual(info['family'], 'Agilex 3')
             self.assertEqual(info['toolchain'], 'quartus')
             self.assertEqual(info['programmer'], 'quartus')
+            self.assertIsNone(info['openfpgaloader_cable'])
 
         command, rejected = toolchains.program_command('quartus', Path('design.sof'), {'CABLE': 'USB-Blaster'})
         self.assertIn('-c', command)
@@ -166,6 +167,11 @@ class QuartusToolchainTests(unittest.TestCase):
             bad_prog.write_text('name = "bad"\npart = "A3CY100BM16AE7S"\nprogrammer = "openFPGAloader"\n')
             with patch.object(platforms, 'platform_path', return_value=bad_prog):
                 with self.assertRaisesRegex(ValueError, 'programmer must be one of'):
+                    platforms.platform_defaults('bad')
+            bad_cable = Path(directory) / 'bad_cable.toml'
+            bad_cable.write_text('name = "bad"\npart = "A3CY100BM16AE7S"\nopenfpgaloader_cable = 1\n')
+            with patch.object(platforms, 'platform_path', return_value=bad_cable):
+                with self.assertRaisesRegex(ValueError, 'openfpgaloader_cable must be a cable name'):
                     platforms.platform_defaults('bad')
         with self.assertRaisesRegex(ValueError, 'PROGRAMMER must be one of'):
             toolchains.program_command('openFPGAloader', Path('design.sof'), {})

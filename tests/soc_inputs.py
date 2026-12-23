@@ -49,6 +49,13 @@ def fixture_platform():
     return platform_path(fixture_board())
 
 
+def fixture_cable_options():
+    """openFPGALoader's cable arguments for the fixture board."""
+    from scripts.build.platforms import platform_defaults
+    cable = platform_defaults(fixture_board())['openfpgaloader_cable']
+    return ['--cable', cable] if cable else []
+
+
 def fixture_bridge():
     path = fixture_path('bridged_pair')
     record = next(iter(tomllib.loads(path.read_text())['uart_bridges'].values()))

@@ -27,7 +27,7 @@ import unittest
 from unittest.mock import patch
 
 from scripts import workflow
-from tests.soc_inputs import fixture_board, fixture_input, fixture_path
+from tests.soc_inputs import fixture_board, fixture_cable_options, fixture_input, fixture_path
 from scripts.build import manifests, system_platform
 
 ROOT = workflow.ROOT
@@ -272,8 +272,8 @@ class SystemOperationTests(unittest.TestCase):
         # Vivado's output is untouched and a Vivado build keeps its own directory.
         self.assertFalse((self.output / 'generated/synth/board/implementation').exists())
         self.commands.clear()
-        self.make('program', 'PROGRAMMER=openfpgaloader', 'CABLE=probe_cable')
-        self.assertEqual(self.commands, [['openFPGALoader', '--cable', 'probe_cable', str(image)]])
+        self.make('program', 'PROGRAMMER=openfpgaloader')
+        self.assertEqual(self.commands, [['openFPGALoader', *fixture_cable_options(), str(image)]])
         # A rerun reuses the attempt; another toolchain's build replaces the descriptor.
         self.commands.clear()
         self.make('bitstream', 'TOOLCHAIN=placebo', 'EFFORT=high')
@@ -379,7 +379,7 @@ class SystemOperationTests(unittest.TestCase):
         self.assertEqual(attempt[attempt.index('--threads') + 1], '2')
         self.commands.clear()
         self.make('program', 'PROGRAMMER=openfpgaloader')
-        self.assertEqual(self.commands, [['openFPGALoader', str(image)]])
+        self.assertEqual(self.commands, [['openFPGALoader', *fixture_cable_options(), str(image)]])
         # A Vivado build records full setup and hold analysis.
         self.make('bitstream')
         self.assertEqual(workflow.matching_descriptor(self.system, self.output)['toolchain']['timing_check'],

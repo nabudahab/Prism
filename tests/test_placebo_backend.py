@@ -27,7 +27,7 @@ from scripts.build import implementation
 from scripts.build.platforms import load_platform, platform_part
 from scripts.build.system_platform import constrained_ports
 from scripts.build.toolchains import placebo as backend
-from tests.soc_inputs import fixture_board, fixture_path, fixture_platform
+from tests.soc_inputs import fixture_board, fixture_cable_options, fixture_path, fixture_platform
 
 ROOT = Path(__file__).resolve().parents[1]
 STUB = ROOT / 'tests/placebo_stub.py'
@@ -489,15 +489,19 @@ class WorkflowTests(unittest.TestCase):
         for schema in workflow.DESCRIPTOR_SCHEMAS:
             with self.subTest(schema=schema):
                 image = self.descriptor(schema)
-                self.make('program', self.system, 'PROGRAMMER=openfpgaloader', f'OUTPUT={self.output}')
-                self.assertEqual(self.commands[-1][0], ['openFPGALoader', str(image)])
+                # The platform supplies the cable; without one the tool chooses.
+                for cable, option in ((None, []), ('board_cable', ['--cable', 'board_cable'])):
+                    defaults = {**workflow.platform_defaults(fixture_board()), 'openfpgaloader_cable': cable}
+                    with patch.object(workflow, 'platform_defaults', return_value=defaults):
+                        self.make('program', self.system, 'PROGRAMMER=openfpgaloader', f'OUTPUT={self.output}')
+                    self.assertEqual(self.commands[-1][0], ['openFPGALoader', *option, str(image)])
         explicit = self.output / 'explicit.bit'
         explicit.write_bytes(b'other')
         with patch.dict(os.environ, {'OPENFPGALOADER': '/opt/loader'}):
-            self.make('program', self.system, 'PROGRAMMER=openfpgaloader', 'CABLE=probe_cable',
+            self.make('program', self.system, 'PROGRAMMER=openfpgaloader',
                       f'BITSTREAM={explicit}', f'OUTPUT={self.output}')
         command, options = self.commands[-1]
-        self.assertEqual(command, ['/opt/loader', '--cable', 'probe_cable', str(explicit)])
+        self.assertEqual(command, ['/opt/loader', *fixture_cable_options(), str(explicit)])
         self.assertEqual(Path(options['cwd']), self.output / 'program')
         record = json.loads((self.output / 'program/run.json').read_text())
         self.assertEqual(record['programmed_bitstream'], str(explicit))
@@ -510,6 +514,7 @@ class WorkflowTests(unittest.TestCase):
         self.descriptor('prism_bitstream_v0')
         cases = ((('PROGRAMMER=openfpgaloader', 'HW_TARGET=x'), 'HW_TARGET selects a device for another programmer'),
                  (('CABLE=x',), 'PROGRAMMER=vivado does not accept it'),
+                 (('PROGRAMMER=openfpgaloader', 'CABLE=x'), 'PROGRAMMER=openfpgaloader does not accept it'),
                  (('PROGRAMMER=openfpgaloader',), 'not a prism_bitstream_v1 or prism_bitstream_v2 descriptor'))
         for settings, message in cases:
             with self.subTest(settings=settings), self.assertRaisesRegex(ValueError, message):

@@ -51,12 +51,16 @@ def platform_defaults(name=None):
     if programmer not in toolchains.PROGRAMMERS:
         raise ValueError(f'Platform {name}: programmer must be one of {", ".join(toolchains.PROGRAMMERS)}; '
                          f'got {programmer!r}')
+    cable = data.get('openfpgaloader_cable')
+    if cable is not None and (not isinstance(cable, str) or not cable):
+        raise ValueError(f'Platform {name}: openfpgaloader_cable must be a cable name; got {cable!r}')
     return {
         'part': part_number(data),
         'family': data.get('family'),
         'architecture': memory_primitives.for_platform(name),
         'toolchain': toolchain,
         'programmer': programmer,
+        'openfpgaloader_cable': cable,
     }
 
 

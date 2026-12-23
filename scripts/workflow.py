@@ -121,7 +121,7 @@ VARIABLES = {
                    _choice(*toolchains.PROGRAMMERS)),
     'HW_TARGET': ('JTAG target filter for PROGRAMMER=vivado; default *', _text),
     'HW_SERVER': ('Vivado hardware server for PROGRAMMER=vivado; default localhost:3121', _text),
-    'CABLE': ('cable name for PROGRAMMER=openfpgaloader or PROGRAMMER=quartus; default: tool choice', _text),
+    'CABLE': ('connected cable to use with PROGRAMMER=quartus; default: tool choice', _text),
     'BITSTREAM': ('explicit bitstream; skips descriptor matching', _path),
     'OUTPUT': ('relocated output directory; repeat it on consuming verbs',
                lambda value: output_path(Path(_text(value)).expanduser())),
@@ -874,8 +874,8 @@ def program(verb, manifest, kind, values):
     """Load the bitstream that bitstream.json matches, or BITSTREAM, with PROGRAMMER."""
     from scripts.build.system import load_system
     name, _, board, _ = load_system(manifest)
-    default_programmer = platform_defaults(board.platform)['programmer']
-    programmer = values.get('PROGRAMMER', default_programmer)
+    defaults = platform_defaults(board.platform)
+    programmer = values.get('PROGRAMMER', defaults['programmer'])
     _, rejected = toolchains.program_command(programmer, '', values)
     misplaced = [key for key in rejected if key in values]
     if misplaced:
@@ -886,7 +886,7 @@ def program(verb, manifest, kind, values):
         bitstream = values['BITSTREAM']
     else:
         bitstream = Path(matching_descriptor(manifest, output)['bitstream']['path'])
-    command, _ = toolchains.program_command(programmer, bitstream, values)
+    command, _ = toolchains.program_command(programmer, bitstream, values, cable=defaults['openfpgaloader_cable'])
     with Action(verb, manifest, values, output / 'program') as action:
         action.run(command, cwd=output / 'program')
         action.record['programmed_bitstream'] = str(bitstream)
