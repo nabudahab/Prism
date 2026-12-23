@@ -71,7 +71,8 @@ class SystemPlatformTests(unittest.TestCase):
     def build(self, spec=None, **options):
         self.sequence += 1
         return SystemLayout(spec or self.spec, output=self.root / f'output{self.sequence}',
-                            synthesis=options.pop('synthesis', True), **options)
+                            synthesis=options.pop('synthesis', True), board=options.pop('board', self.board),
+                            **options)
 
     def reject(self, selected, board, message):
         with self.assertRaisesRegex(ValueError, message):
@@ -229,22 +230,19 @@ connections = {{ gpio_in = "gpio_in", gpio_out = "gpio_out", gpio_oe = "gpio_oe"
                     self.assertIn(f'.RST({asserted})', source)
                     self.assertIn('set_false_path -from [get_ports BOARD_RESET]', result['xdc'].read_text())
 
-    def test_soc_ram_can_use_register_storage(self):
+    def test_soc_ram_without_a_storage_primitive_is_not_audited(self):
         soc, = self.spec.socs[:1]
         config = layout.Layout(soc.config, build_root=self.root / 'ram-source')
         ram = config.soc_components['ram'][0]
         declared = tomllib.loads(ram.read_text())
         entry = declared['entrypoints']['component']
-        original = (ram.parent / entry['files'][0]).read_text()
-        attribute = 'ram_style = "block"'
-        self.assertEqual(original.count(attribute), 1)
-        source = self.root / 'register_ram.sv'
-        source.write_text(original.replace(attribute, 'ram_style = "registers"'))
+        files = json.dumps([str(ram.parent / name) for name in entry['files']])
+        dependencies = json.dumps([str(ram.parent / name) for name in declared['dependencies']])
         component = self.root / 'ram.toml'
-        component.write_text('name = "register_ram"\nfiles = ["register_ram.sv"]\n[interfaces]\n'
+        component.write_text(f'name = "unaudited_ram"\nfiles = {files}\ndependencies = {dependencies}\n[interfaces]\n'
                              f"memory = {json.dumps(declared['interfaces']['memory'])}\n"
                              '[entrypoints.component]\n'
-                             f"top = {json.dumps(entry['top'])}\nfiles = [\"register_ram.sv\"]\n")
+                             f"top = {json.dumps(entry['top'])}\nfiles = {files}\n")
         variant = self.root / 'ram-soc.toml'
         variant.write_text(f'extends = {json.dumps(soc.config)}\n[components]\nram = "ram.toml"\n')
         spec = replace(self.spec, socs=(soc, replace(self.spec.socs[1], config=str(variant))))
@@ -678,6 +676,23 @@ strobe_pad = {{ direction = "output", width = 1 }}
         self.assertIn('set clocks [get_clocks -of_objects [get_nets {domain_cpu_clk}]]', audit)
         self.assertNotIn('clock_buffer_cpu', audit)
 
+    def test_adapter_memories_come_from_the_board_architecture(self):
+        spec, board, controller = self.external_ram_example()
+        portable = next(iter(self.build(spec, board=board).layouts['mcu'].memory_primitives()))
+        text = controller.read_text()
+        self.assertEqual(text.count('[interfaces]'), 1)
+        dependency = json.dumps(str(portable.parents[1] / 'component.toml'))
+        controller.write_text(text.replace('[interfaces]', f'dependencies = [{dependency}]\n[interfaces]'))
+        selected = self.build(spec, board=board)
+        supplied, = selected.architecture.sources([portable], selected.layouts['mcu'].memory_primitives())
+        self.assertNotEqual(supplied, portable)
+        synthesis = render_board(selected, board)['synthesis_tcl'].read_text()
+        self.assertEqual(synthesis.count(f'{{{supplied}}}'), 1)
+        self.assertNotIn(str(portable), synthesis)
+        selected.architecture = replace(selected.architecture, files={})
+        shutil.rmtree(selected.generated / 'board')
+        self.reject(selected, board, 'has no .* memory')
+
     def test_external_ram_controller_reserves_its_hard_blocks_from_board_adapters(self):
         _, _, controller = self.external_ram_example()
         storage = tomllib.loads(fixture_path('soc', section='external_storage', root=self.root).read_text())
@@ -702,6 +717,7 @@ strobe_pad = {{ direction = "output", width = 1 }}
 
     def test_board_rejects_simulation_and_application_provenance(self):
         self.reject(self.build(synthesis=False), self.board, 'requires SystemLayout\\(synthesis=True\\)')
+        self.reject(self.build(board=None), self.board, 'requires a SystemLayout built with its board')
         selected = self.build()
         manifest = selected.generated / 'manifest.json'
         data = json.loads(manifest.read_text())
@@ -944,6 +960,7 @@ proc get_timing_paths {args} {
         # same-clock cpu_clk path that is not the worst path. cpu_port times a
         # port against cpu_clk, so cpu_clk's own slack can be that same path.
         # controller marks the CPU domain fixed, as a memory controller clock is.
+        # merged gives the CPU domain a second [clocks] name of the same rate.
         shared = '{cpu board_clk 100 {left} 0 0} {peripheral board_clk 100 {} 0 1}'
         split = '{cpu cpu_clk 125 {left} 0 0} {peripheral peripheral_clk 100 {} 0 1}'
         modes = {
@@ -955,6 +972,7 @@ proc get_timing_paths {args} {
                                 'cpu_clk -1.0 peripheral_clk -1.0'),
             'cpu_port': (split, '-0.304 cpu_clk cpu_clk port', 'cpu_clk -0.304 peripheral_clk 0.5'),
             'mixed': ('{cpu cpu_clk 125 {left} 0 1}', '-0.304 cpu_clk cpu_clk pin', 'cpu_clk -0.304'),
+            'merged': ('{cpu cpu_clk 125 {left} 0 1 {peripheral}}', '-0.304 cpu_clk cpu_clk pin', 'cpu_clk -0.304'),
             'controller': ('{cpu cpu_clk 125 {left} 1 0}', '-0.304 cpu_clk cpu_clk pin', 'cpu_clk -0.304'),
         }
         stubs = r"""
@@ -1026,6 +1044,10 @@ proc get_timing_paths {args} {
                                       "peripheral rate together, within the installed devices' clock limits "
                                       '(rebuild required)', result.stdout)
                         self.assertIn('(setup -0.304 ns) stays on the cpu clock.', result.stdout)
+                    if mode == 'merged':
+                        self.assertIn('; retry with cpu = 111.111111111111 in [clocks], and with the same rate for '
+                                      'peripheral to keep one clock without a crossing (rebuild required)',
+                                      result.stdout)
                     if mode == 'controller':
                         self.assertNotIn('retry with', result.stdout)
                         self.assertIn('hold slack 0.014 ns; fixed-rate domain\n', result.stdout)

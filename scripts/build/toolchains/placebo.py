@@ -234,6 +234,8 @@ class Placebo:
         self.directory = design.directory / self.name
         self.directory.mkdir(parents=True, exist_ok=True)
         toml = self.directory / 'design.toml'
+        # Vivado's own table offers more goals than the Placebo one, so check the goal for both flows.
+        self.options = implementation.synth_options(goal, STRATEGIES)
         if self.netlist:
             lines, script_inputs = vivado.synthesis_script(design, goal, exports=[
                 'write_edif -force [file join $output post_synth.edf]',
@@ -244,7 +246,6 @@ class Placebo:
             text = design_toml(self.directory, netlist=self.directory / 'post_synth.edf',
                                constraints=self.directory / 'post_synth.xdc', part=design.part)
         else:
-            self.options = implementation.synth_options(goal, STRATEGIES)
             self.synthesis_inputs = list(design.inputs)
             text = design_toml(sources=design.sources, top=design.top, include_dirs=design.layout.include_dirs,
                                defines=['SYNTHESIS'], part=design.part, constraints=design.xdc)
@@ -322,11 +323,12 @@ class Placebo:
         return advice
 
 
-def soc_synthesis(layout, hierarchy, directory, *, part, goal, run, environ=None):
+def soc_synthesis(layout, hierarchy, directory, *, part, architecture, goal, run, environ=None):
     """Run placebo synth on one hierarchy of a SoC into DIRECTORY, or reuse it; return the synthesis record.
 
-    The key covers the design sources and manifests, the design file (part,
-    top, sources), GOAL options and the Placebo and Yosys executables.
+    ARCHITECTURE supplies the memory primitives. The key covers the design
+    sources and manifests, the architecture's files, the design file (part, top,
+    sources), GOAL options and the Placebo and Yosys executables.
     """
     tool = Placebo(output=directory, threads=1, run=run, environ=os.environ if environ is None else environ)
     if tool.frontend not in (None, *FRONTENDS):
@@ -334,9 +336,10 @@ def soc_synthesis(layout, hierarchy, directory, *, part, goal, run, environ=None
     options = implementation.synth_options(goal, STRATEGIES)
     directory.mkdir(parents=True, exist_ok=True)
     toml = directory / 'design.toml'
-    write_changed(toml, design_toml(sources=layout.synthesis_sources(hierarchy), top=layout.synthesis_top(hierarchy),
+    sources = layout.synthesis_sources(hierarchy, architecture=architecture)
+    write_changed(toml, design_toml(sources=sources, top=layout.synthesis_top(hierarchy),
                                     include_dirs=layout.include_dirs, defines=['SYNTHESIS'], part=part))
-    key = implementation.digest([*layout.files, *layout.manifests, toml],
+    key = implementation.digest([*layout.files, *layout.manifests, *architecture.inputs(), toml],
                                 {'hierarchy': hierarchy, 'options': options, 'tool': tool.synthesis_identity()})
     command = [tool.executable, 'synth', '--design', toml, '--output', directory / tool.synthesis_checkpoint,
                *tool.frontend_options(), *options]

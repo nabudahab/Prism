@@ -11,6 +11,7 @@
 // CASE="dma_reset": generated bank with DMA and watchdog, production reset
 // sequencing and a controlled master target. ASYNC_MASTERS=0 connects clocks;
 // ASYNC_MASTERS=1 crosses 100-MHz DMA traffic into a 71.4-MHz target domain.
+// DMA_HALF_PS moves the DMA to its own clock of that half-period.
 // dma_reset covers reset before and after read/write acceptance, status clearing,
 // exclusion from EXEMPT and a successful transfer after every interrupted one.
 // Backpressure holds the phase until expiry; odd phases accept an operation
@@ -25,10 +26,11 @@
 // Run: make sim configs/base.toml BENCH=soc_peripherals_tb
 module soc_peripherals_tb #(
     parameter bit ASYNC_MASTERS = 1,
+    parameter int DMA_HALF_PS = 0, // 0 keeps the DMA on the bank clock
     parameter string CASE = "dma_reset"
 );
     if (CASE == "dma_reset") begin : dma_reset
-        soc_peripherals_dma_trial #(.ASYNC_MASTERS(ASYNC_MASTERS)) fixture();
+        soc_peripherals_dma_trial #(.ASYNC_MASTERS(ASYNC_MASTERS), .DMA_HALF_PS(DMA_HALF_PS)) fixture();
     end
     if (CASE == "integration" || CASE == "gpio_routes") begin : integration
         wire [1:0] done;

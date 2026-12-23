@@ -21,6 +21,7 @@ from tests.soc_inputs import fixture_path, parked_soc
 
 from scripts.build import manifests, system_boot
 from scripts.build.components import Components
+from scripts.build.memory_primitives import supplied
 from scripts.build.system import IO, Route, SystemLayout, UARTBridge, load_system
 from scripts.build.system_platform import Pin, render_board
 
@@ -139,7 +140,8 @@ class SystemUARTBridgeTests(unittest.TestCase):
             selected = SystemLayout(specification, output=self.output, board=board, synthesis=True)
         components = Components()
         components.load(component)
-        for source in components.sources(component, 'bridge'):
+        compiled = selected.architecture.sources(components.sources(component, 'bridge'), supplied(components))
+        for source in compiled:
             self.assertEqual(selected.sources.count(source), 1)
         self.assertEqual(set(selected.uart_bridges), {'serial0', 'serial1'})
         for name in selected.uart_bridges:

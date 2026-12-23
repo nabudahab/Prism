@@ -268,16 +268,14 @@ Choose the value from where the diagnostics place the worst setup path:
   `cpu` below the peripheral clock's rate leaves that bound unchanged. Then set
   `cpu` to that rate or another accepted lower rate, as in [Change the CPU clock](configuration.md#6-change-the-cpu-clock).
   A synthesis estimate helps choose a rate, but routing determines the final
-  paths. When `cpu` and `peripheral` both run at the 100-MHz oscillator
-  frequency, as in `configs/system.toml`, they use the oscillator clock directly:
-  the path `stays on the cpu and peripheral clock.`, the line starts
-  `cpu and peripheral share one clock`, and the suggestion starts
-  `if the worst setup path is a cpu-domain path`. A lower `cpu` then moves only
-  the CPU, fabric, RAM and ROM to a slower clock, so it helps only when the path
-  lies in them rather than in a peripheral such as the SPI controller. When one
-  domain clocks both a SoC's CPU and its peripherals, the suggestion says that it
-  changes both rates, and `make check` rejects a rate outside an installed
-  device's declared clock limits.
+  paths. Domains of one rate [share one clock](configuration.md#share-one-clock),
+  as `cpu` and `peripheral` do in `configs/system.toml`. The suggestion then names
+  the rate for `cpu` and lists the other domains to give the same rate. Setting
+  only `cpu` moves the CPU, fabric, RAM and ROM to a slower clock and puts the
+  peripherals behind a clock crossing, so it helps only when the path lies outside
+  a peripheral such as the SPI controller. When your manifest gives a SoC's CPU and
+  peripherals one domain name, the suggestion says that it changes both rates.
+  `make check` rejects a rate outside an installed device's declared clock limits.
 - **Peripheral-clock path.** When the diagnostics print
   `The worst setup path (…) stays on the <domain> clock, which no CPU SoC uses`,
   a CPU clock change does not repair it. Read the path and the constraint that
@@ -442,6 +440,7 @@ replace each with your board's, from its reference manual and schematic.
    ```toml
    name = "myboard"
    part = "xc7a200tsbg484-1" # FPGA part.
+   architecture = "../../memory_primitives/architectures/series7/architecture.toml" # Files that build its memories.
 
    [system_clock] # Static clock generator; requested clocks are vco_hz / N.
    input_port = "CLK_100MHZ" # Oscillator input port, constrained in clock_reset.xdc.
@@ -497,6 +496,8 @@ replace each with your board's, from its reference manual and schematic.
    `part` names the exact device, package and speed grade; the VCO and divider
    limits come from that device's data sheet for its speed grade; and the
    `[configuration_properties]` values match the board's configuration bank.
+   `architecture` names the files that build memories on the part's FPGA family; for a family without one,
+   [add its memories](memory.md#add-an-fpga-architectures-memories).
    [Platform keys](manifests.md#platforms) describe every key, and
    [Connect clocks and reset](architecture.md#4-connect-clocks-and-reset) gives the
    reset obligations.

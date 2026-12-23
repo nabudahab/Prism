@@ -30,7 +30,7 @@ class SocCompositionTests(unittest.TestCase):
         self.root = Path(directory.name)
         copy_configs(self.root)
         shutil.copytree(fixture_input('scalar', 'assembly').parent, self.root / fixture_input('scalar', 'assembly').parent.relative_to(ROOT))
-        for name in ('contracts', 'core_tiles', 'memory_fabrics', 'platform', 'caches'):
+        for name in ('contracts', 'core_tiles', 'memory_primitives', 'memory_fabrics', 'platform', 'caches'):
             (self.root / 'source' / name).symlink_to(ROOT / 'source' / name, target_is_directory=True)
         for name in ('verification', 'testbench', 'scripts'):
             (self.root / name).symlink_to(ROOT / name, target_is_directory=True)
@@ -368,7 +368,9 @@ connections = {{ gpio_in = "buttons", gpio_out = "lamps", gpio_oe = "lamp_enable
                 files.append(str(destination))
             self.assertEqual(anchors, 1, (manifest, top))
             replacement = self.root / (role + '.toml')
-            description = 'name = ' + json.dumps(name) + '\nfiles = ' + json.dumps(files) + '\n'
+            dependencies = [str(manifest.parent / item) for item in record.get('dependencies', [])]
+            description = ('name = ' + json.dumps(name) + '\nfiles = ' + json.dumps(files)
+                           + '\ndependencies = ' + json.dumps(dependencies) + '\n')
             description += '\n[interfaces]\n' + ''.join(
                 key + ' = ' + json.dumps(value) + '\n'
                 for key, value in record['interfaces'].items())

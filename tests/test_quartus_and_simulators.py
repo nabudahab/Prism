@@ -20,6 +20,8 @@ from tests.soc_inputs import fixture_path
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = fixture_path('scalar')
+# Stands for an architecture that keeps every portable memory primitive.
+PORTABLE_ONLY = SimpleNamespace(path=None, sources=lambda sources, primitives: list(sources), inputs=lambda: [])
 
 
 class SimulatorBackendTests(unittest.TestCase):
@@ -180,7 +182,7 @@ class QuartusToolchainTests(unittest.TestCase):
                 return 0, 'ok'
 
             info = {'part': 'A3CY100BM16AE7S', 'family': 'Agilex 3', 'toolchain': 'quartus',
-                    'programmer': 'quartus'}
+                    'programmer': 'quartus', 'architecture': PORTABLE_ONLY}
             with patch.object(workflow, 'platform_defaults', return_value=info), \
                     patch.object(workflow.Action, 'run', autospec=True, side_effect=fake_run):
                 verb, manifest, values = workflow.parse(['synth', str(BASE), 'PLATFORM=probe', f'OUTPUT={output}'], {})
@@ -220,7 +222,7 @@ class QuartusToolchainTests(unittest.TestCase):
                 return 0, 'ok'
 
             info = {'part': 'A3CY100BM16AE7S', 'family': 'Agilex 3', 'toolchain': 'quartus',
-                    'programmer': 'quartus'}
+                    'programmer': 'quartus', 'architecture': PORTABLE_ONLY}
             with patch.object(workflow, 'platform_defaults', return_value=info), \
                     patch.object(workflow.Action, 'run', autospec=True, side_effect=fake_run):
                 verb, manifest, values = workflow.parse(['route', str(BASE), 'PLATFORM=probe', f'OUTPUT={output}'], {})
@@ -245,7 +247,7 @@ class QuartusToolchainTests(unittest.TestCase):
             self.assertIn('set_output_delay -clock peripheral_clk -max 0.0', text)
 
             info = {'part': 'A3CY100BM16AE7S', 'family': 'Agilex 3', 'toolchain': 'quartus',
-                    'programmer': 'quartus'}
+                    'programmer': 'quartus', 'architecture': PORTABLE_ONLY}
             with patch.object(workflow, 'platform_defaults', return_value=info):
                 with self.assertRaisesRegex(ValueError, 'without SDF'):
                     verb, manifest, values = workflow.parse(
@@ -300,12 +302,13 @@ class QuartusToolchainTests(unittest.TestCase):
                 files=[rtl], manifests=[manifest], include_dirs=[], build_root=root / 'build',
                 memory={'ram_base': 0x80000000},
                 synthesis_top=lambda h: 'synthesis_top',
-                synthesis_sources=lambda h: [rtl],
+                synthesis_sources=lambda h, architecture: [rtl],
             )
             plan = {'wrapper': 'synthesis_top', 'rtl': [rtl], 'profile': 'registered', 'peripheral_ports': []}
             args = SimpleNamespace(
                 toolchain='quartus', mode='routed', cpu_mhz=100.0, part='A3CY100BM16AE7S',
                 family='Agilex 3', threads=4, goal='fmax', effort='high',
+                architecture=PORTABLE_ONLY,
             )
             calls = []
 
@@ -361,6 +364,12 @@ class QuartusToolchainTests(unittest.TestCase):
                 gate_level.implement(layout, 'soc', plan, args, work)
                 self.assertEqual(len(calls), 7)  # reran high_effort implement.tcl + gate_level.tcl
                 self.assertTrue((work / 'route/attempts/high_effort/qdb').is_dir())
+
+                # An architecture's own memory file is an input, although the layout does not list it.
+                memory = root / 'memory.sv'
+                memory.write_text('module memory; endmodule\n')
+                args.architecture = SimpleNamespace(**{**vars(PORTABLE_ONLY), 'inputs': lambda: [memory]})
+                self.assertNotEqual(gate_level.implement(layout, 'soc', plan, args, work)['key'], first['key'])
 
     def test_quartus_tcl_helpers_parse_strategies_generics_and_slacks(self):
         tclsh = shutil.which('tclsh')
@@ -617,13 +626,39 @@ serial_out = {{ resource = "{out1}", output = "bridge.tx" }}
             btool = quartus.Quartus(output=root / 'bridged_out', threads=4, run=None, environ={})
             bfiles = btool.write(bdesign, 'synth', 'fmax')
             btiming_sdc = bfiles['timing_sdc'].read_text()
-            self.assertIn('always_ff @(posedge domain_peripheral_clk or posedge ninit_done)',
+            # cpu and peripheral have one rate, so the bridge runs on their shared cpu domain.
+            self.assertIn('always_ff @(posedge domain_cpu_clk or posedge ninit_done)',
                           bdesign.source.read_text())
             self.assertLess(btiming_sdc.index(str(quartus.CDC_SDC)),
                             btiming_sdc.index('prism_false_path_pins {*_restart_sync[0]|d} 1'))
             self.assertIn('prism_false_path_pins {*_cpu_release[*]|clrn} 1', btiming_sdc)
-            self.assertIn('prism_false_path_pins {*_peripheral_release[*]|clrn} 1', btiming_sdc)
+            # Its CPU and peripheral clocks share one rate, so no peripheral release remains.
+            self.assertIn('prism_false_path_pins {*_peripheral_release[*]|clrn} 0', btiming_sdc)
             self.assertIn('prism_false_path_pins {*_cold_release[*]|clrn} 1', btiming_sdc)
+
+    @unittest.skipUnless(shutil.which('tclsh'), 'Tcl unavailable')
+    def test_quartus_board_expects_a_clock_crossing_only_between_two_clocks(self):
+        stubs = '''
+proc get_registers {args} {return {}}
+proc get_pins {args} {return {}}
+proc get_clocks {args} {return {}}
+proc get_collection_size {collection} {return 0}
+proc set_clock_uncertainty {args} {}
+proc post_message {option type text} {puts "$type $text"}
+'''
+        for peripheral, missing in (('cpu', 0), ('peripheral', 5)):
+            with self.subTest(peripheral=peripheral), tempfile.TemporaryDirectory() as directory:
+                design = SimpleNamespace(
+                    board=SimpleNamespace(clocks=[SimpleNamespace(mhz=50)]), clock={'uncertainty_ns': 0.1},
+                    layout=SimpleNamespace(uart_bridges={'serial': None}, instances={
+                        'mcu': SimpleNamespace(clock='cpu', peripheral_clock=peripheral)}))
+                quartus.write_board_timing_sdc(design, directory)
+                script = Path(directory) / 'run.tcl'
+                script.write_text(stubs + (Path(directory) / 'board_timing.sdc').read_text())
+                output = subprocess.run(['tclsh', str(script)], capture_output=True, text=True, check=True).stdout
+                warnings = [line for line in output.splitlines() if line.startswith('critical_warning')]
+                self.assertEqual(sum('mmio_cdc' in line or '_peripheral_release' in line for line in warnings),
+                                 missing, output)
 
     def test_quartus_board_check_rejects_unsupported_configurations(self):
         tool = quartus.Quartus(output=Path('/tmp'), threads=4, run=None, environ={})
@@ -644,7 +679,8 @@ serial_out = {{ resource = "{out1}", output = "bridge.tx" }}
                 selected_resources={'leds': {'port': 'led', 'width': 1}},
                 qsf=qsf,
                 memory_controller=False,
-                layout=SimpleNamespace(instances={'mcu': SimpleNamespace(clock='cpu')}, tile_domains={'mcu': ['cpu']}),
+                layout=SimpleNamespace(instances={'mcu': SimpleNamespace(clock='cpu', peripheral_clock='cpu')},
+                                       tile_domains={'mcu': ['cpu']}, device_domains={'mcu': ['cpu']}),
             )
             # Width-1 port expects 'led' without index, so 'led[0]' alone must fail.
             with self.assertRaisesRegex(ValueError, 'missing pin location for led'):
@@ -662,6 +698,13 @@ serial_out = {{ resource = "{out1}", output = "bridge.tx" }}
                     **base_design.__dict__,
                     'layout': SimpleNamespace(instances={'mcu': SimpleNamespace(clock='cpu')},
                                               tile_domains={'mcu': ['cpu', 'fast']}),
+                }))
+            with self.assertRaisesRegex(ValueError, 'device_clocks'):
+                tool.check(SimpleNamespace(**{
+                    **base_design.__dict__,
+                    'layout': SimpleNamespace(
+                        instances={'mcu': SimpleNamespace(clock='cpu', peripheral_clock='cpu')},
+                        tile_domains={'mcu': ['cpu']}, device_domains={'mcu': ['cpu', 'fast']}),
                 }))
             with self.assertRaisesRegex(ValueError, 'toolchain = "quartus"'):
                 tool.check(SimpleNamespace(**{**base_design.__dict__, 'platform': {'toolchain': 'vivado'}}))

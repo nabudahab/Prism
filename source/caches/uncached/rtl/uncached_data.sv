@@ -73,6 +73,14 @@ module uncached_data (
     assign coherence.lock_address = lock_address_r;
     assign data.lock_wait = !lock_granted || locked_written;
     assign data.snooped = snooped_r;
+    assign data.deferred = 1'b0;
+    assign data.completion = 1'b0;
+    assign data.completion_id = 1'b0;
+    assign data.completion_fault = 1'b0;
+    assign data.completion_data = '0;
+    assign data.next_hit = 1'b0;
+    assign data.next_deferred = 1'b0;
+    assign data.next_read_data = '0;
     assign data.snooped_address = snooped_address_r;
     typedef struct packed {
         logic read;

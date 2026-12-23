@@ -49,13 +49,13 @@ the serial protocol cannot identify a stale bitstream.
 
 A failed transfer returns the boot service to scanning for `PRSM`, so you can
 upload again without reprogramming. A running application ignores `PRSM`: press
-CPU_RESETN before each upload. Look up the uploader's message:
+the board's reset button, CPU_RESETN on a Nexys Video, before each upload. Look up the uploader's message:
 
 | Message | Action |
 | --- | --- |
-| `Synchronization failed waiting for PBL3 after PRSM: …` | Close other serial monitors, check J13's device, board power and programming, press CPU_RESETN and retry |
-| `UART loader timed out; press CPU_RESETN to re-enter the boot service` or `UART write timed out` | Check the serial connection, reset the CPU and retry |
-| `Upload interrupted` | Reset the CPU and retry the upload |
+| `Synchronization failed waiting for PBL3 after PRSM: …` | Close other serial monitors, check the UART's device, board power and programming, press the board's reset button and retry |
+| `UART loader timed out; press the board's reset button to re-enter the boot service` or `UART write timed out` | Check the serial connection, press the board's reset button and retry |
+| `Upload interrupted` | Press the board's reset button and retry the upload |
 | `Requested host baud …; Prism boot services listen at 115200 baud …` | Set `upload_speed = 115200` in `platformio.ini`, or drop `--baud` |
 | `Requested host baud … does not match the boot service baud … from …` | Drop `--baud`, or pass the rate the message names |
 | `Loader rejected header: b'L'` | The image is shorter than the 36-byte [application header](#application-image-header) or longer than the RAM below the boot service's stacks, as on a board with less RAM or more harts; build for the programmed bitstream's SoC manifest, or shrink the application |
@@ -157,7 +157,7 @@ Restart initializes the application as an upload does ([runtime requirements](fi
 | UART divider | 868 at 100 MHz; 100 MHz / 868 is about 115207 baud |
 | Frame duration | Ten bits at 115200 baud, about 86.8 microseconds |
 | Boot service receive deadline | One second per byte |
-| Host timeout | 15 seconds per operation; for the direct image write, add (image bytes × 10 / baud) seconds |
+| Host timeout | 15 seconds per operation; for the direct image write and the `K` after it, add (image bytes × 10 / baud) seconds each |
 
 The host and the boot service use the same baud rate throughout the transfer.
 Software must drain the UART's receive holding register before the next byte arrives.
@@ -168,7 +168,7 @@ The host sends `PRSM` and waits for `PBL3`, skipping up to 60 bytes that arrive
 before it, such as an earlier application's last output.
 It then sends a little-endian 32-bit length and IEEE reflected CRC32.
 After `H`, it sends exactly that many payload bytes.
-The boot service checks the received CRC and image header, sends `K`, synchronizes
+After the last byte, the boot service checks the CRC and the image header, sends `K`, synchronizes
 instruction memory and starts the application. Hart 0 receives the image and
 enters `main`; the other harts wait for
 [MSIP workers](firmware.md#multi-hart-applications).

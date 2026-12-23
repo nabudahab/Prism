@@ -43,7 +43,7 @@ make sim configs/duo.toml COVERS=uart
 Expect `PASS uart_tb`, then a `PASS` line for each SoC case tagged `uart`, such as `PASS system_tb case=uart_loader_25`, then `Summary: 0 skipped, 0 coverage warnings` and `PASS sim` with the manifest's path.
 [Simulation modes](build-system.md#simulation-modes) lists the tags, how they select cases, and when a tag stops the command.
 
-A bench or [runner](test-catalog.md#runners) can declare an optional tool: Vivado, Spike or the pinned Hazard3 source.
+A bench or [runner](test-catalog.md#runners) can declare an optional tool: Vivado, Spike or a pinned upstream core source.
 When that tool is missing, it prints `SKIP` with the tool and how to provide it, and the run continues.
 A missing required tool, Verilator or the RISC-V GCC, stops the run with a `make:` line that names it.
 
@@ -77,7 +77,7 @@ Here the four skips are [litmus tests](#rvwmo-litmus-suite) that need more harts
 The inventory elaborates your SoC's synthesis top, prints the path of `modules.txt`, then one line per gap, and ends with `WARN inventory: <n> warning(s)`. `warnings.txt` beside `modules.txt` repeats them.
 It checks names and tags, not what a test exercises or whether it passed: a module counts as covered when a bench named after it, or an enclosing bench declared in its component's `covered_by` table, is in the suite inventory, and a part counts as covered when an applicable case tags the part or its software interface.
 
-- `WARN no dedicated bench for module <name> (<source>)`: the suite inventory has no bench named `<name>_tb` and no reachable bench declared in `covered_by` for `<name>`. Modules from the pinned Hazard3 source share one line.
+- `WARN no dedicated bench for module <name> (<source>)`: the suite inventory has no bench named `<name>_tb` and no reachable bench declared in `covered_by` for `<name>`. Modules from a pinned upstream core source share one line.
 - `WARN no applicable SoC case declares coverage of <part>`: no case that applies to your SoC names that peripheral, component slot, fabric or tile in its `covers` tags, or the peripheral's software interface in its `covers_interfaces` tags.
 
 ## 4. Run one bench or case
@@ -151,7 +151,7 @@ make sim configs/base.toml PROGRAM=benchmarks/binary_search.c
 
 Expect `PASS system_tb case=binary_search`. Prism links the program into RAM, compares every [retirement record](interfaces.md#retirement-report) with Spike in order, then compares final RAM.
 Hardware, compiler and Spike use the ISA in the core's manifest ([change it](configuration.md#1-choose-isa-extensions)).
-Base and Singlecycle publish retirement records; the Prism Hazard3 tile does not, so it cannot run this comparison.
+Base, Singlecycle, Minor and SERV publish retirement records; the Prism Hazard3 tile does not, so it cannot run this comparison.
 
 Run RAM-linked assembly on the tile bench:
 
@@ -194,7 +194,7 @@ Its suite runs the programs below as the `coherent_*` [SoC cases](test-catalog.m
 `verification/configs/hazard3_pair.toml` has two cached Hazard3 tiles, and
 `verification/configs/heterogeneous.toml` has a Base, a Singlecycle and a Hazard3
 tile; their suites run the same programs with the profile every hart implements.
-These programs check their own results without a Spike comparison; [Compare several harts with Spike](#compare-several-harts-with-spike) runs the litmus and atomics programs against Spike.
+These programs check their own results. On tiles that all publish retirement records, such as Base, `coherent_parallel`, `coherent_atomics`, `coherent_atomics_tile_clocks` and `coherent_litmus` also boot Spike from the boot service and compare every hart's retirement records and final RAM against the memory model ([Compare several harts with Spike](#compare-several-harts-with-spike)).
 
 ### Two-hart shared-memory program
 
@@ -221,6 +221,7 @@ Tiles 0 and 1 need line-allocating data caches that their core manifests name in
 entry, stack and halt checks that read them.
 Set `RAM_LAT = 3` or `7` to vary RAM timing. Add `ASYNC_PERIPHERALS = 1` to put the peripherals on their own clock, which exercises the interrupt synchronizers and MMIO clock crossing.
 To run each hart on its own clock through a [tile clock crossing](interfaces.md#tile-clock-crossing), add `TILE_HALF_PS = "64'h208d0bb8"`: each 16 bits from the low end set one hart's half-period in picoseconds, here 3 ns for hart 0 and 8.333 ns for hart 1 against the 5-ns fabric half-period, and zero keeps a hart on the fabric clock.
+To run the DMA controller alone on its own clock, add `DMA_HALF_PS = 15015`, its half-period in picoseconds.
 
 ### Uncached tiles
 
@@ -422,9 +423,9 @@ The bench counts these from signals inside hart 0's tile, so each count needs a 
 
 | Define | Supplied in | Signals the bench reads | Counts |
 | --- | --- | --- | --- |
-| `PRISM_PROBE_TILE_CHANNELS` | Base, Singlecycle | The tile's `icache_if` instance `fetch` and `dcache_if` instance `data` | Instruction stalls; data stalls without the next define |
+| `PRISM_PROBE_TILE_CHANNELS` | Base, Singlecycle, Minor | The tile's `icache_if` instance `fetch` and `dcache_if` instance `data` | Instruction stalls; data stalls without the next define |
 | `PRISM_PROBE_BASE_PIPELINE` | Base | The tile's datapath instance `core` | Data stalls and redirects |
-| `PRISM_PROBE_DCACHE_CAPTURE_MISS` | `probed_data` and `live_data` data caches | `capture_miss` in the data cache instance that the core manifest's `integration.data_cache_instance` names, high on the edge a demand miss captures its line | Load and store misses in Base's counter profile |
+| `PRISM_PROBE_DCACHE_CAPTURE_MISS` | `probed_data`, `nonblocking_data` and `live_data` | `capture_miss` in the data cache instance that the core manifest's `integration.data_cache_instance` names, high on the edge a demand miss captures its line | Load and store misses in Base's counter profile |
 
 When any tile omits retirement records, such as Hazard3, or with `ARGS=--counters`, the command skips Spike and measures hart 0's region with `mcycle` and `minstret` deltas, which include the counter reads.
 It runs each workload once, checks its status word and nonzero counts, and writes `results.json`. Compare counter results only with other counter results.
@@ -782,11 +783,13 @@ A store can become visible to another hart before or after it retires, so Spike 
 - A load returns a value from the program image or from some store, and never a value that the loading hart knows was overwritten. A hart knows its own stores and the stores it read at that byte. After a FENCE or `.aq` that orders its earlier loads before later ones, it also knows each store that the stores it read were ordered after by the writer's FENCE or `.rl`.
 - A store that retires within 32 records per hart after a load can be the load's source, because a cache can accept a store before the stage that reports its retirement.
 - Two AMOs or successful SCs cannot both write directly after the same store. A successful SC needs this hart's LR reservation, and no newer store to the reserved bytes that the hart has seen.
+- A software interrupt entry needs another hart's store to the interrupt controller's `msip_set` before it or within the slack after it, because that store retires after its write completes.
 - In final RAM outside `.unchecked`, a byte whose stores the records order completely must match Spike. Where stores race, the byte must hold a value from a store that no other store is known to follow.
 
 The memory model rejects only what these rules prove; an outcome that only address, data or control dependencies forbid passes.
 The litmus and atomics programs also end the comparison with EBREAK when their own report is not `MH_OK`.
-On several harts where any tile publishes no retirement records, `system_tb` compares final RAM with Spike's image, word by word outside `.unchecked`.
+A boot-service application, such as `coherent_parallel`, boots Spike from the boot service ROM: every hart starts at the ROM base and takes the same restart jump that the SoC serves to its first fetch, and a store to ROM faults.
+On several harts where any tile publishes no retirement records, `system_tb` compares final RAM with Spike's image, word by word outside `.unchecked`, and boot-service applications run without Spike.
 The shared program cases of `datapath_tb` and `core_tile_tb` come from `verification/program_cases.toml`; [core tiles](test-catalog.md#core-tiles) lists them.
 An entry with `sources` or `stress_seeds` expands into one case per program, named `<case>/<source stem>` or `<case>/seed<NN>`.
 Program cases with the same bench and parameter values share one compiled model, which Prism rebuilds when a source, tool or option changes.

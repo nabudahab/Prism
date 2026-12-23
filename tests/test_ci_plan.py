@@ -7,6 +7,7 @@ import io
 import json
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -81,6 +82,31 @@ class CIPlanTests(unittest.TestCase):
         # A workload the bench skips on this SoC leaves the planned case passing.
         self.assertEqual(result('SKIP peer_dirty_copy: requires 2 harts; SoC has 1\n'
                                 'PASS system_tb case=binary_search\n'), 0)
+
+    def test_parallel_runs_share_neither_a_manifest_nor_a_store(self):
+        commands = [['make', 'sim', manifest, 'BENCH=system_tb', f'CASE={case}']
+                    for case in 'xyz' for manifest in ('a.toml', 'b.toml', 'c.toml')]
+        active = []
+        overlaps = []
+        order = []
+        together = threading.Barrier(2, timeout=30)
+
+        def run(command, store):
+            for manifest, other in active:
+                overlaps.extend(found for found in (manifest == command[2], other == store) if found)
+            active.append((command[2], store))
+            if command[4] == 'CASE=x' and command[2] != 'c.toml':
+                together.wait()
+            order.append(command)
+            active.remove((command[2], store))
+            return '', command != commands[4]
+
+        with patch.object(ci_plan, 'run', run), redirect_stdout(io.StringIO()):
+            self.assertEqual(ci_plan.run_all(commands, 2), [commands[4]])
+        self.assertEqual(overlaps, [])
+        for manifest in ('a.toml', 'b.toml', 'c.toml'):
+            self.assertEqual([command for command in order if command[2] == manifest],
+                             [command for command in commands if command[2] == manifest])
 
 
 if __name__ == '__main__':

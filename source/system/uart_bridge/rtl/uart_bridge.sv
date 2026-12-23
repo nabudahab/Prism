@@ -110,20 +110,6 @@ module prism_uart_bridge #(
             packet_ready<=0;
             packet_bad<=0;
 
-            // A started frame that receives no byte for FRAME_TIMEOUT cycles is
-            // dropped and rejected. Flags between frames never time out.
-            if (collecting && (packet_count!=0 || escaped || too_long)) begin
-                if (packet_timer == FRAME_TIMEOUT-1) begin
-                    collecting<=0;
-                    packet_count<=0;
-                    packet_bad<=1;
-                    escaped<=0;
-                end
-                else begin
-                    packet_timer<=packet_timer+1;
-                end
-            end
-
             if (host_error) begin
                 collecting<=0;
                 packet_count<=0;
@@ -174,6 +160,20 @@ module prism_uart_bridge #(
                     end
                 end
             end
+            // A started frame that receives no byte for FRAME_TIMEOUT cycles is
+            // dropped and rejected; a byte on the last of those cycles is in
+            // time. Flags between frames never time out.
+            else if (collecting && (packet_count!=0 || escaped || too_long)) begin
+                if (packet_timer == FRAME_TIMEOUT-1) begin
+                    collecting<=0;
+                    packet_count<=0;
+                    packet_bad<=1;
+                    escaped<=0;
+                end
+                else begin
+                    packet_timer<=packet_timer+1;
+                end
+            end
         end
     end
 
@@ -201,19 +201,22 @@ module prism_uart_bridge #(
     logic [TARGETS-1:0] fifo_overflow;
     logic [TARGETS-1:0] clear_fifo;
     for (genvar i=0; i<TARGETS; i++) begin : response_queues
-        (* ram_style = "distributed" *) logic [7:0] storage [FIFO_DEPTH];
-        assign fifo_head[i] = storage[read_pointer[i]];
         wire pop = fifo_pop[i] && fifo_count[i]!=0;
         wire push = receive_valid[i] && (int'(fifo_count[i])<FIFO_DEPTH || pop);
         assign fifo_overflow[i] = receive_valid[i] && !push && !target_reset[i];
 
-        // Memory contents need no reset; resetting ownership pointers discards
-        // queued bytes. One local write and one async read infer a LUT RAM.
-        always_ff @(posedge clk) begin
-            if (n_rst && !target_reset[i] && !clear_fifo[i] && push) begin
-                storage[write_pointer[i]] <= receive_data[i];
-            end
-        end
+        // Resetting the pointers discards queued bytes, so storage needs no reset.
+        lut_ram #(
+            .WIDTH(8),
+            .ADDRESS_WIDTH(PTR_W)
+        ) storage (
+            .clk(clk),
+            .write_enable(n_rst && !target_reset[i] && !clear_fifo[i] && push),
+            .write_address(write_pointer[i]),
+            .write_data(receive_data[i]),
+            .read_address(read_pointer[i]),
+            .read_data(fifo_head[i])
+        );
 
         always_ff @(posedge clk or negedge n_rst) begin
             if (!n_rst) begin

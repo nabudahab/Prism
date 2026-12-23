@@ -445,6 +445,7 @@ module datapath #(
     assign interrupt_take = !halted && !instruction_active && csrfif.mstatus[3] && |csrfif.pending;
     assign fetch.read_enable = !halted && !sleeping && !interrupt_take && !instruction_held;
     assign fetch.address = {pc[31:2] + 30'(straddle_pending), 2'b00};
+    assign fetch.defer_ready = 1'b0;
     assign instruction_valid = instruction_held || (fetch.read_enable && fetch.hit && !straddle_start);
     // A fetch fault reports the faulting word within the instruction: pc for
     // its first word, pc+2 for the second word of a straddling one.
@@ -517,6 +518,13 @@ module datapath #(
     assign data.write_data = memory_write_data;
     assign data.size = memory_size;
     assign data.lock = lock_state != LOCK_IDLE;
+    assign data.defer_ready = 1'b0;
+    assign data.access_id = 1'b0;
+    assign data.next_enable = 1'b0;
+    assign data.next_write = 1'b0;
+    assign data.next_address = '0;
+    assign data.next_size = core_memory_pkg::ACCESS_WORD;
+    assign data.next_write_data = '0;
     assign data.probe_address = access_address;
     assign data.probe_size = ctif.control.size;
     assign data.probe_accept = access_allowed && memory_access && !memory_prepared &&

@@ -96,6 +96,9 @@ class Components:
         if 'vendor' in data:
             from scripts.build.vendor import validate
             validate(path, data)
+        if 'generator' in data:
+            from scripts.build.generator import validate
+            validate(path, data)
         for dependency in path_list(data, 'dependencies', path):
             self.load(path.parent / dependency, (*active, path))
         for entry, description in data.get('entrypoints', {}).items():
@@ -131,7 +134,8 @@ class Components:
         """Return the .v/.sv compilation units for one entry point, dependencies first.
 
         An entry point's own dependencies list replaces the component-level one.
-        Every listed file must exist, but headers are not returned.
+        Every listed file must exist, but headers are not returned. A component's
+        generated files come before its own, and are produced when absent.
         """
         path = Path(path).resolve()
         result = []
@@ -148,5 +152,8 @@ class Components:
             for filename in files:
                 if not (dependency.parent / filename).is_file():
                     raise ValueError(f'{dependency}: missing {entry} source {filename}')
+            if 'generator' in data:
+                from scripts.build.generator import outputs
+                result.extend(outputs(dependency, data))
             result.extend((dependency.parent / f).resolve() for f in files if Path(f).suffix in ('.v', '.sv'))
         return list(dict.fromkeys(result))

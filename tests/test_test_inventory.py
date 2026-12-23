@@ -76,12 +76,14 @@ class TestInventoryTests(unittest.TestCase):
         modules = [('first_core', vendor / 'first/first_core.v'),
                    ('first_csr', vendor / 'first/first_csr.v'),
                    ('second_core', vendor / 'second/second_core.v'),
+                   ('datapath', ROOT / 'build/upstream/third-unit-0123456789abcdef/datapath.sv'),
                    ('adapter', ROOT / 'source/vendor/adapter.sv')]
         warnings = test_inventory.module_warnings(modules, {Path('/benches/first_csr_tb.sv')})
         self.assertEqual(warnings, [
             f'WARN no dedicated bench for module adapter ({Path("source/vendor/adapter.sv")})',
             'WARN no dedicated benches for pinned third-party modules (first; 1 modules)',
-            'WARN no dedicated benches for pinned third-party modules (second; 1 modules)'])
+            'WARN no dedicated benches for pinned third-party modules (second; 1 modules)',
+            'WARN no dedicated benches for pinned third-party modules (third-unit; 1 modules)'])
 
     def test_uncovered_installed_features_warn_without_changing_selection(self):
         with tempfile.TemporaryDirectory(dir=ROOT / 'local') as directory:

@@ -11,6 +11,7 @@ import re
 from scripts.build import manifests
 
 # Keys that only one manifest kind declares.
+COMPONENT_KEYS = {'entrypoints', 'system_clock', 'memory_primitives'}
 SYSTEM_KEYS = {'socs', 'clocks', 'nets', 'uart_bridges', 'board', 'comparative'}
 SOC_KEYS = {'tile', 'tiles', 'fabric', 'memory', 'assembly', 'components', 'peripherals', 'boot_service',
             'target_clock_mhz', 'num_tiles'}
@@ -32,7 +33,7 @@ def design(path):
     probe, seen = path, set()
     while True:
         data = manifests.read(probe)
-        if 'entrypoints' in data or 'system_clock' in data:
+        if data.keys() & COMPONENT_KEYS:
             kind = 'component'
             break
         if data.keys() & SYSTEM_KEYS:
@@ -156,7 +157,7 @@ def bench(path, layout):
     inherited = manifests.read(adjacent).get('runner', {}) if adjacent != path and adjacent.is_file() else {}
     runner = {**inherited, **data.get('runner', {})}
     helper_root = path.parent if 'helpers' in data.get('runner', {}) else adjacent.parent
-    for flag in ('default_assembly', 'accepts_latency', 'finish_on_wfi', 'cache_dump', 'integration_suite'):
+    for flag in ('default_assembly', 'accepts_latency', 'finish_on_wfi', 'cache_dump', 'integration_suite', 'optimize'):
         if flag in runner and type(runner[flag]) is not bool:
             raise ValueError(f'{path}: runner.{flag} must be true or false')
     if 'program' in runner and runner['program'] not in ('assembly', 'c'):

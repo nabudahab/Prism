@@ -3,10 +3,11 @@
 # this file and call report_system_clocks after synthesis and after routing,
 # then assert_system_timing.
 # report_system_clocks writes clock_timing_<stage>.csv and .txt and returns the text.
-#   domains   list of {domain clocks requested_mhz owners fixed peripheral}:
+#   domains   list of {domain clocks requested_mhz owners fixed peripheral merged}:
 #             clock objects, declared rate, CPU SoCs, whether a device or the
-#             memory controller fixes the rate, and whether the domain drives
-#             SoC peripherals
+#             memory controller fixes the rate, whether the domain drives
+#             SoC peripherals, and the [clocks] names of the same rate that
+#             scripts/build/system.py merged into it
 #   vco_mhz, min_divider, max_divider  MMCM output grid for retry suggestions
 # Frequency estimates normalize each launch/capture edge pair, including
 # half-cycle paths, to its clock period. Inter-domain paths and hold remain
@@ -29,7 +30,7 @@ proc report_system_clocks {output stage domains vco_mhz min_divider max_divider}
     set entries {}
     set clock_names {}
     foreach record $domains {
-        lassign $record domain clocks requested owners fixed peripheral
+        lassign $record domain clocks requested owners fixed peripheral merged
         if {[llength $clocks] == 0 && $owners eq "" && !$fixed && !$peripheral} {
             # Unused external domains are legal system declarations. Vivado
             # may remove their buffers; that is not an implementation failure.
@@ -90,7 +91,7 @@ proc report_system_clocks {output stage domains vco_mhz min_divider max_divider}
                     break
                 }
             }
-            lappend clock_retries($clock) [list $domain $retry $peripheral]
+            lappend clock_retries($clock) [list $domain $retry $peripheral $merged]
         }
         puts $csv "$domain,$requested,$clock_configured($clock),$estimate,$setup,$clock_hold($clock),$retry"
     }
@@ -151,16 +152,19 @@ proc report_system_clocks {output stage domains vco_mhz min_divider max_divider}
         append text "; setup slack $clock_setup($clock) ns; hold slack $clock_hold($clock) ns"
         # A retry moves only that domain's clock; a path on a shared clock can
         # belong to another domain, and a domain that also clocks peripherals
-        # moves their rate too.
+        # moves their rate too. A name merged into the domain keeps its own
+        # rate, so it leaves the domain unless it gets the new rate as well.
         if {$clock eq $worst_clock} {
             foreach suggestion $clock_retries($clock) {
-                lassign $suggestion domain retry peripheral
+                lassign $suggestion domain retry peripheral merged
                 if {$retry eq ""} {
                     append text "; no lower supported clock lies below this estimate"
                     continue
                 }
                 set advice "retry with $domain = $retry in \[clocks\]"
-                if {$peripheral} {
+                if {[llength $merged]} {
+                    append advice ", and with the same rate for [join $merged {, }] to keep one clock without a crossing"
+                } elseif {$peripheral} {
                     append advice " to change the CPU and peripheral rate together, within the installed devices' clock limits"
                 }
                 if {$shared} {

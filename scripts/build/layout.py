@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from scripts.build.manifests import write_changed
-from scripts.build import manifests
+from scripts.build import manifests, memory_primitives
 from scripts.build.components import Components, IDENTIFIER, path_list
 
 REQUIRED_SOC_KEYS = {'name', 'tile', 'fabric', 'memory', 'assembly', 'boot_service', 'target_clock_mhz'}
@@ -118,11 +118,11 @@ class Layout:
             self.build_root = Path(build_root).resolve()
         self.verify_dir = self.build_root / "verify"
         self.files, self.include_dirs, self.test_dirs = [], [], []
-        self._add(self.config_root, self.config)
+        self._add(self.config_path, self.config)
         for path in self.components.closure(self.assembly_path):
-            self._add(path.parent, self.components.records[path])
+            self._add(path, self.components.records[path])
         for path in self.components.closure(core_path):
-            self._add(path.parent, self.components.records[path])
+            self._add(path, self.components.records[path])
         self.generated = self.build_root / "generated"
         self.generated.mkdir(parents=True, exist_ok=True)
         from scripts.build.isa import configuration
@@ -146,7 +146,7 @@ class Layout:
             _, inputs = manifests.load_inherited(path, manifests.COMPONENT, ())
             self.manifests.extend(inputs)
         for path in list(self.components.order):
-            self._add(path.parent, self.components.records[path])
+            self._add(path, self.components.records[path])
         self.files.append(self.generated / 'soc_peripherals.sv')
         self.manifests.append(ROOT / 'scripts/build/soc.py')
         self.fabric_path = (self.config_root / self.config['fabric']).resolve()
@@ -196,6 +196,7 @@ class Layout:
                     slot_define(0, define) in (slot_define(0, 'DCACHE'), slot_define(0, 'EXTENSIONS')) or
                     define in ('PRISM_NUM_HARTS', 'PRISM_TILE_MODULE', 'PRISM_FABRIC_MODULE',
                                'PRISM_CORE_EXTENSIONS', 'PRISM_TILE_ISA_ARG', 'PRISM_RETIREMENT_HARTS',
+                               'PRISM_RETIREMENT_LANES',
                                'PRISM_TILE_ARRAY', 'PRISM_TILE_CLUSTER_MODULE', 'PRISM_FABRIC_COHERENT',
                                'PRISM_NUM_MASTERS', 'PRISM_FABRIC_MASTERS', 'PRISM_MULTI_HART')):
                 raise ValueError(f'Invalid or reserved integration define: {define}')
@@ -207,6 +208,8 @@ class Layout:
         # Bit h is set when hart h's core writes retirement records.
         mask = (1 << count) - 1 if self.core['retirement_stream'] else 0
         selection += f"`define PRISM_RETIREMENT_HARTS 32'h{mask:x}\n"
+        # Lanes of each hart's datapath_report_if, from the core package's RETIREMENT_LANES.
+        selection += f"`define PRISM_RETIREMENT_LANES {self.core['capabilities']['retirement_lanes']}\n"
         # Per-hart copies of the defines above. A tile array keeps a global
         # define only when every slot declares it, so benches that probe one
         # hart test that hart's copy. PRISM_SLOT<h>_DCACHE is the data cache's
@@ -227,18 +230,19 @@ class Layout:
         self.include_dirs.insert(0, self.generated)
         self.core_inputs = [core_path.parent / f for f in self.core["files"]]
         self.vendor_files = []
+        self.vendor_owners = []
         self.vendor_root = None
         if 'vendor' in self.core:
             from scripts.build.vendor import prepare
             self.vendor_files = prepare(self)
             self.files.extend(self.vendor_files)
         for path in self.components.closure(self.fabric_path):
-            self._add(path.parent, self.components.records[path])
+            self._add(path, self.components.records[path])
         self.manifests.extend([*self.components.order, *self.components.inherited_files])
         self.manifests.extend([ROOT / 'scripts/build/components.py', ROOT / 'scripts/build/isa.py',
                                ROOT / 'scripts/build/fabric.py', ROOT / 'scripts/build/dcache.py',
                                ROOT / 'scripts/build/microarchitecture.py'])
-        self._add(self.wrapper_path.parent, self.components.records[self.wrapper_path])
+        self._add(self.wrapper_path, self.components.records[self.wrapper_path])
         if 'core_synthesis' in self.core['entrypoints']:
             self.files.extend(self.components.sources(core_path, 'core_synthesis'))
         # All wrapper sources remain discoverable for direct leaf commands.
@@ -290,7 +294,12 @@ class Layout:
         self.manifests.append(contract)
         return manifests.load(contract, manifests.CHECKS)
 
-    def _add(self, base, data):
+    def _add(self, path, data):
+        """Collect the files and search directories that the manifest at path lists or generates."""
+        base = path.parent
+        if 'generator' in data:
+            from scripts.build.generator import outputs
+            self.files.extend(outputs(path, data))
         self.files.extend((base / p).resolve() for p in data.get("files", []))
         self.include_dirs.extend((base / p).resolve() for p in data.get("include_dirs", []))
         self.test_dirs.extend((base / p).resolve() for p in data.get("test_dirs", []))
@@ -335,8 +344,23 @@ class Layout:
     def xsim_flags(self):
         return [arg for d in self.include_dirs for arg in ("-i", str(d))]
 
-    def synthesis_sources(self, hierarchy='soc', *, wrapper=True):
-        """Select entry-point units for the requested hierarchy, including generated components."""
+    def synthesis_sources(self, hierarchy='soc', *, wrapper=True, architecture=None):
+        """Select entry-point units for the requested hierarchy, including generated components.
+
+        An FPGA build passes the ARCHITECTURE whose files replace the portable
+        memory primitives (memory_primitives.py)."""
+        sources = self._portable_sources(hierarchy, wrapper)
+        if architecture is None:
+            return sources
+        return architecture.sources(sources, self.memory_primitives())
+
+    def memory_primitives(self):
+        """Map the portable source of every memory primitive this SoC loads to its module."""
+        graphs = [self, *(self.tiles if self.multitile else [])]
+        return {path: module for graph in graphs
+                for path, module in memory_primitives.supplied(graph.components).items()}
+
+    def _portable_sources(self, hierarchy, wrapper):
         if self.multitile and hierarchy in ('core', 'tile'):
             raise ValueError('A tile-array SoC builds a cluster; use cpu or soc scope')
         if hierarchy == 'core':
@@ -385,12 +409,15 @@ def main():
     parser.add_argument("--config")
     parser.add_argument('--hierarchy', choices=('core', 'tile', 'cpu', 'soc'), default='soc')
     parser.add_argument("--format", choices=("json", "tcl", "verilator", "xsim", "sources", "software"), default="json")
+    parser.add_argument('--architecture', type=Path, help='architecture manifest whose memories --format tcl lists')
     parser.add_argument('--march', help='validate an explicit compiler profile with --format software')
     parser.add_argument('--abi', help='validate an explicit compiler ABI with --format software')
     parser.add_argument('--runtime', type=Path, help='software runtime profile for --format software')
     args = parser.parse_args()
     if (args.march or args.abi or args.runtime) and args.format != 'software':
         parser.error('--march/--abi/--runtime require --format software')
+    if args.architecture and args.format != 'tcl':
+        parser.error('--architecture requires --format tcl')
     layout = Layout(args.config)
     if args.format == "tcl":
         print("set layout_num_tiles " + str(layout.config.get('num_tiles', 1)))
@@ -403,7 +430,10 @@ def main():
               str(layout.memory['rom_bytes'] // 1024) + " KiB ROM; system.sv assembly}")
         print("set layout_fabric_combinational " + str(int(layout.fabric_checks['stateless_controller'])))
         print('set layout_synthesis_top ' + layout.synthesis_top(args.hierarchy))
-        for name, paths in (("layout_include_dirs", layout.include_dirs), ("layout_sources", layout.synthesis_sources(args.hierarchy))):
+        architecture = (memory_primitives.load(args.architecture) if args.architecture
+                        else memory_primitives.Undeclared('This source list'))
+        sources = layout.synthesis_sources(args.hierarchy, architecture=architecture)
+        for name, paths in (("layout_include_dirs", layout.include_dirs), ("layout_sources", sources)):
             print("set " + name + " [list " + " ".join("{" + str(p) + "}" for p in paths) + "]")
     elif args.format in ("verilator", "xsim"):
         print(" ".join(layout.verilator_flags() if args.format == "verilator" else layout.xsim_flags()))

@@ -11,7 +11,10 @@
 # Each tile on its own clock (cpu.sv hart_links[h].crossing) samples its IRQ
 # levels with soft_irq_sync, timer_irq_sync and external_irq_sync on that
 # tile clock, and clk samples the tile's halted && flushed with halt_sync.
-# Their first stages take the same exception.
+# Their first stages take the same exception. The generated peripheral bank
+# samples the IRQ level of each device on its own clock with
+# <device>_link.irq_sync on the bank clock, and a DMA controller on its own
+# clock samples its request levels with <device>_link.request_meta/request_sync.
 proc constrain_interrupt_cdc {} {
     set samplers [dict create]
     foreach cell [get_cells -quiet -hier -filter {ASYNC_REG == TRUE}] {
@@ -25,6 +28,10 @@ proc constrain_interrupt_cdc {} {
             regsub {software_meta_reg} $name {software_sync_reg} second_name
         } elseif {[regexp {(^|/)hart_links\[[0-9]+\]\.crossing\.(soft_irq|timer_irq|external_irq|halt)_sync_reg\[0\]$} $name]} {
             regsub {\[0\]$} $name {[1]} second_name
+        } elseif {[regexp {(^|/)[A-Za-z_][A-Za-z0-9_$]*_link\.irq_sync_reg\[0\]$} $name]} {
+            regsub {\[0\]$} $name {[1]} second_name
+        } elseif {[regexp {(^|/)[A-Za-z_][A-Za-z0-9_$]*_link\.request_meta_reg\[[0-9]+\]$} $name]} {
+            regsub {request_meta_reg} $name {request_sync_reg} second_name
         } else {
             continue
         }

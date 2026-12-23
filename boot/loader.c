@@ -123,14 +123,31 @@ static int valid_image(uint32_t length, uint32_t magic)
     return 1;
 }
 
+// Entry n is the reflected CRC32 of the four bits n, for the polynomial
+// 0xedb88320, the bit-reversed IEEE 0x04c11db7.
+static const uint32_t crc_nibble[16] = {
+    0x00000000u, 0x1db71064u, 0x3b6e20c8u, 0x26d930acu,
+    0x76dc4190u, 0x6b6b51f4u, 0x4db26158u, 0x5005713cu,
+    0xedb88320u, 0xf00f9344u, 0xd6d6a3e8u, 0xcb61b38cu,
+    0x9b64c2b0u, 0x86d3d2d4u, 0xa00ae278u, 0xbdbdf21cu
+};
+
+static uint32_t crc_update(uint32_t crc, uint32_t byte)
+{
+    crc ^= byte;
+    crc = (crc >> 4) ^ crc_nibble[crc & 0xf];
+    return (crc >> 4) ^ crc_nibble[crc & 0xf];
+}
+
 static char receive_image(uint32_t length, uint32_t expected_crc)
 {
     volatile uint8_t *ram = __app_start;
     volatile app_image_t *app = (void *)__app_start;
     uint32_t magic = 0;
-    uint32_t crc = UINT32_MAX;
     // Invalidate the retained image before writing its replacement. Hold the
     // first four received bytes separately until CRC and header checks pass.
+    // The UART holds one unread byte, so a slow core that has not returned to
+    // receive_byte() when the next one ends overruns: the loop only stores.
     app->magic = 0;
     fence();
     for (uint32_t i = 0; i < length; ++i) {
@@ -144,17 +161,16 @@ static char receive_image(uint32_t length, uint32_t expected_crc)
         else {
             ram[i] = (uint8_t)byte;
         }
+    }
 
-        // Reflected IEEE CRC32 over received bytes, including held magic;
-        // initial/final inversion matches the host's zlib.crc32. 0xedb88320 is
-        // the bit-reversed IEEE polynomial 0x04c11db7.
-        crc ^= (uint32_t)byte;
-        for (unsigned bit = 0; bit < 8; ++bit) {
-            crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
-        }
+    // Reflected IEEE CRC32 over the held magic and the stored image;
+    // initial/final inversion matches the host's zlib.crc32.
+    uint32_t crc = UINT32_MAX;
+    for (uint32_t i = 0; i < length; ++i) {
+        crc = crc_update(crc, i < 4 ? magic >> (8 * i) & 0xff : ram[i]);
     }
     if (~crc != expected_crc) {
-        return 'C'; // received-byte CRC mismatch; magic remains invalid
+        return 'C'; // CRC mismatch; magic remains invalid
     }
     if (valid_image(length, magic)) {
         // Make the image visible before the magic that lets secondary harts dispatch into it.

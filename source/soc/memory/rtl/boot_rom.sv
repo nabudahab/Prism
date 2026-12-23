@@ -19,7 +19,9 @@ module boot_rom #(parameter string INIT_FILE = "") (
 
     // The router checks installed capacity before passing a local address.
     localparam int ROM_BEATS = BOOT_ROM_BYTES / 8;
-    (* rom_style = "block" *) beat_t memory [0:ROM_BEATS-1];
+    localparam int BEAT_ADDR_W = ROM_BEATS > 1 ? $clog2(ROM_BEATS) : 1;
+    localparam word_t NOP = 32'h0000_0013; // addi x0, x0, 0
+    localparam word_t PARK = 32'h0000_006f; // jal x0, 0
     beat_t rom_data;
     typedef enum logic [1:0] {IDLE, READ_WAIT, RESPOND, REJECT} rom_state_t;
     rom_state_t state;
@@ -29,35 +31,28 @@ module boot_rom #(parameter string INIT_FILE = "") (
     assign rom_read = ramif.valid && ramif.address[2:0] == 0 &&
         (ramif.operation inside {MEMORY_READ, MEMORY_FETCH});
 
-    initial begin : initialize_boot_rom
-        // INIT_FILE is read with $readmemh as 32-bit words, low word first in each
-        // 64-bit beat. NOP-fill permits short images; an empty image starts in a
-        // self-loop at word zero. Initialization runs once, including in synthesis.
-        word_t image [0:BOOT_ROM_BYTES/4-1];
-        for (int i = 0; i < BOOT_ROM_BYTES/4; i++) begin
-            image[i] = 32'h0000_0013; // addi x0, x0, 0 (nop)
-        end
+    // INIT_FILE holds 32-bit words, low word first in each 64-bit beat. NOPs
+    // fill the rest of a short image, and an empty image parks in a self-loop at
+    // word zero.
+    block_rom #(
+        .WIDTH(64),
+        .WORDS(ROM_BEATS),
+        .INIT_FILE(INIT_FILE),
+        .INIT_WIDTH(32),
+        .FILL({NOP, NOP}),
+        .FIRST_WORD({NOP, PARK})
+    ) memory (
+        .clk(clk),
+        .read_enable(read_pending),
+        .read_address(BEAT_ADDR_W'(read_address >> 3)),
+        .read_data(rom_data)
+    );
 
-        // Fallback entry instruction: park here. INIT_FILE can overwrite word
-        // zero along with the rest of its image.
-        image[0] = 32'h0000_006f; // jal x0, 0
-        if (INIT_FILE != "") begin
-            $readmemh(INIT_FILE, image);
-        end
-
-        for (int i = 0; i < ROM_BEATS; i++) begin
-            memory[i] = {image[2*i+1], image[2*i]};
-        end
-    end
-
-    // Register both controls before BRAM so an upstream asynchronous reset
-    // changes its read address and enable only at a RAM clock edge.
+    // Register the read address and enable, so an upstream asynchronous reset
+    // changes them only at a clock edge of the memory.
     always_ff @(posedge clk) begin
         read_pending <= state == IDLE && rom_read;
         read_address <= ramif.address;
-        if (read_pending) begin
-            rom_data <= memory[read_address >> 3];
-        end
     end
 
     always_ff @(posedge clk or negedge n_rst) begin

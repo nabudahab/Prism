@@ -202,6 +202,20 @@ class StreamTests(unittest.TestCase):
                 ArtifactStore().check()
             self.assertLessEqual(size(root), 16 * 1024 * 1024)
 
+    def assert_exits(self, pid):
+        """Wait for a killed process to exit. Its pipes close before its state changes."""
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                state = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0]
+            except (FileNotFoundError, ProcessLookupError):
+                return
+            if state == 'Z':
+                return
+            if time.monotonic() > deadline:
+                self.fail(f'Process {pid} is still in state {state}')
+            time.sleep(.01)
+
     def test_command_timeout_reaps_grandchildren(self):
         root = ArtifactStore().root
         pidfile = self.root / 'grandchild.pid'
@@ -209,8 +223,7 @@ class StreamTests(unittest.TestCase):
         with session(), self.assertRaises(subprocess.TimeoutExpired):
             execute([sys.executable, '-c', code], root / 'timeout.log', timeout=.2)
         pid = int(pidfile.read_text())
-        if Path(f'/proc/{pid}/stat').exists():
-            self.assertEqual(Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0], 'Z')
+        self.assert_exits(pid)
 
     def test_active_job_is_stopped_and_oversized_output_removed(self):
         root = ArtifactStore().root
@@ -313,8 +326,7 @@ class StreamTests(unittest.TestCase):
             parent.send_signal(signal.SIGINT)
             parent.wait(timeout=3)
             self.assertNotEqual(parent.returncode, 0)
-            if Path(f'/proc/{pid}/stat').exists():
-                self.assertEqual(Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0], 'Z')
+            self.assert_exits(pid)
         finally:
             from scripts.build.artifacts import terminate
             terminate(parent)

@@ -1,14 +1,14 @@
-// Machine-mode Spike harts start at the entry address in shared, zero-filled
-// flat RAM. Commit logs supply GPR and memory effects. Capture PC and the
-// instruction before a Spike step and pc_after afterwards. With --rtl-stdin,
-// each step takes timing and device inputs from the corresponding RTL record.
-// With several harts, --rtl-stdin rows start with a hart column and arrive in
-// RTL retirement order; each row steps its hart once and the trace repeats the
-// hart column. A peer's store can become visible before or after it retires,
-// so shared-RAM loads and SC outcomes come from the RTL row, and
-// memory_model.py checks them against store visibility. Without --rtl-stdin,
-// several harts run in fixed turns and the trace holds only the CSV header;
-// compare final RAM for programs with deterministic checked results.
+// Machine-mode Spike harts share zero-filled flat RAM and an optional read-only
+// ROM, and start at --reset-pc (the RAM base by default). Commit logs supply GPR
+// and memory effects. Capture PC and the instruction before a Spike step and
+// pc_after afterwards. With --rtl-stdin, each step takes timing and device
+// inputs from the corresponding RTL record. With several harts, --rtl-stdin rows
+// start with a hart column and arrive in RTL retirement order; each row steps
+// its hart once and the trace repeats the hart column. A peer's store can become
+// visible before or after it retires, so shared-RAM loads and SC outcomes come
+// from the RTL row, and memory_model.py checks them against store visibility.
+// Without --rtl-stdin, several harts run in fixed turns and the trace holds only
+// the CSV header; compare final RAM for programs with deterministic checked results.
 // CSV normalization follows datapath_report_pkg.vh and stream_compare.py.
 #include <sys/syscall.h>
 #include <riscv/processor.h>
@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <deque>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -24,12 +25,24 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 static constexpr uint32_t interrupt_bit = uint32_t{1} << 31;
+static constexpr uint32_t software_interrupt_cause = interrupt_bit | IRQ_M_SOFT;
+static constexpr uint32_t atomic_opcode = 0x2f;
+static constexpr uint32_t lr_funct5 = 2;
+static constexpr uint32_t sc_funct5 = 3;
+
+static std::string hex(uint64_t value) {
+    std::ostringstream text;
+    text << "0x" << std::hex << value;
+    return text.str();
+}
 
 struct retirement_record {
     uint64_t order = 0;
@@ -49,6 +62,7 @@ struct retirement_record {
     uint32_t cause = 0;
     uint32_t halt = 0;
     uint32_t hart = 0; // Leading column of multi-hart rows, outside fields().
+    bool hart_column = false;
 
     template<class Record, class Visit>
     static void fields(Record& row, Visit visit) {
@@ -62,6 +76,9 @@ struct retirement_record {
     }
 
     std::string location() const {
+        if (hart_column) {
+            return " at hart " + std::to_string(hart) + " order " + std::to_string(order);
+        }
         return " at order " + std::to_string(order);
     }
 
@@ -72,12 +89,14 @@ struct retirement_record {
         fields(*this, [&](auto first, auto... rest) {
             trace << std::hex << first;
             ((trace << ',' << rest), ...);
-            trace << '\n';
         });
+        trace << '\n';
     }
 
     // Returns false at the end of input. The caller checks order.
     static bool read(std::istream& input, bool with_hart, uint64_t row_number, retirement_record& row) {
+        row = {};
+        row.hart_column = with_hart;
         std::string line;
         const std::string location = " in RTL row " + std::to_string(row_number);
         if (!std::getline(input, line)) {
@@ -108,6 +127,17 @@ static uint32_t byte_mask(uint32_t address, size_t size) {
     return ((1u << size) - 1u) << (address & 3);
 }
 
+// Expand a 4-bit byte-lane mask into the bits of those lanes.
+static uint32_t lane_bits(uint32_t lanes) {
+    uint32_t bits = 0;
+    for (unsigned lane = 0; lane < 4; ++lane) {
+        if (lanes & (1u << lane)) {
+            bits |= 0xffu << (8 * lane);
+        }
+    }
+    return bits;
+}
+
 class flat_machine final : public simif_t {
     const retirement_record* rtl = nullptr; // Validated record for the current Spike step.
 
@@ -132,12 +162,27 @@ class flat_machine final : public simif_t {
         return true;
     }
 
+    static reg_t page_floor(reg_t address) {
+        return address & ~(reg_t(PGSIZE) - 1);
+    }
+
+    static reg_t page_ceiling(reg_t address) {
+        return (address + PGSIZE - 1) & ~(reg_t(PGSIZE) - 1);
+    }
+
+    static bool within(reg_t address, size_t count, reg_t start, size_t bytes) {
+        return address >= start && count <= bytes && address - start <= bytes - count;
+    }
+
 public:
     cfg_t cfg;
     std::vector<char> ram;
     reg_t base;
+    std::vector<char> rom;
+    reg_t rom_base = 0;
     reg_t mmio_base = 0;
     reg_t mmio_bytes = 0;
+    bool hart_column = false;
     std::map<size_t, processor_t*> harts;
     flat_machine(size_t bytes, const char* isa, reg_t start, size_t hart_count) : ram(bytes, 0), base(start) {
         cfg.isa = isa;
@@ -146,38 +191,59 @@ public:
         std::iota(cfg.hartids.begin(), cfg.hartids.end(), size_t{0});
         // Spike describes physical regions in pages. Only the bytes in ram
         // belong to the simulated SoC, including any partial boundary pages.
-        const reg_t page_mask = reg_t(PGSIZE) - 1;
-        const reg_t first_page = base & ~page_mask;
-        const reg_t end_page = (base + bytes + page_mask) & ~page_mask;
-        cfg.mem_layout = {mem_cfg_t(first_page, end_page - first_page)};
+        cfg.mem_layout = {mem_cfg_t(page_floor(base), page_ceiling(base + bytes) - page_floor(base))};
         debug_mmu = nullptr;
     }
+    // ROM bytes are fetchable and readable; stores to them raise access faults.
+    void install_rom(std::vector<char> image, reg_t start) {
+        if (image.empty() || (start < base + ram.size() && base < start + image.size())) {
+            throw std::runtime_error("ROM must be nonempty and outside RAM");
+        }
+        rom = std::move(image);
+        rom_base = start;
+        cfg.mem_layout.push_back(mem_cfg_t(page_floor(start), page_ceiling(start + rom.size()) - page_floor(start)));
+        std::sort(cfg.mem_layout.begin(), cfg.mem_layout.end(),
+                  [](const mem_cfg_t& a, const mem_cfg_t& b) { return a.get_base() < b.get_base(); });
+    }
     bool contains(reg_t address, size_t count) const {
-        return address >= base && count <= ram.size() && address - base <= ram.size() - count;
+        return within(address, count, base, ram.size());
+    }
+    bool in_rom(reg_t address, size_t count) const {
+        return !rom.empty() && within(address, count, rom_base, rom.size());
     }
     char* addr_to_mem(reg_t address) override {
         // Spike caches a direct pointer for the whole page. Route partial
-        // pages through its checked byte callbacks to preserve the RAM bounds.
-        if (contains(address & ~(reg_t(PGSIZE) - 1), PGSIZE)) {
+        // pages and ROM through the checked byte callbacks, so RAM bounds hold
+        // and ROM stores fault.
+        if (contains(page_floor(address), PGSIZE)) {
             return ram.data() + (address - base);
         }
         return nullptr;
     }
     bool reservable(reg_t address) override { return contains(address, 1); }
     void set_rtl_record(const retirement_record* row) { rtl = row; }
-    // Fetches come only from RAM; the RTL record carries no fetched bytes.
+    // Fetches come only from RAM and ROM; the RTL record carries no fetched bytes.
     bool mmio_fetch(reg_t address, size_t count, uint8_t* bytes) override {
-        if (!contains(address, count)) {
-            return false;
+        if (contains(address, count)) {
+            std::copy_n(ram.data() + (address - base), count, bytes);
+            return true;
         }
-        std::copy_n(ram.data() + (address - base), count, bytes);
-        return true;
+        if (in_rom(address, count)) {
+            std::copy_n(rom.data() + (address - rom_base), count, bytes);
+            return true;
+        }
+        return false;
     }
-    // RAM bytes on a partial boundary page arrive here as well as device
-    // loads; only accesses outside RAM take their value from the RTL record.
+    // RAM bytes on a partial boundary page and ROM bytes arrive here as well as
+    // device loads; only accesses outside RAM and ROM take their value from the
+    // RTL record.
     bool mmio_load(reg_t address, size_t count, uint8_t* bytes) override {
         if (contains(address, count)) {
             std::copy_n(ram.data() + (address - base), count, bytes);
+            return true;
+        }
+        if (in_rom(address, count)) {
+            std::copy_n(rom.data() + (address - rom_base), count, bytes);
             return true;
         }
         if (!mmio_effect(address, count, false)) {
@@ -193,6 +259,9 @@ public:
             std::copy_n(bytes, count, ram.data() + (address - base));
             return true;
         }
+        if (in_rom(address, count)) {
+            return false;
+        }
         return mmio_effect(address, count, true);
     }
     void proc_reset(unsigned) override {}
@@ -202,28 +271,46 @@ public:
     bool in_ram(uint32_t address, size_t size) const {
         return address >= base && uint64_t(address) - base + size <= ram.size();
     }
+    bool readable(uint32_t address, size_t size) const {
+        return in_ram(address, size) || in_rom(address, size);
+    }
     uint32_t bytes(uint32_t a, unsigned count) const {
-        if (!in_ram(a, count)) {
-            throw std::runtime_error("Reference address outside RAM");
+        const char* source = nullptr;
+        if (in_ram(a, count)) {
+            source = ram.data() + (a - base);
+        }
+        else if (in_rom(a, count)) {
+            source = rom.data() + (a - rom_base);
+        }
+        else {
+            throw std::runtime_error("Reference address outside RAM and ROM");
         }
         uint32_t v = 0;
         for (unsigned b = 0; b < count; ++b) {
-            v |= uint32_t(uint8_t(ram[a-base+b])) << (8*b);
+            v |= uint32_t(uint8_t(source[b])) << (8*b);
         }
         return v;
     }
     uint32_t word(uint32_t a) const {
         return bytes(a, 4);
     }
+    void set_word(uint32_t a, uint32_t value) {
+        if (!in_ram(a, 4)) {
+            throw std::runtime_error("Reference address outside RAM");
+        }
+        for (unsigned b = 0; b < 4; ++b) {
+            ram[a - base + b] = char(value >> (8 * b));
+        }
+    }
     uint32_t instruction(uint32_t a, bool compressed) const {
-        if (!in_ram(a, 2)) {
+        if (!readable(a, 2)) {
             return 0;
         }
         const uint32_t parcel = bytes(a, 2);
         if (compressed && (parcel & 3) != 3) {
             return parcel;
         }
-        return in_ram(a, 4) ? bytes(a, 4) : 0;
+        return readable(a, 4) ? bytes(a, 4) : 0;
     }
 };
 
@@ -434,7 +521,7 @@ public:
             const auto lane = row.memory_address & 3;
             const uint32_t mask = size == 4 ? 0xffffffffu : ((1u << (8 * size)) - 1u);
             row.read_mask = byte_mask(row.memory_address, size);
-            if (machine.in_ram(row.memory_address, size)) {
+            if (machine.readable(row.memory_address, size)) {
                 row.read_value = amo ? amo_old : machine.bytes(row.memory_address, size) << (8 * lane);
             }
             else {
@@ -465,7 +552,77 @@ public:
     }
 };
 
-static bool run_single_hart(hart_replay& replay, std::ofstream& trace, uint64_t limit, std::istream* input) {
+// msip_set and msip_clear register addresses of the interrupt controller.
+// Stores to them maintain the pending software interrupt bits that every
+// RTL software interrupt entry must match. An MMIO store retires after its
+// write completes, so the woken hart's entry may come first: the set must
+// then retire within `slack` records, and it wakes only that entry.
+struct software_interrupts {
+    uint32_t set_address = 0;
+    uint32_t clear_address = 0;
+    uint32_t pending = 0;
+    uint64_t slack = 0;
+    std::vector<std::optional<retirement_record>> awaiting; // per hart: entry still owed a set
+    std::vector<uint64_t> deadline;                         // record number by which the set must retire
+
+    void check(const retirement_record& rtl, uint64_t row_index) {
+        if (awaiting.size() <= rtl.hart) {
+            awaiting.resize(rtl.hart + 1);
+            deadline.resize(rtl.hart + 1);
+        }
+        for (size_t hart = 0; hart < awaiting.size(); ++hart) {
+            if (awaiting[hart] && row_index > deadline[hart]) {
+                throw std::runtime_error("Software interrupt without a matching MSIP set" + awaiting[hart]->location());
+            }
+        }
+        if (!rtl.trap || rtl.cause != software_interrupt_cause || rtl.hart >= 32 || ((pending >> rtl.hart) & 1)) {
+            return;
+        }
+        if (awaiting[rtl.hart]) {
+            throw std::runtime_error("Software interrupt without a matching MSIP set" + awaiting[rtl.hart]->location());
+        }
+        awaiting[rtl.hart] = rtl;
+        deadline[rtl.hart] = row_index + slack;
+    }
+
+    void retire(const retirement_record& row) {
+        if (row.trap || !row.memory_completed || !row.write_mask) {
+            return;
+        }
+        uint32_t bits = row.write_value & lane_bits(row.write_mask);
+        if ((row.memory_address & ~3u) == set_address) {
+            for (size_t hart = 0; hart < awaiting.size(); ++hart) {
+                if (awaiting[hart] && ((bits >> hart) & 1)) {
+                    awaiting[hart].reset();
+                    bits &= ~(uint32_t{1} << hart);
+                }
+            }
+            pending |= bits;
+        }
+        else if ((row.memory_address & ~3u) == clear_address) {
+            pending &= ~bits;
+        }
+    }
+
+    void finish() const {
+        for (const auto& entry : awaiting) {
+            if (entry) {
+                throw std::runtime_error("Software interrupt without a matching MSIP set" + entry->location());
+            }
+        }
+    }
+};
+
+struct hart_context {
+    processor_t* hart = nullptr;
+    size_t id = 0;
+    uint64_t order = 0;
+    bool compressed = false;
+    bool halted = false;
+};
+
+static bool run_single_hart(hart_replay& replay, std::ofstream& trace, uint64_t limit, std::istream* input,
+                            software_interrupts* software) {
     for (uint64_t order = 0; order < limit; ++order) {
         retirement_record rtl;
         if (input) {
@@ -475,13 +632,22 @@ static bool run_single_hart(hart_replay& replay, std::ofstream& trace, uint64_t 
             if (rtl.order != order) {
                 throw std::runtime_error("Invalid RTL record at order " + std::to_string(order));
             }
+            if (software) {
+                software->check(rtl, order);
+            }
         }
         const auto row = replay.step(order, input ? &rtl : nullptr);
+        if (software) {
+            software->retire(row);
+        }
         row.write(trace, false);
         if (row.trap || (order & 31) == 31) {
             trace.flush();
         }
         if (row.halt) {
+            if (software) {
+                software->finish();
+            }
             return true;
         }
     }
@@ -490,7 +656,8 @@ static bool run_single_hart(hart_replay& replay, std::ofstream& trace, uint64_t 
 
 // Steps the hart that each RTL row names, in row order. Every hart must end
 // with its halt record.
-static bool replay_harts(std::vector<hart_replay>& harts, std::ofstream& trace, uint64_t limit, std::istream& input) {
+static bool replay_harts(std::vector<hart_replay>& harts, std::ofstream& trace, uint64_t limit, std::istream& input,
+                         software_interrupts* software) {
     std::vector<uint64_t> next_order(harts.size(), 0);
     std::vector<bool> halted(harts.size(), false);
     size_t running = harts.size();
@@ -512,8 +679,15 @@ static bool replay_harts(std::vector<hart_replay>& harts, std::ofstream& trace, 
         if (rtl.order != next_order[rtl.hart]) {
             throw std::runtime_error("RTL hart order discontinuity" + location);
         }
+        if (software) {
+            software->check(rtl, row_number);
+        }
         auto row = harts[rtl.hart].step(next_order[rtl.hart]++, &rtl);
         row.hart = rtl.hart;
+        row.hart_column = true;
+        if (software) {
+            software->retire(row);
+        }
         row.write(trace, true);
         if (row.trap || row.halt || (row_number & 31) == 31) {
             trace.flush();
@@ -523,29 +697,34 @@ static bool replay_harts(std::vector<hart_replay>& harts, std::ofstream& trace, 
             --running;
         }
     }
+    if (software) {
+        software->finish();
+    }
     return true;
 }
 
-static bool run_multiple_harts(flat_machine& machine, const std::vector<std::unique_ptr<processor_t>>& harts,
+static bool run_multiple_harts(flat_machine& machine, std::vector<hart_context>& contexts,
                                uint64_t limit, bool finish_on_wfi) {
     // Give each hart up to 64 steps per turn so peers get a chance to release
     // spin loops within a small fraction of the instruction budget.
     constexpr uint64_t steps_per_turn = 64;
-    std::vector<bool> stopped(harts.size(), false);
-    size_t remaining = harts.size();
+    size_t remaining = contexts.size();
     uint64_t steps = 0;
     while (steps < limit && remaining != 0) {
-        for (size_t id = 0; id < harts.size() && steps < limit; ++id) {
-            if (stopped[id]) {
+        for (auto& context : contexts) {
+            if (steps >= limit) {
+                break;
+            }
+            if (context.halted) {
                 continue;
             }
-            auto& hart = *harts[id];
+            auto& hart = *context.hart;
             const auto& state = *hart.get_state();
             const uint64_t end = steps + std::min(steps_per_turn, limit - steps);
             while (steps < end) {
                 ++steps;
-                if (is_terminal_wfi(machine.instruction(state.pc, hart.extension_enabled(EXT_ZCA)), state, finish_on_wfi)) {
-                    stopped[id] = true;
+                if (is_terminal_wfi(machine.instruction(state.pc, context.compressed), state, finish_on_wfi)) {
+                    context.halted = true;
                     --remaining;
                     break;
                 }
@@ -582,38 +761,114 @@ static std::vector<std::string> parse_hart_isas(std::string_view spec, size_t ha
     return parts;
 }
 
-int main(int argc, char** argv) try {
-    const bool rtl_input = argc == 11 && std::string_view(argv[10]) == "--rtl-stdin";
-    constexpr std::string_view mmio_option = "--mmio-window=";
-    const std::string_view option = argc == 11 ? argv[10] : "";
-    const bool mmio_window = option.starts_with(mmio_option);
-    if (argc < 6 || (argc > 10 && !rtl_input && !mmio_window)) {
-        throw std::runtime_error("usage: spike_reference image.bin trace.csv memory.hex max_instructions "
-                                 "memory_bytes [isa[,isa...] [base [finish_on_wfi [hart_count "
-                                 "[--rtl-stdin|--mmio-window=base:bytes]]]]]");
+static reg_t number(std::string_view text, const char* option) {
+    const std::string value(text);
+    size_t end = 0;
+    reg_t result = 0;
+    try {
+        result = std::stoull(value, &end, 0);
     }
+    catch (const std::exception&) {
+        end = std::string::npos;
+    }
+    if (value.empty() || end != value.size()) {
+        throw std::runtime_error(std::string("Invalid number in ") + option);
+    }
+    return result;
+}
+
+// Split text at its last `count` colons, keeping colons in the first part.
+static std::vector<std::string_view> split_tail(std::string_view text, size_t count, const char* option) {
+    std::vector<std::string_view> parts(count + 1);
+    for (size_t index = count; index > 0; --index) {
+        const size_t colon = text.rfind(':');
+        if (colon == text.npos) {
+            throw std::runtime_error(std::string("Expected ") + option);
+        }
+        parts[index] = text.substr(colon + 1);
+        text = text.substr(0, colon);
+    }
+    parts[0] = text;
+    return parts;
+}
+
+struct options {
+    bool rtl_input = false;
+    std::optional<std::pair<reg_t, reg_t>> mmio_window;
+    std::string rom_path;
+    reg_t rom_base = 0;
+    reg_t rom_bytes = 0;
+    std::optional<reg_t> reset_pc;
+    std::optional<software_interrupts> software;
+
+    static options parse(int argc, char** argv, int first) {
+        options result;
+        for (int index = first; index < argc; ++index) {
+            const std::string_view option(argv[index]);
+            const auto value = [&](std::string_view name) {
+                return option.substr(name.size());
+            };
+            if (option == "--rtl-stdin") {
+                result.rtl_input = true;
+            }
+            else if (option.starts_with("--mmio-window=")) {
+                const auto parts = split_tail(value("--mmio-window="), 1, "--mmio-window=base:bytes");
+                result.mmio_window = {number(parts[0], "--mmio-window"), number(parts[1], "--mmio-window")};
+            }
+            else if (option.starts_with("--rom=")) {
+                const auto parts = split_tail(value("--rom="), 2, "--rom=path:base:bytes");
+                result.rom_path = parts[0];
+                result.rom_base = number(parts[1], "--rom");
+                result.rom_bytes = number(parts[2], "--rom");
+            }
+            else if (option.starts_with("--reset-pc=")) {
+                result.reset_pc = number(value("--reset-pc="), "--reset-pc");
+            }
+            else if (option.starts_with("--software-interrupt=")) {
+                const auto parts = split_tail(value("--software-interrupt="), 1, "--software-interrupt=set:clear");
+                software_interrupts registers;
+                registers.set_address = number(parts[0], "--software-interrupt");
+                registers.clear_address = number(parts[1], "--software-interrupt");
+                result.software = registers;
+            }
+            else {
+                throw std::runtime_error("Unknown option " + std::string(option));
+            }
+        }
+        return result;
+    }
+};
+
+int main(int argc, char** argv) try {
+    if (argc < 6) {
+        throw std::runtime_error("usage: spike_reference image.bin trace.csv memory.hex max_instructions "
+                                 "memory_bytes [isa [base [finish_on_wfi [hart_count [--rtl-stdin] "
+                                 "[--mmio-window=base:bytes] [--rom=path:base:bytes] [--reset-pc=address] "
+                                 "[--software-interrupt=set:clear]]]]]");
+    }
+    int positional = 6;
+    while (positional < argc && positional < 10 && !std::string_view(argv[positional]).starts_with("--")) {
+        ++positional;
+    }
+    const auto selected = options::parse(argc, argv, positional);
     const auto limit = std::stoull(argv[4]);
-    const auto hart_count = argc >= 10 ? std::stoull(argv[9]) : 1;
-    if (hart_count == 0 || hart_count > std::numeric_limits<uint32_t>::max()) {
+    const auto hart_count = positional > 9 ? std::stoull(argv[9]) : 1;
+    if (hart_count == 0 || hart_count > 32) {
         throw std::runtime_error("Invalid reference hart count");
     }
-    const auto hart_isas = parse_hart_isas(argc >= 7 ? argv[6] : "rv32i_zicsr_zalrsc", hart_count);
+    const auto hart_isas = parse_hart_isas(positional > 6 ? argv[6] : "rv32i_zicsr_zalrsc", hart_count);
     flat_machine machine(std::stoull(argv[5]), hart_isas.front().c_str(),
-                         argc >= 8 ? std::stoull(argv[7]) : 0, hart_count);
+                         positional > 7 ? std::stoull(argv[7]) : 0, hart_count);
+    machine.hart_column = selected.rtl_input && hart_count > 1;
     // RTL decides when WFI wakes and supplies the next interrupt boundary.
-    if (rtl_input) {
+    if (selected.rtl_input) {
         machine.cfg.wfi_as_nop = true;
     }
-    if (mmio_window) {
-        const auto range = option.substr(mmio_option.size());
-        const auto separator = range.find(':');
-        if (separator == range.npos) {
-            throw std::runtime_error("Expected --mmio-window=base:bytes");
-        }
-        machine.mmio_base = std::stoull(std::string(range.substr(0, separator)));
-        machine.mmio_bytes = std::stoull(std::string(range.substr(separator + 1)));
+    if (selected.mmio_window) {
+        machine.mmio_base = selected.mmio_window->first;
+        machine.mmio_bytes = selected.mmio_window->second;
     }
-    const bool finish_on_wfi = argc >= 9 && std::stoul(argv[8]) != 0;
+    const bool finish_on_wfi = positional > 8 && std::stoul(argv[8]) != 0;
     std::ifstream image(argv[1], std::ios::binary);
     if (!image) {
         throw std::runtime_error("Cannot open image");
@@ -623,13 +878,26 @@ int main(int argc, char** argv) try {
         throw std::runtime_error("Image exceeds RAM");
     }
     std::copy(bytes.begin(), bytes.end(), machine.ram.begin());
+    if (!selected.rom_path.empty()) {
+        std::ifstream rom_file(selected.rom_path, std::ios::binary);
+        if (!rom_file) {
+            throw std::runtime_error("Cannot open ROM image");
+        }
+        std::vector<char> rom{std::istreambuf_iterator<char>(rom_file), {}};
+        if (rom.size() != selected.rom_bytes) {
+            throw std::runtime_error("ROM image size differs from --rom bytes");
+        }
+        machine.install_rom(std::move(rom), selected.rom_base);
+    }
     FILE* quiet = std::fopen("/dev/null", "w");
     std::vector<std::unique_ptr<processor_t>> harts;
+    std::vector<hart_context> contexts;
     for (size_t id : machine.cfg.hartids) {
         auto& hart = harts.emplace_back(
             std::make_unique<processor_t>(hart_isas[id].c_str(), "m", &machine.cfg, &machine, id, false, quiet, std::cerr));
         machine.harts[id] = hart.get();
-        hart->get_state()->pc = machine.base;
+        hart->get_state()->pc = selected.reset_pc.value_or(machine.base);
+        contexts.push_back({hart.get(), id, 0, hart->extension_enabled(EXT_ZCA), false});
     }
     std::ofstream trace(argv[2]);
     if (hart_count > 1) {
@@ -637,21 +905,26 @@ int main(int argc, char** argv) try {
     }
     trace << "order,pc,instruction,pc_after,rd_write,rd,rd_value,memory_completed,memory_address,read_mask,write_mask,read_value,write_value,trap,cause,halt\n";
     trace.flush();
+    auto software = selected.software;
+    if (software) {
+        software->slack = 8 * hart_count;
+    }
     bool halted = false;
     if (hart_count == 1) {
         hart_replay replay(machine, *harts.front(), finish_on_wfi, false);
-        halted = run_single_hart(replay, trace, limit, rtl_input ? &std::cin : nullptr);
+        halted = run_single_hart(replay, trace, limit, selected.rtl_input ? &std::cin : nullptr,
+                                 software ? &*software : nullptr);
     }
-    else if (rtl_input) {
+    else if (selected.rtl_input) {
         std::vector<hart_replay> replays;
         replays.reserve(harts.size());
         for (auto& hart : harts) {
             replays.emplace_back(machine, *hart, finish_on_wfi, true);
         }
-        halted = replay_harts(replays, trace, limit, std::cin);
+        halted = replay_harts(replays, trace, limit, std::cin, software ? &*software : nullptr);
     }
     else {
-        halted = run_multiple_harts(machine, harts, limit, finish_on_wfi);
+        halted = run_multiple_harts(machine, contexts, limit, finish_on_wfi);
     }
     if (!halted) {
         throw std::runtime_error("Reference instruction limit exceeded without halt");
@@ -659,6 +932,8 @@ int main(int argc, char** argv) try {
     std::ofstream dump(argv[3]);
     for (uint32_t a = 0; a < machine.ram.size(); a += 4)
         dump << std::hex << std::setw(8) << std::setfill('0') << machine.word(machine.base + a) << '\n';
+    dump.close();
+    trace.close();
     if (hart_count == 1) {
         std::cout << "Spike: one hart completed normally\n";
     }

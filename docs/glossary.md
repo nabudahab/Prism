@@ -9,6 +9,7 @@ Each term links to the section that explains it.
 | Term | Meaning | Explained in |
 | --- | --- | --- |
 | Application | A C program built against a software target, in the directory that `make sdk` creates or in an independent project, whose `prism_ram_app_v4` image the boot service loads into RAM and starts. | [Firmware](firmware.md) |
+| Architecture manifest | A TOML file that gives the source file with which one FPGA architecture builds each memory primitive, selected by a platform manifest's `architecture` key. | [Add an FPGA architecture's memories](memory.md#add-an-fpga-architectures-memories) |
 | Beat | One transfer of up to eight bytes at an eight-byte-aligned address on a Prism bus. | [Instruction and data channels](interfaces.md#instruction-and-data-channels) |
 | Bench | The SystemVerilog top module that tests one module and is named after it, such as `ram_tb` for `ram`. | [Run one bench or case](verification.md#4-run-one-bench-or-case) |
 | Bench role | A name that a peripheral's component manifest declares in `[[bench_roles]]`, such as `gpio_a`, which gives SoC cases one installed instance's pins, base address, interrupt and EXEMPT bit. | [Shared component keys](manifests.md#shared-component-keys) |
@@ -25,6 +26,7 @@ Each term links to the section that explains it.
 | Interface ID | A versioned name, such as `prism_core_data_v1`, that two components must both declare to connect on that interface. | [Shared component keys](manifests.md#shared-component-keys) |
 | Manifest | A TOML file that states one layer's decisions; your SoC manifest, your system manifest, tile manifests, component manifests and the memory map are all manifests. | [Manifests](build-system.md#manifests) |
 | Memory map | The TOML file that your SoC manifest's `memory` key names, which sets the addresses and sizes of ROM, RAM and regions, the interrupt sources and the DMA request numbers. | [Memory map rules](memory.md#memory-map-rules) |
+| Memory primitive | A small module, such as `lut_ram`, that RTL instantiates for a memory and that each FPGA architecture can build with its own source file. | [Use a memory in your RTL](memory.md#use-a-memory-in-your-rtl) |
 | Parked hart | A hart that waits in the boot service, with machine software interrupts enabled, until another hart raises its software interrupt. | [Runtime requirements](firmware.md#runtime-requirements) |
 | Performance profile | A simulation summary that counts retirements and attributes cycles without retirement to observed causes for each measured hart. | [Profile stalls and compare runs](verification.md#profile-stalls-and-compare-runs) |
 | Program case | A case that runs a test program from RAM and, by default, compares its retirement records and final RAM with Spike. | [Write a test program](verification.md#write-a-test-program) |

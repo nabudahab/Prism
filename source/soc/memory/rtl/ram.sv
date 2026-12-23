@@ -65,15 +65,13 @@ module ram (
     localparam BEAT_DEPTH = WORD_DEPTH / 2;
     localparam int BEAT_ADDR_W = BEAT_DEPTH > 1 ? $clog2(BEAT_DEPTH) : 1;
 
-    // The loader shares the bus write path. The debug read port observes
-    // physical storage independently of the bus.
-    (* ram_style = "block" *) beat_t memory [0:BEAT_DEPTH-1];
     logic [BEAT_ADDR_W-1:0] write_address;
     logic [BEAT_ADDR_W-1:0] storage_write_address;
     beat_t storage_write_payload;
     byte_mask_t storage_write_lanes;
     logic debug_address_valid;
     logic debug_write_selected;
+    logic debug_beat_valid; // The sampled debug address was inside RAM.
     beat_t debug_beat;
     logic debug_high_selected;
 
@@ -124,41 +122,36 @@ module ram (
     assign storage_write_payload = debug_write_selected ? {dbg_data_in, dbg_data_in} : write_payload;
     assign storage_write_lanes = debug_write_selected ? (dbg_addr[0] ? 8'hf0 : 8'h0f) : write_lanes;
 
-    always_ff @(posedge clk) begin
-        for (int byte_lane = 0; byte_lane < BEAT_BYTES; byte_lane++) begin
-            if (storage_write_lanes[byte_lane]) begin
-                memory[storage_write_address][8*byte_lane +: 8] <= storage_write_payload[8*byte_lane +: 8];
-            end
-        end
+    // The loader shares the bus write path. Read port 0 serves the bus. A reset
+    // glitch can spoil its read, but cannot change storage, and the requester
+    // samples data only at successful completion. Read port 1 serves the debug
+    // port, independently of the bus.
+    block_ram #(
+        .WIDTH(8*BEAT_BYTES),
+        .WORDS(BEAT_DEPTH),
+        .READ_PORTS(2),
+        .WRITE_LANES(BEAT_BYTES),
+        .INIT_FILE(MEM_INIT_FILE),
+        .INIT_WIDTH(32)
+    ) memory (
+        .clk(clk),
+        .write_enable(storage_write_lanes),
+        .write_address(storage_write_address),
+        .write_data(storage_write_payload),
+        .read_enable({debug_address_valid, capture_read}),
+        .read_address({BEAT_ADDR_W'(dbg_addr >> 1), BEAT_ADDR_W'(ramif.address >> 3)}),
+        .read_data({debug_beat, q})
+    );
 
-        // A reset glitch can spoil this read, but cannot change storage. The
-        // requester samples data only at successful completion.
-        if (capture_read) begin
-            q <= memory[BEAT_ADDR_W'(ramif.address >> 3)];
-        end
-    end
-
     always_ff @(posedge clk) begin
-        if (debug_address_valid) begin
-            debug_beat <= memory[BEAT_ADDR_W'(dbg_addr >> 1)];
-        end
-        else begin
-            debug_beat <= '0;
-        end
+        debug_beat_valid <= debug_address_valid;
         debug_high_selected <= dbg_addr[0];
     end
 
-    assign dbg_data_out = debug_high_selected ? debug_beat[63:32] : debug_beat[31:0];
-
-    // Initialization packs consecutive 32-bit hex words into little-endian beats.
-    if (MEM_INIT_FILE != "") begin : initialize
-        word_t image [0:WORD_DEPTH-1];
-
-        initial begin
-            $readmemh(MEM_INIT_FILE, image);
-            for (int i = 0; i < BEAT_DEPTH; i++) begin
-                memory[i] = {image[2*i+1], image[2*i]};
-            end
+    always_comb begin
+        dbg_data_out = '0;
+        if (debug_beat_valid) begin
+            dbg_data_out = debug_high_selected ? debug_beat[63:32] : debug_beat[31:0];
         end
     end
 
@@ -166,15 +159,15 @@ module ram (
 
     // Simulation helpers inspect or update the same physical storage.
     function automatic word_t inspect_word(input int unsigned word_address);
-        return word_address[0] ? memory[word_address >> 1][63:32] : memory[word_address >> 1][31:0];
+        return word_address[0] ? memory.storage[word_address >> 1][63:32] : memory.storage[word_address >> 1][31:0];
     endfunction
 
     task automatic poke_word(input int unsigned word_address, input word_t value);
         if (word_address[0]) begin
-            memory[word_address >> 1][63:32] = value;
+            memory.storage[word_address >> 1][63:32] = value;
         end
         else begin
-            memory[word_address >> 1][31:0] = value;
+            memory.storage[word_address >> 1][31:0] = value;
         end
     endtask
 

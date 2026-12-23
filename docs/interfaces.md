@@ -10,7 +10,7 @@ Two components connect only when both manifests name the same interface ID.
 
 | Interface ID | Contract | Manifest keys that name it |
 | --- | --- | --- |
-| `prism_core_instruction_v1` | [icache_if.vh](../source/contracts/interfaces/icache_if.vh) | Core and cache `interfaces.instruction` |
+| `prism_core_instruction_v2` | [icache_if.vh](../source/contracts/interfaces/icache_if.vh) | Core and cache `interfaces.instruction` |
 | `prism_core_data_v1` | [dcache_if.vh](../source/contracts/interfaces/dcache_if.vh) | Core and cache `interfaces.data` |
 | `prism_cache_fabric_v1` | [cache_fabric_if.vh](../source/contracts/interfaces/cache_fabric_if.vh) | Core and fabric `interfaces.cache`; cache `interfaces.fabric` |
 | `prism_coherent_bus_v1` | [coherent_bus_if.vh](../source/contracts/interfaces/coherent_bus_if.vh) | Core, data cache and fabric `interfaces.coherent` |
@@ -60,8 +60,8 @@ and the tile manifest's cache keys must match:
 `make check` rejects a cache component on a core without both channel
 interfaces, and `false` on a core with them. To run a core with both interfaces
 without caches, name `source/caches/uncached/component.toml` in both keys: it
-forwards each access to the fabric as one beat and stores no lines. Base,
-Singlecycle and Hazard3 declare both interfaces.
+forwards each access to the fabric as one beat and stores no lines. The supplied
+cores declare both interfaces.
 
 A tile-array fabric, such as the `atomic_snoop` fabric of `configs/duo.toml`, requires
 both channel interfaces in every slot and a data cache whose `interfaces.coherent`
@@ -70,8 +70,9 @@ its own copy of its core's and caches' Prism sources, under slot-prefixed module
 names, with the packages and interfaces that differ between slots made private
 to the slot. `cache_fabric_if`, `coherent_bus_if` and `datapath_report_if` cross
 the slot boundary, so every slot must use identical definitions of them. Slots
-with `[vendor]` sources, such as Hazard3, share one unmodified copy of those
-sources, so their `[vendor]` tables must match. The supplied SoC assembly accepts
+with `[vendor]` sources, such as Hazard3 and SERV, may use the same or different upstream
+cores; [vendor keys](manifests.md#core-components) describe the copies that the
+build compiles. The supplied SoC assembly accepts
 one tile on any other fabric. A direct-adapter core therefore runs as one tile on
 a fabric such as `direct`, whose [bus master ports](#bus-master-ports) serve DMA
 when the tile's data cache declares `interfaces.coherent`.
@@ -86,8 +87,27 @@ A core adapter that declares both channel interfaces drives these channels; each
 tile cache key names the component on the other side, as
 [direct and cached cores](#direct-and-cached-cores) describes.
 
-An instruction lookup takes a word-aligned byte address and returns the 32-bit
-word. For a PC at byte offset 2, request the word containing that halfword.
+An instruction lookup takes a word-aligned byte address. A rising edge with
+`hit` supplies the 32-bit word as `read_data` and the whole aligned 8-byte beat
+as `read_beat`, with the lower-addressed word in bits 31:0. Both data outputs
+are unspecified without a hit. For a PC at byte offset 2, request the word
+containing that halfword. Hold the enabled lookup until an edge with `hit` or
+`access_fault`, or redirect it. A pending fabric beat drains across a redirect;
+a hit or fault completes only the enabled lookup to which it belongs.
+Hold `invalidate` through a rising edge with `invalidate_done` high, then
+hold it low through a rising edge before requesting another invalidation.
+
+A core that can finish a miss later raises `defer_ready` on that channel. The
+cache may then answer an access with `deferred` instead of holding it: the
+access leaves the port, the core can enable its next access on the next cycle,
+and the deferred one finishes on a later edge with `completion`. Up to two
+accesses are deferred at once. Instruction lookups complete in the order they
+were deferred. A data access gives each access a one-bit `access_id`, and its
+completions can arrive in any order except that accesses to one line finish in
+order. The data channel can also answer the access waiting behind the port in
+the same cycle, through the `next_*` signals. Enable maintenance only with no
+access deferred. A core that keeps `defer_ready` low sees only `hit` and
+`access_fault`, and every supplied cache works with it.
 
 Give each data access a probe on the preceding rising edge. Raise `probe_accept`
 with maintenance inactive and use the same byte address and size for the probe
@@ -112,16 +132,24 @@ lock, because no other hart or bus master writes the RAM they use, ties `lock` l
 and ignores `lock_wait`. Hazard3's adapter raises `lock` at its exclusive read
 and holds it for a bounded window while it waits for the paired exclusive write,
 as [Hazard3's native CPU reference](hazard3.md#native-cpu-reference) describes.
-Hold clean and invalidate requests until their completion, then release each before
-another request. Hold `halt`, the terminal cleanup request, until reset; it has
+Hold `clean` until its completion, then release it before another clean. Hold `halt`, the terminal cleanup request, until reset; it has
 priority over `clean`. The headers define the precise
 edges, failed-refill handling and lost-writeback reporting.
 
 Every supplied tile exposes the [coherent bus](#coherent-bus) as `coherent`. A
 cache that declares `interfaces.coherent` implements that contract, and its core
-adapter declares the same interface ID. `probed_data` and the `uncached`
-transport declare it. `live_data` drives idle requests and miss answers on the
+adapter declares the same interface ID. `probed_data`, `nonblocking_data` and the
+`uncached` transport declare it. `live_data` drives idle requests and miss answers on the
 sideband without declaring it, so it runs only on the direct fabric.
+
+The [nonblocking data cache](memory.md#nonblocking-data-cache) accepts the
+same hart interface through its tile adapter. A core using the engine directly
+can keep two requests outstanding through
+[nonblocking_data_if.vh](../source/caches/nonblocking_data/rtl/nonblocking_data_if.vh).
+Hold a request through the rising edge with `valid` and `ready`. Assign distinct
+IDs to requests awaiting responses. Consume each `response` on its edge, even
+on acceptance. A later hit can return first. A posted RAM store completes on
+acceptance and reports a subsequent loss through `writeback_failed`.
 
 ## Instruction and data channels
 
@@ -304,8 +332,8 @@ Each successful beat applies its target operation once; a read and subsequent
 write are separate transactions. The [memory rules](memory.md#bus-masters-and-cache-coherence)
 cover buffer handoff and instruction visibility.
 
-Present every master beat to the fabric in its CPU `clk` domain. When your system
-manifest gives the SoC a separate peripheral clock domain, each master port crosses
+Present every master beat to the fabric in its CPU `clk` domain. When a master's
+device runs on another clock domain, its port crosses
 through its own MMIO clock bridge, requests toward the CPU clock and responses
 back. Apply the [shared reset and payload constraints](#mmio-and-clock-crossing) to
 these crossings as well as to CPU register accesses. The fabric uses its own `clk`
@@ -331,8 +359,8 @@ software or DMA consumer at a time so another consumer cannot take a requested u
 
 Request zero selects unpaced movement; lines 1–31 are routed by
 [manifest bindings](manifests.md#soc). Request levels stay within the peripheral
-bank when master beats cross to the CPU clock. Keep the source and DMA in that
-bank's clock/reset domain.
+bank when master beats cross to the CPU clock. Keep the source on the peripheral
+clock. A DMA on [its own clock](#clocks-and-reset) samples each line there.
 
 ## System bus and targets
 
@@ -375,9 +403,10 @@ of the same address. Another RAM or ROM component completes, with or without an
 error, on its own completion edge. A request that the system bus rejects takes
 two edges. The system bus captures an MMIO endpoint's completion
 and returns it on the following CPU edge. An endpoint ready at once takes two
-edges. The supplied peripheral bus adds its own reply edge, so a peripheral
-ready at once takes three CPU edges with shared clocks. Clock crossing also adds
-the bridge's request and response synchronization.
+edges. The supplied peripheral bus adds its own reply edge. With shared clocks, the
+[register stage](#mmio-and-clock-crossing) in front of it adds one edge each way, so a
+peripheral ready at once takes five CPU edges. A clock crossing adds the bridge's
+request and response synchronization instead.
 RAM storage survives reset; its protocol state resets, and a write already staged
 for the next RAM edge still completes.
 
@@ -431,7 +460,11 @@ The peripheral register description defines legal masks and read side effects.
 An error completion performs no bus-requested register operation; autonomous activity continues.
 A device must eventually assert ready for forward progress.
 
-The MMIO clock bridge carries one request and one response between CPU and peripheral clocks.
+When the peripherals share the CPU clock, a register stage carries each register
+access to the peripheral bus: one edge captures the request, and one edge after the
+bus completes returns the response. These two edges keep the fabric's address
+decode and a device's register enables in separate clock cycles. On separate clocks, the MMIO clock bridge
+carries one request and one response between them.
 The peripheral bus captures the device response and completes its host on the next
 peripheral edge. It removes device valid during this reply so the operation executes once.
 With the clock bridge, device completion and CPU response consumption also include
@@ -482,8 +515,9 @@ See [Nexys Video timing](../source/platform/nexys_video/README.md#spi-and-qspi-r
 
 A SoC's tiles, fabric, system bus, RAM and ROM share the CPU clock `clk`.
 Peripherals can run on a separate peripheral clock that your system manifest
-assigns with `peripheral_clock`, and each tile can run on its own clock that
-`tile_clocks` assigns. Each block receives its own asynchronous
+assigns with `peripheral_clock`, each tile can run on its own clock that
+`tile_clocks` assigns, and a device can run on its own clock that `device_clocks`
+assigns. Each block receives its own asynchronous
 active-low reset with synchronous release in its own clock domain.
 When the peripheral clock differs from `clk`, signals cross into the CPU domain
 as follows:
@@ -494,10 +528,18 @@ as follows:
 | Bus master beats | One MMIO clock bridge per [master port](#bus-master-ports) |
 | Each hart's software interrupt and the shared timer and external levels | Two receiving-clock flops per level |
 | Direct `soft_irq`, `timer_irq` and `external_irq` SoC inputs | None; drive them synchronous to `clk` |
-| [DMA request lines](#dma-request-lines) | None; source and DMA share the peripheral clock |
+| [DMA request lines](#dma-request-lines) | None from a source to a DMA on the peripheral clock |
+| Register accesses to a device on its own clock | One MMIO clock bridge from the peripheral bus |
+| Bus master beats of a device on its own clock | One MMIO clock bridge straight to `clk` |
+| Interrupt level of a device on its own clock | Two peripheral-clock flops |
+| DMA request lines into a DMA on its own clock | Two DMA-clock flops per line |
 | A tile's memory channels and coherence sideband, on its own clock | One [tile clock crossing](#tile-clock-crossing) per tile |
 | Interrupt levels into a tile on its own clock | Two tile-clock flops per level, from any source domain |
 | Halted and flushed from a tile on its own clock | Two `clk` flops |
+
+A device on its own clock lowers its interrupt level on the clock edge that
+completes the register access clearing the cause. The level then reaches the
+interrupt controller before the CPU sees that access complete.
 
 Assert both resets of an MMIO clock crossing together, then release each in its
 receiving clock domain. Reset clears control and cache state and discards dirty
@@ -523,7 +565,8 @@ and releases in the peripheral clock domain. A bridge's per-member reset preserv
 this board domain.
 
 The sequencer acknowledges a request only after every affected block reports
-assertion. The [watchdog](watchdog.md#what-a-watchdog-reset-keeps) lists the always-reset blocks.
+assertion. A board or bridge reset replaces a running sequence and acknowledges
+its request. The [watchdog](watchdog.md#what-a-watchdog-reset-keeps) lists the always-reset blocks.
 
 ## Register file
 
@@ -550,6 +593,13 @@ initialize constants in write-protected slots in the same RAM as writable
 registers. This lets all reads use the RAM lookup. When address zero contains
 a constant zero, the RAM also supplies the zero result for invalid reads.
 
+Set `BANKED_RAM=1` to keep the words in RAM with several write ports or with a
+reset mode that clears. The file then holds one copy of its words for each
+pair of a write port and a read port, and one flip-flop per register and write
+port instead of one per stored bit. Reads, writes, constants, forwarding and
+reset behave as in the default storage. Leave `INIT_RAM_CONSTANTS` clear,
+because this mode already holds constants in RAM.
+
 Leave `FORWARD_WRITES` clear to read stored data through the cycle. Set
 it only when the concurrent write can be computed independently of that
 read. A matching read then returns the winning write data before the edge.
@@ -571,15 +621,23 @@ for signal directions and write timing.
 
 Contracts: [datapath_report_if.vh](../source/contracts/interfaces/datapath_report_if.vh) and [record fields](../source/contracts/packages/datapath_report_pkg.vh).
 Set the interface's positive `LANES` parameter to the producer's publication capacity.
-The supplied SoC gives each hart its own one-lane report interface.
-Scalar producers publish in lane zero and clear unused lanes; observers use the connected array's size.
+A core declares its capacity as `RETIREMENT_LANES` in its `core_uarch_pkg`; a core whose
+package omits that constant has a capacity of one lane.
+The supplied SoC gives each hart its own report interface with `PRISM_RETIREMENT_LANES`
+lanes, the core's `RETIREMENT_LANES`. In a tile array every hart's report has the largest
+slot's lane count, and the generated slot adapter clears the lanes above a narrower slot's count.
+The producer sets valid for each event it publishes, up to its capacity, and
+clears unused lanes. A scalar producer publishes in lane zero. Observers use
+the connected array's size.
 
 The producer drives records without backpressure.
 Consume valid lanes once after falling-edge nonblocking updates, in ascending lane/order sequence.
+Within one cycle, a valid lane holds an older record than every higher valid lane.
 `order` starts at zero and remains contiguous; reset clears valid and restarts numbering.
 Hold each event through this sample. Base publishes at the rising-edge WB
-commit or trap entry. Singlecycle captures on the rising edge and publishes at
-the next falling edge.
+commit or trap entry, Minor at the rising edge that ends the commit cycle, and
+SERV at the rising edge that ends the instruction. Singlecycle captures on the
+rising edge and publishes at the next falling edge.
 
 ```text
 falling clk edge      F0       F1       F2       F3

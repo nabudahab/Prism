@@ -2,6 +2,7 @@
 name = "axc3000"
 part = "A3CY100BM16AE7S"
 family = "Agilex 3"
+architecture = "../../memory_primitives/architectures/agilex3/architecture.toml" # Memory primitives for this FPGA.
 toolchain = "quartus"
 programmer = "quartus"
 
@@ -49,7 +50,7 @@ width = 1
 directions = ["output"]
 constraints = ["pins/uart_tx.qsf"]
 
-# Bit 0 is LED1; bits 1..3 are the red, green and blue RGB LED channels.
+# Active-low: bit 0 is LED1; bits 1..3 are the red, green and blue RGB LED channels.
 [resources.leds]
 port = "led"
 width = 4

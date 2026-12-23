@@ -1,6 +1,7 @@
 # Clock-domain crossing and reset-synchronizer SDC exceptions for Quartus SoC builds.
 # Mirrors scripts/vivado/{mmio_cdc,interrupt_cdc,soc_reset}.tcl.
-# Expects prism_cdc_bound (ns) from synthesis.sdc.
+# Expects prism_cdc_bound (ns) and prism_mmio_crossing, which is 0 for a system
+# whose SoCs run their peripherals on the CPU clock and so have no mmio_cdc.
 
 proc prism_false_path_pair {src_pat dst_pat required} {
     set src [get_registers -nowarn $src_pat]
@@ -43,10 +44,10 @@ proc prism_false_path_pins {pin_pat required} {
 }
 
 # MMIO CDC handshake toggles and bundled payloads.
-prism_false_path_pair {*mmio_cdc*|request_toggle} {*mmio_cdc*|request_meta} 1
-prism_false_path_pair {*mmio_cdc*|acknowledge_toggle} {*mmio_cdc*|acknowledge_meta} 1
-prism_bundle_delay $prism_cdc_bound {*mmio_cdc*|request_payload*} {*mmio_cdc*|destination_request*} 1
-prism_bundle_delay $prism_cdc_bound {*mmio_cdc*|response_payload*} {*mmio_cdc*|source_response*} 1
+prism_false_path_pair {*mmio_cdc*|request_toggle} {*mmio_cdc*|request_meta} $prism_mmio_crossing
+prism_false_path_pair {*mmio_cdc*|acknowledge_toggle} {*mmio_cdc*|acknowledge_meta} $prism_mmio_crossing
+prism_bundle_delay $prism_cdc_bound {*mmio_cdc*|request_payload*} {*mmio_cdc*|destination_request*} $prism_mmio_crossing
+prism_bundle_delay $prism_cdc_bound {*mmio_cdc*|response_payload*} {*mmio_cdc*|source_response*} $prism_mmio_crossing
 
 # First-stage IRQ synchronizer data pins; reset recovery and stage-to-stage paths stay timed.
 prism_false_path_pins {*interrupt_crossing*timer_sync[0]|d} 0
@@ -59,6 +60,8 @@ prism_false_path_pins {*hart_links[*]*halt_sync[0]|d} 0
 
 # Local reset-synchronizer asynchronous clear pins and reset witness first-stage data pins.
 prism_false_path_pins {*release_sync[*]|clrn} 1
+prism_false_path_pins {*_reset|observed|clrn} 0
+prism_false_path_pins {*_reset|released|clrn} 0
 prism_false_path_pins {*observed_meta*|d} 0
 prism_false_path_pins {*released_meta*|d} 0
 prism_false_path_pins {*_reset|observed|d} 0

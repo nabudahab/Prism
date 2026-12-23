@@ -180,7 +180,7 @@ for name in ('.deps', 'obj_dir'):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(artifacts.compiler_flags(), [
                 '-MAKEFLAGS', 'CXX=g++', '-MAKEFLAGS', 'LINK=g++',
-                '-MAKEFLAGS', 'OPT_FAST=-Os', '-MAKEFLAGS', 'OPT_SLOW=-Os',
+                '-MAKEFLAGS', 'OPT_FAST=-Os', '-MAKEFLAGS', 'OPT_SLOW=-O0',
             ])
             self.assertIn('OPT_FAST=-O1', artifacts.compiler_flags(opt_fast='-O1'))
             with patch.dict(os.environ, OPT_FAST='-O3', OPT_SLOW=''):
@@ -411,6 +411,37 @@ for name in ('.deps', 'obj_dir'):
                 self.assertNotIn('MFLAGS', environment)
                 self.assertEqual(environment['PRISM_VERIFY_ROOT'], os.environ['PRISM_VERIFY_ROOT'])
 
+    def test_model_builds_use_an_installed_compiler_cache(self):
+        with patch.dict(os.environ), patch.object(artifacts.shutil, 'which', return_value='/usr/bin/ccache') as which:
+            for name in ('OBJCACHE', 'CCACHE_SLOPPINESS', 'CCACHE_PCH_EXTSUM'):
+                os.environ.pop(name, None)
+            environment = artifacts.verilator_environment()
+            self.assertTrue(os.access(environment['OBJCACHE'], os.X_OK))
+            self.assertEqual(environment['CCACHE_PCH_EXTSUM'], '1')
+            self.assertIn('include_file_mtime', environment['CCACHE_SLOPPINESS'])
+            os.environ['OBJCACHE'] = ''
+            environment = artifacts.verilator_environment()
+            self.assertEqual(environment['OBJCACHE'], '')
+            self.assertNotIn('CCACHE_SLOPPINESS', environment)
+            del os.environ['OBJCACHE']
+            which.return_value = None
+            self.assertNotIn('OBJCACHE', artifacts.verilator_environment())
+
+    def test_a_precompiled_header_is_identified_by_its_command_and_content(self):
+        wrapper = Path(artifacts.__file__).with_name('objcache.sh')
+        header = self.root / 'model__pch.h'
+        output = self.root / 'model__pch.h.fast.gch'
+        records = []
+        for text, option in (('#define A 1', '-Os'), ('#define A 1', '-Os'), ('#define A 2', '-Os'),
+                             ('#define A 2', '-O0')):
+            header.write_text(text + '\n')
+            subprocess.run([wrapper, 'g++', option, '-MMD', '-x', 'c++-header', header.name, '-o', output.name],
+                           cwd=self.root, check=True)
+            self.assertGreater(output.stat().st_size, 1000)
+            records.append(Path(f'{output}.sum').read_text())
+        self.assertEqual(records[0], records[1])
+        self.assertEqual(len(set(records)), 3)
+
     def model_fixture(self):
         """A model directory whose fake build reads the bench and an include found by search path."""
         directory = self.root / 'models/fixture'
@@ -565,17 +596,19 @@ for name in ('.deps', 'obj_dir'):
 
     def test_compiler_flag_variables_change_the_tool_identity(self):
         with patch.dict(os.environ):
-            for key in ('USER_CPPFLAGS', 'USER_LDFLAGS', 'USER_LDLIBS', 'MAKEFLAGS', 'OPT_FAST', 'OPT_SLOW'):
+            for key in ('USER_CPPFLAGS', 'USER_LDFLAGS', 'USER_LDLIBS', 'MAKEFLAGS', 'OPT_FAST', 'OPT_SLOW',
+                        'OPT', 'M32', 'VERILATOR_BIN'):
                 os.environ.pop(key, None)
             identities = {artifacts.tool_identity()}
             for key, value in (('USER_CPPFLAGS', '-O0'), ('USER_LDFLAGS', '-Wl,--as-needed'),
-                               ('USER_LDLIBS', '-lm'), ('OPT_FAST', '-O1'), ('OPT_SLOW', '-Os')):
+                               ('USER_LDLIBS', '-lm'), ('OPT_FAST', '-O1'), ('OPT_SLOW', '-Os'),
+                               ('OPT', '-g'), ('M32', '-m32'), ('VERILATOR_BIN', 'verilator_bin_dbg')):
                 os.environ[key] = value
                 identities.add(artifacts.tool_identity())
             for assignment in ('USER_CPPFLAGS=-O2', 'USER_LDFLAGS=-Wl,--no-as-needed', 'USER_LDLIBS=-lz'):
                 os.environ['MAKEFLAGS'] = ' -- ' + assignment
                 identities.add(artifacts.tool_identity())
-            self.assertEqual(len(identities), 9)
+            self.assertEqual(len(identities), 12)
             # Make's other flags and assignments leave it unchanged.
             os.environ['MAKEFLAGS'] = ' -j4 --jobserver-auth=3,4 -- USER_LDLIBS=-lz PROGRAM=a.S'
             self.assertIn(artifacts.tool_identity(), identities)

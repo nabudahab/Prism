@@ -45,6 +45,9 @@ that use the tool.
   - **A C++20 compiler** builds Verilator's simulation models for `sim` and
     `benchmark`, and Prism's Spike adapter. `CXX` names it; the default is
     `g++`. CI uses `g++-13`. [Install GCC](https://gcc.gnu.org/install/).
+  - **ccache**, optional, reuses compiled C++ between model builds, checkouts
+    and branches. Prism uses it when it is on `PATH`; set `OBJCACHE=` to build
+    without it. [Install ccache](https://ccache.dev/download.html).
 - **xPack GNU RISC-V Embedded GCC 15.2.0-1** builds the
   [boot service](glossary.md), test programs and applications. Repository
   commands need it for `sim` with `PROGRAM` or `APP`, for program cases,
@@ -55,8 +58,8 @@ that use the tool.
   `CROSS_COMPILE` selects it ([step 3](#3-set-cross_compile)). CI tests
   15.2.0-1. [Install xPack RISC-V GCC](https://xpack-dev-tools.github.io/riscv-none-elf-gcc-xpack/docs/install/)
   from its [15.2.0-1 release](https://github.com/xpack-dev-tools/riscv-none-elf-gcc-xpack/releases/tag/v15.2.0-1).
-- **Git** clones Prism and fetches the pinned Hazard3 source that
-  [Use Hazard3](hazard3.md) needs.
+- **Git** clones Prism and fetches the pinned sources that
+  [Use Hazard3](hazard3.md) and [Use SERV](serv.md) need.
   [Install Git](https://git-scm.com/book/en/v2/Getting-Started-Installing-Git).
 - **AMD Vivado**, for FPGA work, with Artix-7 device support for the Nexys
   Video's `xc7a200tsbg484-1`, or Spartan-7 support for the Urbana's
@@ -112,10 +115,10 @@ that use the tool.
   [Set up Spike](verification.md#set-up-spike).
 
 On Ubuntu 24.04, this command installs the packages that CI installs for Make,
-the C++ compiler, Verilator and Python:
+the C++ compiler, ccache, Verilator and Python:
 
 ```sh
-sudo apt-get install make g++-13 verilator python3-venv
+sudo apt-get install make g++-13 ccache verilator python3-venv
 ```
 
 Then run:

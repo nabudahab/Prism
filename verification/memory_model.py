@@ -118,7 +118,7 @@ class MemoryModel:
                 continue
             seq = seen.get(writer, 0)
             if writer != hart and clock[writer]:
-                seq = max(seq, bisect_right([store.count for store in stores], clock[writer]))
+                seq = max(seq, bisect_right(stores, clock[writer], key=lambda store: store.count))
             if seq:
                 known[writer] = stores[seq - 1]
         return known

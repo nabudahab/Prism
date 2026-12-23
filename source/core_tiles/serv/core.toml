@@ -1,0 +1,101 @@
+uarch = "rtl/packages/core_uarch_pkg.vh"
+isa = "rv32i_zicsr_zifencei"
+name = "serv"
+dependencies = ["../../contracts/coherence.toml", "../../soc/contracts.toml"]
+retirement_stream = true
+unit_full_sources = true
+test_tile = "tile.toml"
+unit_tests = ["core_tile_tb"]
+test_dirs = ["tb"]
+include_dirs = ["rtl", "rtl/packages"]
+files = [
+  "rtl/packages/core_uarch_pkg.vh",
+  "rtl/serv_data_port.sv",
+  "rtl/serv_csr_file.sv",
+  "rtl/serv_hart.sv",
+  "rtl/core_tile.sv",
+]
+
+[vendor]
+submodule = "upstream"
+hdl = "rtl"
+files = [
+  "serv_aligner.v",
+  "serv_compdec.v",
+  "serv_debug.v",
+  "serv_state.v",
+  "serv_bufreg.v",
+  "serv_bufreg2.v",
+  "serv_rf_ram.v",
+  "serv_alu.v",
+  "serv_csr.v",
+  "serv_ctrl.v",
+  "serv_decode.v",
+  "serv_immdec.v",
+  "serv_mem_if.v",
+  "serv_rf_if.v",
+  "serv_rf_ram_if.v",
+  "serv_top.v",
+]
+
+# SoC benches find the tile's data cache at data_cache_instance.
+[integration]
+data_cache_instance = "data_cache"
+
+[microarchitecture]
+# Bits of each operand that the CPU processes per clock: 1 builds SERV, 4 builds QERV.
+DATAPATH_BITS = 1
+
+[microarchitecture_options.DATAPATH_BITS]
+values = [1, 4]
+
+[interfaces]
+instruction = "prism_core_instruction_v2"
+data = "prism_core_data_v1"
+cache = "prism_cache_fabric_v1"
+coherent = "prism_coherent_bus_v1"
+report = "prism_retirement_v1"
+
+[entrypoints.tile]
+top = "core_tile"
+files = ["rtl/serv_data_port.sv", "rtl/serv_csr_file.sv", "rtl/serv_hart.sv", "rtl/core_tile.sv"]
+
+# Reviewed integrated-tile capabilities; not an ISA compliance certification.
+[capabilities]
+# Verified RAM code-visibility contract, independent of UART implementation.
+validated_execution_contracts = ["prism_ram_upload_v1"]
+status = "implemented"
+xlen = 32
+benchmark_counters = true
+privilege_modes = ["m"]
+interrupt_inputs = ["software", "timer", "external"]
+instruction_access_faults = true
+data_access_faults = true
+mmio = "implemented"
+validated_trap_programs = true
+validated_instruction_fault_isolation = true
+validated_timer_wfi_resume = true
+evidence = [
+  "rtl/serv_hart.sv",
+  "rtl/serv_csr_file.sv",
+  "rtl/serv_data_port.sv",
+  "rtl/core_tile.sv",
+  "tb/core_tile_tb.sv",
+]
+limitations = ["mtvec is direct; its MODE field reads zero."]
+
+# Native core boundary; ports remain private to the owning tile/adapter.
+[entrypoints.core]
+top = "serv_hart"
+interface = "component_private"
+files = ["rtl/serv_data_port.sv", "rtl/serv_csr_file.sv", "rtl/serv_hart.sv"]
+
+# Flat synthesis adapter for this component's native private boundary.
+[entrypoints.core_synthesis]
+top = "core_synthesis_top"
+files = ["rtl/serv_data_port.sv", "rtl/serv_csr_file.sv", "rtl/serv_hart.sv", "checks/core_synthesis_top.sv"]
+
+[covered_by]
+serv_hart = "core_tile_tb"
+serv_csr_file = "core_tile_tb"
+serv_data_port = "core_tile_tb"

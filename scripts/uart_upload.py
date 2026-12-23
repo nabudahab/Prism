@@ -92,7 +92,7 @@ class UARTReadTimeout(TimeoutError):
     """Retain partial response bytes when a transport read misses its deadline."""
 
     def __init__(self, received):
-        super().__init__('UART loader timed out; press CPU_RESETN to re-enter the boot service')
+        super().__init__("UART loader timed out; press the board's reset button to re-enter the boot service")
         self.received = received
 
 
@@ -173,9 +173,11 @@ def upload(port, image, timeout=15, *, baud=BOOT_SERVICE_BAUD):
     """Run the direct boot-service exchange: PRSM/PBL3, length and CRC32 header/H, image/K.
 
     A K failure byte is C (CRC mismatch), E (receive timeout or error) or L
-    (invalid application header). Each operation has its own timeout; the
-    payload write also allows its 8N1 transmission time.
+    (invalid application header). Each operation has its own timeout. The
+    payload write also allows its 8N1 transmission time, and so does the wait
+    for the K, because the loader checks the CRC after the last byte.
     """
+    transfer = len(image) * 10 / baud
     port.write(b'PRSM', timeout)
     # Stray bytes can precede PBL3: output that the USB-UART adapter received
     # before the boot service started, such as an earlier application's last line.
@@ -195,8 +197,8 @@ def upload(port, image, timeout=15, *, baud=BOOT_SERVICE_BAUD):
     status = port.read_exact(1, timeout)
     if status != b'H':
         raise ValueError(f'Loader rejected header: {status!r}')
-    port.write(image, timeout + len(image) * 10 / baud)
-    status = port.read_exact(1, timeout)
+    port.write(image, timeout + transfer)
+    status = port.read_exact(1, timeout + transfer)
     if status != b'K':
         raise ValueError(f'Upload rejected: {status!r} (C=CRC, E=receive timeout/error, L=invalid application header)')
 
@@ -386,7 +388,7 @@ def main():
             a.baud = target['loader']['baud']
         image = load_image(a.image, memory['ram_base'], memory['ram_bytes'] -
                            profile['stack_bytes'] * target.get('hart_count', target['memory_map'].get('hart_count', 1)))
-        print('Press CPU_RESETN before upload to enter the boot service. FPGA configuration is unchanged.', flush=True)
+        print("Press the board's reset button before upload to enter the boot service. FPGA configuration is unchanged.", flush=True)
         with contextlib.closing(SerialPort(a.port, a.baud)) as port:
             upload(port, image, a.timeout, baud=a.baud)
             print(f'Uploaded and CRC-verified {len(image)} bytes; application is starting.', flush=True)

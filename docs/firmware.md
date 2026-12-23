@@ -453,8 +453,10 @@ A returning `main` parks in the boot service. Applications use freestanding C/C+
 the core manifest; in a SoC whose harts use different cores, it uses the ISA and
 ABI every hart implements ([Code for one hart's ISA](#code-for-one-harts-isa)). The boot service saves the selected ABI's caller-saved registers in a
 64-byte trap frame; the protected stack remains 16-byte aligned for either ABI.
-Builds link GCC's compiler helpers for the selected ISA and ABI. Provide C
-library support and C++ initialization explicitly.
+Builds link the toolchain's C library and compiler helpers for the selected ISA and ABI,
+which supply the `memcpy` and `memset` calls that GCC makes for large copies and
+initializers. Provide system calls for library functions that need them, such as `printf`,
+and C++ initialization explicitly.
 
 | Item | Rule |
 | --- | --- |

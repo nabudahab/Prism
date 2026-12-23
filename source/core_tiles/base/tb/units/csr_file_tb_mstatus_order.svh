@@ -27,6 +27,7 @@
             bus.writeback_error = 0;
             bus.writeback_error_line = '0;
             bus.writeback_error_hold = 0;
+            bus.mcycle_hold = 0;
             bus.trap_enter = 0;
             bus.mret = 0;
             bus.trap_pc = 0;

@@ -41,7 +41,8 @@ platform manifest can inherit from another with `extends`.
 | Tile | `source/core_tiles/<core>/tile.toml` | The core and its instruction and data caches |
 | Memory map | `source/soc/memory.toml` | Addresses, sizes, interrupt sources, DMA request numbers and watchdog EXEMPT bits |
 | Component | `core.toml`, `fabric.toml` or `component.toml` at the component's root, and storage and bus manifests such as `source/soc/memory/bram.toml` | Sources, entry points, interfaces, configurable values, capabilities and benches |
-| Platform | `source/platform/<board>/platform.toml` | FPGA part, clock generator, pin resources and constraint files |
+| Platform | `source/platform/<board>/platform.toml` | FPGA part and its architecture, clock generator, pin resources and constraint files |
+| Architecture | `source/memory_primitives/architectures/<name>/architecture.toml` | The source file that builds each [memory primitive](memory.md#use-a-memory-in-your-rtl) on one FPGA architecture |
 | Boot service and runtime | `boot/service.toml`, `boot/runtime.toml` | Boot service program and application runtime |
 | Bench description and case table | Beside the bench | A bench's top, parameters and [cases](verification.md#change-a-case) |
 
@@ -164,7 +165,8 @@ to one cycle. An explicit bench description with `CASE = '"coherent_program"'`
 in its `[parameters]` runs C through the coherent application fixture.
 Prism compares every retirement record with Spike; on a SoC with several harts,
 Spike steps the harts in RTL retirement order and Prism checks shared-memory
-values against store visibility.
+values against store visibility, or compares final RAM only when a tile
+publishes no retirement records ([Compare several harts with Spike](verification.md#compare-several-harts-with-spike)).
 [Run one bench or case](verification.md#4-run-one-bench-or-case) shows a
 `BENCH` and `CASE` run.
 
@@ -176,7 +178,7 @@ values against store visibility.
 | Core or cache | The same. [Benches with their own entry point](manifests.md#shared-component-keys) run on their own, and the others run in the tile that its `test_tile` key names |
 | SoC | Each distinct tile's benches, then the benches that its cores and caches run on their own, then the installed components' benches, C examples, drivers and runners, dependencies first, then the SoC cases whose conditions match, then a coverage inventory |
 | System | The UART bridge's suite and a module inventory, then the applicable `prism_system_tb` cases. Run each SoC's suite with its SoC manifest |
-| Platform | Its C `examples`, then its `[[test_runners]]` |
+| Platform or architecture | Its C `examples`, then its `[[test_runners]]` |
 
 The suite ends with `Summary: N skipped, M coverage warnings`, each `SKIP` line,
 then `PASS sim` and the manifest's path. Inventory warnings are advisory. A
@@ -236,7 +238,7 @@ attempt whose report holds no routed timing is a tool failure.
 
 `TOOLCHAIN=placebo` reads the board's constraint files as they are. Vivado's
 synthesis scripts add timing exceptions for the clock-domain crossings between
-board clocks, including the tile/fabric crossings of `tile_clocks`; Placebo
+board clocks, including the crossings of `tile_clocks` and `device_clocks`; Placebo
 times those paths as ordinary paths. When a system with
 more than one board clock misses timing, the message lists the worst paths and
 suggests `TOOLCHAIN=vivado-placebo`, whose netlist carries the exceptions.
@@ -490,6 +492,7 @@ SoC synthesis, GLS and `sim APP=...`. A system's `[clocks]` supplies board clock
 | `YOSYS`, `NEXTPNR_XILINX`, `FASM2FRAMES`, `XC7FRAMES2BIT` | Executables of `TOOLCHAIN=openxc7`; the defaults are `yosys`, `nextpnr-xilinx`, `fasm2frames` and `xc7frames2bit`. Yosys loads the yosys-slang plugin as `slang` |
 | `OPENXC7_DB_ROOT`, `OPENXC7_CHIPDB` | The prjxray-db directory that holds one directory per device family, required for OpenXC7 place and route; and, optionally, a nextpnr-xilinx chip database that replaces the one installed for the board's part |
 | `SPIKE_ROOT`, `SPIKE_LIB` | Spike headers and libraries |
+| `GENERATE` | `0` keeps a build from running an [upstream generator](manifests.md#generated-sources). Benches that need sources not yet generated print `SKIP`, and other commands stop. Default runs it when a build first needs its output |
 | `PIO` | PlatformIO executable for SDK preparation and application Makefiles |
 | `PRISM_VERIFY_ROOT` | Test artifact store. Defaults to `build/verification`. After you change it, each output link moves to the new store on its next run unless a session using the old store holds it |
 | `PRISM_VERIFY_KEEP_MODELS` | `1` retains model compilation intermediates for debugging generated C++ and compiler output |
@@ -517,6 +520,10 @@ build directory, `build/objects/<name>-<hash>/<isa>/`, or
 `configs/duo.toml`. A system action writes to `build/systems/<name>-<hash>`. Each
 hash identifies the manifest path, so two manifests with the same name keep
 separate output.
+
+Sources that an [upstream generator](manifests.md#generated-sources) produces go
+to `build/upstream/<component name>-<hash>/`, which every build in the checkout
+shares. The log beside that directory has the same name and ends in `.log`.
 
 | Verb | SoC output | System output |
 | --- | --- | --- |
@@ -566,7 +573,8 @@ intermediates after a successful build. A later run reuses a model while its
 Verilator command, apart from `JOBS`, the host tools, the names of the HDL files
 (`.v`, `.sv`, `.vh`, `.svh`) directly in its include and library directories
 and every file Verilator read for it are unchanged. Otherwise it rebuilds the
-model from scratch, without compiler output from an earlier build. Names in
+model from scratch. With [ccache](getting-started.md) installed, a rebuild takes
+each C++ file whose text, flags and compiler are unchanged from the cache. Names in
 subdirectories of those directories do not count, so a new file that an
 `` `include "<subdirectory>/<name>" `` would find first leaves the model in
 use. `make benchmark` models are reused while the sources and parameters
@@ -596,6 +604,7 @@ with the same store; Prism rejects a directory that the store did not create.
 | Change which benches `make sim` runs | `scripts/build/component_tests.py`, `bench_cases.py`, `system_tests.py`, `test_inventory.py` | `test_component_tests.py`, `test_system_tests.py`, `test_test_inventory.py` |
 | Change synthesis or its reports | `scripts/vivado/synthesize.tcl`, `synthesis_reports.tcl` | `test_workflow.py`, `test_tcl_audits.py` |
 | Change what `GOAL` or `EFFORT` runs | `scripts/vivado/strategies.toml`, or `strategies.toml` in `scripts/placebo/` or `scripts/openxc7/` | `test_implementation.py`, `test_placebo_backend.py`, `test_openxc7_backend.py` |
+| Change how an FPGA build picks its memories | `scripts/build/memory_primitives.py`; the files are in `source/memory_primitives/architectures/` | `test_memory_primitives.py` |
 | Change a toolchain or programmer | `scripts/build/toolchains/`: `vivado.py`, `placebo.py`, `openxc7.py`, and `__init__.py` for the list and `program` | `test_placebo_backend.py`, `test_openxc7_backend.py`, `test_system_operations.py` |
 | Change how a Placebo or OpenXC7 attempt is run or judged | `scripts/placebo/attempt.py`, `scripts/openxc7/attempt.py` | `test_placebo_backend.py`, `test_openxc7_backend.py` |
 | Change synthesis or attempt reuse, or how the kept attempt is chosen | `scripts/build/implementation.py` | `test_implementation.py`, `test_gate_level.py` |

@@ -55,7 +55,8 @@ handler:
 
 
 class ProgramInputTests(unittest.TestCase):
-    """Check image placement, model fingerprints and Spike ISA and hart arguments."""
+    """Check image placement, model fingerprints, Spike ISA, hart and boot arguments
+    and the final-RAM comparison."""
 
     def test_external_manifest_and_source_content_invalidate_the_model(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -185,6 +186,65 @@ class ProgramInputTests(unittest.TestCase):
                 replay = program_io.reference_command(work, isa='rv32i', layout=layout, harts=1, rtl_input=True)
             self.assertEqual(command[-4:], [entry, 1, 4, '--mmio-window=1073741824:4096'])
             self.assertEqual(replay[-4:], [entry, 1, 1, '--rtl-stdin'])
+
+    def boot_layout(self, **memory):
+        """A two-hart layout whose interrupt controller, at the irq region, has a
+        software port; a copy of it at another base does not drive software interrupts."""
+        controller = {'interrupt_controller': {'software_port': 'msip'},
+                      'registers': [{'name': 'msip_set', 'offset': 0x20}, {'name': 'msip_clear', 'offset': 0x24}]}
+        return SimpleNamespace(
+            software_target={'hart_count': 2},
+            assembly={'interfaces': {'application_restart': program_io.RESTART_CONTRACT}},
+            memory={'ram_base': 0x80000000, 'ram_bytes': 4096, 'rom_base': 0x00010000, 'rom_bytes': 0x100,
+                    'mmio': {'base': 0x40000000, 'bytes': 0x10000,
+                             'regions': {'irq': {'base': 0x40002000, 'bytes': 0x1000}}}, **memory},
+            peripherals=[{'base': 0x40003000, 'data': controller}, {'base': 0x40002000, 'data': controller}])
+
+    def test_restart_rom_enters_the_restart_path_from_the_rom_base(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            layout = self.boot_layout()
+            (root / 'program.bin').write_bytes(bytes(range(0x46)))
+            words = program_io.restart_rom(root, root, layout=layout).read_bytes()
+            words = [int.from_bytes(words[i:i + 4], 'little') for i in range(0, len(words), 4)]
+            self.assertEqual(len(words), 0x100 // 4)
+            # lui t0, 0x10; jalr x0, 0x40(t0)
+            self.assertEqual(words[:2], [0x000102b7, 0x04028067])
+            self.assertEqual(words[2], int.from_bytes(bytes(range(8, 12)), 'little'))
+            self.assertEqual(words[0x44 // 4], 0x4544)  # the partial final word is zero-filled
+            self.assertEqual(set(words[0x48 // 4:]), {0x13})
+            (root / 'program.bin').write_bytes(bytes(0x104))
+            with self.assertRaisesRegex(ValueError, 'must fit within the 256-byte ROM'):
+                program_io.restart_rom(root, root, layout=layout)
+            layout.assembly = {'interfaces': {}}
+            with self.assertRaisesRegex(ValueError, program_io.RESTART_CONTRACT):
+                program_io.restart_rom(root, root, layout=layout)
+
+    def test_software_interrupt_registers_come_from_the_irq_region_controller(self):
+        layout = self.boot_layout()
+        self.assertEqual(program_io.software_interrupt_registers(layout), (0x40002020, 0x40002024))
+        layout.peripherals[1]['data'] = {'interrupt_controller': {}, 'registers': []}
+        self.assertIsNone(program_io.software_interrupt_registers(layout))
+
+    def test_a_booted_reference_starts_every_hart_at_the_rom_base(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / 'program.bin').write_bytes(bytes(16))
+            layout = self.boot_layout()
+            store = Mock()
+            store.cache.return_value = work
+            spike = {'SPIKE_ROOT': directory, 'SPIKE_LIB': directory}
+            with patch.dict(os.environ, spike), \
+                    patch.object(program_io, 'write_reference_mask'), \
+                    patch.object(program_io, 'reference_fingerprint', return_value='fingerprint'), \
+                    patch.object(program_io, 'store', return_value=store), \
+                    patch.object(program_io, 'execute'):
+                command = program_io.reference_command(work, isa='rv32ia', layout=layout, rtl_input=True,
+                                                       boot=work)
+            self.assertEqual(command[7:], [
+                0x80000000, 1, 2, '--rtl-stdin', f'--rom={work / "rom.bin"}:65536:256', '--reset-pc=65536',
+                f'--software-interrupt={0x40002020}:{0x40002024}'])
+            self.assertEqual((work / 'rom.bin').stat().st_size, 0x100)
 
     def test_reference_command_requires_both_spike_paths(self):
         with tempfile.TemporaryDirectory() as directory:

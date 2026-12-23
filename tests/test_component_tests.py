@@ -449,6 +449,10 @@ data_cache = false
                     self.assertEqual(compiler.call_args.kwargs, {'timeout': 1800})
                     self.assertEqual(execute.call_args.args, ([models[-1] / 'simulate', '+FINISH_ON_WFI'],
                                                               output / 'test.log'))
+                self.assertIn('OPT_FAST=-Os', command)
+                bench.runner['optimize'] = False
+                component_tests.run_tile_default(bench, layout, root / 'third', None, {})
+                self.assertIn('OPT_FAST=-O0', compiler.call_args.args[0])
             self.assertEqual(models[0], models[1])
             self.assertTrue(models[0].is_relative_to(layout.verify_dir / 'models'))
             self.assertIn('-GLAT=2', command)

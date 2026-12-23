@@ -128,6 +128,7 @@ works on both supplied fabrics.
 | `socs.<instance>.clock` | Per SoC | CPU domain name |
 | `socs.<instance>.peripheral_clock` | Per SoC | Peripheral domain name. Its rate must satisfy the components using it. |
 | `socs.<instance>.tile_clocks` | No | One domain name per tile slot, in slot order; default every tile on `clock` |
+| `socs.<instance>.device_clocks` | No | Device name → domain name; default every device on `peripheral_clock` |
 | `nets.<name>.direction` | Per net | `"input"` or `"output"` |
 | `nets.<name>.width` | No | Signal width; default 1 |
 | `nets.<name>.to` | Input net | Receiving `<instance>.<port>` endpoints |
@@ -171,6 +172,19 @@ must list the fabric's `interfaces.cache` and `interfaces.coherent` IDs in
 `capabilities.paced_line_beats = true`. Each such domain gets its own tile reset,
 which a UART bridge target gates like its CPU reset. The boot service's
 `clock_hz` is the realized rate of tile 0's domain, because hart 0 runs it.
+
+`device_clocks` names installed devices of the SoC manifest. On a domain other
+than `peripheral_clock`, a device may connect only through its registers, an
+`external` interrupt, a `bus_master` port and received DMA request lines. A device
+with `connections` or bound `dma_requests` stays on `peripheral_clock`, as do a
+`timer` interrupt source, an interrupt controller, a reset source and a device
+with `serial_enable`. The component's `peripheral_clock` limits apply to the
+domain the device runs on. A UART bridge target gates each such domain's reset.
+
+Domains of one rate in `[clocks]` [merge into the first of them](configuration.md#share-one-clock)
+before these keys take effect. The domain that an external memory controller
+drives never merges. `merged_clocks` in the generated `manifest.json` records
+each merge.
 
 `drive_low` uses a bidirectional resource with `input` and replaces
 `output`/`enable`; fit external pull-ups. SPI returning inputs require a
@@ -288,6 +302,9 @@ A component may add any keys and TOML values to `[capabilities]`, including nest
 | `entrypoints.<entry>.files` | Per entry | Nonempty compilation-unit list |
 | `entrypoints.<entry>.dependencies` | No | Replaces the component dependency list for that entry |
 | `entrypoints.<entry>.constraints` | No | XDC files a platform entry point adds to its build |
+| `entrypoints.memory_primitive` | Memory primitives | The primitive's module and its one portable source file, which `files` also lists |
+| `[generator]` | No | Upstream program that writes some of the component's Verilog; see [generated sources](#generated-sources) |
+| `[memory_primitives]` | Architecture manifests | Table from each primitive's module name to a source file, or `"portable"`; see [architecture manifests](#architecture-manifests) |
 
 Shared dependencies compile once. Missing files and dependency cycles fail checks.
 The assembly supplies framework bench paths. Selected components add their own bench paths.
@@ -330,7 +347,7 @@ map. A missing RISC-V GCC stops the suite.
 Each `[[test_runners]]` entry names a `script` relative to the manifest. Prism runs it
 from the repository root with its `arguments`, then `--output DIR`. `requires` lists
 prerequisites. `verilator` and `riscv-gcc` are required: when either is missing, the
-command fails, even if an optional prerequisite is also missing. `vivado` and `spike`
+command fails, even if an optional prerequisite is also missing. `vivado`, `questa` and `spike`
 are optional: when only optional prerequisites are missing, Prism skips the runner
 with a `SKIP` line. `spike` means the [Spike reference tools](verification.md#set-up-spike).
 For a runner that accepts `--system`, set `system` to a system manifest
@@ -344,6 +361,38 @@ script = "../../../verification/check_system_netlist.py"
 system = "../../../verification/configs/system_uart_bridge.toml"
 requires = ["verilator", "riscv-gcc", "vivado"]
 ```
+
+### Generated sources
+
+A component can use Verilog that an upstream project generates from another
+language, as [RayFlex](rayflex.md) does. Its `[generator]` table pins the project,
+the tools and the result, so every build compiles the same Verilog.
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `generator.repository`, `.commit` | Yes | Git repository URL and full 40-digit commit |
+| `generator.host` | Yes | System and machine that the tools run on, such as `linux-x86_64` |
+| `generator.downloads.url`, `.sha256` | Per tool | Address and SHA-256 of a file the commands use |
+| `generator.downloads.unpack` | No | Directory name to unpack a tar archive into |
+| `generator.commands` | Yes | Commands to run in order, each an array of a program and its arguments |
+| `generator.inputs` | No | The component's own files that the commands read |
+| `generator.outputs` | Yes | Table from each generated `.v` or `.sv` file to its SHA-256 |
+| `generator.notices` | Yes | Upstream licence files to keep beside the outputs |
+
+The commands run in an empty directory and find programs only in `/usr/bin`,
+`/bin` and the downloads. An argument can name a location in braces: `{source}` is
+the upstream checkout, `{downloads}` holds the downloaded files, `{output}` takes the
+outputs and `{component}` is the component's directory. An argument that starts with
+`glob:`, such as `glob:{source}/hdl/*.v`, becomes the sorted list of matching files.
+
+The outputs compile before the component's `files`; leave them out of `files` and
+`entrypoints`. Commands that resolve a hardware manifest, including `check`, produce
+them when they are absent.
+
+To move to another upstream revision, change `generator.commit` and any tool
+versions that the project changed, then run the component's suite. It stops
+with the SHA-256 of the new file. Review that file's ports, store the new value in
+`generator.outputs` and run the suite again.
 
 ### Core components
 
@@ -376,9 +425,25 @@ Prism uses the parent Git index's submodule commit and copies the HDL tree
 unmodified to `vendor/<core name>/` in the generated directory. The host
 component `name` supplies that directory name. `vendor.include_dirs` supplies
 the compiler search paths, including when the upstream file list contains
-`include` directives. In a system, all `[vendor]` cores need the same HDL tree,
-source list and include directories. Their sources cannot depend on Prism macros
-or headers.
+`include` directives. Upstream sources cannot depend on Prism macros or headers.
+
+A tile array or a system can hold several upstream cores. Cores with the same
+HDL tree, source list and include directories share one copy. The first slot or
+SoC instance with `[vendor]` sources supplies the first tree, which compiles
+unmodified. Every other tree compiles from
+`vendor/<core name>/upstream<n>.v` (or `.sv`), a copy that Prism preprocesses with
+that tree's own headers and macros. Its modules, interfaces, packages and
+primitives take the prefix `prism_upstream<n>_`, with n counted from 1, so two
+trees may use the same names. Instance, port and signal names stay the same, and
+the core's adapter names upstream modules as the upstream source does.
+
+An upstream tree can compile beside another when its sources:
+
+- declare functions, types and parameters inside modules, interfaces and
+  packages, because the whole build shares names declared outside them;
+- start each hierarchical path at an instance name, because module names change;
+- detect synthesis with `SYNTHESIS`, because macros that a synthesis tool
+  predefines for itself have no effect in a renamed copy.
 
 A configurable core declares its requested ISA with `isa = "rv32imac_zicsr_zifencei"`.
 Start with `rv32i`, `rv32e` or `rv32g`, then put single-letter extensions in
@@ -386,9 +451,9 @@ canonical order and separate named `z`, `s` and `x` extensions with underscores.
 Use each extension once and omit version suffixes. The `g` shorthand supplies
 `i`, `m`, `a`, `f`, `d`, `zicsr` and `zifencei`.
 The generated `core_config.vh` supplies `PRISM_ISA_M` and other extension flags.
-Base binds `M_EXTENSION` to that flag. Base and Singlecycle bind `E_EXTENSION`
+Base and Minor bind `M_EXTENSION` to that flag. Base, Minor and Singlecycle bind `E_EXTENSION`
 to `PRISM_ISA_E`; use `rv32e` instead of `rv32i` for sixteen integer registers.
-Base and Singlecycle bind `A_EXTENSION` to `PRISM_ISA_A` and `C_EXTENSION` to
+Base and Singlecycle bind `A_EXTENSION` to `PRISM_ISA_A`. All three bind `C_EXTENSION` to
 `PRISM_ISA_C`; add `a` or `c` after the other extension letters, in the order
 `m`, `a`, `c`, for atomic or 16-bit instructions.
 Hazard3 binds its standard extension parameters to the ISA flags. B enables
@@ -414,11 +479,15 @@ constant expressions of the parameters used by the RTL. Verilator evaluates them
 native capability checks. Each MISA bit must match the package's ISA, the
 declared S and U privilege modes or the presence of custom extensions, as
 appropriate. Verilator also evaluates a package's `RESERVATION_BYTES`, when it
-declares one, so Prism's Spike comparison reserves the same block. A requested
+declares one, so Prism's Spike comparison reserves the same block, and its
+`RETIREMENT_LANES`, the maximum number of records the core can publish in one
+cycle (1 when the package omits it), which sizes each hart's
+[retirement report](interfaces.md#retirement-report). Declare both as `int`
+constants: Prism accepts only a 32-bit value, and a lane count of at least 1. A requested
 `isa` must be a subset of the elaborated native ISA, including implied extensions
 such as `zmmul` on a core with M. SDK compiler flags use the requested profile.
-Base and Hazard3 use the generated M flag to include or remove multiply and
-divide instruction support, and the three supplied cores use the C flag to
+Base, Minor and Hazard3 use the generated M flag to include or remove multiply and
+divide instruction support, and Base, Singlecycle, Minor and Hazard3 use the C flag to
 select 16-bit fetch and decode logic. Settings that a package does not consume
 have no hardware effect; Singlecycle and Hazard3 accept `DIV_BITS` without
 changing their implementations. List exactly one
@@ -449,12 +518,13 @@ The [core tutorial](adding-a-core.md) shows the minimum integration.
 | `shared_memory_atomics` | For A with several tiles | `true` when LR/SC and AMOs stay atomic against other harts |
 | `private_unit_sources` | No | Component-relative sources for private unit runs and lint. Defaults to the SoC source closure. |
 | `boot_hart_probe` | No | The boot-hart fixture can observe the core's sleeping WFI signal. |
-| `trap_state_probe` | No | The assembly trap fixture can read the core's entry CSRs and PC through its probe paths. |
+| `trap_state_probe` | No | The assembly trap fixture can read the core's entry CSRs and PC through its probe paths, and prints them when a case times out. |
 | `validated_trap_programs` | No | The raw RAM trap programs have verified the core's trap results and retirement records. |
 | `validated_instruction_fault_isolation` | No | Fetching from an unmapped address records the fault address in `mtval` without issuing an MMIO request. |
 | `validated_timer_wfi_resume` | No | The `application_wfi` case of `system_tb` verifies timer wake from WFI, the exact resume PC and wake with global MIE clear. |
 | `custom_extensions` | Derived | Vendor extension names evaluated from the package |
 | `reservation_bytes` | Derived | `RESERVATION_BYTES` evaluated from the package, when it declares one |
+| `retirement_lanes` | Derived | `RETIREMENT_LANES` evaluated from the package, or 1 |
 
 The manifest supplies reviewed behavior, limitation text and the requested
 compiler ISA. The core package supplies native extension lists used to validate
@@ -463,7 +533,7 @@ derived extension set.
 
 ### Cache components
 
-Base, Singlecycle and Hazard3 connect cache ports by position. In your instruction
+The supplied cores connect cache ports by position. In your instruction
 cache, put `clk`, `n_rst`, `icache_if.cache` and `cache_fabric_if.icache` in that
 order. A data cache takes `clk`, `n_rst`, `dcache_if.cache`, `cache_fabric_if.dcache`
 and `coherent_bus_if.cache`. Include the fifth port on a private data cache too.
@@ -498,9 +568,9 @@ A data cache can declare `PRISM_PROBE_STORE_QUEUE` for its simulation
 entry point and supply `store_queue_performance_probe.svh` in its include
 path for queue waits in the [performance profile](verification.md#profile-stalls-and-compare-runs).
 
-`probed_data` consumes `COHERENCE_PROTOCOL` through the bare identifier macro
-`PRISM_DCACHE_COHERENCE_PROTOCOL` in the generated `dcache_config.vh`. Its
-manifest accepts `"MSI"` and `"MESI"` and supplies `"MESI"` as the default.
+`probed_data` and `nonblocking_data` read `COHERENCE_PROTOCOL` through
+`PRISM_DCACHE_COHERENCE_PROTOCOL` in the generated `dcache_config.vh`. Both
+accept `"MSI"` and `"MESI"` and default to `"MESI"`.
 A cache that offers this setting must declare `interfaces.coherent` and allocate
 lines. A coherent transport with `allocates_lines = false` records a null protocol.
 An inherited cache manifest keeps each source, include, check and runner path
@@ -520,8 +590,9 @@ selected cache entry points of every slot declare it, even when the core declare
 It defines a core's `integration.defines` name only when every slot's core declares it.
 Every slot's own names stay available as `PRISM_SLOT<n>_<NAME>` without the
 `PRISM_` prefix, beside `PRISM_SLOT<n>_EXTENSIONS`, that slot's MISA extension
-bits. `PRISM_CORE_EXTENSIONS` holds the bits every slot sets, and bit n of
-`PRISM_RETIREMENT_HARTS` is set when hart n writes retirement records.
+bits. `PRISM_CORE_EXTENSIONS` holds the bits every slot sets, bit n of
+`PRISM_RETIREMENT_HARTS` is set when hart n writes retirement records, and
+`PRISM_RETIREMENT_LANES` is the largest slot's `retirement_lanes`.
 The same settings reach lint, simulation, component tests
 and synthesis. See [Choose the coherence protocol](memory.md#choose-the-coherence-protocol).
 
@@ -687,6 +758,7 @@ follow [integration](integration.md#4-expose-the-output). Storage capacity comes
 | `name` | No | Descriptive platform name; the system manifest's `board.platform` selects the platform by its directory name |
 | `part` | Yes | FPGA device identifier |
 | `family` | For Quartus | FPGA device family name (for example, `"Agilex 3"`) |
+| `architecture` | For a design with memory primitives | [Architecture manifest](#architecture-manifests) whose files build the design's memories on `part` |
 | `toolchain` | No | Default `TOOLCHAIN` for this platform; defaults to `"vivado"` |
 | `programmer` | No | Default `PROGRAMMER` for this platform; defaults to `"vivado"` |
 | `extends` | No | Parent platform manifest |
@@ -718,6 +790,22 @@ A platform that `extends` another inherits its part, clock and resources; each c
 and adapter path stays relative to the manifest that declares it.
 A platform manifest also takes the shared `examples` and `[[test_runners]]` keys;
 `make sim` on the platform manifest checks them.
+
+### Architecture manifests
+
+An architecture manifest chooses how one FPGA architecture builds each [memory primitive](glossary.md).
+A platform selects it with `architecture`. It lists every memory itself and does not take `extends`.
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `name` | No | Descriptive architecture name |
+| `dependencies` | For `make sim` | Component manifests of the primitives that the table lists |
+| `memory_primitives.<module>` | Per primitive | Source file, relative to the manifest, that defines the module with the primitive's ports and parameters; `"portable"` keeps the primitive's own file |
+| `[[test_runners]]` | No | Runners for `make sim` on the manifest |
+
+Every FPGA build and `make check` of a system with a board stop when the design uses a primitive that the
+table leaves out, or uses any primitive on a platform that names no architecture. [Add an FPGA architecture's
+memories](memory.md#add-an-fpga-architectures-memories) gives the steps.
 
 ### Memory controllers
 
@@ -810,6 +898,7 @@ file that supplies them.
 | `default_assembly` | Selects this bench for assembly `PROGRAM` without `BENCH`. Declare it on one bench in the tile's core suite. |
 | `accepts_latency` | Accepts `+LATENCY`. Defaults to a wait of 2. |
 | `finish_on_wfi` | Supplies `+FINISH_ON_WFI` for direct runs and Spike comparisons |
+| `optimize` | `false` builds the bench's default run in a core or cache suite without C++ optimization. Use it for a bench that takes longer to compile than to simulate. |
 | `gls_scope` | Netlist boundary of the comparison, one of `core`, `tile` or `soc` |
 | `cache_dump` | Supplies the `+CACHE_DUMP` output path for RAM programs |
 | `helpers` | Extra simulation source paths relative to this bench manifest |
@@ -891,7 +980,7 @@ address, so cases that run it set `service_irq = true`.
 | `defines` | No | Compiler definitions for raw images, RAM assembly, file-source applications and uploads, and program-case RAM inputs; a directory build takes them in `build` |
 | `symbols` | No | ELF symbol names exported to input placeholders |
 | `fill_word` | No | Unsigned 32-bit fill for application RAM after the payload; defaults to zero |
-| `reference` | No | Compare a program case's RAM input with Spike. Defaults to true there; other inputs reject `true`. |
+| `reference` | No | Compare a program case's RAM input, or a C `application` that the case passes as `image`, with Spike. Defaults to true for a program case's RAM input; other inputs reject `true`. |
 | `clock_hz`, `peripheral_hz` | No | Boot service clocks; each defaults to 100000000 |
 | `baud`, `timeout_ms` | No | Boot service timing; defaults to 115200 and 1000 |
 | `build`, `elf` | For directory | Build argument array and resulting ELF path, relative to the directory |
@@ -938,6 +1027,10 @@ sets `reference = false`; use that for a program whose environment prevents
 comparison, and record the reason. The runner supplies `FINISH_ON_WFI`, `IMAGE`,
 `TRACE`, `DUMP`, `MAX_CYCLES`, `LATENCY`, `CACHE_DUMP`, `EXPECTED` and
 `EXPECTED_MASK` to a compared case, so its `plusargs` must not name them.
+An `application` input with `reference = true` boots Spike and the bench from the
+boot service ROM when every tile publishes retirement records and your SoC
+manifest selects a boot service. Elsewhere its case runs without Spike, and the
+runner supplies `FINISH_ON_WFI` when the bench's runner sets `finish_on_wfi`.
 [How the Spike comparison works](verification.md#how-the-spike-comparison-works) describes the comparison.
 
 A case with `sources` or `stress_seeds` expands into one case per program,

@@ -16,7 +16,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from scripts.build import manifests, toolchains
+from scripts.build import manifests, memory_primitives, toolchains
 from scripts.build.components import Components
 
 
@@ -27,7 +27,7 @@ def platform_path(name):
 
 
 # Platform keys holding paths; each stays relative to the manifest that declares it.
-PATH_KEYS = ('dependencies', 'files', 'include_dirs', 'test_dirs', 'entrypoints.*.files',
+PATH_KEYS = ('architecture', 'dependencies', 'files', 'include_dirs', 'test_dirs', 'entrypoints.*.files',
              'entrypoints.*.dependencies', 'entrypoints.*.constraints', 'test_runners.script',
              'system_clock.constraints', 'resources.*.constraints', 'resources.*.adapter')
 
@@ -39,7 +39,7 @@ def load_platform(path):
 
 
 def platform_defaults(name=None):
-    """Return the platform's FPGA part, optional family, and default tool selections."""
+    """Return the platform's FPGA part, optional family, memory architecture and default tool selections."""
     if name is None:
         names = sorted(path.parent.name for path in ROOT.glob('source/platform/*/platform.toml') if path.is_file())
         raise ValueError('SoC FPGA builds require PLATFORM=<name>. Available platforms: ' + (', '.join(names) or 'none'))
@@ -54,6 +54,7 @@ def platform_defaults(name=None):
     return {
         'part': part_number(data),
         'family': data.get('family'),
+        'architecture': memory_primitives.for_platform(name),
         'toolchain': toolchain,
         'programmer': programmer,
     }

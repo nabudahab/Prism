@@ -1,0 +1,9 @@
+# Small RAM with unclocked reads. Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "lut_ram"
+files = ["rtl/lut_ram.sv"]
+test_dirs = ["tb"]
+unit_tests = ["lut_ram_tb"]
+
+[entrypoints.memory_primitive]
+top = "lut_ram"
+files = ["rtl/lut_ram.sv"]

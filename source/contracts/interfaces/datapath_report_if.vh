@@ -13,7 +13,7 @@
 //     Program harnesses sample once per cycle of that clock after its
 //     falling-edge nonblocking updates. Hold each record stable through that
 //     sample. Base publishes on the rising-edge WB commit or
-//     trap entry. Singlecycle captures on the rising edge and publishes on
+//     trap entry, and SERV on the rising edge that ends the instruction. Singlecycle captures on the rising edge and publishes on
 //     the next falling edge.
 //   Each report cycle is new: set valid only for cycles with new records and
 //     never repeat a held instruction. Consumers take valid lanes once, in

@@ -1,7 +1,9 @@
 // CASE="watchdog_restart": UART uploads the SDK application to one of two
 // complete SoCs at 25/100 MHz. The uploaded SoC's tiles use the clocks
-// TILE_HALF_PS selects; the peer SoC's tile runs on clk. Three watchdog intervals check restart/fallback,
+// TILE_HALF_PS selects and its DMA the clock DMA_HALF_PS selects; the peer SoC's tile runs on clk. Three watchdog intervals check restart/fallback,
 // data/BSS initialization, reset cause, preserved UART frames and peer isolation.
+// A source reset that interrupts a fourth watchdog sequence, as a UART bridge
+// LOAD does, must enter the loader without a restart or a second reset.
 // BOOT_ROM_INIT_FILE and WD_PAYLOAD* supply the loader and upload bytes/CRC.
 // Run: make sim verification/configs/base_peripherals.toml BENCH=system_tb CASE=watchdog_restart
     localparam string ROM_IMAGE = BOOT_ROM_INIT_FILE;
@@ -55,6 +57,7 @@
     int entries = 0;
     int divider_writes = 0;
     int restart_entries = 0;
+    int interrupted_resets = 0; // reset_count when the source reset asserts
     int cpu_reset_edges = 0;
     int peripheral_reset_edges = 0;
     bit running = 0;
@@ -68,6 +71,7 @@
         peripheral_clk = ~peripheral_clk;
     end
 `include "system_tb_tile_clocks.svh"
+`include "system_tb_dma_clock.svh"
     assign external_bus.ready = 1;
     assign external_bus.error = 1;
     assign external_bus.read_data = 0;
@@ -76,9 +80,10 @@
     assign peer_external.read_data = 0;
 
     system #(.MEM_INIT_FILE(""), .BOOT_ROM_INIT_FILE(ROM_IMAGE), .ASYNC_PERIPHERALS(1), .SEPARATE_BOARD_RESET(1),
-        .ASYNC_TILES(ASYNC_TILES)) dut (
+        .ASYNC_TILES(ASYNC_TILES), .ASYNC_DEVICES(ASYNC_DEVICES)) dut (
         .clk(clk), .n_rst(n_rst), .peripheral_clk(peripheral_clk), .peripheral_n_rst(n_rst),
         .tile_clk(tile_clk), .tile_n_rst({NUM_HARTS{n_rst}}),
+        .private_clk({`PRISM_PERIPHERAL_PORTS{dma_clk}}), .private_n_rst({`PRISM_PERIPHERAL_PORTS{n_rst}}),
         .board_n_rst(board_n_rst), .test_port(debug_bus), .halted(), .mmio(external_bus),
         .dbg_addr('0), .dbg_write(1'b0), .dbg_data_in('0), .dbg_data_out(), .RESTART_APPLICATION(1'b0),
 `define PRISM_CONNECT_uart_rx rx
@@ -116,6 +121,22 @@
         @(posedge clk);
         @(negedge clk);
         debug_bus_read_enable = 0;
+    endtask
+
+    task automatic write_watchdog(input int offset, input logic [31:0] value);
+        @(negedge clk);
+        debug_bus_addr = `BENCH_WATCHDOG_BASE + offset;
+        debug_bus_store = value;
+        debug_bus_write_enable = 1;
+        do begin
+            @(negedge clk);
+        end while (!debug_complete);
+        assert (!debug_error) else begin
+            $fatal(1, "Watchdog write error at offset %0d", offset);
+        end
+        @(posedge clk);
+        @(negedge clk);
+        debug_bus_write_enable = 0;
     endtask
 
     task automatic send_byte(input byte unsigned value);
@@ -318,6 +339,30 @@
         end
         n_rst = 1;
         wait (system_tb.watchdog_restart.dut.bus_n_rst);
+        expect_cause(1);
+
+        write_watchdog(4, 1000); // TIMEOUT: expiry follows the CONTROL write's clock crossing
+        write_watchdog(0, 3); // CONTROL.ENABLE and RESET_ENABLE
+        wait (reset_request);
+        n_rst = 0;
+        repeat (5) begin
+            @(negedge clk);
+        end
+        assert (!reset_request) else begin
+            $fatal(1, "Source reset left the watchdog request pending");
+        end
+        interrupted_resets = reset_count;
+        n_rst = 1;
+        repeat (100) begin
+            @(negedge clk);
+            assert (reset_count == interrupted_resets && !system_tb.watchdog_restart.dut.restart_redirect_active)
+            else begin
+                $fatal(1, "Source reset during a watchdog sequence left a reset or restart pending");
+            end
+        end
+        assert (system_tb.watchdog_restart.dut.cpu_n_rst) else begin
+            $fatal(1, "CPU reset did not release after the source reset");
+        end
         expect_cause(1);
         @(negedge clk);
         board_n_rst = 0;

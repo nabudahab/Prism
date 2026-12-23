@@ -3,9 +3,9 @@ name = "blocking_soc"
 max_harts = 1
 synthesis_component = "synthesis_wrappers/component.toml"
 test_dirs = ["buses/tb", "../../testbench/soc", "../../testbench/common", "../../verification"]
-unit_tests = ["mmio_cdc_tb", "tile_fabric_cdc_tb", "mmio_exempt_adapter_tb", "mmio_device_model_tb", "soc_reset_leaf_tb", "soc_reset_controller_tb"]
+unit_tests = ["mmio_cdc_tb", "mmio_register_tb", "tile_fabric_cdc_tb", "mmio_exempt_adapter_tb", "mmio_device_model_tb", "soc_reset_leaf_tb", "soc_reset_controller_tb"]
 dependencies = ["contracts.toml"]
-files = ["rtl/cpu.sv", "rtl/system.sv", "rtl/soc_reset_leaf.sv", "rtl/soc_reset_controller.sv", "buses/rtl/mmio_cdc.sv", "buses/rtl/tile_fabric_cdc.sv", "buses/rtl/mmio_exempt_adapter.sv"]
+files = ["rtl/cpu.sv", "rtl/system.sv", "rtl/soc_reset_leaf.sv", "rtl/soc_reset_controller.sv", "buses/rtl/mmio_cdc.sv", "buses/rtl/mmio_register.sv", "buses/rtl/tile_fabric_cdc.sv", "buses/rtl/mmio_exempt_adapter.sv"]
 
 [tile_array]
 supported = true
@@ -37,11 +37,15 @@ files = ["buses/rtl/tile_fabric_cdc.sv", "rtl/cpu.sv"]
 [entrypoints.soc]
 top = "system"
 components = ["tile", "fabric"]
-files = ["buses/rtl/mmio_cdc.sv", "buses/rtl/tile_fabric_cdc.sv", "buses/rtl/mmio_exempt_adapter.sv", "rtl/soc_reset_leaf.sv", "rtl/soc_reset_controller.sv", "rtl/cpu.sv", "rtl/system.sv"]
+files = ["buses/rtl/mmio_cdc.sv", "buses/rtl/mmio_register.sv", "buses/rtl/tile_fabric_cdc.sv", "buses/rtl/mmio_exempt_adapter.sv", "rtl/soc_reset_leaf.sv", "rtl/soc_reset_controller.sv", "rtl/cpu.sv", "rtl/system.sv"]
 
 [entrypoints.mmio_cdc]
 top = "mmio_cdc"
 files = ["buses/rtl/mmio_cdc.sv"]
+
+[entrypoints.mmio_register]
+top = "mmio_register"
+files = ["buses/rtl/mmio_register.sv"]
 
 [entrypoints.tile_fabric_cdc]
 top = "tile_fabric_cdc"

@@ -30,7 +30,8 @@
 // A failed SC completes while wait_request stays high, because a fabric
 // samples wait only with an active request. Every fabric access other than
 // a locked exclusive must follow a prepare announcement of its byte address
-// and HSIZE on the edge before.
+// and HSIZE on the edge before, and every announcement that holds must be
+// followed by its access.
 // The lock model grants lock_wait grant_delay cycles after lock rises and
 // raises it drain_delay cycles after the locked write. Monitors check that
 // exclusives reach the fabric only under a granted lock, that the locked
@@ -38,9 +39,10 @@
 // releases the lock only once lock_wait rises. Lock trials check an SC
 // continuing its LR's lock within the hold, the hold expiring and
 // release_lock ending it with the reservation kept, a snoop of the reserved
-// line failing the SC while one of the next line does not, a snoop while the
-// SC waits for its lock failing it without a write, and an LR to another
-// line taking a lock of its own.
+// line failing the SC while one of the next line does not, a snoop on the
+// SC's address-phase edge or while it waits for its lock failing it without a
+// write, an LR to another line taking a lock of its own, and an ordinary read
+// whose address phase overlaps an LR or SC that waits for its lock or drain.
 // Run: make sim source/core_tiles/hazard3/core.toml BENCH=ahb_to_blocking_tb
 module ahb_to_blocking_tb;
     logic clk=0;
@@ -138,7 +140,8 @@ module ahb_to_blocking_tb;
 
     // Every access is announced on the edge before its first cycle with the
     // byte address and HSIZE it then issues; an announcement holds only on an
-    // edge with no active access or a completion without error.
+    // edge with no active access or a completion without error, and the cache
+    // keeps it until an access starts.
     always @(posedge clk) begin
         if(!n_rst) begin
             announced<=0;
@@ -151,6 +154,9 @@ module ahb_to_blocking_tb;
                     else $fatal(1,"Access %x issued without its announcement",DUT.command.haddr);
                 unannounced++;
             end
+            assert(!announced || ((read || write) && announced_address==DUT.command.haddr &&
+                announced_size==DUT.command.hsize))
+                else $fatal(1,"Announcement of %x not followed by its access",announced_address);
             access_waiting<=(read || write) && wait_request;
             announced<=prepare && (!(read || write) || (!wait_request && !error));
             announced_address<=prepare_address;
@@ -687,6 +693,26 @@ module ahb_to_blocking_tb;
             assert(writes==writes_mark+int'(!same_line))
                 else $fatal(1,"SC after a snoop same_line=%0d writes=%0d",same_line,writes-writes_mark);
         end
+        // A snoop on the edge that accepts the SC's address fails the SC.
+        writes_mark=writes;
+        beat(0,'h80000140,0,2,0,1,1); // LR
+        repeat(HOLD_CYCLES+3) begin
+            @(negedge clk);
+        end
+
+        fork
+            beat(1,'h80000140,'h6,2,0,1,0); // SC fails
+            begin
+                @(negedge clk);
+                snooped=1;
+                snooped_address='h8000014c;
+                @(negedge clk);
+                snooped=0;
+            end
+
+        join
+        assert(writes==writes_mark)
+            else $fatal(1,"SC snooped on its address-phase edge wrote data");
         // A snoop of the line while the SC waits for its lock fails the SC
         // without a fabric write.
         grant_delay=6;
@@ -718,6 +744,51 @@ module ahb_to_blocking_tb;
         beat(1,'h800001d0,'h5,2,0,1,1); // SC succeeds
         assert(lock_rises==locks_mark+2)
             else $fatal(1,"LR to another line kept the lock locks=%0d",lock_rises-locks_mark);
+        // An ordinary read's address phase waits behind an LR (trial 0) or an
+        // SC whose hold has expired (trial 1), through the lock's grant and drain.
+        grant_delay=4;
+        drain_delay=3;
+        for(int trial=0; trial<2; trial++) begin
+            if(trial==1) begin
+                repeat(HOLD_CYCLES+3) begin
+                    @(negedge clk);
+                end
+
+            end
+            writes_mark=writes;
+            reads_mark=reads;
+            @(negedge clk);
+            request='0;
+            request.htrans=2; // NONSEQ exclusive
+            request.haddr='h80000200;
+            request.hwrite=trial==1;
+            request.hsize=2;
+            request.hprot=3;
+            request.hexcl=1;
+            @(posedge clk);
+            assert(response.hready)
+                else $fatal(1,"Exclusive address phase stalled trial=%0d",trial);
+            @(negedge clk);
+            request.haddr='h80000244; // NONSEQ read of another line
+            request.hwrite=0;
+            request.hexcl=0;
+            request.hwdata='h7;
+            do begin
+                @(posedge clk);
+            end while(!response.hready);
+            assert(!response.hresp && response.hexokay && (trial==1 || response.hrdata==32'h55667788))
+                else $fatal(1,"Exclusive ahead of a read trial=%0d hexokay=%0b",trial,response.hexokay);
+            @(negedge clk);
+            request='0;
+            do begin
+                @(posedge clk);
+            end while(!response.hready);
+            assert(!response.hresp && !response.hexokay && response.hrdata==32'h11223344)
+                else $fatal(1,"Read behind an exclusive trial=%0d data=%x",trial,response.hrdata);
+            @(negedge clk);
+            assert(writes==writes_mark+trial && reads==reads_mark+2-trial)
+                else $fatal(1,"Accesses trial=%0d writes=%0d reads=%0d",trial,writes-writes_mark,reads-reads_mark);
+        end
         $display("PASS Hazard3 adapter: I/D words, narrow lanes, data phase, stalls, errors, LR/SC and line locks");
         $finish;
     end

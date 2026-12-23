@@ -63,8 +63,8 @@ these cases too. The `assembly`, `lrsc`, `amo` and `stress` names end with a pro
 | `source/core_tiles/base/tb/units/pipeline_register_tb.sv` | Load, hold, invalidate and reset of a stage register | `source/core_tiles/base/core.toml` | [Base core](cores.md#how-base-executes-an-instruction) |
 | `source/core_tiles/base/tb/pipeline/datapath_tb.sv` | Non-blocking FENCE, traps, interrupts, WFI, M extension, CSR ordering, C sequencing and fetch faults | `source/core_tiles/base/core.toml` | [Test decode](cores.md#2-test-decode-and-execution) |
 | `source/core_tiles/base/tb/pipeline/core_tile_tb.sv` | FENCE.I, memory faults, MMIO byte lanes and read effects, timer IRQ, WFI, C fetch | `source/core_tiles/base/core.toml` | [Execute through the tile](cores.md#3-execute-nor-through-the-tile) |
-| `source/core_tiles/common/compressed_control/tb/compressed_control_tb.sv` | Every 16-bit parcel against its expansion, under I and E | `source/core_tiles/common/compressed_control/component.toml` or a Base or Singlecycle SoC | [Compressed instructions](configuration.md#compressed-instructions) |
-| `source/core_tiles/common/register_file/tb/register_file_tb.sv` | I/E and generic geometries, collisions, invalid indices, constants, reset | `source/core_tiles/common/register_file/component.toml` or a Base or Singlecycle SoC | [Register file](interfaces.md#register-file) |
+| `source/core_tiles/common/compressed_control/tb/compressed_control_tb.sv` | Every 16-bit parcel against its expansion, under I and E | `source/core_tiles/common/compressed_control/component.toml` or a Base, Singlecycle or Minor SoC | [Compressed instructions](configuration.md#compressed-instructions) |
+| `source/core_tiles/common/register_file/tb/register_file_tb.sv` | I/E and generic geometries, flip-flop, RAM and banked RAM storage, collisions, invalid indices, constants, reset | `source/core_tiles/common/register_file/component.toml` or a Base, Singlecycle or Minor SoC | [Register file](interfaces.md#register-file) |
 | `source/core_tiles/common/reservation_set/tb/reservation_set_tb.sv` | LR/SC reservation set sizes, lookup invalidation | `source/core_tiles/common/reservation_set/component.toml` or a Base or Singlecycle SoC | [Atomics](configuration.md#atomic-instructions) |
 | `source/core_tiles/singlecycle/tb/branch_control_tb.sv` | Exhaustive branch condition combinations across `funct3` | `source/core_tiles/singlecycle/core.toml` | [Choose a core](cores.md#choose-a-core) |
 | `source/core_tiles/singlecycle/tb/control_tb.sv` | Operand decode, atomic encodings, 16-bit rejection without C | `source/core_tiles/singlecycle/core.toml` | [Atomics](configuration.md#atomic-instructions) |
@@ -74,11 +74,32 @@ these cases too. The `assembly`, `lrsc`, `amo` and `stress` names end with a pro
 | `source/core_tiles/singlecycle/checks/core_synthesis_top_tb.sv` | `atomics` case: LR/SC, AMOs and atomic traps through the flat core boundary | A Singlecycle SoC with A, this bench's path as `BENCH`, `CASE=atomics` | [Singlecycle atomics](cores.md#how-singlecycle-executes-atomics) |
 | `source/core_tiles/hazard3/tb/core_tile_tb.sv` | Masked WFI with selected caches | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
 | `source/core_tiles/hazard3/tb/ahb_to_blocking_tb.sv` | AHB phases, byte lanes, LR/SC, exclusives outside installed RAM, errors, backpressure, line locks, the lock hold after LR and snoop invalidation of the reservation | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
+| `source/core_tiles/minor/tb/frontend/frontend_tb.sv` | Fetch, line waits, fetch faults, predicted and redirected streams, credit and hold against a reference interpreter | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
+| `source/core_tiles/minor/tb/frontend/uop_decoder_tb.sv` | Micro-op fields of every RV32IMC, Zicsr, Zifencei and privileged encoding class; reserved encodings and fetch faults | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
+| `source/core_tiles/minor/tb/frontend/branch_predictor_tb.sv` | Predictions against a gem5 predictor model, RAS undo, training and record limits | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
+| `source/core_tiles/minor/tb/frontend/fetch1_tb.sv` | Line requests up to the fetch limit, stale responses after execute redirects and predictions, hold, fetch faults, sequence-number wrap | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
+| `source/core_tiles/minor/tb/frontend/fetch2_tb.sv` | 16- and 32-bit extraction across lines, input-buffer credit, taken predictions, fault mtval, stream changes, against a gem5 Fetch2 model | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
+| `source/core_tiles/minor/tb/frontend/decode_tb.sv` | Group packing across empty lanes, input-buffer credit, lane index held under backpressure, against a gem5 Decode model | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
+| `source/core_tiles/minor/tb/execute/execute_tb.sv` | Issue, commit, early memory issue, tag reuse, redirects past a busy unit, traps, interrupts, WFI and fences with models of the front end, memory unit and system unit | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
+| `source/core_tiles/minor/tb/execute/fu_pipeline_tb.sv` | Functional-unit pipeline insertion and stall timing for six latency pairs | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
+| `source/core_tiles/minor/tb/execute/operand_queue_tb.sv` | Operand capture from result buses, bypass, overtaking, pop and flush | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
+| `source/core_tiles/minor/tb/execute/scoreboard_tb.sv` | Register return cycles, unpredictable results and issue eligibility | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
+| `source/core_tiles/minor/tb/units/int_unit_tb.sv` | ALU operations and branch resolution with waiting operands | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
+| `source/core_tiles/minor/tb/units/mul_unit_tb.sv` | Product halves over multiplier stage counts | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
+| `source/core_tiles/minor/tb/units/div_unit_tb.sv` | Quotients and remainders, division by zero and overflow, over quotient bits per cycle | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
+| `source/core_tiles/minor/tb/memory/lsq_tb.sv` | Load/store queues, forwarding, store buffer, device accesses, deferred cache misses, squashed accesses and commit-order timing | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
+| `source/core_tiles/minor/tb/system/csr_file_tb.sv` | CSR reset values and WARL rules, counters with several retirements per cycle, trap entry, MRET, MWBERR | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
+| `source/core_tiles/minor/tb/system/system_unit_tb.sv` | Interrupt selection, WFI, FENCE and FENCE.I sequences, terminal stop | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
+| `source/core_tiles/minor/tb/observation/retirement_reporter_tb.sv` | Retirement record lanes, order numbers, normalization and halt | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
+| `source/core_tiles/minor/tb/datapath_tb.sv` | Datapath on icache_if and dcache_if models: instruction and data latencies from 0 to 5 cycles, held misses, reset with instructions in flight, faults on each port and on a wrong path, redirects with a lookup outstanding, terminal halt and flushed, interrupts during held accesses and behind a divide, interrupt priority; Spike-compared programs | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
+| `source/core_tiles/minor/tb/core_tile_tb.sv` | Shared masked-WFI and C-fetch cases; interrupts swept across device accesses, MIE changes, MRET, WFI, FENCE and FENCE.I; dual retirement with counter CSRs and traps; terminal WFI with queued fetches; Spike-compared programs | `source/core_tiles/minor/core.toml` | [Use Minor](minor.md) |
 | `source/core_tiles/hazard3/tb/cache_adapter_tb.sv` | Adapter contract, fence readiness, cache maintenance, bus snoops clearing the reservation and exclusives under the bus line lock | `source/core_tiles/hazard3/core.toml` | [Hazard3 connection](hazard3.md#2-test-the-connection) |
+| `source/core_tiles/serv/tb/core_tile_tb.sv` | Synchronous traps, interrupts, CSRs and WFI, fences without traps, programs against Spike | `source/core_tiles/serv/core.toml` | [SERV connection](serv.md#2-test-the-connection) |
 
 Hazard3's two adapter benches run on their own with the uncached transports and
 compile no upstream RTL. Its `core_tile_tb` prints `SKIP` until the
-[pinned source](hazard3.md#1-install-the-pinned-source) is installed.
+[pinned source](hazard3.md#1-install-the-pinned-source) is installed, as does SERV's
+until [its source](serv.md#1-install-the-pinned-source) is.
 
 ## Caches and fabrics
 
@@ -87,8 +108,10 @@ A cache manifest's `test_tile` key supplies the tile its benches run in.
 | Bench | Checks | Run with | Guide |
 | --- | --- | --- | --- |
 | `source/caches/replacement/tb/cache_replacement_tb.sv` | True LRU, tree shapes, FIFO, seeded random, invalid ways and parallel lookups | `source/caches/replacement/component.toml` | [Replacement order](memory.md#replacement-order) |
-| `source/caches/instruction/tb/icache_tb.sv` | Hits, faults, invalidation, reset; sets, ways and line sizes | `source/caches/instruction/component.toml` | [Change caches](configuration.md#change-caches) |
+| `source/caches/instruction/tb/icache_tb.sv` | Hits, faults, deferred lookups, invalidation, reset; sets, ways and line sizes | `source/caches/instruction/component.toml` | [Change caches](configuration.md#change-caches) |
 | `source/caches/live_data/tb/dcache_tb.sv` | Sets, ways, line sizes, replacement, dirty evictions, MMIO, errors, locks, snoops, clean and halt | `source/caches/live_data/component.toml` | [Change caches](configuration.md#change-caches) |
+| `source/caches/nonblocking_data/tb/nonblocking_cache_tb.sv` | Two IDs, hits during refill and just after install, merged misses, write buffers, MMIO and faults | `source/caches/nonblocking_data/component.toml` | [Nonblocking data cache](memory.md#nonblocking-data-cache) |
+| `source/caches/nonblocking_data/tb/nonblocking_data_tb.sv` | Posted stores, deferred accesses, peer transfers, locks, dirty eviction and clean | `source/caches/nonblocking_data/component.toml` | [Nonblocking data cache](memory.md#nonblocking-data-cache) |
 | `source/caches/probed_data/tb/dcache_tb.sv` | Cache geometry, queued stores, dirty peer refills and evictions, masked reads, clock crossings, errors, MMIO and MSI/MESI locks | `source/caches/probed_data/component.toml` | [Caches and visibility](memory.md#caches-and-visibility) |
 | `source/caches/store_queue/tb/store_queue_tb.sv` | FIFO order, byte overlap and youngest-store forwarding through the final RV32 word | `source/caches/store_queue/component.toml` | [Store queue](memory.md#store-queue) |
 | `source/caches/uncached/tb/uncached_instruction_tb.sv` | Uncached fetch completion, redirects, faults, reset | `source/caches/uncached/component.toml` | [Change caches](configuration.md#change-caches) |
@@ -100,6 +123,9 @@ A cache manifest's `test_tile` key supplies the tile its benches run in.
 
 | Bench | Checks | Run with | Guide |
 | --- | --- | --- | --- |
+| `source/memory_primitives/lut_ram/tb/lut_ram_tb.sv` | Same-cycle reads, old word on the write edge, initial words, 1 to 4 read ports, widths and depths | `source/memory_primitives/lut_ram/component.toml` | [Memories in RTL](memory.md#use-a-memory-in-your-rtl) |
+| `source/memory_primitives/block_ram/tb/block_ram_tb.sv` | Clocked reads, held outputs, write lanes, old word on the write edge, image loading | `source/memory_primitives/block_ram/component.toml` | [Memories in RTL](memory.md#use-a-memory-in-your-rtl) |
+| `source/memory_primitives/block_rom/tb/block_rom_tb.sv` | Clocked reads, held output, image, fill and first word | `source/memory_primitives/block_rom/component.toml` | [Memories in RTL](memory.md#use-a-memory-in-your-rtl) |
 | `source/soc/memory/tb/ram_tb.sv` | Storage, transactions, latency, full-range debug loading | `source/soc/memory/bram.toml` | [RAM and ROM](memory.md#ram-and-rom) |
 | `source/soc/memory/ddr/tb/ddr_ram_tb.sv` | Blocking RAM beats, errors and reset | `source/soc/memory/ddr/component.toml` | [External RAM controller](interfaces.md#external-ram-controller) |
 | `source/soc/memory/tb/boot_rom_tb.sv` | Capture latency, adjacent reads, last ROM beat | `source/soc/memory/rom.toml` | [RAM and ROM](memory.md#ram-and-rom) |
@@ -108,6 +134,7 @@ A cache manifest's `test_tile` key supplies the tile its benches run in.
 | `source/soc/buses/tb/mmio_decode_bus_tb.sv` | Decode holes, registered responses, exactly-once writes | `source/soc/buses/mmio.toml` | [MMIO](interfaces.md#mmio-and-clock-crossing) |
 | `source/soc/buses/tb/mmio_cdc_tb.sv` | MMIO crossing at three clock ratios and a stopped clock | `source/soc/component.toml` | [MMIO](interfaces.md#mmio-and-clock-crossing) |
 | `source/soc/buses/tb/tile_fabric_cdc_tb.sv` | Tile clock crossing at seven clock ratios, with and without the coherence sideband and fabric stages: beats, refills, write-backs, snoops, locks and reset | `source/soc/component.toml` | [Tile clock crossing](interfaces.md#tile-clock-crossing) |
+| `source/soc/buses/tb/mmio_register_tb.sv` | Same-clock MMIO register stage: waits, consecutive accesses, errors, reset | `source/soc/component.toml` | [MMIO](interfaces.md#mmio-and-clock-crossing) |
 | `source/soc/buses/tb/mmio_exempt_adapter_tb.sv` | Reset-exempt MMIO transport | `source/soc/component.toml` | [Reset exemptions](memory.md#watchdog-reset-exemptions) |
 | `testbench/soc/soc_reset_leaf_tb.sv` | Per-block reset: asynchronous assertion, third-edge release, witnesses | `source/soc/component.toml` | [Clocks and reset](interfaces.md#clocks-and-reset) |
 | `testbench/soc/soc_reset_controller_tb.sv` | Reset sequencer: minimum hold, witnesses, EXEMPT snapshot, ordered release, several tile clock domains and a stopped tile clock | `source/soc/component.toml` | [SoC reset sources](interfaces.md#soc-reset-sources) |
@@ -135,6 +162,7 @@ components runs the same cases.
 | `source/soc/peripherals/watchdog/tb/watchdog_tb.sv` | Feed, expiry, reset request, EXEMPT words | `source/soc/peripherals/watchdog/component.toml` | [Watchdog](watchdog.md#test-it) |
 | `source/soc/peripherals/adc/tb/adc_tb.sv` | Sample slots, channel IDs, IRQ masking, DMA request level | `source/soc/peripherals/adc/component.toml` | [ADC](adc.md#test-it) |
 | `source/soc/peripherals/dma/tb/dma_tb.sv` | Registers, transfers, pacing, channels, errors, REPEAT passes and rings | `source/soc/peripherals/dma/component.toml` | [DMA](dma.md#test-it) |
+| `source/soc/peripherals/rayflex/tb/rayflex_tb.sv` | Registers, random boxes and triangles against a reference model, errors, stop and restart, reset | `source/soc/peripherals/rayflex/component.toml` | [RayFlex](rayflex.md#test-it) |
 | `source/platform/nexys_video/adc/tb/nexys_video_adc_tb.sv` | XADC adapter at dividers 2, 4 and 255 | `source/platform/nexys_video/adc/component.toml` | [ADC](adc.md#test-it) |
 | `source/platform/nexys_video/mig/tb/nexys_video_mig_tb.sv` | Native DDR bursts, byte masks, backpressure and warm reset | `source/platform/nexys_video/mig/component.toml` | [DDR3 on the Nexys Video](fpga.md#use-ddr3-on-the-nexys-video) |
 
@@ -196,12 +224,12 @@ support for those crossings, and at most four harts.
 | `peripheral_gpio` | Two GPIO banks through the SoC | GPIO A and GPIO B |
 | `peripheral_gpio_single` | One GPIO bank's registers and RAM routing | GPIO A |
 | `watchdog_exempt` | Retained devices across watchdog reset, 25- and 100-MHz CPU clocks | Watchdog and UART with their interrupts, GPIO A, timer, controller and a reset source; EXEMPT bits for GPIO A, UART and timer |
-| `watchdog_restart`, `_tile_clocks` | Three restarts of an uploaded application; `_tile_clocks` runs the tile at four times the fabric clock | One hart, boot service, service controller, watchdog, GPIO A, reset source, UART with an EXEMPT bit |
-| `coherent_parallel` | Six parallel kernels in `benchmarks/parallel.c` | Coherent workload requirements below, 1–4 harts |
-| `coherent_litmus`, `_tile_clocks` | [RVWMO litmus suite](verification.md#rvwmo-litmus-suite) | Coherent workload requirements, 1–4 harts. Tests needing more harts print `SKIP` |
-| `coherent_atomics`, `_ram1_async0`, `_tile_clocks` | [Atomics across harts](verification.md#atomics-across-harts); `_ram1_async0` at RAM latency 1 with the peripherals on the CPU clock | Coherent workload requirements, A and `shared_memory_atomics`, 1–4 harts |
+| `watchdog_restart`, `_tile_clocks`, `_device_clock` | Three restarts of an uploaded application; `_tile_clocks` runs the tile at four times the fabric clock, `_device_clock` runs the DMA at 33 MHz | One hart, boot service, service controller, watchdog, GPIO A, reset source, UART with an EXEMPT bit |
+| `coherent_parallel` | Six parallel kernels in `benchmarks/parallel.c`, [booted in Spike](verification.md#several-harts) on tiles with retirement records | Coherent workload requirements below, 1–4 harts |
+| `coherent_litmus`, `_tile_clocks` | [RVWMO litmus suite](verification.md#rvwmo-litmus-suite); `coherent_litmus` boots in Spike on tiles with retirement records | Coherent workload requirements, 1–4 harts. Tests needing more harts print `SKIP` |
+| `coherent_atomics`, `_ram1_async0`, `_tile_clocks` | [Atomics across harts](verification.md#atomics-across-harts); `_ram1_async0` at RAM latency 1 with the peripherals on the CPU clock; `coherent_atomics` and `_tile_clocks` boot in Spike on tiles with retirement records | Coherent workload requirements, A and `shared_memory_atomics`, 1–4 harts |
 | `coherent_handoff` | [Shared reads and partial writes](verification.md#uncached-tiles) | Coherent workload requirements, 2 harts |
-| `dma_workload_ram<1,3>_async<0,1>`, `dma_workload_tile_clocks` | [DMA program](dma.md#test-it) at two RAM latencies and two clock modes | Coherent workload requirements, 1–2 harts, DMA with its interrupt, UART RX and TX request routes |
+| `dma_workload_ram<1,3>_async<0,1>`, `dma_workload_device_clock_<15015,3700>_async<0,1>`, `dma_workload_tile_clocks` | [DMA program](dma.md#test-it) at two RAM latencies and two clock modes; `_device_clock` runs the DMA alone at 33 or 135 MHz | Coherent workload requirements, 1–2 harts, DMA with its interrupt, UART RX and TX request routes |
 | `uart_loader_25`, `_50` | Serial upload with 25- and 50-MHz CPU clocks | Boot service, UART, controller |
 | `boot_hart` | Hart 0 handoff and secondary parking | One hart with `boot_hart_probe`, boot service, UART, GPIO output, controller |
 | `application_interrupts` | Timer, GPIO A, UART and SPI handlers called through the boot service | One hart without Xh3irq; boot service, timer, GPIO A, UART, SPI and controller, with their interrupts |
@@ -262,6 +290,8 @@ A missing optional tool prints `SKIP`; a missing required tool stops the run.
 | `scripts/run_board_bench.py` | `prism_system_fpga_tb` on two board systems | `source/platform/nexys_video/platform.toml` | Verilator, Vivado |
 | `verification/check_system_netlist.py` | Ports, clock periods and storage primitives of the synthesized UART-bridge system | `source/platform/nexys_video/platform.toml` | Verilator, RISC-V GCC, Vivado |
 | `verification/check_system_netlist.py` | Ports, clock periods and storage primitives of the synthesized Urbana system | `source/platform/urbana/platform.toml` | Verilator, RISC-V GCC, Vivado |
+| `verification/memory_architecture.py` | The memory primitives' benches with an FPGA architecture's own files | `source/memory_primitives/architectures/series7/architecture.toml` | Verilator |
+| `verification/memory_architecture.py` | The same with Altera's `altdpram` simulation model | `source/memory_primitives/architectures/agilex3/architecture.toml` | Verilator, Questa installation |
 
 ## Benches you create
 
