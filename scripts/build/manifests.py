@@ -117,7 +117,7 @@ CHECKS = fields('cache_boundary data_request_bits response_capture_registers sta
 RUNTIME = fields('name stack_bytes linker required_native_extensions emulated_extensions application_abi sources headers')
 SERVICE = fields('name transport startup source sources headers linker runtime required_native_extensions required_execution_contract application_abi',
     required_interfaces=Named(),
-    uart=fields('region rx tx register_bytes base_symbol'))
+    uart=fields('region rx tx register_bytes'))
 BENCH_PROGRAM = fields('name source kind region parameter elf clock_hz peripheral_hz baud timeout_ms fill_word reference '
     'stress_seeds stress_length', defines=None, build=None, symbols=None, sources=None, exclude=None)
 BENCH_WHEN = fields('peripherals regions ports interrupts coherent min_harts max_harts reset_source boot_service retirement_stream extensions absent_extensions dma_requests devices device_interrupts exempt min_ram_bytes max_ram_bytes timer_irq service_irq tile_clocks',

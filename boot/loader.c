@@ -8,11 +8,8 @@
 // The linker places the application header at the word-aligned RAM origin.
 extern uint8_t __app_start[] __attribute__((aligned(4)));
 extern uint8_t __app_limit[];
-// UART_CLOCK_HZ, BAUD and RX_TIMEOUT_CYCLES (CPU cycles) arrive as -D flags
-// from loader_defines() in scripts/firmware.py.
-#ifndef PRISM_BOOT_UART_BASE
-#define PRISM_BOOT_UART_BASE PRISM_UART_BASE
-#endif
+// PRISM_BOOT_UART_BASE, UART_CLOCK_HZ, BAUD and RX_TIMEOUT_CYCLES (CPU cycles)
+// arrive as -D flags from scripts/firmware.py.
 #define UART ((prism_uart_regs_t *)(uintptr_t)PRISM_BOOT_UART_BASE)
 #define RX_ERRORS (PRISM_UART_STATUS_OVERRUN_MASK | PRISM_UART_STATUS_FRAME_ERROR_MASK)
 

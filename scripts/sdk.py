@@ -22,6 +22,7 @@ from scripts.build.layout import Layout
 from scripts.build.software import boot_service, runtime_profile
 from scripts.package_platformio import stage_platform
 from scripts.software_target import export
+from scripts.uart_upload import BOOT_SERVICE_BAUD
 
 
 def starter_gpio(layout):
@@ -126,9 +127,9 @@ platform = file://sdk/platform
 custom_target = sdk/target
 build_src_filter = +<*> -<sdk/> -<.pio/> -<build/> -<lib/> -<test/> -<.git/>
 upload_protocol = custom
-upload_speed = 115200
-monitor_speed = 115200
-''')
+upload_speed = BAUD
+monitor_speed = BAUD
+'''.replace('BAUD', str(BOOT_SERVICE_BAUD)))
     (directory / 'Makefile').write_text('''.DEFAULT_GOAL := all
 PIO ?= pio
 .PHONY: all upload monitor clean
@@ -142,11 +143,11 @@ upload:
 
 monitor:
 	$(if $(PORT),,$(error Set PORT to the boot service UART device))
-	$(PIO) device monitor --port "$(PORT)" --baud 115200
+	$(PIO) device monitor --port "$(PORT)" --baud BAUD
 
 clean:
 	$(PIO) run -t clean
-''')
+'''.replace('BAUD', str(BOOT_SERVICE_BAUD)))
     (directory / '.clangd').write_text((ROOT / 'firmware/platformio/clangd.yaml').read_text())
     vscode = directory / '.vscode'
     vscode.mkdir()

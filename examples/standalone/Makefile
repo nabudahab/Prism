@@ -1,20 +1,21 @@
 # Copy this project and set PRISM_ROOT. Set SOC to the SoC manifest your
 # bitstream was built from, such as SOC=configs/duo.toml (relative to PRISM_ROOT),
 # to build for its ISA, ABI, memory map and hart count. Without SOC the build
-# targets MARCH and ABI on MEMORY_MAP with one hart.
+# targets MARCH on MEMORY_MAP with one hart; the ABI follows from MARCH unless
+# ABI names one.
 .DEFAULT_GOAL := all
 PRISM_ROOT ?= $(abspath ../..)
 SOC ?=
 MEMORY_MAP ?= $(PRISM_ROOT)/source/soc/memory.toml
 RUNTIME ?= $(PRISM_ROOT)/boot/runtime.toml
 MARCH ?= rv32i_zicsr_zifencei
-ABI ?= ilp32
+ABI ?=
 GENERATED := build/generated
 
 ifneq ($(SOC),)
 TARGET_OPTIONS = --soc "$(if $(filter /%,$(SOC)),$(SOC),$(PRISM_ROOT)/$(SOC))"
 else
-TARGET_OPTIONS = --memory-map "$(MEMORY_MAP)" --march "$(MARCH)" --abi "$(ABI)" --runtime "$(RUNTIME)"
+TARGET_OPTIONS = --memory-map "$(MEMORY_MAP)" --march "$(MARCH)" $(if $(ABI),--abi "$(ABI)") --runtime "$(RUNTIME)"
 endif
 # The exported compiler.mk sets PRISM_MARCH and PRISM_ABI, so both modes
 # compile for the target.

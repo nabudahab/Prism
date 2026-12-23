@@ -81,9 +81,9 @@ def boot_service(layout, path=None):
     uart = service.get('uart', {})
     region = uart.get('region')
     size = uart.get('register_bytes')
-    if (not all(rtl_identifier(uart.get(key)) for key in ('region', 'rx', 'tx', 'base_symbol')) or
+    if (not all(rtl_identifier(uart.get(key)) for key in ('region', 'rx', 'tx')) or
             type(size) is not int or size <= 0 or not interfaces.get('uart_registers')):
-        raise ValueError(f'{path}: boot service requires UART region, RX and TX ports, base symbol, '
+        raise ValueError(f'{path}: boot service requires UART region, RX and TX ports, '
                          'register_bytes and required_interfaces.uart_registers')
     contract = interfaces['uart_registers']
     candidates = [d for d in layout.peripherals if d['data'].get('interfaces', {}).get('software') == contract]

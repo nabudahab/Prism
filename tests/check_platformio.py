@@ -140,7 +140,7 @@ def main():
     original = example_ini.read_text()
     example_ini.write_text(original + f'custom_soc = {fixture_path("coherent_pair")}\ncustom_hart_count = 2\n')
     rejected = run(example, success=False)
-    assert 'SoC manifest supplies the hart count' in rejected
+    assert 'SoC manifest supplies the ISA, ABI, map, hart count and runtime' in rejected
     example_ini.write_text(original)
 
     # Exercise source discovery and a local library in an independent mixed-language project.

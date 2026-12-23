@@ -22,4 +22,3 @@ region = "uart"
 rx = "rx"
 tx = "tx"
 register_bytes = 16
-base_symbol = "PRISM_UART_BASE"

@@ -834,7 +834,6 @@ The `generate_ip` script runs in the board project before RTL synthesis;
 | Boot service `required_interfaces.<name>` | As needed | Other required interface IDs from the assembly's `interfaces` |
 | Boot service `uart.region`, `.register_bytes` | Yes | Memory-map region and minimum register bank size |
 | Boot service `uart.rx`, `.tx` | Yes | One-bit receive and transmit ports on the selected UART component |
-| Boot service `uart.base_symbol` | Yes | Memory-map base macro the boot service uses by default. The source uses `PRISM_BOOT_UART_BASE` to override it for another region. |
 | Boot service `application_abi` | Yes | `prism_ram_app_v4` |
 | Bridge `interfaces.transport` | Yes | `prism_uart_bridge_v1` |
 | Bridge `interfaces.reset` | No | Descriptive restart interface ID |

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from scripts.build.components import Components, IDENTIFIER
+from scripts.uart_upload import BOOT_SERVICE_BAUD
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -47,7 +48,7 @@ def validate(layout):
         protocol = component.get('protocol', {})
         # The host uploader's v1 frames use a 32-bit mask and 64-byte payloads.
         # The component supplies the RTL defaults for this protocol.
-        if protocol != {'version': 1, 'baud': 115200, 'max_targets': 32, 'max_payload': 64}:
+        if protocol != {'version': 1, 'baud': BOOT_SERVICE_BAUD, 'max_targets': 32, 'max_payload': 64}:
             raise ValueError(f'{bridge.name}: unsupported UART bridge protocol shape')
         if not bridge.targets or len(bridge.targets) > protocol['max_targets'] or len(set(bridge.targets)) != len(bridge.targets):
             raise ValueError(f'{bridge.name}: UART bridge requires 1..32 unique targets')

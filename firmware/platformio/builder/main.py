@@ -44,8 +44,15 @@ if not project.is_relative_to(root) and not clangd_config.exists():
     shutil.copyfile(platform_root / 'clangd.yaml', clangd_config)
 soc = env.GetProjectOption("custom_soc", "")
 hart_count = env.GetProjectOption("custom_hart_count", "")
-if soc and hart_count:
-    raise ValueError("The SoC manifest supplies the hart count; remove custom_hart_count")
+# A SoC manifest or an exported target fixes these options, so a second value has no effect.
+if soc or env.GetProjectOption("custom_target", ""):
+    source = "exported target" if env.GetProjectOption("custom_target", "") else "SoC manifest"
+    repeated = [name for name in ("custom_soc", "custom_march", "custom_abi", "custom_memory_map",
+                                  "custom_hart_count", "custom_runtime")
+                if env.GetProjectOption(name, "") and not (source == "SoC manifest" and name == "custom_soc")]
+    if repeated:
+        raise ValueError(f"The {source} supplies the ISA, ABI, map, hart count and runtime; remove "
+                         + ", ".join(repeated))
 if env.GetProjectOption("custom_target", ""):
     generated = project_path("custom_target")
 else:

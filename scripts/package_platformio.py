@@ -181,6 +181,7 @@ def build(output, memory_map=None, starter_project=None, soc=None):
     if starter_source is None:
         starter_source = (project / 'src/main.c').read_bytes()
     from scripts.build.registers import copy_map
+    from scripts.uart_upload import BOOT_SERVICE_BAUD
     if target is None:
         # Validate map geometry and register layouts before staging the release.
         from scripts.build.memory import generate
@@ -235,7 +236,7 @@ def build(output, memory_map=None, starter_project=None, soc=None):
             'header. Use a SoC with a compatible RAM layout and runtime, support for the instructions '
             'your application executes, and its devices at the expected addresses. Connect serial and reset. '
             'Upload with `pio run -t upload --upload-port DEVICE`; monitor with '
-            '`pio device monitor --port DEVICE --baud 115200`.\n\n'
+            f'`pio device monitor --port DEVICE --baud {BOOT_SERVICE_BAUD}`.\n\n'
             + program + 'To run another program, edit `src/main.c` and repeat the upload.\n\n'
             'See the platform package README for host, runtime and transport limitations, '
             'and its LICENSE for the terms.\n')
