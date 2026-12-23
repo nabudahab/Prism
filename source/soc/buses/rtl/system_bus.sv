@@ -11,7 +11,8 @@
 // requester on the target's completion edge, including the first request
 // edge. An MMIO reply is captured for the next clk edge, and a rejected
 // command completes with error on the edge after capture. Asynchronous
-// active-low n_rst clears the selection.
+// active-low n_rst clears the selection. The first clk edge after its release
+// starts request acceptance.
 module system_bus #(parameter bit ENABLE_MMIO = 0) (
     input logic clk,
     input logic n_rst,
@@ -30,6 +31,7 @@ module system_bus #(parameter bit ENABLE_MMIO = 0) (
     response_target_t beat_target; // source of this edge's response
     logic test_owner;
     logic select_test;
+    logic accepting; // n_rst sampled by clk, so reset release reaches no request logic
     logic request_valid;
     memory_operation_t operation;
     word_t address;
@@ -47,7 +49,7 @@ module system_bus #(parameter bit ENABLE_MMIO = 0) (
     beat_t mmio_response_data;
 
     assign select_test = response_target == IDLE ? test_port.valid : test_owner;
-    assign request_valid = n_rst && (select_test ? test_port.valid : fabric.valid);
+    assign request_valid = accepting && (select_test ? test_port.valid : fabric.valid);
     assign operation = select_test ? test_port.operation : fabric.operation;
     assign address = select_test ? test_port.address : fabric.address;
     assign byte_enable = select_test ? test_port.byte_enable : fabric.byte_enable;
@@ -80,6 +82,15 @@ module system_bus #(parameter bit ENABLE_MMIO = 0) (
     assign mmio.address = address;
     assign mmio.write_data = write_data;
     assign mmio.byte_enable = byte_enable;
+
+    always_ff @(posedge clk or negedge n_rst) begin
+        if (!n_rst) begin
+            accepting <= 1'b0;
+        end
+        else begin
+            accepting <= 1'b1;
+        end
+    end
 
     // Save a device reply for the upstream completion edge. Suppress device
     // valid while that reply is pending so consuming operations happen once.

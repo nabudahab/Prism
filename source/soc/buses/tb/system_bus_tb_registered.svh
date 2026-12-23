@@ -88,6 +88,7 @@
             @(negedge clk);
         end
         n_rst = 1;
+        @(negedge clk); // The first edge after release starts request acceptance.
         transfer(RAM_BASE, 0, 0, 0, 64'h123456789abcdef0);
         transfer(RAM_BASE + 32'h1238, 0, 0, 0, 64'h123456789abcdef0);
         transfer(BOOT_ROM_BASE, 0, 1, 0, 64'h000000130000006f); // nop; jal x0,0

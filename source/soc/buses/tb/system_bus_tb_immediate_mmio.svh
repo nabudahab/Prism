@@ -124,6 +124,7 @@
                 @(negedge immediate_clk);
             end
             immediate_n_rst = 1;
+            @(negedge immediate_clk);
             // Identical adjacent writes are separate operations.
             access(1, 0, 0);
             access(1, 0, 0);
@@ -155,6 +156,7 @@
                 @(negedge immediate_clk);
             end
             immediate_n_rst = 1;
+            @(negedge immediate_clk);
             access(1, 0, 0);
 
             // A device operation completed before reset remains counted, while
@@ -176,6 +178,7 @@
                 @(negedge immediate_clk);
             end
             immediate_n_rst = 1;
+            @(negedge immediate_clk);
             access(0, 0, 0, 1);
             system_bus_tb.immediate_mmio.request.valid = 1'b0;
             immediate_done = 1;
