@@ -87,6 +87,14 @@ COMPONENT = fields('''name extends dependencies files include_dirs test_dirs ver
     pin_buffers=fields('bidirectional output'),
     configuration_properties=Named(),
     resources=Named(fields('port width directions constraints adapter')))
+# Path-valued component and platform keys; each stays relative to the manifest that declares it.
+COMPONENT_PATHS = (
+    'architecture', 'dependencies', 'files', 'include_dirs', 'test_dirs', 'examples', 'verification', 'uarch',
+    'entrypoints.*.files', 'entrypoints.*.dependencies', 'entrypoints.*.constraints', 'test_runners.script',
+    'test_runners.system', 'test_tile', 'test_soc', 'vendor.submodule', 'capabilities.evidence',
+    'capabilities.private_unit_sources', 'system_clock.constraints', 'resources.*.constraints',
+    'resources.*.adapter', 'synthesis_component', 'memory_controller.generate_ip', 'memory_controller.ip_inputs',
+    'memory_controller.constraints', 'memory_controller.init_files')
 SOC = fields('''name extends tile tiles fabric num_tiles memory assembly files include_dirs test_dirs
     boot_service target_clock_mhz''',
     components=Named(),

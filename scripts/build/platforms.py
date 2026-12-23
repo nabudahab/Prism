@@ -26,16 +26,10 @@ def platform_path(name):
     return ROOT / 'source/platform' / name / 'platform.toml'
 
 
-# Platform keys holding paths; each stays relative to the manifest that declares it.
-PATH_KEYS = ('architecture', 'dependencies', 'files', 'include_dirs', 'test_dirs', 'entrypoints.*.files',
-             'entrypoints.*.dependencies', 'entrypoints.*.constraints', 'test_runners.script',
-             'system_clock.constraints', 'resources.*.constraints', 'resources.*.adapter')
-
-
 def load_platform(path):
     """Return the platform manifest merged with its extends chain, every path absolute,
     and the manifest files from the first parent down."""
-    return manifests.load_inherited(path, manifests.COMPONENT, PATH_KEYS)
+    return manifests.load_inherited(path, manifests.COMPONENT, manifests.COMPONENT_PATHS)
 
 
 def platform_defaults(name=None):

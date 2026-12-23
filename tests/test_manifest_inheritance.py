@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests.soc_inputs import copy_configs, fixture_path, soc_text
+from tests.soc_inputs import copy_configs, fixture_path, fixture_platform, soc_text
 from scripts.build import manifests
 from scripts.build.layout import Layout
 
@@ -80,6 +80,17 @@ class InheritanceTests(unittest.TestCase):
         child = self.write('deeper/child/child.toml', 'extends = "../../parents/parent.toml"\nname = "child"\n')
         data, _ = load(child)
         self.assertEqual(data['tile'], str(parent.parent / 'tile.toml'))
+
+    def test_inherited_platform_paths_agree_between_loaders(self):
+        from scripts.build.components import Components
+        from scripts.build.platforms import load_platform
+        child = self.write('board/platform.toml', f'extends = {json.dumps(str(fixture_platform()))}\nname = "child"\n')
+        platform = load_platform(child)[0]
+        adapters = [resource['adapter'] for resource in platform['resources'].values() if 'adapter' in resource]
+        self.assertTrue(adapters)
+        for path in (platform['architecture'], *adapters):
+            self.assertTrue(Path(path).is_absolute() and Path(path).is_file(), path)
+        self.assertEqual(Components().load(child), platform)
 
     def test_errors_name_the_file_and_key(self):
         cases = (('cycle_a.toml', 'extends = "cycle_b.toml"\n', 'extends cycle'),
