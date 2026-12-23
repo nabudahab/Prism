@@ -11,6 +11,7 @@ Before changing anything, read `README.md`, the guide that owns the topic (liste
 - Hardware, manifest or firmware change: run `make check configs/duo.toml` and `make lint configs/duo.toml`, then `make sim` on the affected component manifest or on `configs/duo.toml`. `docs/verification.md` selects further checks: single benches and records, application simulation, Spike comparison and gate-level simulation.
 - Framework Python change (`scripts/`, `verification/*.py`, `tests/`): run `PYTHONPATH=.:verification python3 -m unittest discover -s tests -p 'test_*.py'`, or the affected `tests/test_*.py` module.
 - CI (`.github/workflows/verification.yml`) runs the python, rtl, core-tiles, components, integration and reference groups. The integration groups run `tests/ci_plan.py`, which places each SoC and system case on the manifests in `tests/ci.toml`; give a new case `covers` tags so it reruns where those parts differ.
+- Full test suite: run the quick checks above locally, commit the finished piece of work, then push your feature branch and let CI run the suite on GitHub instead of using the `compute` queue. If you are on `main` or trying something disposable, push a temporary `ci/<feature>` branch and delete it, locally and on GitHub, when the run finishes. This permits pushing and deleting only `ci/` branches you created. A new push cancels the run in progress on that branch, and pushed code and logs are public. Keep Vivado builds, board tests, timing measurements and code that must stay private off CI.
 
 Guide locations:
 
@@ -41,7 +42,7 @@ Guide locations:
 - Leave third-party and generated files unchanged unless authorized. Change generated output by changing its generator and regenerating. Keep licences and attribution.
 - Leave other people's uncommitted changes alone. If they are in your way, use a temporary detached worktree, remove it when done, and leave no branch behind. Never reset or clean the working tree to simplify a task.
 - Keep changes inside this repository unless the user explicitly asks for work elsewhere.
-- Name new branches for the feature, such as `feat/i2c`. Omit dates, timestamps, sprint identifiers and temporary run labels.
+- Name new branches for the feature, such as `feat/i2c`. Omit dates, timestamps, sprint identifiers and temporary run labels. Temporary CI branches use `ci/<feature>`.
 - Do not add yourself as a co-author or contributor in commits, pull requests or other contribution metadata: no `Co-Authored-By:` trailers or tool attribution lines.
 
 ## Writing comments
