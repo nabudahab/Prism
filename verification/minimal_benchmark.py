@@ -209,7 +209,7 @@ def run_suite(layout, args):
     for program in programs:
         performance.reset(out / 'runs' / program.stem / 'profile')
     digest = layout.digest()
-    profile_config = performance.configuration(layout, clock_hz=100_000_000, ram_read_cycles=1) if args.profile else None
+    profile_config = performance.configuration(layout, clock_hz=round(layout.target_clock_mhz * 1_000_000), ram_read_cycles=1) if args.profile else None
     binary = build_model(layout, out, profile=args.profile, cache_opt=args.cache_opt)
     profile_prefix = benchmark_capabilities(layout).get('benchmark_profile_prefix')
     rows = []

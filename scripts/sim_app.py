@@ -22,8 +22,6 @@ from scripts.uart_upload import load_image
 from scripts.build.artifacts import compile_model, compiler_flags, execute as run_command, session, verilator_jobs
 
 ROOT = Path(__file__).resolve().parents[1]
-# The board peripheral clock that supplied platforms generate for MMIO devices.
-PERIPHERAL_HZ = 100_000_000
 
 
 def prepare(layout, app, output, *, loopbacks=None, pin_expectations=None):
@@ -180,7 +178,7 @@ def simulate(layout, app, output, *, expect=None, timeout_ms=100, record=None,
             elf_hash = performance.sha256(profile_elf)
         ram = prepare(layout, app, output, loopbacks=loopbacks, pin_expectations=pin_expectations)
         loader = build('loader', output / 'loader', clock_hz=round(layout.target_clock_mhz * 1_000_000),
-                       peripheral_hz=PERIPHERAL_HZ, selected_layout=layout)
+                       peripheral_hz=layout.peripheral_hz, selected_layout=layout)
         if profile:
             config = performance.configuration(layout, clock_hz=loader['clock_hz'],
                                                peripheral_hz=loader['peripheral_hz'],

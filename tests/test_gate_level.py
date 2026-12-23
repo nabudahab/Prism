@@ -687,6 +687,7 @@ class GateLevelModelTests(unittest.TestCase):
             layout = SimpleNamespace(name="unit", config_path=manifest, files=[source], manifests=[manifest],
                                      build_root=root / "build", memory={"ram_bytes": 4},
                                      core={"entrypoints": {"core_gate_level": {}}}, xsim_flags=lambda: [],
+                                     peripheral_hz=100_000_000,
                                      synthesis_sources=lambda scope, architecture: [source])
             plan = {"rtl": [source], "profile": "registered", "peripheral_ports": [], "wrapper": "top",
                     "top": "top", "support": [], "bench": source}
@@ -819,7 +820,7 @@ class GateLevelModelTests(unittest.TestCase):
             root = Path(directory)
             source = root / 'top.sv'
             source.write_text('module top; endmodule\n')
-            layout = SimpleNamespace(xsim_flags=lambda: [])
+            layout = SimpleNamespace(xsim_flags=lambda: [], peripheral_hz=50_000_000)
             plan = {'rtl': [source], 'support': [], 'bench': source, 'top': 'top'}
             args = SimpleNamespace(mode='functional', cpu_mhz=50, latency=2, max_cycles=100)
             with patch.object(gate_level, 'run_logged', return_value=(0, 'GATE_LEVEL_WINDOW cycles=9\n')):
@@ -837,13 +838,15 @@ class GateLevelModelTests(unittest.TestCase):
             root = Path(directory)
             args = SimpleNamespace(mode='functional', cpu_mhz=100, latency=2, max_cycles=100, models={})
             plan = {'top': 'system_tb'}
+            layout = SimpleNamespace(peripheral_hz=50_000_000)
             with patch.object(gate_level, 'compile_view') as compile_view, \
                     patch.object(gate_level, 'run_logged', return_value=(0, 'GATE_LEVEL_WINDOW cycles=10\n')) as run:
                 for case in ('one', 'two'):
-                    gate_level.simulate(None, plan, args, root / case, view='rtl', image=root / f'{case}.hex', cycles=10)
+                    gate_level.simulate(layout, plan, args, root / case, view='rtl', image=root / f'{case}.hex', cycles=10)
             compile_view.assert_called_once()
             self.assertEqual([call.kwargs['cwd'] for call in run.call_args_list], [root / 'one'] * 2)
             self.assertIn(f'IMAGE={root / "two.hex"}', run.call_args.args[0])
+            self.assertIn('PERIPHERAL_PERIOD_PS=20000', run.call_args.args[0])
             self.assertEqual(run.call_args.kwargs['log'], root / 'two' / 'simulate.log')
 
 

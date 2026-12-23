@@ -71,15 +71,15 @@ proc run_synthesis {root arguments} {
     set top $layout_synthesis_top
 
     # system_clk on port clk runs at cpu_mhz with the 0.200-ns uncertainty the
-    # board XDCs also use; peripheral_clk is the fixed 100-MHz (10 ns) board
-    # peripheral clock. Resets are asynchronous, and the zero I/O delays are
-    # placeholders that implementation reports treat as provisional.
+    # board XDCs also use; peripheral_clk runs at Layout.peripheral_hz. Resets
+    # are asynchronous, and the zero I/O delays are placeholders that
+    # implementation reports treat as provisional.
     set constraints [file join $output synthesis.xdc]
     set file [open $constraints w]
     puts $file "create_clock -name system_clk -period $system_period \[get_ports clk\]"
     puts $file {set_clock_uncertainty 0.200 [get_clocks *]}
     if {$hierarchy eq "soc"} {
-        puts $file {create_clock -name peripheral_clk -period 10.000 [get_ports peripheral_clk]}
+        puts $file "create_clock -name peripheral_clk -period $layout_peripheral_period \[get_ports peripheral_clk\]"
         puts $file {set_false_path -from [get_ports {n_rst peripheral_n_rst}]}
         puts $file {set_input_delay 0.0 -clock system_clk [get_ports {dbg_addr[*] dbg_write dbg_data_in[*]}]}
         puts $file {set_output_delay 0.0 -clock system_clk [get_ports {dbg_data_out[*] halted}]}
@@ -98,7 +98,7 @@ proc run_synthesis {root arguments} {
     }
     if {$hierarchy eq "soc"} {
         if {[llength [get_clocks -quiet peripheral_clk]] != 1} {
-            error "Expected fixed peripheral clock"
+            error "Expected one peripheral clock"
         }
         source [file join $root scripts vivado mmio_cdc.tcl]
         constrain_mmio_cdc

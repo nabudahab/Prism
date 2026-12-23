@@ -436,7 +436,8 @@ Compute counts from these names, so that the program keeps its timing on a syste
 other clocks: `PRISM_TIMER_CLOCK_HZ / 1000u` timer counts are one millisecond.
 A system with several SoCs needs `INSTANCE`, as in
 `make sdk <system manifest> INSTANCE=<name> OUTPUT_DIR=<directory>`. `make sim APP=...`
-runs peripherals at 100 MHz, whichever rates the SDK holds.
+runs peripherals at 100 MHz, or at the highest rate that every installed device
+allows, whichever rates the SDK holds.
 
 ## Code for one hart's ISA
 

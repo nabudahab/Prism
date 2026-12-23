@@ -284,7 +284,7 @@ def main():
         work.mkdir(parents=True, exist_ok=True)
         reset_case(work)
         performance.reset(work / 'profile')
-    profile_config = performance.configuration(LAYOUT, clock_hz=100_000_000, ram_read_cycles=1) if args.profile else None
+    profile_config = performance.configuration(LAYOUT, clock_hz=round(LAYOUT.target_clock_mhz * 1_000_000), ram_read_cycles=1) if args.profile else None
     binary = build_model(output, profile=args.profile, cache_opt=args.cache_opt)
     rows = [run_benchmark(p.resolve(), output, binary, args, profile_config) for p in programs]
     result = {"configuration": LAYOUT.name, "rtl_sha256": digest, "benchmarks": rows}

@@ -78,6 +78,7 @@ def write_sources_tcl(layout, hierarchy, directory, *, architecture, root=ROOT):
     sources = layout.synthesis_sources(hierarchy, architecture=architecture)
     text = '\n'.join([
         f'set quartus_top {_tcl(layout.synthesis_top(hierarchy))}',
+        f'set quartus_peripheral_period {1e9 / layout.peripheral_hz:.3f}',
         f'set quartus_include_dirs [list {_tcl_path_list(layout.include_dirs, root=root)}]',
         f'set quartus_sources [list {_tcl_path_list(sources, root=root)}]',
     ]) + '\n'

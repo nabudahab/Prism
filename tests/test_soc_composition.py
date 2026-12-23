@@ -129,6 +129,12 @@ class SocCompositionTests(unittest.TestCase):
                             peripheral_hz=50_000_000, selected_layout=selected)
             self.assertIn(f"-DPRISM_BOOT_UART_BASE=0x{destination['base']:08x}", outcome['command'])
 
+    def test_analysis_clock_respects_every_device_limit(self):
+        self.assertEqual(self.select(self.original).peripheral_hz, 100_000_000)
+        component = self.root / fixture_input('extended_devices', 'peripherals', 'watchdog', 'component').relative_to(ROOT)
+        component.write_text(component.read_text() + '\n[peripheral_clock]\nmin_hz = 1000000\nmax_hz = 40000000\n')
+        self.assertEqual(self.select(self.watchdog()).peripheral_hz, 40_000_000)
+
     def watchdog(self):
         return self.original + f'''
 [peripherals.supervisor]

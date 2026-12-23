@@ -1,7 +1,7 @@
 # Out-of-context Quartus Prime Pro synthesis of a SoC hierarchy.
 # Arguments: part family cpu_mhz threads output_directory hierarchy(soc|cpu|tile|core) [OPT_MODE | NAME=VALUE ...]
 # Expects sources.tcl in output_directory defining quartus_top, quartus_include_dirs,
-# and quartus_sources (written by scripts/build/toolchains/quartus.py).
+# quartus_peripheral_period (ns) and quartus_sources (written by scripts/build/toolchains/quartus.py).
 package require ::quartus::project
 package require ::quartus::flow
 
@@ -46,9 +46,7 @@ proc run_synthesis {arguments} {
     source [file join $output sources.tcl]
     set top $quartus_top
     set system_period [format %.6f [expr {1000.0 / $cpu_mhz}]]
-    # 10.000 ns = fixed 100-MHz peripheral_clk period (matches scripts/vivado/synthesize.tcl).
-    set peripheral_period 10.000
-    set cdc_bound [format %.3f [expr {min(1000.0 / $cpu_mhz, $peripheral_period)}]]
+    set cdc_bound [format %.3f [expr {min(1000.0 / $cpu_mhz, $quartus_peripheral_period)}]]
 
     cd $output
     create_quartus_project prism_synth $family $part $top $threads $opt_mode $quartus_include_dirs $quartus_sources
@@ -69,7 +67,7 @@ proc run_synthesis {arguments} {
     set handle [open $sdc w]
     puts $handle "create_clock -name system_clk -period $system_period \[get_ports {clk}\]"
     if {$hierarchy eq "soc"} {
-        puts $handle "create_clock -name peripheral_clk -period $peripheral_period \[get_ports {peripheral_clk}\]"
+        puts $handle "create_clock -name peripheral_clk -period $quartus_peripheral_period \[get_ports {peripheral_clk}\]"
         puts $handle {set_false_path -from [get_ports {n_rst peripheral_n_rst}]}
         puts $handle {set_input_delay 0.0 -clock system_clk [get_ports -nowarn {dbg_addr[*] dbg_write dbg_data_in[*]}]}
         puts $handle {set_output_delay 0.0 -clock system_clk [get_ports -nowarn {dbg_data_out[*] halted}]}

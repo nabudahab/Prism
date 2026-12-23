@@ -384,6 +384,17 @@ class Layout:
             sources += self.components.sources(self.wrapper_path, hierarchy)
         return list(dict.fromkeys(sources))
 
+    @property
+    def peripheral_hz(self):
+        """Peripheral clock of SoC synthesis, GLS and application simulation.
+
+        100 MHz, or the highest rate that every installed device's
+        peripheral_clock limits allow. A system's clocks replace it on a board.
+        """
+        limits = [device['data']['peripheral_clock'] for device in self.peripherals
+                  if 'peripheral_clock' in device['data']]
+        return min([100_000_000, *(limit['max_hz'] for limit in limits)])
+
     def synthesis_top(self, hierarchy='soc'):
         if hierarchy == 'core':
             if 'core_synthesis' not in self.core['entrypoints']:
@@ -421,6 +432,7 @@ def main():
     layout = Layout(args.config)
     if args.format == "tcl":
         print("set layout_num_tiles " + str(layout.config.get('num_tiles', 1)))
+        print(f"set layout_peripheral_period {1e9 / layout.peripheral_hz:.3f}")
         print("set layout_cache_boundary " + str(int(layout.tile_checks['cache_boundary'])))
         print("set layout_data_request_bits " + str(layout.tile_checks.get('data_request_bits', 0)))
         print("set layout_response_capture_registers {" + " ".join(layout.tile_checks.get('response_capture_registers', [])) + "}")

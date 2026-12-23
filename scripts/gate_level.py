@@ -476,7 +476,7 @@ def simulate(layout, plan, args, directory, *, view, image, cycles=None):
         compile_view(layout, plan, args.mode, directory, view, toolchain=toolchain)
         models[key] = directory
     getattr(args, 'case_models', set()).add(models[key])
-    plusargs = [f"CLOCK_PERIOD_PS={round(1e6 / args.cpu_mhz)}", "PERIPHERAL_PERIOD_PS=10000",
+    plusargs = [f"CLOCK_PERIOD_PS={round(1e6 / args.cpu_mhz)}", f"PERIPHERAL_PERIOD_PS={round(1e12 / layout.peripheral_hz)}",
                 f"TRACE={directory / 'trace.txt'}", f"DUMP={directory / 'dump.hex'}",
                 f"IMAGE={image}", f"LATENCY={args.latency}", f"MAX_CYCLES={args.max_cycles}"]
     if view == "reference":

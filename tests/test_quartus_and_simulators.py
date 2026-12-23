@@ -275,7 +275,7 @@ class QuartusToolchainTests(unittest.TestCase):
             netlist.write_text('module dut; endmodule\n')
             bench = root / 'dut_tb.sv'
             bench.write_text('module dut_tb; endmodule\n')
-            layout = SimpleNamespace(include_dirs=[root / 'inc'])
+            layout = SimpleNamespace(include_dirs=[root / 'inc'], peripheral_hz=100_000_000)
             plan = {'bench': bench, 'top': 'dut_tb', 'support': [], 'rtl': [], 'netlist': str(netlist)}
             calls = []
 
@@ -306,7 +306,7 @@ class QuartusToolchainTests(unittest.TestCase):
             manifest.write_text('name = "probe"\n')
             layout = SimpleNamespace(
                 files=[rtl], manifests=[manifest], include_dirs=[], build_root=root / 'build',
-                memory={'ram_base': 0x80000000},
+                memory={'ram_base': 0x80000000}, peripheral_hz=100_000_000,
                 synthesis_top=lambda h: 'synthesis_top',
                 synthesis_sources=lambda h, architecture: [rtl],
             )
