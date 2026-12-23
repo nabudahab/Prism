@@ -177,7 +177,7 @@ selects one bench. `configs/duo.toml` is the supplied SoC with two
 [harts](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts),
 which the [quickstart](nexys_video_quickstart.md) builds for a board. `ram_tb`
 checks RAM reads, writes, timing and reset. Expect an `Output:` line naming the
-run's directory, then six `PASS ram_tb` lines, one for each [case](glossary.md) of the bench,
+run's directory, then nine `PASS ram_tb` lines, one for each [case](glossary.md) of the bench,
 and an exit status of zero. When a case fails, open its log under that
 directory, at `ram_tb/<case>/ram_tb.log`.
 

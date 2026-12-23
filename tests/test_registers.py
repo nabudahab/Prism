@@ -173,6 +173,30 @@ class RegisterGeneratorTests(unittest.TestCase):
         self.check_header_table(files['source/soc/peripherals/pwm_lab/rtl/pwm_lab.sv'],
             tomllib.loads(files['source/soc/peripherals/pwm_lab/component.toml']))
 
+    def test_tutorial_map_edits_leave_the_supplied_map_valid(self):
+        tutorial = (ROOT / 'docs/integration.md').read_text()
+        component = dict(re.findall(r'<!-- pilot-file: (.*?) -->\n```[^\n]*\n(.*?)```', tutorial, re.S))[
+            'source/soc/peripherals/pwm_lab/component.toml']
+        section = re.search(r'^## 3\..*?(?=^## 4\.)', tutorial, re.M | re.S)[0]
+        interrupt, region, exempt = re.findall(r'^(pwm_lab = .*)$', section, re.M)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            supplied = fixture_input('scalar', 'memory')
+            (root / 'component.toml').write_text(component)
+            anchor, bank = re.search(r'registers = "[^"]*"', region)[0], 'registers = "component.toml"'
+            edited = root / 'map.toml'
+            edited.write_text(f'extends = "{supplied}"\n[interrupts]\n{interrupt}\n[exempt]\n{exempt}\n'
+                              f'[mmio.regions]\n{region.replace(anchor, bank)}\n')
+            generate(root, {'memory': edited.name}, root)
+            header = (root / 'prism_memory_map.h').read_text()
+        # The guide's table repeats the generated values.
+        bit = tomllib.loads(interrupt)['pwm_lab']
+        base = tomllib.loads(region)['pwm_lab']['base']
+        for name, value in (('PRISM_PWM_LAB_BASE', base), ('PRISM_IRQ_PWM_LAB_BIT', bit),
+                            ('PRISM_IRQ_PWM_LAB_MASK', 1 << bit), ('PRISM_IRQ_PWM_LAB_CLAIM_ID', bit + 1)):
+            self.assertIn(f'#define {name} 0x{value:08x}', header)
+            self.assertIn(f'| `{name}` | `0x{value:08x}` |', tutorial)
+
     def test_map_renames_bank_a_and_reuses_one_gpio_type(self):
         header = self.generate()
         self.assertIn(f"#define PRISM_GPIO_A_BASE 0x{self.regions['gpio_a']['base']:08x}", header)

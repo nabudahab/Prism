@@ -255,7 +255,7 @@ address without subtracting the base, so `pwm_lab.sv` compares bits 31:5 with
 `BASE_ADDRESS` and takes the register index from bits 4:3 and the byte enables.
 `base_parameter` passes the installed base address into `BASE_ADDRESS`, so a SoC
 build replaces the RTL's default `0x40050000` with the region base that step 3
-reserves, `0x40090000`. The default serves the standalone bench in step 5.
+reserves, `0x400a0000`. The default serves the standalone bench in step 5.
 A device without `base_parameter` that decodes only low address bits sets its
 `address_alignment` to the power of two that those bits span, so every installed
 base leaves them zero; UART decodes bits 4:0 and sets 32.
@@ -266,19 +266,19 @@ field macros, such as `PRISM_PWM_LAB_CTRL_ENABLE_MASK`. Paths are component-rela
 ## 3. Reserve a region and interrupt source
 
 The supplied memory map, `source/soc/memory.toml`, has no region or interrupt
-source for this device. In it, add `pwm_lab = 9` under `[interrupts]`:
+source for this device. In it, add `pwm_lab = 10` under `[interrupts]`:
 
 ```toml
-pwm_lab = 9
+pwm_lab = 10
 ```
 
 Under `[mmio.regions]`, add:
 
 ```toml
-pwm_lab = { base = 0x40090000, bytes = 0x1000, registers = "peripherals/pwm_lab/component.toml" }
+pwm_lab = { base = 0x400a0000, bytes = 0x1000, registers = "peripherals/pwm_lab/component.toml" }
 ```
 
-Source 9 and address `0x40090000` are unused in the supplied map. If your SoC
+Source 10 and address `0x400a0000` are unused in the supplied map. If your SoC
 manifest also installs a [watchdog](watchdog.md), add this line under `[exempt]`,
 so a watchdog reset can preserve the device:
 
@@ -526,10 +526,10 @@ Expect `SDK: …/local/blink (base, rv32imac_zicsr_zifencei)`. The refreshed
 
 | Name | Value | Meaning |
 | --- | --- | --- |
-| `PRISM_PWM_LAB_BASE` | `0x40090000` | Base address; `PRISM_PWM_LAB` points to the registers there |
-| `PRISM_IRQ_PWM_LAB_BIT` | `0x00000009` | Source number 9, which PRIORITY_9 in the interrupt controller ranks |
-| `PRISM_IRQ_PWM_LAB_MASK` | `0x00000200` | Bit 9, which enables the source in the interrupt controller |
-| `PRISM_IRQ_PWM_LAB_CLAIM_ID` | `0x0000000a` | Claim ID 10, which CURRENT_IRQ returns when it claims the device |
+| `PRISM_PWM_LAB_BASE` | `0x400a0000` | Base address; `PRISM_PWM_LAB` points to the registers there |
+| `PRISM_IRQ_PWM_LAB_BIT` | `0x0000000a` | Source number 10, which PRIORITY_10 in the interrupt controller ranks |
+| `PRISM_IRQ_PWM_LAB_MASK` | `0x00000400` | Bit 10, which enables the source in the interrupt controller |
+| `PRISM_IRQ_PWM_LAB_CLAIM_ID` | `0x0000000b` | Claim ID 11, which CURRENT_IRQ returns when it claims the device |
 
 `sdk/target/prism_irq_handlers.h` declares `pwm_lab_irq_handler`.
 Replace `local/blink/main.c` with:
