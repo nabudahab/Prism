@@ -1,6 +1,6 @@
 # Configure memory and a fabric
 
-Move a peripheral region in the [memory map](glossary.md), choose how coherent caches share lines, and connect a [tile](glossary.md) to storage through a [fabric](glossary.md) you write.
+Move a peripheral region in the [memory map](glossary.md), choose how coherent caches share lines, connect a [tile](glossary.md) to storage through a [fabric](glossary.md) you write, and use small memories in RTL that every supported FPGA architecture builds.
 
 ## Before you start
 
@@ -92,8 +92,8 @@ git restore source/memory_fabrics/atomic_snoop/fabric.toml
 
 ## Choose the coherence protocol
 
-The `probed_data` data cache accepts MSI or MESI and defaults to MESI. Both
-[harts](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts) of `configs/duo.toml` use this cache. In
+`probed_data` and `nonblocking_data` accept MSI or MESI and default to MESI. Both
+[harts](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts) of `configs/duo.toml` use `probed_data`. In
 `source/caches/probed_data/component.toml`, change the line under
 `[microarchitecture]` to:
 
@@ -487,6 +487,161 @@ Return `configs/base.toml` to the direct fabric:
 git restore configs/base.toml
 ```
 
+## Use a memory in your RTL
+
+Store a table in FPGA memory instead of registers by instantiating a [memory primitive](glossary.md).
+The RTL states the size and the ports; the platform's FPGA architecture decides how the memory is built.
+
+1. Choose the primitive by when the caller needs the data:
+
+   | Primitive | Read | Write | Use it for |
+   | --- | --- | --- | --- |
+   | `lut_ram` | In the same cycle as the address, on 1 to 4 ports | One port, whole words | Small tables: register copies, predictor targets, queues, cache tags |
+   | `block_ram` | On the next clock edge, with an enable per port | One port, with write lanes | Large storage: cache lines, RAM |
+   | `block_rom` | On the next clock edge, with an enable | None | Fixed contents from a file or parameters |
+
+2. Add the primitive to your component's `dependencies`, with a path relative to your manifest:
+
+   ```toml
+   dependencies = ["../../memory_primitives/lut_ram/component.toml"]
+   ```
+
+3. Instantiate the module. This table holds sixteen 32-bit words with one read port:
+
+   ```systemverilog
+   lut_ram #(
+       .WIDTH(32),
+       .ADDRESS_WIDTH(4)
+   ) table_i (
+       .clk(clk),
+       .write_enable(write_enable),
+       .write_address(write_address),
+       .write_data(write_data),
+       .read_address(read_address),
+       .read_data(read_data)
+   );
+   ```
+
+4. Run `make check` on a system manifest that uses your component.
+   Expect `PASS check:`. A platform whose architecture has no file for the primitive
+   stops the check with a message that names the primitive and the manifest to edit.
+
+Follow these rules in the RTL that uses a memory:
+
+- Reading a word in the cycle whose clock edge writes it returns the old word. Compare the
+  addresses and forward the write data where the caller needs the new word.
+- No primitive has a reset. Keep a valid bit per word in resettable registers, or give
+  `lut_ram` initial words, before the caller consumes a word that was never written.
+- Keep a table in registers when every word is reset, cleared or compared at once,
+  because a memory reaches one word per port in each cycle.
+- An initialized `lut_ram` starts with `INITIAL_WORDS` only when the FPGA is configured;
+  a reset leaves the words last written.
+
+The header of each module, such as
+[`lut_ram.sv`](../source/memory_primitives/lut_ram/rtl/lut_ram.sv), is its full contract:
+parameters, ports, timing and power-up contents.
+
+## Add an FPGA architecture's memories
+
+Build the memory primitives on a new FPGA architecture without editing the RTL that uses them.
+An [architecture manifest](glossary.md) gives one source file per primitive, and each platform names its
+architecture. Before a build, Prism replaces each primitive's portable file with the architecture's file.
+Simulation and lint always compile the portable files.
+
+1. Create the directory `source/memory_primitives/architectures/myfpga/rtl`.
+
+2. Create `source/memory_primitives/architectures/myfpga/architecture.toml` with:
+
+   ```toml
+   name = "myfpga"
+   dependencies = ["../../lut_ram/component.toml", "../../block_ram/component.toml", "../../block_rom/component.toml"]
+
+   [memory_primitives] # Module name on the left; its source file, or "portable".
+   lut_ram = "rtl/lut_ram.sv"
+   block_ram = "portable"
+   block_rom = "portable"
+
+   [[test_runners]] # The primitives' benches with the files above.
+   script = "../../../../verification/memory_architecture.py"
+   requires = ["verilator"]
+   ```
+
+   Write `"portable"` where synthesis already builds the right memory from the portable file.
+
+3. Create `source/memory_primitives/architectures/myfpga/rtl/lut_ram.sv` with:
+
+   ```systemverilog
+   // lut_ram for the myfpga architecture.
+   module lut_ram #(
+       parameter int WIDTH = 32,
+       parameter int ADDRESS_WIDTH = 5,
+       parameter int READ_PORTS = 1, // 1..4; use a second lut_ram for further readers
+       parameter int INITIAL_COUNT = 0,
+       parameter logic [(INITIAL_COUNT > 0 ? INITIAL_COUNT : 1)-1:0][WIDTH-1:0] INITIAL_WORDS = '0
+   ) (
+       input logic clk,
+       input logic write_enable,
+       input logic [ADDRESS_WIDTH-1:0] write_address,
+       input logic [WIDTH-1:0] write_data,
+       input logic [READ_PORTS-1:0][ADDRESS_WIDTH-1:0] read_address,
+       output logic [READ_PORTS-1:0][WIDTH-1:0] read_data
+   );
+       localparam int WORDS = 1 << ADDRESS_WIDTH;
+
+       if (WIDTH < 1 || ADDRESS_WIDTH < 1 || READ_PORTS < 1 || READ_PORTS > 4 ||
+               INITIAL_COUNT < 0 || INITIAL_COUNT > WORDS) begin : invalid_geometry
+           $error("lut_ram: WIDTH=%0d ADDRESS_WIDTH=%0d READ_PORTS=%0d INITIAL_COUNT=%0d is out of range",
+               WIDTH, ADDRESS_WIDTH, READ_PORTS, INITIAL_COUNT);
+       end
+
+       (* ram_style = "distributed" *) logic [WIDTH-1:0] storage [WORDS];
+
+       if (INITIAL_COUNT > 0) begin : initialize
+           initial begin
+               for (int index = 0; index < INITIAL_COUNT; index++) begin
+                   storage[index] = INITIAL_WORDS[index];
+               end
+           end
+       end
+
+       always_ff @(posedge clk) begin
+           if (write_enable) begin
+               storage[write_address] <= write_data;
+           end
+       end
+
+       for (genvar port = 0; port < READ_PORTS; port++) begin : read_port
+           assign read_data[port] = storage[read_address[port]];
+       end
+   endmodule
+   ```
+
+   Replace the `ram_style` attribute with the one that selects small memories in your synthesis tool.
+   Every file you list keeps the module name, parameters and ports of the primitive's portable file.
+   Where an attribute is not enough, the file can instantiate the vendor's memory, as
+   [`agilex3/rtl/lut_ram.sv`](../source/memory_primitives/architectures/agilex3/rtl/lut_ram.sv) does.
+
+4. Name the architecture in your [platform manifest](fpga.md#5-port-to-another-board):
+
+   ```toml
+   architecture = "../../memory_primitives/architectures/myfpga/architecture.toml"
+   ```
+
+5. Run the primitives' benches with your files:
+
+   ```sh
+   make sim source/memory_primitives/architectures/myfpga/architecture.toml
+   ```
+
+   Expect `PASS lut_ram_tb` and a `PASS` line for each other file you listed.
+   Add the runner argument `--questa-source` with a file inside the Questa installation when your files
+   instantiate modules that Altera's simulation library defines, as
+   [`agilex3/architecture.toml`](../source/memory_primitives/architectures/agilex3/architecture.toml) does.
+
+6. Run `make synth` on a system manifest for the board, then read the memory section of the
+   synthesis report. Expect each instance in the kind of memory you chose. If a
+   table is reported as registers, instantiate the vendor's memory in its file, as in step 3.
+
 ## Memory map rules
 
 ROM and RAM `*_bytes` give installed storage; `*_reserved_bytes` give their decoded
@@ -561,8 +716,8 @@ Your tile manifest chooses instruction and data caches independently of the core
 The supplied instruction cache holds 128 bytes in direct-mapped eight-byte lines.
 The supplied data caches hold 256 bytes in two-way sets of sixteen-byte lines.
 [Change caches](configuration.md#change-caches) sets their sets, ways, line size
-and store-queue depth or removes either cache. The instruction cache,
-`live_data` and `probed_data` accept 1, 2, 4 or 8 ways and 8, 16, 32 or 64 bytes
+and store-queue depth or removes either cache. All supplied allocating caches
+accept 1, 2, 4 or 8 ways and 8, 16, 32 or 64 bytes
 per line. Allocating data caches on one coherent fabric use the same line size.
 Each cache manifest lists its accepted settings under
 [`microarchitecture_options`](manifests.md#cache-and-fabric-settings).
@@ -571,20 +726,22 @@ Storage origins and sizes hold whole cache lines; see
 In the data caches, only the cacheable RAM window allocates lines; ROM and MMIO
 accesses bypass them and keep their byte enables. Reset and invalidation clear line validity.
 
-A retired store can remain in a [store queue](#store-queue) or dirty in a cache. Cleaning, or eviction of its line, makes it visible to backing RAM.
+A retired store can wait in a [store queue](#store-queue) or a
+[miss slot](#nonblocking-data-cache), or leave a dirty line in a cache.
+Cleaning or evicting the line makes it visible to backing RAM.
 FENCE requests a data clean on every supplied core. On Base, [FENCE can retire during the clean](cores.md#non-blocking-fence).
 To signal a handoff, put the store that publishes the flag or starts the device after FENCE.
 That store waits for the clean. A RAM debug read sees physical storage and can still see
 old data at FENCE retirement. FENCE.I also invalidates instructions before refetch.
 
-The `probed_data` cache combines a private store queue with MSI or MESI coherence;
-[choose the coherence protocol](#choose-the-coherence-protocol) sets it per cache.
+The `probed_data` and `nonblocking_data` caches use MSI or MESI coherence.
+[Choose the coherence protocol](#choose-the-coherence-protocol) sets it per cache.
 Under MESI, a load miss installs EXCLUSIVE when every peer misses, or SHARED when a peer holds the line.
 Under MSI, every successful load refill installs SHARED.
 Before a store merges into a line, the cache acquires sole ownership. A missing
 line refills through `COHERENT_READ_EXCLUSIVE` and installs MODIFIED. A merge into
 EXCLUSIVE or MODIFIED proceeds locally; a SHARED line first invalidates peers
-with `COHERENT_UPGRADE`. A store can complete into the queue before these actions.
+with `COHERENT_UPGRADE`. A cache can accept the store before it acquires ownership.
 A completed write-back leaves the line EXCLUSIVE under MESI or SHARED under MSI.
 A read snoop downgrades a resident line to SHARED, and an ownership snoop invalidates it.
 The [coherent bus contract](interfaces.md#coherent-bus) defines these transfers.
@@ -596,6 +753,40 @@ its cache. Cacheless tiles share data the same way through
 [nonallocating beats](interfaces.md#nonallocating-beats). For shared code, clean the
 writer's dirty data before the executing hart runs FENCE.I. Instruction caches are
 not snooped; each hart that executes modified code must run FENCE.I before fetching it.
+
+### Nonblocking data cache
+
+Select `nonblocking_data` in the [tile manifest](configuration.md#change-caches)
+to let a hit complete while a store fetches its line. The tile adapter posts
+ordinary stores to installed RAM. The hart can continue once the cache accepts
+the store. The store reaches other harts when the cache owns the line and
+merges the bytes. Device accesses, line locks and maintenance wait for pending
+stores. A failed posted refill reports the lost line through [MWBERR](#memory-errors).
+
+Two request slots share one line transfer. During a refill, an independent load
+or a store to a line the cache owns can hit another way in the same set or a
+line in another set.
+A request for the victim waits. A second miss occupies the other slot until the
+first finishes. Requests for the same missing line share the refill and see
+stores in request order. A failed refill faults each waiting request that needs
+a response and reports a lost posted store once.
+
+A dirty victim waits in one of `WRITE_BUFFERS` write buffers, set in the cache's
+[component manifest](manifests.md#cache-and-fabric-settings) (1 to 8, default 2),
+and returns to memory when no miss needs the fabric. A clean victim also takes a
+buffer, as an eviction notice that leaves without a transfer, so size
+`WRITE_BUFFERS` for both kinds of victim. Requests wait while a line installs
+with one buffer free. A request that waited there can wait one more cycle when
+the victim takes that buffer. A load that first reaches the cache in the
+cycle its own line installs gets its data three cycles later, while other
+requests proceed. A store in that cycle, and any request that arrives a cycle
+later, hits at once.
+
+A hart that raises `defer_ready` on the
+[tile interface](interfaces.md#core-and-cache-channels) gets each miss back as a
+completion and can send its next access meanwhile, so a hit can finish while an
+older load waits. The Minor core does this. A hart that keeps `defer_ready` low
+holds a demand load on the port through its completion.
 
 ### Replacement order
 
@@ -635,16 +826,16 @@ the line to memory; a master write invalidates every cached copy after that
 write-back, so a byte write preserves the other bytes of a dirty line. Software
 issues no cache maintenance for DMA buffers. On the direct fabric, the tile's data
 cache answers these snoops through its [coherent bus](interfaces.md#coherent-bus)
-port, so DMA there needs `probed_data` or the uncached transport.
+port, so DMA there needs `probed_data`, `nonblocking_data` or the uncached transport.
 A DMA unit's read and write are separate transactions, so keep buffers owned by
 one producer or consumer until the transfer finishes.
 
 Apply these rules when handing buffers to DMA:
 
-1. With `probed_data` on either fabric, a hart can store a buffer and start DMA
+1. With a coherent data cache, a hart can store a buffer and start DMA
    without a FENCE between them. Its DMA register write is uncached, so it waits
-   until that hart's [store queue](#store-queue) empties; the fabric then observes
-   its dirty cache lines through snoops. Wait for DMA completion before reading
+   until pending stores reach the cache. The fabric then observes dirty lines
+   through snoops. Wait for DMA completion before reading
    or reusing its destination.
 2. Another hart's queued stores stay private until they drain into its cache.
    Have that hart publish a flag after FENCE. The flag store waits for its
@@ -687,10 +878,12 @@ precise store access fault.
 
 ## Memory errors
 
-A failed fetch, load or store raises its precise access fault. The fault address reaches `mtval`.
-A failed write-back concerns a store that can have retired already: Base and Singlecycle with a D-cache drop the line,
+A failed fetch or load raises its precise access fault, and so does a store that fails before it retires. The fault address reaches `mtval`.
+A failed write-back concerns a store that can have retired already: Base, Minor, SERV and Singlecycle with a D-cache drop the line,
 continue the miss or cleanup, record the lost line in MWBERR and raise machine interrupt 16.
 A store in a store queue has also completed, so a failed refill for it drops the store and is reported the same way.
+Minor retires every store to installed RAM before the cache sees its write. With an uncached transport or a cache
+without a store queue, it reports a failed write or store refill in installed RAM the same way, where Base raises a precise store access fault.
 Some beats can have reached memory before failure; restore or report the affected line.
 A failed dirty-line write ahead of a master beat reports the loss to the supplying
 hart in the same way. The master's beat then completes with error without reaching
@@ -715,6 +908,6 @@ uint32_t take_writeback_error(void)
 ```
 
 Enable `mie` bit 16 and global MIE to receive the interrupt. The boot service's trap handler records the MWBERR value in `last_fault.mtval` and resumes.
-Uncached Singlecycle has the CSR but no write-backs. Hazard3 treats this CSR access
+Uncached Singlecycle and SERV tiles have the CSR but no write-backs. Hazard3 treats this CSR access
 as illegal and loses a rejected write-back without an interrupt; see the
 [Hazard3 reference](hazard3.md#native-cpu-reference) before using a fallible memory target.

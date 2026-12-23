@@ -4,7 +4,7 @@
 // prism_system observation model, which drives the sampled switches and their
 // complement with reset-gated half-bank enables. Checks clock period/duty, reset release
 // on a locked clock edge, asynchronous pad isolation and sampled input routing.
-// Trial raw: CPU and peripheral domains use the 100-MHz input.
+// Trial raw: the CPU and the peripherals share one domain on the 100-MHz input.
 // Trial six: 8/9/40/50/127/128-ns CPU clocks and a 10-ns peripheral clock.
 // CLOCK_COUNT matches the domain observations in the generated bindings.
 // Run: make sim source/platform/nexys_video/platform.toml

@@ -1,0 +1,6 @@
+source = "execute_tb.sv"
+
+# The directed programs form one generated function that takes GCC minutes to
+# optimize and seconds to simulate.
+[runner]
+optimize = false

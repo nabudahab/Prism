@@ -116,7 +116,7 @@ env.Append(
     CPPPATH=[str(generated)],
     LINKFLAGS=arch_flags + ["-nostdlib", "-nostartfiles", "-Wl,--no-relax",
                             "-L" + str(generated)],
-    LIBS=["gcc"],
+    LIBS=["c", "gcc"],  # GCC calls memcpy and memset for large copies and initializers.
     BUILDERS={"ElfToBin": Builder(action='"$OBJCOPY" -O binary --gap-fill=0 $SOURCE $TARGET',
                                   suffix=".bin")},
 )

@@ -81,11 +81,19 @@ module cache_adapter #(
     // The AHB bridge selects a word from a 64-bit beat. Replication preserves
     // that selection while the instruction cache supplies the addressed word.
     assign fetch.read_enable = pending.instruction_read;
+    assign fetch.defer_ready = 1'b0;
     assign fetch.address = pending.instruction_address | (fetch_mask[4] || fetch_mask[6] ? 32'd4 : 32'd0);
     assign pending.instruction_data = {2{fetch.read_data}};
     assign pending.instruction_wait = !(fetch.hit || fetch.access_fault);
     assign pending.instruction_error = fetch.access_fault;
     assign fetch.invalidate = fence_state == INVALIDATE;
+    assign access.defer_ready = 1'b0;
+    assign access.access_id = 1'b0;
+    assign access.next_enable = 1'b0;
+    assign access.next_write = 1'b0;
+    assign access.next_address = '0;
+    assign access.next_size = core_memory_pkg::ACCESS_WORD;
+    assign access.next_write_data = '0;
 
     // Convert AHB byte lanes to the core/cache contract's low-packed payload.
     // The bridge admits only naturally aligned byte, halfword and word masks.

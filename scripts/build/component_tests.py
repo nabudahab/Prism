@@ -19,6 +19,7 @@ from scripts.build.components import Components, path_list
 from scripts.build.memory import generate
 from scripts.build import artifacts, manifests
 from scripts.build import bench_cases
+from scripts.build import generator
 from scripts.build import simulators
 from scripts.build import vendor
 from scripts.build.bench_bindings import require_covered
@@ -487,6 +488,12 @@ def run_component(manifest, output, action):
             skipped += run_tile_component(manifest, record, output)
     elif benches:
         missing(['verilator'], f'sim {manifest}')
+        absent = generator.missing(components, manifest)
+        if absent:
+            skipped = [f'{name}: needs ' + '; '.join(absent) for name in benches]
+            for reason in skipped:
+                print('SKIP ' + reason, flush=True)
+            benches = []
         for name in benches:
             run_bench(manifest, name, output, action, components)
     elif not (record.get('examples') or record.get('test_runners')):
@@ -503,9 +510,10 @@ def run_tile_default(bench, layout, output, action, values):
     top = bench.top
     private_sources = bench_cases.private_unit_sources(layout, bench.source)
     sources = private_sources or [path for path in layout.files if path.suffix in ('.sv', '.v')]
+    optimization = () if bench.runner.get('optimize', True) else ('-O0', '-O1')
     command = [os.environ.get('VERILATOR', 'verilator'), '--binary', '--timing', '--assert',
                '-Wno-fatal', '--timescale-override', '1ns/1ps', '--build-jobs', str(artifacts.verilator_jobs()),
-               *artifacts.compiler_flags(),
+               *artifacts.compiler_flags(*optimization),
                *layout.verilator_flags(), '--top-module', top, '-I' + str(bench.source.parent),
                *[f'-G{key}={value}' for key, value in layout.bench_parameters(bench.source).items()],
                '-o', 'simulate', *sources, bench.source]

@@ -165,7 +165,7 @@ class PortableTransportTests(unittest.TestCase):
     def test_transport_deadlines_and_serial_write_timeout(self):
         port, connection, module = self.port()
         with patch('scripts.uart_upload.time.monotonic', side_effect=[0, 2]):
-            with self.assertRaisesRegex(TimeoutError, 'CPU_RESETN'):
+            with self.assertRaisesRegex(TimeoutError, 'reset button'):
                 port.read_exact(1, 1)
         connection.read.assert_not_called()
         with patch('scripts.uart_upload.time.monotonic', side_effect=[0, 2]):
@@ -191,7 +191,9 @@ class PortableTransportTests(unittest.TestCase):
                 upload(port, image, timeout=15, baud=baud)
                 self.assertEqual([call.args[1] for call in port.write.call_args_list],
                                  [15, 15, 15 + len(image) * 10 / baud])
-                self.assertEqual([call.args[1] for call in port.read_exact.call_args_list], [15, 15, 15])
+                # The loader checks the CRC after the last byte, before its K.
+                self.assertEqual([call.args[1] for call in port.read_exact.call_args_list],
+                                 [15, 15, 15 + len(image) * 10 / baud])
 
     def test_standalone_baud_mismatch_rejected_before_opening_port(self):
         error = io.StringIO()
@@ -264,7 +266,7 @@ class PortableTransportTests(unittest.TestCase):
                     with self.assertRaisesRegex(TimeoutError, 'waiting for PBL3 after PRSM') as error:
                         upload(port, b'image', 1)
                 self.assertIn(diagnostic, str(error.exception))
-                self.assertIn('CPU_RESETN', str(error.exception))
+                self.assertIn('reset button', str(error.exception))
                 connection.write.assert_called_once()
                 if not response:
                     connection.read.assert_not_called()

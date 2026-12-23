@@ -61,7 +61,10 @@ module dcache_tb #(
         (POLICY == cache_replacement_pkg::TREE_PLRU || POLICY == cache_replacement_pkg::LRU);
     wire [1:0] geometry_done;
     if (1) begin : geometry
+        // Trial 0 uses direct stores and trial 1 queues up to four.
+        `define PRISM_GEOMETRY_CACHE dcache #(.STORE_QUEUE_SIZE(trial == 0 ? 0 : 4))
         `include "dcache_tb_geometry.svh"
+        `undef PRISM_GEOMETRY_CACHE
     end
 
     localparam int STORE_TRIALS = 5;

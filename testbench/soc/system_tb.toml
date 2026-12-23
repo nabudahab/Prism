@@ -222,11 +222,40 @@ source = "../../verification/programs/watchdog_restart.c"
 
 defines = ["BENCH_GPIO_BASE={gpio_a.base}", "BENCH_WATCHDOG_BASE={watchdog.base}", "BENCH_UART_EXEMPT={uart.exempt}"]
 [[cases]]
+# Each watchdog reset must see the DMA's 33.3-MHz domain assert and release.
+covers = ["watchdog", "dma"]
+name = "watchdog_restart_device_clock"
+case = "watchdog_restart"
+timeout = 600
+[cases.parameters]
+DMA_HALF_PS = 15015
+WD_PAYLOAD = '"{app.payload}"'
+WD_PAYLOAD_BYTES = "{app.bytes}"
+WD_PAYLOAD_CRC = "32'h{app.crc}"
+[cases.when]
+service_irq = true
+exempt = ["uart"]
+devices = ["gpio_a", "uart", "watchdog", "irq", "dma"]
+max_harts = 1
+reset_source = true
+boot_service = true
+[[cases.programs]]
+name = "rom"
+kind = "loader"
+clock_hz = 25000000
+peripheral_hz = 100000000
+parameter = "BOOT_ROM_INIT_FILE"
+[[cases.programs]]
+name = "app"
+kind = "upload"
+source = "../../verification/programs/watchdog_restart.c"
+
+defines = ["BENCH_GPIO_BASE={gpio_a.base}", "BENCH_WATCHDOG_BASE={watchdog.base}", "BENCH_UART_EXEMPT={uart.exempt}"]
+[[cases]]
 covers = ["coherent", "tile", "fabric", "ram"]
 name = "coherent_parallel"
 case = "coherent_program"
 image = "{app.image}"
-plusargs = ["FINISH_ON_WFI"]
 max_cycles = 30000000
 timeout = 600
 [cases.parameters]
@@ -245,15 +274,16 @@ max_harts = 4
 name = "app"
 kind = "application"
 source = "../../benchmarks/parallel.c"
+reference = true
 
 [[cases]]
 covers = ["coherent", "tile", "fabric", "ram"]
 name = "coherent_litmus"
 case = "coherent_program"
 image = "{app.image}"
-plusargs = ["FINISH_ON_WFI"]
 max_cycles = 30000000
-timeout = 600
+max_instructions = 20000000
+timeout = 1800
 [cases.parameters]
 CHECK_FIXTURE = 0
 RAM_LAT = 3
@@ -270,6 +300,7 @@ max_harts = 4
 name = "app"
 kind = "application"
 source = "../../verification/programs/coherent_litmus.c"
+reference = true
 
 [[cases]]
 covers = ["coherent", "tile", "fabric", "ram"]
@@ -303,7 +334,6 @@ covers = ["coherent", "tile", "fabric", "ram"]
 name = "coherent_atomics"
 case = "coherent_program"
 image = "{app.image}"
-plusargs = ["FINISH_ON_WFI"]
 max_cycles = 30000000
 timeout = 600
 [cases.parameters]
@@ -324,13 +354,13 @@ max_harts = 4
 name = "app"
 kind = "application"
 source = "../../verification/programs/coherent_atomics.c"
+reference = true
 
 [[cases]]
 covers = ["coherent", "tile", "fabric", "ram"]
 name = "coherent_atomics_tile_clocks"
 case = "coherent_program"
 image = "{app.image}"
-plusargs = ["FINISH_ON_WFI"]
 max_cycles = 30000000
 timeout = 600
 [cases.parameters]
@@ -353,6 +383,7 @@ max_harts = 4
 name = "app"
 kind = "application"
 source = "../../verification/programs/coherent_atomics.c"
+reference = true
 
 [[cases]]
 covers = ["coherent", "tile", "fabric", "ram"]
@@ -418,6 +449,40 @@ timeout = 600
 [cases.parameters]
 CHECK_FIXTURE = 0
 RAM_LAT = "<ram>"
+ASYNC_PERIPHERALS = "<async>"
+DMA_UART_LOOPBACK = 1
+DMA_RESET_TEST = 1
+[cases.when]
+service_irq = true
+min_ram_bytes = 65536
+coherent = true
+boot_service = true
+min_harts = 1
+max_harts = 2
+devices = ["dma", "irq", "uart"]
+device_interrupts = ["dma"]
+dma_requests = ["uart_tx", "uart_rx"]
+[[cases.programs]]
+name = "app"
+kind = "application"
+source = "../../verification/programs/dma_coherent.c"
+
+defines = ["BENCH_DMA_BASE={dma.base}", "BENCH_DMA_IRQ_MASK={dma.irq_mask}", "BENCH_DMA_IRQ_HANDLER={dma.name}_irq_handler", "BENCH_UART_TX_REQUEST={uart.request.tx}", "BENCH_UART_RX_REQUEST={uart.request.rx}"]
+
+[[cases]]
+covers = ["dma", "coherent", "tile", "fabric", "fabric_masters", "ram", "uart"]
+name = "dma_workload_device_clock_<period>_async<async>"
+# DMA_HALF_PS: 15.015 ns and 3.7 ns put the DMA near 33.3 and 135 MHz.
+matrix = { period = [15015, 3700], async = [0, 1] }
+case = "coherent_program"
+image = "{app.image}"
+plusargs = ["FINISH_ON_WFI"]
+max_cycles = 3000000
+timeout = 600
+[cases.parameters]
+DMA_HALF_PS = "<period>"
+CHECK_FIXTURE = 0
+RAM_LAT = 1
 ASYNC_PERIPHERALS = "<async>"
 DMA_UART_LOOPBACK = 1
 DMA_RESET_TEST = 1

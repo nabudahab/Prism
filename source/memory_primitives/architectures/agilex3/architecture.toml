@@ -1,0 +1,14 @@
+# Memory primitives for Altera Agilex 3 parts.
+# Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
+name = "agilex3"
+dependencies = ["../../lut_ram/component.toml", "../../block_ram/component.toml", "../../block_rom/component.toml"]
+
+[memory_primitives] # Module name on the left; its source file, or "portable" for the primitive's own.
+lut_ram = "rtl/lut_ram.sv" # MLAB.
+block_ram = "rtl/block_ram.sv" # M20K block.
+block_rom = "rtl/block_rom.sv" # M20K block.
+
+[[test_runners]] # The primitives' benches with the files above and Altera's altdpram model from Questa.
+script = "../../../../verification/memory_architecture.py"
+arguments = ["--questa-source", "intel/verilog/src/altera_mf.v"]
+requires = ["verilator", "questa"]

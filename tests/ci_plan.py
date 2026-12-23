@@ -9,13 +9,17 @@ system runs the system cases no earlier system selects. Planning fails when a
 case runs nowhere or a listed manifest adds no run.
 
 Run: PYTHONPATH=.:verification python3 tests/ci_plan.py list
-     PYTHONPATH=.:verification python3 tests/ci_plan.py run --shard 1/3
+     PYTHONPATH=.:verification python3 tests/ci_plan.py run --shard 1/3 --jobs 4
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import os
 from pathlib import Path
+import queue
 import subprocess
 import sys
 import tempfile
+import threading
 import tomllib
 
 from scripts.build import system_tests
@@ -26,6 +30,7 @@ from scripts.build.system import load_system
 
 ROOT = Path(__file__).resolve().parents[1]
 CI = ROOT / 'tests/ci.toml'
+VERIFICATION = Path(os.environ.get('PRISM_VERIFY_ROOT', ROOT / 'build/verification'))
 
 
 def implementations(layout, tag):
@@ -101,33 +106,79 @@ def plan():
     return [(manifest.relative_to(ROOT), bench, case) for runs, _, _ in results for manifest, bench, case in runs]
 
 
+def run(command, store=None):
+    """Run one planned simulation. Return its output and whether it passed.
+
+    store is a verification store for this command alone; runs that share one
+    wait for each other. A runner that skips the planned case names its bench.
+    CI provides every tool such a case needs, so that SKIP fails the run even
+    though make sim exits 0. A bench's own SKIP lines name workloads its SoC
+    cannot host."""
+    runner_skip = 'SKIP ' + command[3].removeprefix('BENCH=') + ' '
+    environment = {**os.environ, **({'PRISM_VERIFY_ROOT': str(store)} if store else {})}
+    # Simulation is single-threaded, so concurrent runs share the CPUs for model builds.
+    shared = [f'JOBS={max(2, os.cpu_count() // 4)}'] if store else []
+    process = subprocess.Popen([*command, *shared], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                               env=environment)
+    lines = list(process.stdout)
+    passed = process.wait() == 0 and not any(line.startswith(runner_skip) for line in lines)
+    return ''.join(lines), passed
+
+
+def run_all(commands, jobs):
+    """Run the commands, jobs at a time, and return the failed ones in plan order.
+
+    Commands for one manifest share its build directory and models, so they
+    run one after another. Each worker thread has its own verification store."""
+    queues = {}
+    for command in commands:
+        queues.setdefault(command[2], []).append(command)
+    failed = []
+    printing = threading.Lock()
+    stores = queue.SimpleQueue()
+    for index in range(jobs):
+        stores.put(VERIFICATION.with_name(f'{VERIFICATION.name}-{index}') if jobs > 1 else None)
+
+    def run_queue(selected):
+        store = stores.get()
+        try:
+            for command in selected:
+                output, passed = run(command, store)
+                with printing:
+                    print('==> ' + ' '.join(command) + '\n' + output, end='', flush=True)
+                    if not passed:
+                        failed.append(command)
+        finally:
+            stores.put(store)
+
+    # The longest queue bounds the total time, so it starts first.
+    with ThreadPoolExecutor(jobs) as pool:
+        for future in [pool.submit(run_queue, selected)
+                       for selected in sorted(queues.values(), key=len, reverse=True)]:
+            future.result()
+    return [command for command in commands if command in failed]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('action', choices=('list', 'run'))
     parser.add_argument('--shard', default='1/1', help='N/M runs every M-th planned simulation starting at N')
+    parser.add_argument('--jobs', type=int, default=1, help='manifests to simulate at the same time')
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error('--jobs must be at least 1')
     shard, count = map(int, args.shard.split('/'))
     # Slice the stable plan so CI shards own disjoint command positions.
     commands = [['make', 'sim', str(manifest), f'BENCH={bench}', f'CASE={case}']
                 for manifest, bench, case in plan()][shard - 1::count]
     failed = []
-    for command in commands:
-        print(('' if args.action == 'list' else '==> ') + ' '.join(command), flush=True)
-        if args.action == 'list':
-            continue
-        # A runner that skips the planned case names its bench. CI provides every
-        # tool such a case needs, so that SKIP fails the run even though make sim
-        # exits 0. A bench's own SKIP lines name workloads its SoC cannot host.
-        runner_skip = 'SKIP ' + command[3].removeprefix('BENCH=') + ' '
-        process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        skipped = False
-        for line in process.stdout:
-            print(line, end='', flush=True)
-            skipped = skipped or line.startswith(runner_skip)
-        if process.wait() or skipped:
-            failed.append(' '.join(command[2:]))
-    for line in failed:
-        print('FAIL ' + line, flush=True)
+    if args.action == 'list':
+        for command in commands:
+            print(' '.join(command))
+    else:
+        failed = run_all(commands, args.jobs)
+    for command in failed:
+        print('FAIL ' + ' '.join(command[2:]), flush=True)
     print(f'{len(commands) - len(failed)} of {len(commands)} planned runs '
           + ('listed' if args.action == 'list' else 'passed'), file=sys.stderr)
     return 1 if failed else 0

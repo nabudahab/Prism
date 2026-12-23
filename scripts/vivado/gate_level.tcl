@@ -11,8 +11,14 @@
 #   Writes OUTPUT_DIR/netlist.v with top module TOP. MODE "timing" writes a
 #   timesim netlist and OUTPUT_DIR/netlist.sdf (slow corner) and embeds an
 #   $sdf_annotate of that file; MODE "functional" writes a funcsim netlist.
+#   Every module below TOP gets the name prefix netlist_.
 #
 # Errors exit with status 1 and the Tcl error trace on stderr.
+
+# A bus's port name without the bit index that Vivado gives each of its port objects.
+proc port_base {port} {
+    return [regsub {\[[0-9]+\]$} [get_property NAME $port] {}]
+}
 
 proc gate_level_constrain {input output profile peripheral_ports} {
     if {$profile ni {registered same_cycle}} {
@@ -25,13 +31,13 @@ proc gate_level_constrain {input output profile peripheral_ports} {
     set held [concat {clk peripheral_clk n_rst peripheral_n_rst} $peripheral_ports]
     set inputs {}
     foreach port [get_ports -filter {DIRECTION == IN}] {
-        if {[get_property NAME $port] ni $held} {
+        if {[port_base $port] ni $held} {
             lappend inputs $port
         }
     }
     set outputs {}
     foreach port [get_ports -filter {DIRECTION == OUT}] {
-        if {[get_property NAME $port] ni $held} {
+        if {[port_base $port] ni $held} {
             lappend outputs $port
         }
     }
@@ -66,7 +72,7 @@ proc gate_level_constrain {input output profile peripheral_ports} {
     # Peripheral-domain outputs settle within one peripheral_clk period.
     set peripheral_outputs {}
     foreach port [get_ports -filter {DIRECTION == OUT}] {
-        if {[get_property NAME $port] in $peripheral_ports} {
+        if {[port_base $port] in $peripheral_ports} {
             lappend peripheral_outputs [get_property NAME $port]
         }
     }
@@ -88,6 +94,9 @@ proc gate_level_netlist {checkpoint output top mode} {
     set sdf [file join $output netlist.sdf]
     file delete -force $netlist $sdf
     open_checkpoint $checkpoint
+    # A bench can compile RTL modules beside the netlist, and both sides can
+    # instantiate a module of the same name.
+    rename_ref -prefix_all netlist_
     if {$mode eq "timing"} {
         write_sdf -mode timesim -process_corner slow -force $sdf
         write_verilog -mode timesim -sdf_anno true -sdf_file $sdf -rename_top $top -force $netlist

@@ -86,24 +86,26 @@
 
             task automatic rejected(input word_t address,
                 input bit writing);
-                int expected_edges;
-                // Decoder errors traverse the saved MMIO reply; storage/address
-                // errors complete at the router's own response edge.
-                expected_edges = address >= MMIO_BASE && address <= MMIO_LAST ? 3 : 2;
+                bit registers;
+                // Storage and address errors complete at the router's own second
+                // edge. A register access has no fixed latency, so only a bound applies.
+                registers = address >= MMIO_BASE && address <= MMIO_LAST;
                 @(negedge clk);
                 system_tb.directed.bus_address.test_port.address = address & 32'hffff_fff8;
                 system_tb.directed.bus_address.test_port.byte_enable = test_word_lanes(address);
                 system_tb.directed.bus_address.test_port.operation = writing ? MEMORY_WRITE : MEMORY_READ;
                 system_tb.directed.bus_address.test_port.valid = 1'b1;
                 system_tb.directed.bus_address.test_port.write_data = 64'hdead_beef_dead_beef;
-                for (int edge_index = 1; edge_index < expected_edges; edge_index++) begin
-                    @(posedge clk);
-                    assert (!system_tb.directed.bus_address.test_port.complete)
-                    else begin
-                        $fatal(1, "Error completes before its response edge: %08x", address);
-                    end
+                @(posedge clk);
+                assert (!system_tb.directed.bus_address.test_port.complete)
+                else begin
+                    $fatal(1, "Error completes before its response edge: %08x", address);
                 end
                 @(posedge clk);
+                for (int cycle = 0; registers && cycle < 20 &&
+                    !system_tb.directed.bus_address.test_port.complete; cycle++) begin
+                    @(posedge clk);
+                end
                 assert (system_tb.directed.bus_address.test_port.complete && system_tb.directed.bus_address.test_port.error &&
                     !system_tb.directed.bus_address.DUT.physical_ramif.valid)
                 else begin
@@ -182,8 +184,8 @@
                         // a timer compare register the bench can write and read back.
                         case (PERIPHERAL_ABIS[device])
                             "prism_timer_registers_v1": begin
-                                transaction(base + 8, 1, 32'h1234_5678, 3);
-                                transaction(base + 8, 0, 32'h1234_5678, 3);
+                                transaction(base + 8, 1, 32'h1234_5678);
+                                transaction(base + 8, 0, 32'h1234_5678);
                             end
 
                             "prism_irq_registers_v1": begin
@@ -256,12 +258,12 @@
                     // FENCE makes cached signature stores visible in backing RAM,
                     // providing an execution result without retirement observations.
                     system_tb.directed.bus_address.DUT.RAM.poke_word(2, 0);
-                    system_tb.directed.bus_address.DUT.ROM.memory[0] = {
+                    system_tb.directed.bus_address.DUT.ROM.memory.storage[0] = {
                         {RAM_BASE[11:0], 5'd5, 3'b000, 5'd5, 7'b0010011}, // addi t0,t0,%lo(RAM_BASE)
                         ((RAM_BASE + 32'h800) & 32'hfffff000) | 32'h000002b7 // lui t0,%hi(RAM_BASE)
                     };
-                    system_tb.directed.bus_address.DUT.ROM.memory[1] = {32'h0062a423, 32'h00100313}; // sw t1,8(t0); addi t1,x0,1
-                    system_tb.directed.bus_address.DUT.ROM.memory[2] = {32'h0000006f, 32'h0ff0000f}; // jal x0,0; fence iorw,iorw
+                    system_tb.directed.bus_address.DUT.ROM.memory.storage[1] = {32'h0062a423, 32'h00100313}; // sw t1,8(t0); addi t1,x0,1
+                    system_tb.directed.bus_address.DUT.ROM.memory.storage[2] = {32'h0000006f, 32'h0ff0000f}; // jal x0,0; fence iorw,iorw
                 end
 
                 // Reset the CPU and its caches before handing it the bus.

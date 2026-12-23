@@ -317,8 +317,10 @@ class SystemOperationTests(unittest.TestCase):
 
     def test_placebo_rejects_area_goals_and_missing_device_data(self):
         self.placebo()
-        with self.assertRaisesRegex(ValueError, 'GOAL=area is unavailable with this toolchain'):
-            self.make('synth', 'TOOLCHAIN=placebo', 'GOAL=area')
+        for toolchain in ('placebo', 'vivado-placebo'):
+            with self.subTest(toolchain=toolchain), \
+                    self.assertRaisesRegex(ValueError, 'GOAL=area is unavailable with this toolchain'):
+                self.make('synth', f'TOOLCHAIN={toolchain}', 'GOAL=area')
         with patch.dict(os.environ, {'PLACEBO_GRAPH': str(self.root / 'missing.pdb')}), \
                 self.assertRaisesRegex(ValueError, 'PLACEBO_GRAPH must name the compiled device graph'):
             self.make('route', 'TOOLCHAIN=placebo')

@@ -13,7 +13,8 @@
 // witness; a stopped local clock never acknowledges; a second request follows
 // a completed sequence, and one that arrives while a stopped tile clock
 // withholds one tile leaf's release witness, the others released, waits for
-// that witness.
+// that witness; a board reset during a sequence acknowledges the pending
+// request, which starts no further sequence.
 // Trial key: BLOCKS=1/CPU_BLOCKS=1/EXEMPT_WORDS=1 is the smallest instance;
 // BLOCKS=4/CPU_BLOCKS=1/EXEMPT_WORDS=2 delays a middle block's witnesses
 // independently; BLOCKS=2/CPU_BLOCKS=3 adds two tile clock domains.
@@ -192,11 +193,41 @@ module soc_reset_controller_trial #(
         end
     endtask
 
+    // Board reset arrives held_edges sequencer edges after reset_active rises.
+    // The requester drops its request on the first edge that samples acknowledge.
+    task automatic interrupted_sequence(input string label, input int held_edges);
+        request = 1;
+        while (!reset_active) begin
+            cycle();
+        end
+        released = '0;
+        cpu_released = '0;
+        repeat (held_edges) begin
+            cycle();
+        end
+        board_n_rst = 0;
+        #1;
+        check(acknowledge && !reset_active && cpu_hold,
+              $sformatf("%s: board reset leaves the request unacknowledged", label));
+        cycle();
+        request = 0;
+        board_n_rst = 1;
+        repeat (6) begin
+            cycle();
+            check(!reset_active && cpu_hold, $sformatf("%s: state after board release", label));
+        end
+        finish_release(label);
+        repeat (8) begin
+            cycle();
+            check(!reset_active && !cpu_hold && !acknowledge, $sformatf("%s: second sequence", label));
+        end
+    endtask
+
     initial begin
         repeat (3) begin
             cycle();
         end
-        check(!reset_active && cpu_hold && !acknowledge, "board reset values");
+        check(!reset_active && cpu_hold && acknowledge, "board reset values");
 
         // Board release waits for the blocks' release witnesses before the CPU.
         board_n_rst = 1;
@@ -213,6 +244,8 @@ module soc_reset_controller_trial #(
         sequence_reset("stopped tile clock", 32'hfedcba98, '0, 1, 40);
         sequence_reset("request before CPU release", 32'h3c3c9696, '0, 0, 0, 1, 32'h5aa5c33c);
         sequence_reset("early request sequence", 32'h5aa5c33c, '0, 0, 0);
+        interrupted_sequence("board reset during assertion", 1);
+        sequence_reset("after interrupted sequence", 32'h69966996, '0, 0, 0);
         $display("PASS soc_reset_controller_tb BLOCKS=%0d CPU_BLOCKS=%0d EXEMPT_WORDS=%0d", BLOCKS, CPU_BLOCKS,
             EXEMPT_WORDS);
         done = 1;

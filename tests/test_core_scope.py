@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 from scripts.build.layout import Layout
 from tests.component_inputs import ComponentFixture
 
-NAMES = ('scalar', 'cacheless', 'upstream')
+NAMES = ('scalar', 'cacheless', 'upstream', 'serial_core')
 
 
 class CoreScopeTests(unittest.TestCase):

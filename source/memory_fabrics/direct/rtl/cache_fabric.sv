@@ -25,7 +25,8 @@
 // round-robin order and alternate with the tile: a master waiting when a tile
 // beat completes goes next. A master starts only between the tile's
 // transactions, never between the beats of a line, and never on a line the
-// tile locks. Each master transaction ends in an idle cycle.
+// tile locks. Each master transaction ends in an idle cycle; a rejected line
+// adds one before it, in which the tile can withdraw or replace its request.
 module cache_fabric #(
     parameter int NUM_MASTERS = 0,
     // An interface array needs one element, so a fabric without masters has
@@ -50,7 +51,8 @@ module cache_fabric #(
         IDLE,        // The tile owns the port; a master may be granted.
         SNOOP,       // The tile looks the master's line up.
         DRAIN,       // The tile's MODIFIED line reaches memory ahead of the beat.
-        BEAT         // The master's masked beat.
+        BEAT,        // The master's masked beat.
+        SETTLE       // The tile updates its request after SNOOP_WRITE_FAILED.
     } state_t;
 
     logic pending;
@@ -228,7 +230,8 @@ module cache_fabric #(
 
         // Transaction phases; each master completion returns to IDLE. A
         // rejected drain beat sends SNOOP_WRITE_FAILED during its completion
-        // cycle, and the master's beat completes with that error.
+        // cycle, and the master's beat completes with that error. SETTLE holds
+        // the port for the cycle in which the tile handles the command.
         always_comb begin
             next_state = state;
             master_ready = '0;
@@ -255,7 +258,7 @@ module cache_fabric #(
                         if (ramif.error) begin
                             coherent.snoop_command = SNOOP_WRITE_FAILED;
                             master_ready[owner] = 1'b1;
-                            next_state = IDLE;
+                            next_state = SETTLE;
                         end
                         else if (drain_beat == LAST_BEAT) begin
                             next_state = BEAT;
@@ -268,6 +271,10 @@ module cache_fabric #(
                         master_ready[owner] = 1'b1;
                         next_state = IDLE;
                     end
+                end
+
+                SETTLE: begin
+                    next_state = IDLE;
                 end
 
                 default: begin

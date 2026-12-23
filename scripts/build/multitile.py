@@ -7,8 +7,9 @@ Layout below tiles/<slot>. Verilator preprocesses the slot's Prism tile sources
 and prefixes their module names. Boundary interfaces and identical packages
 and interfaces stay shared; a package or tile-internal interface that differs
 between slots, such as each data cache's dcache_uarch_pkg or each core's CSR
-interface, also takes the slot prefix. Upstream [vendor] RTL is never
-preprocessed: every slot that selects it uses one unmodified copy.
+interface, also takes the slot prefix. Slots with the same upstream [vendor]
+tree share one copy: the first tree compiles unmodified, and vendor.py renames
+the design units of each other tree.
 Slot order assigns the fabric port, the coherent bus port and mhartid.
 """
 from copy import deepcopy
@@ -19,7 +20,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from scripts.build.isolation import TOKEN, check_units, upstream_units
+from scripts.build.isolation import TOKEN, check_units, rename_units, upstream_units
 
 # Interfaces that the generated slot adapter and cluster connect to the fabric,
 # the coherent bus and the SoC; every slot must declare them identically.
@@ -179,15 +180,8 @@ def configure(layout, selection, *, build_root):
                 capabilities.get('shared_memory_atomics') is not True):
             raise ValueError(f'Slot {slot}: {child.core_path}: atomic instructions are atomic only within one hart; '
                              'use one tile or remove a from the core ISA')
-    # Upstream module, macro and header names apply to the whole compilation,
-    # so every slot that selects upstream RTL compiles the first such slot's copy.
-    upstream = {f'Slot {slot}': child for slot, child in enumerate(layouts) if child.vendor_files}
-    vendor_files, vendor_include_dirs, vendor_root, vendor_tree = [], [], None, None
-    if upstream:
-        from scripts.build.vendor import shared
-        vendor_files, vendor_include_dirs, _ = shared(upstream)
-        selected = next(iter(upstream.values()))
-        vendor_root, vendor_tree = selected.vendor_root, selected.vendor_tree
+    from scripts.build.vendor import distinct, unit_names, write_renamed
+    owners = distinct(layouts)
     # Adopt slot 0's resolved peripherals and shared types. The per-slot
     # graphs generated below supply each tile's selected sources.
     layout.__dict__.update(first.__dict__)
@@ -198,12 +192,18 @@ def configure(layout, selection, *, build_root):
     layout.generated = root / 'generated'
     layout.generated.mkdir(parents=True, exist_ok=True)
     layout.tiles = layouts
-    layout.vendor_files, layout.vendor_include_dirs = vendor_files, vendor_include_dirs
-    layout.vendor_root, layout.vendor_tree = vendor_root, vendor_tree
+    layout.vendor_owners = owners
+    layout.vendor_include_dirs = owners[0].vendor_include_dirs if owners else []
+    layout.vendor_root = owners[0].vendor_root if owners else None
     configure_soc(layout)
     layout.tile_checks = {'cache_boundary': False}
-    original_sources = [path for path in first.synthesis_sources('tile', wrapper=False)
-                        if path not in first.vendor_files]
+    # Slots share the memory primitives, which compile once under their own
+    # names, so an FPGA build can replace them (memory_primitives.py).
+    # Selecting a slot's sources loads the components that only its entry points
+    # depend on, so it comes before the lookup.
+    slot_sources = [child.synthesis_sources('tile', wrapper=False) for child in layouts]
+    primitives = layout.memory_primitives()
+    original_sources = [path for path in slot_sources[0] if path not in first.vendor_files]
     contracts = layout.generated / 'shared_tile_contracts.sv'
     layout._write_generated(contracts, '`include "core_uarch_pkg.vh"\n`include "coherent_bus_if.vh"\n')
     generated_sources = []
@@ -212,6 +212,11 @@ def configure(layout, selection, *, build_root):
     wrappers = []
     shared_views = [{}, {}]
     units = set()
+    # A slot's text names the shared primitives without declaring them.
+    primitive_text = '\n'.join(path.read_text() for path in primitives)
+    # verilator -E resolves SYNTHESIS conditionals, so sources are preprocessed
+    # for both views and rewrapped for the consuming tool's SYNTHESIS selection.
+    view_flags = (('--timing',), ('-DSYNTHESIS', '-UVERILATOR'))
 
     def preprocess(sources, include_dirs, *flags):
         command = [os.environ.get('VERILATOR', 'verilator'), '-E', *flags,
@@ -219,22 +224,26 @@ def configure(layout, selection, *, build_root):
         return subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
                               errors='surrogateescape', check=True).stdout
 
+    # The cluster's report array has the widest slot's lane count.
+    lanes = max(child.core['capabilities']['retirement_lanes'] for child in layouts)
     for slot, (child, spec) in enumerate(zip(layouts, specs)):
         data_path, _, data_cache = child.cache_components['data']
-        tile_sources = child.synthesis_sources('tile', wrapper=False)
+        tile_sources = [path for path in slot_sources[slot] if path not in primitives]
         prism_sources = [contracts, *(path for path in tile_sources if path not in child.vendor_files)]
-        # verilator -E resolves SYNTHESIS conditionals. Preprocess both views
-        # and rewrap them for the consuming tool's SYNTHESIS selection.
         views = []
         names = None
-        for view, defines in enumerate((['--timing'], ['-DSYNTHESIS', '-UVERILATOR'])):
+        for view, defines in enumerate(view_flags):
             processed = preprocess(prism_sources, child.include_dirs, '-P', *defines)
             if child.vendor_files:
                 # Separate compilation must leave both sides unchanged, so the
                 # slot's Prism text may not use upstream design units or macros.
-                units |= upstream_units(
+                found = upstream_units(
                     preprocess, f'Slot {slot}', child.vendor_files, child.vendor_include_dirs, child.vendor_root,
-                    [contracts, *tile_sources], prism_sources, processed, child.include_dirs, ['-P', *defines])
+                    [contracts, *tile_sources], prism_sources, processed + primitive_text, child.include_dirs,
+                    ['-P', *defines])
+                renamed = unit_names(found, child, owners)
+                units.update(renamed.values())
+                processed = rename_units(processed, {old: new for old, new in renamed.items() if old != new})
             text, mapping = module_sources(processed, f'prism_slot{slot}_', shared_views[view])
             if view == 0:
                 child.profile_package = mapping.get('core_uarch_pkg', 'core_uarch_pkg')
@@ -246,8 +255,18 @@ def configure(layout, selection, *, build_root):
         top = names[child.tile_entry['top']]
         coherent_connection = ', .coherent(coherent)' if coherent_interface else ''
         coherent_port = '    coherent_bus_if.cache coherent,\n' if coherent_interface else ''
+        slot_lanes = child.core['capabilities']['retirement_lanes']
+        tile_report = 'report'
+        narrow_report = ''
+        if slot_lanes < lanes:
+            # The tile publishes on its own lane count; the lanes above it stay invalid.
+            tile_report = 'tile_report'
+            narrow_report = f'''    datapath_report_if #(.LANES({slot_lanes})) tile_report();
+    assign report.retired = {{{{({lanes - slot_lanes} * $bits(datapath_report_pkg::retirement_t)){{1'b0}}}},
+        tile_report.retired}};
+'''
         wrappers.append(f'''// Slot {slot} adapter: the slot's clk, asynchronous active-low n_rst and IRQ
-// levels synchronous to that clk.
+// levels synchronous to that clk. report has the cluster's {lanes} lanes.
 module prism_tile_port_{slot} #(parameter logic [31:0] RESET_PC = 0) (
     input logic clk,
     input logic n_rst,
@@ -259,8 +278,8 @@ module prism_tile_port_{slot} #(parameter logic [31:0] RESET_PC = 0) (
 {coherent_port}    output logic halted,
     output logic flushed
 );
-    {top} #(.CORE_ID({slot}), .HART_ID(32'd{spec['hart_id']}), .RESET_PC(RESET_PC)) implementation (
-        .clk(clk), .n_rst(n_rst), .cache_bus(cache_bus), .report(report){coherent_connection},
+{narrow_report}    {top} #(.CORE_ID({slot}), .HART_ID(32'd{spec['hart_id']}), .RESET_PC(RESET_PC)) implementation (
+        .clk(clk), .n_rst(n_rst), .cache_bus(cache_bus), .report({tile_report}){coherent_connection},
         .halted(halted), .flushed(flushed),
         .soft_irq(soft_irq), .timer_irq(timer_irq), .external_irq(external_irq)
     );
@@ -317,6 +336,8 @@ endmodule
 ''')
     if units:
         check_units(units, cluster.read_text())
+    layout.vendor_files = vendor_files = [] if not owners else [
+        *owners[0].vendor_files, *write_renamed(layout.generated, owners, preprocess, *view_flags)]
     layout._write_generated(layout.generated / 'tiles.json', json.dumps(records, indent=2) + '\n')
     from scripts.build.isa import common_profile
     profile = common_profile([child.core['capabilities'] for child in layouts])
@@ -325,23 +346,24 @@ endmodule
     for slot, child in enumerate(layouts):
         common_extensions &= child.extensions
         retirement |= int(child.core['retirement_stream']) << slot
-    header = merged_header(layouts, count, common_extensions, retirement, integration_defines)
+    header = merged_header(layouts, count, common_extensions, retirement, lanes, integration_defines)
     if coherent_interface:
         ending = header.rfind('`endif\n')
         header = header[:ending] + '`define PRISM_FABRIC_COHERENT\n' + header[ending:]
     layout._write_generated(layout.generated / 'tile_selection.vh', header)
     from scripts.build.fabric import configuration
     layout._write_generated(layout.generated / 'fabric_config.vh', configuration(fabric, fabric_path))
-    layout.include_dirs = [layout.generated, *first.include_dirs, *vendor_include_dirs]
+    layout.include_dirs = [layout.generated, *first.include_dirs, *layout.vendor_include_dirs]
     # Upstream sources come first, so no Prism macro reaches them. Slot 0
     # supplies shared packages/interfaces and an unused native module graph.
     # Every active tile uses its isolated graph, including slot 0.
-    layout.tile_sources = list(dict.fromkeys([*vendor_files, contracts, *original_sources,
+    slot_primitives = [path for sources in slot_sources for path in sources if path in primitives]
+    layout.tile_sources = list(dict.fromkeys([*vendor_files, contracts, *original_sources, *slot_primitives,
                                               *generated_sources, cluster]))
     layout.cluster_modules = ('prism_tile_cluster', *(f'prism_tile_port_{slot}' for slot in range(count)))
     layout.files = [*vendor_files, contracts,
                     *[p for p in first.files if p != first.generated / 'soc_peripherals.sv' and p not in first.vendor_files]]
-    layout.files += [*generated_sources, cluster, layout.generated / 'soc_peripherals.sv']
+    layout.files += [*slot_primitives, *generated_sources, cluster, layout.generated / 'soc_peripherals.sv']
     layout.test_dirs = list(first.test_dirs)
     layout.files = list(dict.fromkeys(layout.files))
     layout.include_dirs = list(dict.fromkeys(layout.include_dirs))
@@ -358,7 +380,7 @@ endmodule
     layout._write_generated(layout.generated / 'compiler.mk', compiler_makefile(layout.software_target))
 
 
-def merged_header(layouts, count, extensions, retirement, integration_defines):
+def merged_header(layouts, count, extensions, retirement, lanes, integration_defines):
     """Build the array's tile_selection.vh from slot 0's header and every slot's defines.
 
     A bench reaches cache state or probe signals in every tile under a global
@@ -366,8 +388,9 @@ def merged_header(layouts, count, extensions, retirement, integration_defines):
     that a selected cache entry point declares stays only when every slot's
     cache entry points declare it, whatever the cores declare. Each slot
     keeps its own copies as PRISM_SLOT<n>_* defines. PRISM_CORE_EXTENSIONS is
-    the MISA mask common to all slots, and bit n of PRISM_RETIREMENT_HARTS is
-    set when slot n writes retirement records.
+    the MISA mask common to all slots, bit n of PRISM_RETIREMENT_HARTS is
+    set when slot n writes retirement records, and PRISM_RETIREMENT_LANES is
+    lanes, the widest slot's report.
     """
     from scripts.build.layout import slot_define
     headers = [(child.generated / 'tile_selection.vh').read_text() for child in layouts]
@@ -386,13 +409,15 @@ def merged_header(layouts, count, extensions, retirement, integration_defines):
             f"`define PRISM_CORE_EXTENSIONS 26'h{extensions:07x}\n",
         f"`define PRISM_RETIREMENT_HARTS 32'h{int(layouts[0].core['retirement_stream']):x}\n":
             f"`define PRISM_RETIREMENT_HARTS 32'h{retirement:x}\n",
+        f"`define PRISM_RETIREMENT_LANES {layouts[0].core['capabilities']['retirement_lanes']}\n":
+            f"`define PRISM_RETIREMENT_LANES {lanes}\n",
     }
     opens = len(re.findall(r'(?m)^`if(?:n)?def\b', header))
     closes = len(re.findall(r'(?m)^`endif\b', header))
     if (any(header.count(anchor) != 1 for anchor in replacements) or
             not header.endswith('`endif\n') or opens != closes):
-        raise ValueError('Scalar tile-selection header requires one count, extension and retirement '
-                         'definition and a closing guard')
+        raise ValueError('Scalar tile-selection header requires one count, extension, retirement-hart and '
+                         'retirement-lane definition and a closing guard')
     for anchor, replacement in replacements.items():
         header = header.replace(anchor, replacement)
     prefix = slot_define(0, '')
@@ -414,7 +439,8 @@ def shared_core(layouts, profile):
     Capabilities keep the values that every slot declares identically, and
     the ISA fields describe the common compiler profile. Lint waivers and
     evidence cover every slot; retirement_stream holds only when every slot
-    writes retirement records. tile_records keep each slot's own description.
+    writes retirement records, and retirement_lanes is the widest slot's.
+    tile_records keep each slot's own description.
     """
     first = layouts[0]
     capabilities = [child.core['capabilities'] for child in layouts]
@@ -427,6 +453,7 @@ def shared_core(layouts, profile):
         status='partial' if any(item['status'] == 'partial' for item in capabilities) else 'implemented',
         native_extensions=profile['native_extensions'], custom_extensions=profile['custom_extensions'],
         compiler_march=profile['march'], native_march=profile['march'], compiler_abi=profile['abi'],
+        retirement_lanes=max(item['retirement_lanes'] for item in capabilities),
         evidence=list(dict.fromkeys(str((child.core_root / path).resolve()) for child in layouts
                                     for path in child.core['capabilities']['evidence'])),
         limitations=list(dict.fromkeys(item for other in capabilities for item in other['limitations'])))

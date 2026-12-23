@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 from scripts import gate_level
 from scripts.build import implementation, layout as layout_module
+from scripts.build.memory_primitives import Architecture, Undeclared
 from scripts.build.soc import gls_peripheral_outputs
 from tests.soc_inputs import copy_configs, fixture_input, fixture_path, soc_text
 from tests.source_gate import require_socs
@@ -568,10 +569,11 @@ class GateLevelModelTests(unittest.TestCase):
             executable.write_text('backend one\n')
             source.write_text('module top; endmodule\n')
             manifest.write_text('name = "unit"\n')
-            layout = SimpleNamespace(files=[source], manifests=[manifest], build_root=root / 'build')
+            layout = SimpleNamespace(files=[source], manifests=[manifest], build_root=root / 'build',
+                                     synthesis_sources=lambda scope, architecture: [source])
             plan = {'rtl': [source], 'profile': 'registered', 'peripheral_ports': [], 'wrapper': 'top'}
             args = SimpleNamespace(mode='functional', cpu_mhz=50, part='test-part', threads=2, goal='fmax',
-                                   effort='medium')
+                                   effort='medium', architecture=Undeclared('test platform'))
             version = SimpleNamespace(stdout='Vivado version one')
 
             def synthesize(command, cwd, log, **options):
@@ -600,6 +602,15 @@ class GateLevelModelTests(unittest.TestCase):
                 changed_executable = gate_level.implement(layout, 'core', plan, args, root)
                 self.assertNotEqual(changed_threads['key'], changed_executable['key'])
                 self.assertEqual(build.call_count, 4)
+                # Layout files name only the portable memories, so the architecture's own files join the key.
+                memory = root / 'memory.sv'
+                memory.write_text('module memory; endmodule\n')
+                args.architecture = Architecture(manifest, 'test platform', {'memory': memory})
+                supplied = gate_level.implement(layout, 'core', plan, args, root)
+                memory.write_text('module memory; logic edited; endmodule\n')
+                edited = gate_level.implement(layout, 'core', plan, args, root)
+                self.assertEqual(len({changed_executable['key'], supplied['key'], edited['key']}), 3)
+                self.assertEqual(build.call_count, 6)
 
     def test_export_compresses_netlist_and_sdf_and_drops_stale_timing_artifacts(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -635,10 +646,11 @@ class GateLevelModelTests(unittest.TestCase):
             manifest = root / 'soc.toml'
             source.write_text('module top; endmodule\n')
             manifest.write_text('name = "unit"\n')
-            layout = SimpleNamespace(files=[source], manifests=[manifest], build_root=root / 'build')
+            layout = SimpleNamespace(files=[source], manifests=[manifest], build_root=root / 'build',
+                                     synthesis_sources=lambda scope, architecture: [source])
             plan = {'rtl': [source], 'profile': 'registered', 'peripheral_ports': [], 'wrapper': 'top'}
             args = SimpleNamespace(mode='routed', cpu_mhz=50, part='test-part', threads=2, goal='fmax',
-                                   effort='medium')
+                                   effort='medium', architecture=Undeclared('test platform'))
             work = root / 'gls/core/implementation'
 
             def vivado(command, cwd, log, **options):
@@ -674,7 +686,8 @@ class GateLevelModelTests(unittest.TestCase):
             manifest.write_text('name = "unit"\n')
             layout = SimpleNamespace(name="unit", config_path=manifest, files=[source], manifests=[manifest],
                                      build_root=root / "build", memory={"ram_bytes": 4},
-                                     core={"entrypoints": {"core_gate_level": {}}}, xsim_flags=lambda: [])
+                                     core={"entrypoints": {"core_gate_level": {}}}, xsim_flags=lambda: [],
+                                     synthesis_sources=lambda scope, architecture: [source])
             plan = {"rtl": [source], "profile": "registered", "peripheral_ports": [], "wrapper": "top",
                     "top": "top", "support": [], "bench": source}
             work = root / "gls/core"
@@ -763,7 +776,8 @@ class GateLevelModelTests(unittest.TestCase):
                             archive.write_bytes(archive.read_bytes()[:-8])
                             expected_builds.append("export")
                         reports = gate_level.run(layout, "core", root / "gls", mode="timing",
-                                                 cpu_mhz=50, part="test", cycles=2, program=source)
+                                                 cpu_mhz=50, part="test", cycles=2, program=source,
+                                                 architecture=Undeclared("test platform"))
                         self.assertEqual(builds, expected_builds)
                         suffix = "" if attempt == "legacy" else ".gz"
                         self.assertEqual(reports[0]["implementation"]["netlist"], str(cached / f"netlist.v{suffix}"))

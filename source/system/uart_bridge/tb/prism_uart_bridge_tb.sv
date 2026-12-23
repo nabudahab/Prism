@@ -7,6 +7,7 @@
 // FIFOs, a 32-cycle reset pulse, a 128-cycle boot delay and a 20000-cycle frame
 // timeout. Checks DATA selection and broadcast, escaping, drain credit,
 // acceptance of a slow frame whose every interbyte gap is below the timeout,
+// one reply to a frame whose closing flag arrives at the timeout,
 // malformed frames and commands, reset recovery, return ordering and
 // arbitration, sequence 0 on events that follow a numbered DATA command,
 // overflow and framing FAULTs including coincident host and target framing
@@ -345,6 +346,62 @@ module prism_uart_bridge_tb;
         end
     endtask
 
+    // Sweeps the closing flag of a one-byte DATA frame across the idle limit,
+    // one clock per trial. Each frame is either executed and ACKed or dropped
+    // and NACKed; the INFO that follows finds any second reply.
+    task automatic closing_flag_at_timeout;
+        byte unsigned raw[$];
+        byte unsigned payload[$];
+        byte unsigned empty[$];
+        byte unsigned opcode;
+        byte unsigned sequence_id;
+        logic [31:0] mask;
+        logic [15:0] crc;
+        int accepted=0;
+        int rejected=0;
+        for (int offset=-8;offset<=8;offset++) begin
+            // DATA, sequence 0x51, target 0, one payload byte 0x5a.
+            raw='{8'h02,8'h51,8'h01,8'h00,8'h00,8'h00,8'h01,8'h00,8'h5a};
+            crc=16'hffff;
+            foreach (raw[i]) begin
+                crc=bridge_crc_byte(crc,raw[i]);
+            end
+
+            raw.push_back(crc[7:0]);
+            raw.push_back(crc[15:8]);
+            bridge_send_wire_byte(8'h7e);
+            foreach (raw[i]) begin
+                bridge_send_escaped(raw[i]);
+            end
+
+            // One 10-bit character separates the two bytes' completion.
+            repeat (FRAME_IDLE_LIMIT-10*UART_DIVIDER+offset) begin
+                @(negedge clk);
+            end
+
+            bridge_send_wire_byte(8'h7e);
+            bridge_read_frame(opcode,sequence_id,mask,payload);
+            if (opcode==8'h80 && sequence_id==8'h51) begin
+                accepted++;
+                payload='{8'h5a};
+                assert_target_bytes(payload,empty);
+            end
+            else begin
+                if (opcode!=8'h81 || sequence_id!=0 || payload[0]!=1) begin
+                    $fatal(1,"timeout reply opcode=%x seq=%x",opcode,sequence_id);
+                end
+                rejected++;
+            end
+            information(8'h52,0);
+            assert_target_bytes(empty,empty);
+        end
+
+        if (accepted==0 || rejected==0) begin
+            $fatal(1,"closing flag sweep missed the idle limit: accepted=%0d rejected=%0d",accepted,rejected);
+        end
+        $display("PASS one reply for a closing flag at the idle limit");
+    endtask
+
     task automatic transport_reset(input bit cold=0);
         @(negedge clk);
         n_rst=0;
@@ -450,6 +507,7 @@ module prism_uart_bridge_tb;
         send_slow_frame(2,8'h41,1,payload);
         expect_reply(8'h41,1,0);
         assert_target_bytes(payload,empty);
+        closing_flag_at_timeout();
         bridge_send_wire_byte(8'h7e);
         bridge_send_wire_byte(8'h22,1);
         expect_reply(0,0,1);

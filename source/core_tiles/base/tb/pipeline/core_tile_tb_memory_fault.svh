@@ -167,6 +167,25 @@
             } scenario_t;
 
             word_t eviction_resume_pc;
+            logic evicting_load_done; // EVICT_IRQ's third-line load has completed
+            logic loss_after_load; // and the victim's lost write-back was reported after that
+
+            // A cache can write the victim back before its refill or buffer it and
+            // write it back afterwards.
+            always @(posedge clk or negedge n_rst) begin
+                if (!n_rst) begin
+                    evicting_load_done <= 1'b0;
+                    loss_after_load <= 1'b0;
+                end
+                else begin
+                    if (DUT.data.read_enable && DUT.data.hit && DUT.data.address == memory_map_pkg::RAM_BASE + 2 * SET_STRIDE) begin
+                        evicting_load_done <= 1'b1;
+                    end
+                    if (DUT.core.csrfif.writeback_error) begin
+                        loss_after_load <= evicting_load_done;
+                    end
+                end
+            end
 
             // A full-width address keeps a cache set stride outside the signed
             // load/store immediate range usable on both RV32I and RV32E.
@@ -424,11 +443,14 @@
                     fail_address = 32'h80000008;
                     run(EVICT_IRQ);
                     // The handler cleared VALID; the program's later read still sees LINE.
-                    assert (traps == 1 && x(13) == 32'h80000010 && x(14) == eviction_resume_pc && x(4) == 1 && x(7) == 32'h80000000 && x(6) == 1 &&
+                    // A loss reported before the load completes interrupts the next instruction. A
+                    // later report can let the addi after the load retire, but not the read of MWBERR.
+                    assert (traps == 1 && x(13) == 32'h80000010 &&
+                        (x(14) == eviction_resume_pc || (loss_after_load && x(14) == eviction_resume_pc + 4)) && x(4) == 1 && x(7) == 32'h80000000 && x(6) == 1 &&
                         DUT.core.csrFile.state.mwberr == 32'h80000000 && mret_records == 1)
                     else begin
-                        $fatal(1, "EVICT_IRQ: mcause=%h mepc=%h handled=%0d x7=%h mwberr=%h mret records=%0d",
-                            x(13), x(14), x(4), x(7), DUT.core.csrFile.state.mwberr, mret_records);
+                        $fatal(1, "EVICT_IRQ: mcause=%h mepc=%h loss after load=%b handled=%0d x7=%h mwberr=%h mret records=%0d",
+                            x(13), x(14), loss_after_load, x(4), x(7), DUT.core.csrFile.state.mwberr, mret_records);
                     end
 
                     fail_all_writes = 1;

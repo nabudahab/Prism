@@ -177,7 +177,7 @@ module branch_pred (
         wire [BTB_INDEX_W-1:0] lookup = bpif.fetch.pc[BTB_INDEX_W+1:2];
         wire [BTB_INDEX_W-1:0] update = training.pc[BTB_INDEX_W+1:2];
         logic [ENTRIES-1:0] valid;
-        logic [31:PC_ZERO_BITS] target [ENTRIES];
+        logic [31:PC_ZERO_BITS] stored_target;
         logic tag_match;
 
         // The target is PC-relative even on an untaken outcome. Invalid
@@ -190,25 +190,41 @@ module branch_pred (
                 valid[update] <= 1'b1;
             end
         end
-        always_ff @(posedge clk) begin
-            if (resolve_branch) begin
-                target[update] <= training.target[31:PC_ZERO_BITS];
-            end
-        end
+
+        lut_ram #(
+            .WIDTH(32 - PC_ZERO_BITS),
+            .ADDRESS_WIDTH(BTB_INDEX_W)
+        ) target (
+            .clk(clk),
+            .write_enable(resolve_branch),
+            .write_address(update),
+            .write_data(training.target[31:PC_ZERO_BITS]),
+            .read_address(lookup),
+            .read_data(stored_target)
+        );
+
         if (BTB == "pc_tagged") begin : tags
-            word_t source [ENTRIES];
-            always_ff @(posedge clk) begin
-                if (resolve_branch) begin
-                    source[update] <= training.pc;
-                end
-            end
-            assign tag_match = source[lookup] == bpif.fetch.pc;
+            word_t stored_source; // PC of the branch that wrote the entry
+
+            lut_ram #(
+                .WIDTH(32),
+                .ADDRESS_WIDTH(BTB_INDEX_W)
+            ) source (
+                .clk(clk),
+                .write_enable(resolve_branch),
+                .write_address(update),
+                .write_data(training.pc),
+                .read_address(lookup),
+                .read_data(stored_source)
+            );
+
+            assign tag_match = stored_source == bpif.fetch.pc;
         end
         else begin : untagged_targets
             assign tag_match = 1'b1;
         end
         assign target_hit = valid[lookup] && tag_match;
-        assign saved_target = {target[lookup], PC_ZERO_BITS'(0)};
+        assign saved_target = {stored_target, PC_ZERO_BITS'(0)};
     end
     else begin : decoded_targets
         assign target_hit = 1'b0;

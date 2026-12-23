@@ -60,10 +60,7 @@
                 .clk(clk), .n_rst(n_rst), .peripheral_clk(device_clk), .peripheral_n_rst(n_rst),
                 .tile_clk(tile_clk), .tile_n_rst({NUM_HARTS{n_rst}}),
                 .test_port(test_port), .halted(), .mmio(mmio), .RESTART_APPLICATION(1'b1),
-                .uart_rx(1'b1), .uart_tx(),
-                .spi_miso(1'b0), .spi_mosi(), .spi_sck(), .spi_cs_n(),
-                .qspi_dq_in(4'b0), .qspi_dq_out(), .qspi_dq_oe(),
-                .gpio_in(8'b0), .gpio_out(), .gpio_oe(),
+                `include "soc_default_connections.vh"
                 .dbg_addr('0), .dbg_write(1'b0), .dbg_data_in('0), .dbg_data_out(),
                 .soft_irq(1'b0), .timer_irq(1'b0), .external_irq(1'b0)
             );
@@ -394,49 +391,49 @@
                 localparam word_t STACK_BOTTOM = STACK_TOP - STACK_BYTES + (hart == NUM_HARTS - 1 ? 16 : 0);
                 always @(negedge tile_clk[hart]) begin
                     #2;
-                    if (n_rst && system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired[0].valid &&
-                        !system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired[0].trap) begin
-                        if (retired[hart] == 0) begin
-                            assert (system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired[0].pc == memory_map_pkg::BOOT_ROM_BASE)
-                            else begin
-                                $fatal(1, "Hart %0d starts at a different reset PC", hart);
-                            end
-                        end
-                        retired[hart]++;
-                        last_instruction[hart] = system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired[0].instruction;
-                        last_pc[hart] = system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired[0].pc;
-                        last_retirement_cycle[hart] = cycles;
-                        if (system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired[0].pc == main_pc) begin
-                            main_entries[hart]++;
-                            assert (hart == 0)
-                            else begin
-                                $fatal(1, "Secondary executes main");
-                            end
-                        end
-                        if (system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired[0].pc == handler_pc) begin
-                            handler_entries[hart]++;
-                            assert (handler_entries[hart] <= wake_sets[hart])
-                            else begin
-                                $fatal(1, "Handler entry without MSIP set on hart %0d", hart);
-                            end
-                        end
-                        if (system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired[0].rd_write &&
-                                system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired[0].rd == 2) begin
-                            // Check every SP write from the initial per-hart top.
-                            if (system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired[0].rd_value == STACK_TOP) begin
-                                stack_installed[hart] = 1;
-                            end
-                            if (stack_installed[hart]) begin
-                                assert (system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired[0].rd_value <= STACK_TOP &&
-                                    system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired[0].rd_value >= STACK_BOTTOM)
+                    for (int lane = 0; lane < $size(system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired); lane++) begin
+                        automatic datapath_report_pkg::retirement_t entry =
+                            system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired[lane];
+                        if (n_rst && entry.valid && !entry.trap) begin
+                            if (retired[hart] == 0) begin
+                                assert (entry.pc == memory_map_pkg::BOOT_ROM_BASE)
                                 else begin
-                                    $fatal(1, "Hart %0d stack leaves its region: %08x", hart,
-                                        system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired[0].rd_value);
+                                    $fatal(1, "Hart %0d starts at a different reset PC", hart);
                                 end
                             end
-                        end
-                        if (system_tb.coherent_program.pair.DUT.CPU.reports[hart].retired[0].halt) begin
-                            halt_cycle[hart] = cycles;
+                            retired[hart]++;
+                            last_instruction[hart] = entry.instruction;
+                            last_pc[hart] = entry.pc;
+                            last_retirement_cycle[hart] = cycles;
+                            if (entry.pc == main_pc) begin
+                                main_entries[hart]++;
+                                assert (hart == 0)
+                                else begin
+                                    $fatal(1, "Secondary executes main");
+                                end
+                            end
+                            if (entry.pc == handler_pc) begin
+                                handler_entries[hart]++;
+                                assert (handler_entries[hart] <= wake_sets[hart])
+                                else begin
+                                    $fatal(1, "Handler entry without MSIP set on hart %0d", hart);
+                                end
+                            end
+                            if (entry.rd_write && entry.rd == 2) begin
+                                // Check every SP write from the initial per-hart top.
+                                if (entry.rd_value == STACK_TOP) begin
+                                    stack_installed[hart] = 1;
+                                end
+                                if (stack_installed[hart]) begin
+                                    assert (entry.rd_value <= STACK_TOP && entry.rd_value >= STACK_BOTTOM)
+                                    else begin
+                                        $fatal(1, "Hart %0d stack leaves its region: %08x", hart, entry.rd_value);
+                                    end
+                                end
+                            end
+                            if (entry.halt) begin
+                                halt_cycle[hart] = cycles;
+                            end
                         end
                     end
                 end

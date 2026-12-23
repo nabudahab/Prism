@@ -74,7 +74,7 @@ class SelectedRuntimeTests(unittest.TestCase):
             self.assertIn('.board_n_rst(board_n_rst)', wrapper)
             self.assertIn('.SEPARATE_BOARD_RESET(1)', wrapper)
             top = (selected.generated / 'prism_system.sv').read_text()
-            self.assertIn('.board_n_rst(peripheral_n_rst)', top)
+            self.assertIn(f'.board_n_rst({spec.socs[0].peripheral_clock}_n_rst)', top)
             command = [os.environ.get('VERILATOR', 'verilator'), '--lint-only', '--timing',
                        '-Wno-fatal', '--top-module', 'prism_system', *map(str, selected.sources)]
             result = subprocess.run(command, capture_output=True, text=True)

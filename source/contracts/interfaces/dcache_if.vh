@@ -11,13 +11,13 @@
 // use the probed address and size. probe_address and probe_size are meaningful
 // only with probe_accept; a cache without a store queue may ignore probe_size.
 // While an access is enabled, a probe takes effect only on the edge where that
-// access completes with hit; the cache ignores it on every other edge, so the
-// hart may raise it before it knows whether the access completes. Without an
-// enabled access, a probe takes effect on its edge. Raise probe_accept only with
-// maintenance inactive. A waiting access holds the prepared read snapshot,
-// including while a cache drains its store queue.
-// One hart access is outstanding. Hold access enables and fields through the edge
-// with hit or access_fault. hit completes a load or store, including an
+// access completes with hit or leaves with deferred; the cache ignores it on
+// every other edge, so the hart may raise it before it knows whether the access
+// completes. Without an enabled access, a probe takes effect on its edge. Raise
+// probe_accept only with maintenance inactive. A waiting access holds the
+// prepared read snapshot, including while a cache drains its store queue.
+// One access is on the port. Hold access enables and fields through the edge
+// with hit, access_fault or deferred. hit completes a load or store, including an
 // uncached transaction; read_data is meaningful only with hit. access_fault
 // completes an access with a failed refill or uncached response, and the hart
 // traps instead of retiring it. Completion with hit is a store's commit point.
@@ -26,6 +26,28 @@
 // A store that would enter the queue but whose
 // line is outside installed RAM completes with access_fault instead, without
 // a fabric request.
+// A hart that can take completions out of order holds defer_ready high and gives
+// each access a one-bit access_id that no unfinished access uses. A cache may then
+// answer an access with deferred: it leaves the port, the hart may enable another
+// access on the next cycle, and the deferred one finishes in a later cycle with
+// completion, completion_id and completion_data, or completion_fault in place of
+// data. Up to two accesses are deferred; a completion can share its edge with the
+// answer on the port and is consumed on that edge. Deferred accesses complete in
+// any order, except that an access to the line of an unfinished one completes
+// after it. A deferred store reaches the line at its completion, so the hart
+// forwards its bytes to younger loads or keeps them waiting. Locked accesses are
+// never deferred. Enable maintenance only with no access deferred.
+// A deferring hart may show the access that waits behind the port on next_*,
+// held stable like the port's fields, and never with a locked access. The cache
+// can then answer both in one cycle when one of them hits and the other misses:
+// next_deferred beside the port's hit, the waiting access taking the port's
+// access_id, or next_hit beside the port's deferred, with next_read_data. An
+// answered access leaves; otherwise it moves to the port when the port frees. The
+// access enabled after an answer on next_* may come without its probe, so a cache
+// that gives one does not depend on probes.
+// A cache that answers one access per cycle ties next_hit and next_deferred low.
+// A cache that never defers ties deferred and completion low, and a hart that
+// cannot take them ties defer_ready low.
 // LR, SC and AMO accesses are ordinary reads and writes; an AMO reads a word
 // and then writes it as a separate access. The hart holds the LR reservation
 // and issues an SC write only while it is valid.
@@ -85,6 +107,21 @@ interface dcache_if;
     logic flushed; // Terminal scan completed; sticky until reset, independent of clean_done.
     logic clean;
     logic clean_done;
+    logic defer_ready; // Hart to cache: constant high if the hart takes deferred completions.
+    logic access_id; // Hart to cache: names the access on the port.
+    logic deferred; // Cache to hart: the access leaves the port and completes later.
+    logic completion; // Cache to hart: a deferred access finishes.
+    logic completion_id;
+    logic completion_fault; // It failed; completion_data is meaningless.
+    word_t completion_data; // Low-packed like read_data.
+    logic next_enable; // Hart to cache: next_* shows the access behind the port.
+    logic next_write;
+    word_t next_address;
+    access_size_t next_size;
+    word_t next_write_data;
+    logic next_hit; // Cache to hart: it completes at this edge, ahead of the port's miss.
+    logic next_deferred; // Cache to hart: it misses behind the port's hit and completes later.
+    word_t next_read_data;
     logic probe_accept;
     word_t probe_address;
     access_size_t probe_size; // Size of the probed access.
@@ -93,10 +130,16 @@ interface dcache_if;
     word_t write_data;
     word_t read_data;
     modport hart(output probe_accept, probe_address, probe_size, read_enable, write_enable, lock, size,
-                 address, write_data, halt, clean, input hit, access_fault, read_data, clean_done, flushed,
-                 writeback_failed, writeback_failed_line, lock_wait, snooped, snooped_address);
+                 address, write_data, halt, clean, defer_ready, access_id, next_enable, next_write, next_address,
+                 next_size, next_write_data,
+                 input hit, access_fault, read_data, deferred, completion, completion_id, completion_fault,
+                 completion_data, next_hit, next_deferred, next_read_data, clean_done, flushed, writeback_failed,
+                 writeback_failed_line, lock_wait, snooped, snooped_address);
     modport cache(input probe_accept, probe_address, probe_size, read_enable, write_enable, lock, size,
-                  address, write_data, halt, clean, output hit, access_fault, read_data, flushed, clean_done,
-                  writeback_failed, writeback_failed_line, lock_wait, snooped, snooped_address);
+                  address, write_data, halt, clean, defer_ready, access_id, next_enable, next_write, next_address,
+                  next_size, next_write_data,
+                  output hit, access_fault, read_data, deferred, completion, completion_id, completion_fault,
+                  completion_data, next_hit, next_deferred, next_read_data, flushed, clean_done, writeback_failed,
+                  writeback_failed_line, lock_wait, snooped, snooped_address);
 endinterface
 `endif

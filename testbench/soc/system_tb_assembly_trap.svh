@@ -2,6 +2,9 @@
 // and accepting external MMIO. Check trap and MRET records, firmware signatures
 // and peripheral isolation. RAM_LAT selects memory latency; RESIDENT_BOOT restarts
 // a ROM ABI application. Firmware checks mcause, mepc, mtval and saved registers.
+// The checks read the records, the RAM and halted, so a core may publish a record
+// in a later cycle than the state change it describes, up to the one that raises
+// halted. Only the timeout message reads the core's CSRs and PC.
 // Run: make sim configs/base.toml BENCH=system_tb CASE=trap_ecall_lat1
 `ifdef PRISM_SYSTEM_TRAP
 `ifdef PRISM_TILE_ARRAY
@@ -41,6 +44,9 @@
     int cycles = 0;
     int traps = 0;
     int returns = 0;
+    retirement_t trap_records[$];
+    bit expect_handler = 0;
+    word_t handler_pc;
     int expected_traps;
     int max_cycles = 50000;
     word_t signature;
@@ -62,17 +68,17 @@
         if (!stream) begin
             $fatal(1, "Cannot create trap trace");
         end
-        $fdisplay(stream, "event,cycle,pc,cause,mtval,target");
+        $fdisplay(stream, "event,cycle,pc,cause,target");
         #1;
         n_rst = 0;
         $readmemh(image, ram_words);
         $readmemh(boot, rom_words);
         for (int i = 0; i < RAM_BYTES/8; i++) begin
-            system_tb.assembly_trap.DUT.RAM.memory[i] = {ram_words[2*i+1],ram_words[2*i]};
+            system_tb.assembly_trap.DUT.RAM.memory.storage[i] = {ram_words[2*i+1],ram_words[2*i]};
         end
 
         for (int i = 0; i < BOOT_ROM_BYTES/8; i++) begin
-            system_tb.assembly_trap.DUT.ROM.memory[i] = {rom_words[2*i+1],rom_words[2*i]};
+            system_tb.assembly_trap.DUT.ROM.memory.storage[i] = {rom_words[2*i+1],rom_words[2*i]};
         end
 
         repeat (4) begin
@@ -85,30 +91,40 @@
         retirement_t report;
         #1;
         if (n_rst && !case_done) begin
-            report = system_tb.assembly_trap.DUT.CPU.reports[0].retired[0];
-            if (report.valid && report.trap) begin
-                assert (report.pc == `PRISM_TRAP_CORE.csrfif.mepc_value &&
-                    report.cause == `PRISM_TRAP_CORE.csrFile.state.mcause &&
-                    report.pc_after == `PRISM_TRAP_CORE.pc &&
-                    !report.rd_write && !report.memory_completed && !report.halt)
-                else begin
-                    $fatal(1, "Trap report differs from committed entry at order %0d", report.order);
+            for (int lane = 0; lane < $size(system_tb.assembly_trap.DUT.CPU.reports[0].retired); lane++) begin
+                report = system_tb.assembly_trap.DUT.CPU.reports[0].retired[lane];
+                if (report.valid) begin
+                    saw_rom |= report.pc >= BOOT_ROM_BASE && report.pc < BOOT_ROM_BASE+BOOT_ROM_BYTES;
+                    saw_ram |= report.pc >= RAM_BASE && report.pc < RAM_BASE+RAM_BYTES;
+                    // The event after a trap entry runs at the entry's target.
+                    if (expect_handler) begin
+                        assert (report.pc == handler_pc)
+                        else begin
+                            $fatal(1, "Trap target %08x differs from next event PC %08x", handler_pc, report.pc);
+                        end
+                    end
+                    expect_handler = report.trap;
+                    handler_pc = report.pc_after;
                 end
-                traps++;
-                $fdisplay(stream,"trap,%0d,%08x,%08x,%08x,%08x", cycles,
-                    report.pc, report.cause,
-                    `PRISM_TRAP_CORE.csrFile.state.mtval, report.pc_after);
-                $fflush(stream);
-            end
-            if (report.valid && !report.trap && report.instruction == 32'h30200073) begin // mret
-                returns++;
-                $fdisplay(stream,"mret,%0d,%08x,0,0,%08x", cycles,
-                    report.pc, report.pc_after);
-                $fflush(stream);
+                if (report.valid && report.trap) begin
+                    assert (!report.rd_write && !report.memory_completed && !report.halt)
+                    else begin
+                        $fatal(1, "Trap report has retirement effects at order %0d", report.order);
+                    end
+                    trap_records.push_back(report);
+                    traps++;
+                    $fdisplay(stream,"trap,%0d,%08x,%08x,%08x", cycles,
+                        report.pc, report.cause, report.pc_after);
+                    $fflush(stream);
+                end
+                if (report.valid && !report.trap && report.instruction == 32'h30200073) begin // mret
+                    returns++;
+                    $fdisplay(stream,"mret,%0d,%08x,0,%08x", cycles,
+                        report.pc, report.pc_after);
+                    $fflush(stream);
+                end
             end
             cycles++;
-            saw_rom |= `PRISM_TRAP_CORE.pc >= BOOT_ROM_BASE && `PRISM_TRAP_CORE.pc < BOOT_ROM_BASE+BOOT_ROM_BYTES;
-            saw_ram |= `PRISM_TRAP_CORE.pc >= RAM_BASE && `PRISM_TRAP_CORE.pc < RAM_BASE+RAM_BYTES;
             assert (!system_tb.assembly_trap.mmio.valid)
                 else begin
                     $fatal(1,"Trap test accessed a peripheral (instruction fetch must be rejected)");
@@ -134,6 +150,18 @@
                         $fatal(1,"Assembly failed: traps=%0d returns=%0d expected=%0d", traps, returns, expected_traps);
                     end
 
+                // Both handlers save each handled entry's cause and mepc at
+                // byte 64 + 16 * entry in the signature, in entry order.
+                for (int entry = 0; entry < traps; entry++) begin
+                    int word_index;
+                    word_index = int'((signature - RAM_BASE) / 4) + 16 + 4 * entry;
+                    assert (trap_records[entry].cause == system_tb.assembly_trap.DUT.RAM.inspect_word(word_index) &&
+                        trap_records[entry].pc == system_tb.assembly_trap.DUT.RAM.inspect_word(word_index + 1))
+                    else begin
+                        $fatal(1, "Trap %0d report differs from firmware signature: cause=%08x pc=%08x",
+                            entry, trap_records[entry].cause, trap_records[entry].pc);
+                    end
+                end
                 $fclose(stream);
                 case_done = 1;
                 $display("PASS system_tb CASE=assembly_trap");

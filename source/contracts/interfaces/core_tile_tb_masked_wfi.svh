@@ -6,6 +6,7 @@
 // Run: make sim configs/base.toml BENCH=core_tile_tb CASE=masked_wfi_ordinary
 // Run: make sim verification/configs/singlecycle.toml BENCH=core_tile_tb CASE=masked_wfi_ordinary
 // Run: make sim verification/configs/hazard3.toml BENCH=core_tile_tb CASE=masked_wfi_ordinary
+// Run: make sim verification/configs/qerv.toml BENCH=core_tile_tb CASE=masked_wfi_ordinary
 if (!PROGRAM && (CASE == "" || CASE == "masked_wfi")) begin : masked_wfi
 `ifdef PRISM_HAS_DCACHE
     localparam bit CACHELESS = 0;
@@ -22,7 +23,7 @@ if (!PROGRAM && (CASE == "" || CASE == "masked_wfi")) begin : masked_wfi
     logic timer_irq = 0;
     cache_fabric_if bus();
     coherent_bus_if coherent();
-    datapath_report_if report();
+    datapath_report_if #(.LANES(`PRISM_RETIREMENT_LANES)) report();
     logic halted;
     logic flushed;
     logic [31:0] memory[256]; // 1 KiB; word 64 is RAM_BASE + 0x100
@@ -106,16 +107,19 @@ if (!PROGRAM && (CASE == "" || CASE == "masked_wfi")) begin : masked_wfi
     always @(negedge clk) begin
         if (n_rst) begin
             #2; // falling-edge retirement publication settles
-            if (report.retired[0].valid && report.retired[0].write_mask != 0) begin
-                stores_seen++;
-            end
-            if (report.retired[0].valid && report.retired[0].halt) begin
-                terminals++;
-                assert (report.retired[0].instruction == 32'h10500073 && // wfi at memory[9]
-                    report.retired[0].pc == 32'h80000024 && report.retired[0].pc_after == 32'h80000028 &&
-                    !report.retired[0].rd_write && !report.retired[0].memory_completed)
-                else begin
-                    $fatal(1, "Wrong terminal WFI record");
+            for (int lane = 0; lane < $size(report.retired); lane++) begin
+                automatic datapath_report_pkg::retirement_t entry = report.retired[lane];
+                if (entry.valid && entry.write_mask != 0) begin
+                    stores_seen++;
+                end
+                if (entry.valid && entry.halt) begin
+                    terminals++;
+                    assert (entry.instruction == 32'h10500073 && // wfi at memory[9]
+                        entry.pc == 32'h80000024 && entry.pc_after == 32'h80000028 &&
+                        !entry.rd_write && !entry.memory_completed)
+                    else begin
+                        $fatal(1, "Wrong terminal WFI record");
+                    end
                 end
             end
         end

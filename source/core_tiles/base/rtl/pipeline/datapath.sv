@@ -615,6 +615,7 @@ module datapath #(
     assign memory_trap = exmem_r.valid && exmem_exception.valid;
     assign icache.read_enable  = !front_end_stop && !wfi_hold;
     assign icache.address = {pc[31:2], 2'b00};
+    assign icache.defer_ready = 1'b0;
 
     // ID
     // ID decodes the registered encoding. With C, compressed_control decodes
@@ -764,8 +765,17 @@ module datapath #(
         end
         else begin : word_decode
             assign decode_control = ctif.control;
+            // Low bits other than 2'b11 mark a 16-bit encoding, which is illegal
+            // here. MTVAL reports that encoding without the word's upper half.
+            word_t fault_value;
+            always_comb begin
+                fault_value = ctif.exception_mtval;
+                if (ctif.instruction.raw[1:0] != 2'b11) begin
+                    fault_value[31:16] = '0;
+                end
+            end
             assign decode_fault = '{valid: ctif.exception_valid, cause: ctif.exception_cause,
-                mtval: ctif.exception_mtval};
+                mtval: fault_value};
             assign imm_id = decode_imm;
         end
     endgenerate
@@ -1020,6 +1030,18 @@ module datapath #(
     assign csrfif.writeback_error_hold = (accesses_mwberr(ifid_r) && !fence_pending) ||
         accesses_mwberr(idex_r) || accesses_mwberr(exmem_r) ||
         (accesses_mwberr(memwb_r) && wb_fresh);
+
+    // A set or clear of MCYCLE or MCYCLEH reads as it leaves ID, which it does
+    // in the first cycle without older work, and writes in WB. A carry out of
+    // the low half in between would pair the written half with a later other half.
+    function automatic logic modifies_mcycle(input pipeline_packet_t packet);
+        return packet.valid && packet.instruction.encoding.system.opcode == SYSTEM &&
+            packet.instruction.encoding.system.funct3[1] &&
+            packet.instruction.encoding.system.rs1 != '0 &&
+            packet.instruction.encoding.system.csr inside {CSR_MCYCLE, CSR_MCYCLEH};
+    endfunction
+    assign csrfif.mcycle_hold = (modifies_mcycle(ifid_r) && !decode_csr_wait) ||
+        modifies_mcycle(idex_r) || modifies_mcycle(exmem_r) || (modifies_mcycle(memwb_r) && wb_fresh);
 
     // EX
     // Alignment needs only the low address bits, in parallel with the ALU.
@@ -1291,6 +1313,13 @@ module datapath #(
     assign locked_access_ready = !dcache.lock_wait && !atomic_written;
     assign atomic_hold = atomic_locked && !(atomic_written && dcache.lock_wait);
     assign dcache.lock = atomic_locked;
+    assign dcache.defer_ready = 1'b0;
+    assign dcache.access_id = 1'b0;
+    assign dcache.next_enable = 1'b0;
+    assign dcache.next_write = 1'b0;
+    assign dcache.next_address = '0;
+    assign dcache.next_size = core_memory_pkg::ACCESS_WORD;
+    assign dcache.next_write_data = '0;
     assign dcache.read_enable = memory_enable && exmem_r.control.memory.read &&
         (!amo || (locked_access_ready && !amo_read_done));
     assign dcache.write_enable = memory_enable && exmem_r.control.memory.write &&

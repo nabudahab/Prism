@@ -1,0 +1,4 @@
+name = "minor"
+core = "core.toml"
+instruction_cache = "../../caches/instruction/component.toml"
+data_cache = "../../caches/probed_data/component.toml"

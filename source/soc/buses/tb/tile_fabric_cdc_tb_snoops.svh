@@ -1,12 +1,13 @@
 // Peer snoops against an idle tile, right after a tile completion, against a
 // waiting request the tile keeps, and against a waiting request the tile
-// withdraws or replaces on its answer edge. The fabric model withholds the
+// withdraws or replaces on its answer edge or in the cycle after
+// SNOOP_WRITE_FAILED. The fabric model withholds the
 // tile's completions while hold_requests is set. Checks each answer and line
 // at the fabric, that SNOOP_WRITE_FAILED reaches the tile once after a
 // SNOOP_DIRTY answer, that a completion reaches the tile before a snoop the
 // fabric sent after it, that a kept request completes with its own data,
-// that a replaced upgrade runs as the exclusive read that replaced it and
-// never as an upgrade, and that a withdrawn read never reaches the fabric
+// that a replaced upgrade or write-back runs as the exclusive read that
+// replaced it and never itself, and that a withdrawn read never reaches the fabric
 // again while a later read returns its own data.
 // Run: make sim source/soc/component.toml BENCH=tile_fabric_cdc_tb
 
@@ -49,6 +50,24 @@
             tile_coherent.snoop_response = SNOOP_PENDING;
         endtask
 
+        // The exclusive read of LINE_A that replaces a waiting request is
+        // already presented; run both beats and check that nothing else ran.
+        task automatic finish_replacing_read(input int upgrades_before, input int beats_before);
+            beat_t result;
+            logic error;
+            logic shared;
+            await_completion(1'b0, "replacing read low beat", result, error, shared);
+            check(!error && result == storage[LINE_A[10:3]], "replacing read low beat data");
+            tile_line_open = 1'b1;
+            present(COHERENT_READ_EXCLUSIVE, 1'b1, 1'b0, LINE_A | 32'h8, '0, '1);
+            await_completion(1'b0, "replacing read high beat", result, error, shared);
+            tile_line_open = 1'b0;
+            idle_data();
+            check(!error && result == storage[LINE_A[10:3] | 8'h1], "replacing read high beat data");
+            check(fabric_upgrades == upgrades_before && fabric_beats == beats_before + 2,
+                "replaced request ran at the fabric");
+        endtask
+
         initial begin : stimulus
             snoop_response_t response;
             beat_t [LINE_BEATS-1:0] line;
@@ -58,9 +77,6 @@
             int failures_before;
             int withdrawals;
             int kept;
-            beat_t result;
-            logic error;
-            logic shared;
             withdrawals = 0;
             kept = 0;
             if (selected()) begin
@@ -135,17 +151,46 @@
                         answer_and_present(SNOOP_CLEAN, COHERENT_READ_EXCLUSIVE, 1'b1, LINE_A);
                     join
                     responder_auto = 1'b1;
-                    await_completion(1'b0, "replacing read low beat", result, error, shared);
-                    check(!error && result == storage[LINE_A[10:3]], "replacing read low beat data");
-                    tile_line_open = 1'b1;
-                    present(COHERENT_READ_EXCLUSIVE, 1'b1, 1'b0, LINE_A | 32'h8, '0, '1);
-                    await_completion(1'b0, "replacing read high beat", result, error, shared);
-                    tile_line_open = 1'b0;
-                    idle_data();
-                    check(!error && result == storage[LINE_A[10:3] | 8'h1], "replacing read high beat data");
-                    check(fabric_upgrades == upgrades_before && fabric_beats == beats_before + 2,
-                        "replaced upgrade ran at the fabric");
+                    finish_replacing_read(upgrades_before, beats_before);
                     withdrawals++;
+
+                    // An upgrade (kind 0) or a write-back (kind 1) that the tile
+                    // keeps on its dirty answer and replaces once that line
+                    // failed to reach memory.
+                    for (int kind = 0; kind < 2; kind++) begin
+                        @(negedge clk);
+                        hold_requests = 1'b1;
+                        upgrades_before = fabric_upgrades;
+                        beats_before = fabric_beats;
+                        failures_before = tile_write_failures;
+                        responder_answer = SNOOP_DIRTY;
+                        @(negedge tile_clk);
+                        if (kind == 0) begin
+                            present(COHERENT_UPGRADE, 1'b0, 1'b0, LINE_A, '0, '0);
+                        end
+                        else begin
+                            present(COHERENT_WRITEBACK, 1'b0, 1'b1, LINE_C, '1, '1);
+                        end
+                        fork
+                            begin
+                                await_fabric_request(kind == 0 ? COHERENT_UPGRADE : COHERENT_WRITEBACK,
+                                    kind == 0 ? LINE_A : LINE_C);
+                                peer_snoop(SNOOP_READ, LINE_A, 1'b1, response, line);
+                                check(response == SNOOP_DIRTY, "failed write: lookup answer");
+                                hold_requests = 1'b0;
+                            end
+                            begin
+                                while (tile_write_failures == failures_before) begin
+                                    @(negedge tile_clk);
+                                end
+                                @(negedge tile_clk);
+                                present(COHERENT_READ_EXCLUSIVE, 1'b1, 1'b0, LINE_A, '0, '1);
+                            end
+                        join
+                        finish_replacing_read(upgrades_before, beats_before);
+                        withdrawals++;
+                    end
+                    responder_answer = SNOOP_MISS;
 
                     // A read withdrawn on the answer edge never runs.
                     @(negedge clk);

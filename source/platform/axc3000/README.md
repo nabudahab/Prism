@@ -23,3 +23,10 @@ Pin locations, I/O standards and SDM/power configuration assignments follow Arro
 | `accel_int` | 2 | AK24, AJ25 | 3.3-V LVCMOS |
 | `mkr_d` | 15 | Arduino MKR D0–D14 | 3.3-V LVCMOS |
 | `mkr_ain` | 7 | Arduino MKR A0–A6 | 3.3-V LVCMOS |
+
+LED1 and the RGB channels light when their pin is low, so a GPIO bit of 1 turns its LED off.
+A DIP switch reads 0 in its ON position and 1 when open.
+
+`i2c_scl` and `i2c_sda` reach the accelerometer, an LIS3DH, at 7-bit address `0x18`. Other board
+devices share this bus and acknowledge addresses `0x08`–`0x0e` and `0x48`–`0x4e`. Write only to the
+address of a device you have identified.

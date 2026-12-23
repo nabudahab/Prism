@@ -74,6 +74,7 @@ proc run_synthesis {arguments} {
         puts $handle {set_input_delay 0.0 -clock system_clk [get_ports -nowarn {dbg_addr[*] dbg_write dbg_data_in[*]}]}
         puts $handle {set_output_delay 0.0 -clock system_clk [get_ports -nowarn {dbg_data_out[*] halted}]}
         puts $handle "set prism_cdc_bound $cdc_bound"
+        puts $handle {set prism_mmio_crossing 1}
         puts $handle "source {[file join $script_dir cdc.sdc]}"
     } else {
         puts $handle {set_false_path -from [get_ports {n_rst}]}

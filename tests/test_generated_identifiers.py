@@ -55,6 +55,22 @@ class GeneratedIdentifierTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'unreserved SystemVerilog identifiers'):
                         Layout(path, build_root=root / name)
 
+    def test_instance_names_cannot_generate_a_used_bank_signal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = soc_text(fixture_path('scalar'))
+            anchor = '[peripherals.gpio_a]'
+            self.assertEqual(source.count(anchor), 1)
+            # gives private_clk; uart_source_n_rst twice; machine_timer_irq
+            for name, collision in (('private', 'private_clk'), ('uart_source', 'uart_source_n_rst'),
+                                    ('machine_timer', 'machine_timer_irq')):
+                with self.subTest(name=name):
+                    path = root / 'soc.toml'
+                    path.write_text(source.replace(anchor, f'[peripherals.{name}]\nregion = "gpio_a"\n'
+                                                           'interrupt = "gpio_a"'))
+                    with self.assertRaisesRegex(ValueError, f'collide.*{collision}'):
+                        Layout(path, build_root=root / name)
+
     def test_exported_port_cannot_be_renamed_with_a_design_unit(self):
         source = 'module control; endmodule\nmodule top(input logic control); endmodule\n'
         with self.assertRaisesRegex(ValueError, 'ports collide.*control'):

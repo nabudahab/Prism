@@ -54,8 +54,9 @@
         task automatic expect_byte(input byte unsigned expected);
             int ticks=0;
             byte unsigned got;
-            // 200000 CPU clocks is at least 4 ms, above the ROM's 1 ms receive timeout.
-            while (received.size()==0 && ticks<200000) begin
+            // 1000000 CPU clocks is at least 20 ms, above the ROM's 1 ms receive timeout
+            // and the CRC check that follows the last byte, about 800 clocks per byte on SERV.
+            while (received.size()==0 && ticks<1000000) begin
                 @(negedge clk);
                 ticks++;
             end
@@ -107,7 +108,9 @@
             end
 
             n_rst=1;
-            repeat (1000) begin
+            // The ROM sets the UART divider before it can receive. The wait covers
+            // 400 instructions at 50 clocks each, the pace of a bit-serial core.
+            repeat (20000) begin
                 @(negedge clk);
             end
         endtask
@@ -224,6 +227,6 @@
             $finish;
         end
         initial begin
-            #500000000; // 500 ms of simulated time
+            #1000000000; // 1 s of simulated time
             $fatal(1,"Loader integration timeout");
         end

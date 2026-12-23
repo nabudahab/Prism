@@ -1,0 +1,6 @@
+# configs/duo.toml with the nonblocking data cache in both tiles, so the coherent
+# cases run on two caches that post stores and buffer write-backs.
+# Key reference: docs/manifests.md.
+extends = "../../configs/duo.toml"
+name = "nonblocking"
+tile = "nonblocking/tile.toml"

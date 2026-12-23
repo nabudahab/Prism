@@ -14,7 +14,7 @@ which has two Base cores, for a Nexys Video, runs a blink program on it and adds
 Without a board, [simulate an application](docs/firmware.md#2-simulate-an-application) on the same SoC,
 then [change your hardware](docs/configuration.md) and [check the change](docs/verification.md).
 
-Prism supplies three cores, Base, Singlecycle and Hazard3; [Choose a core](docs/cores.md#choose-a-core) compares them.
+Prism supplies five cores, Base, Singlecycle, Minor, Hazard3 and SERV; [Choose a core](docs/cores.md#choose-a-core) compares them.
 
 ## Documentation
 
@@ -26,11 +26,12 @@ Prism supplies three cores, Base, Singlecycle and Hazard3; [Choose a core](docs/
 | Change hardware, share memory among tiles or compose SoCs | [Configuration](docs/configuration.md) |
 | Understand the build, look up commands or keys | [Build system](docs/build-system.md), [manifest keys](docs/manifests.md) |
 | Understand connections | [Architecture](docs/architecture.md), [interfaces](docs/interfaces.md) |
-| Choose, modify or add a core | [Cores](docs/cores.md), [Hazard3](docs/hazard3.md), [add a core](docs/adding-a-core.md) |
+| Choose, modify or add a core | [Cores](docs/cores.md), [Minor](docs/minor.md), [Hazard3](docs/hazard3.md), [SERV](docs/serv.md), [add a core](docs/adding-a-core.md) |
 | Change memory or a fabric | [Memory](docs/memory.md) |
 | Use built-in peripherals | [Timer, interrupts, GPIO, UART, SPI and PWM](docs/peripherals.md), [onboard buttons](docs/nexys_video_quickstart.md#4-edit-your-hardware) |
 | Use other peripherals | [I2C](docs/i2c.md), [QSPI](docs/qspi.md), [watchdog](docs/watchdog.md), [ADC](docs/adc.md) |
 | Copy RAM and send UART data with DMA | [DMA](docs/dma.md) |
+| Test rays against boxes and triangles in hardware | [RayFlex](docs/rayflex.md) |
 | Add a peripheral | [PWM walkthrough](docs/integration.md) |
 | Build firmware and upload it | [Firmware](docs/firmware.md), [UART upload](docs/uart_upload.md) |
 | Build hardware for a Nexys Video or RealDigital Urbana, or port a board | [FPGA](docs/fpga.md) |
@@ -43,6 +44,8 @@ Prism supplies three cores, Base, Singlecycle and Hazard3; [Choose a core](docs/
 
 Prism is distributed under the terms in [LICENSE](LICENSE).
 [Hazard3](docs/hazard3.md), which Prism fetches as a submodule, keeps its own Apache-2.0 licence.
+[SERV](docs/serv.md), also a submodule, keeps its own ISC licence.
+[RayFlex](docs/rayflex.md#connect-it-to-board-pins), which the build fetches for a SoC that uses it, keeps its own BSD 3-Clause licence.
 The Nexys Video pin constraints keep Digilent's [MIT licence](source/platform/nexys_video/pins/LICENSE).
 The Urbana pin constraints list their RealDigital sources in [their notice](source/platform/urbana/pins/LICENSE).
 The [LiteDRAM integration](source/platform/nexys_video/litedram/README.md)

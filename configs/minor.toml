@@ -1,0 +1,4 @@
+# One-tile Minor SoC on the Base fabric and memory map.
+extends = "base.toml"
+name = "minor"
+tile = "../source/core_tiles/minor/tile.toml"

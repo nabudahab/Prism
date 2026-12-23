@@ -6,6 +6,11 @@
 extern const app_image_t __app_start;
 extern void (*const __external_irq_dispatch_ptr)(uint32_t claim_id);
 
+// The build defines PRISM_BOOT_IRQ_BASE when the SoC installs an interrupt controller.
+#ifdef PRISM_BOOT_IRQ_BASE
+#define IRQ_CONTROLLER ((prism_irq_regs_t *)(uintptr_t)PRISM_BOOT_IRQ_BASE)
+#endif
+
 #ifdef __riscv_32e
 #define IRQ_UPPER_CLOBBERS
 #else
@@ -43,10 +48,10 @@ void trap_handler(uint32_t mcause, uint32_t mepc, uint32_t mtval, uint32_t mhart
                 break;
 
             case IRQ_SOFTWARE: {
-#if PRISM_HAS_IRQ_CONTROLLER
+#ifdef PRISM_BOOT_IRQ_BASE
                 // The MMIO completion and fence acknowledge retained MSIP before
                 // dispatch; the callback also services the direct software IRQ pin.
-                PRISM_IRQ->msip_clear = UINT32_C(1) << mhartid;
+                IRQ_CONTROLLER->msip_clear = UINT32_C(1) << mhartid;
                 fence();
 #endif
                 if (__app_start.magic == APP_MAGIC) {
@@ -56,13 +61,13 @@ void trap_handler(uint32_t mcause, uint32_t mepc, uint32_t mtval, uint32_t mhart
             }
 
             case IRQ_EXTERNAL: {
-#if PRISM_HAS_IRQ_CONTROLLER
-                uint32_t claim_id = PRISM_IRQ->current_irq;
+#ifdef PRISM_BOOT_IRQ_BASE
+                uint32_t claim_id = IRQ_CONTROLLER->current_irq;
                 if (claim_id != 0) {
                     __external_irq_dispatch_ptr(claim_id);
                     // Publish device acknowledgments before releasing the claim.
                     fence();
-                    PRISM_IRQ->current_irq = claim_id;
+                    IRQ_CONTROLLER->current_irq = claim_id;
                 }
 #else
                 // The direct IRQ has no controller claim ID.

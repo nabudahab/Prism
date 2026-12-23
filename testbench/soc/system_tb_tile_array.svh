@@ -1,4 +1,4 @@
-// A coherent CPU with a fetch model and a ROM-backed synthesis top run for 3000 clocks.
+// A coherent CPU with a fetch model and a ROM-backed synthesis top run for 15000 clocks.
 // The CPU's tiles use the clocks TILE_HALF_PS selects; the synthesis top runs on clk.
 // Check fetch progress on each hart, and retirement progress on each hart in
 // PRISM_RETIREMENT_HARTS; a hart without retirement records shows only that it
@@ -51,18 +51,22 @@
                 always @(negedge tile_clk[hart]) begin
                     #1;
                     if (n_rst && !case_done) begin
-                        if (system_tb.directed.tile_array.cpu_dut.reports[hart].retired[0].valid &&
-                            !system_tb.directed.tile_array.cpu_dut.reports[hart].retired[0].trap) begin
-                            cpu_retired[hart]++;
+                        for (int lane = 0; lane < $size(system_tb.directed.tile_array.cpu_dut.reports[hart].retired); lane++) begin
+                            if (system_tb.directed.tile_array.cpu_dut.reports[hart].retired[lane].valid &&
+                                !system_tb.directed.tile_array.cpu_dut.reports[hart].retired[lane].trap) begin
+                                cpu_retired[hart]++;
+                            end
                         end
                     end
                 end
                 always @(negedge clk) begin
                     #1;
                     if (n_rst && !case_done) begin
-                        if (system_tb.directed.tile_array.soc_dut.soc.CPU.reports[hart].retired[0].valid &&
-                            !system_tb.directed.tile_array.soc_dut.soc.CPU.reports[hart].retired[0].trap) begin
-                            soc_retired[hart]++;
+                        for (int lane = 0; lane < $size(system_tb.directed.tile_array.soc_dut.soc.CPU.reports[hart].retired); lane++) begin
+                            if (system_tb.directed.tile_array.soc_dut.soc.CPU.reports[hart].retired[lane].valid &&
+                                !system_tb.directed.tile_array.soc_dut.soc.CPU.reports[hart].retired[lane].trap) begin
+                                soc_retired[hart]++;
+                            end
                         end
                     end
                 end
@@ -101,7 +105,7 @@
                     @(negedge clk);
                 end
                 n_rst = 1;
-                repeat (3000) begin
+                repeat (15000) begin // A bit-serial tile on a slow clock retires about once in 120 clocks.
                     @(negedge clk);
                 end
                 #2;
@@ -122,6 +126,6 @@
                 else begin
                     $fatal(1, "parking loops stopped or wrote memory");
                 end
-                $display("CASE tile_array: %0d cpu/system harts fetch and retire for 3000 clocks", NUM_HARTS);
+                $display("CASE tile_array: %0d cpu/system harts fetch and retire for 15000 clocks", NUM_HARTS);
                 case_done = 1;
             end

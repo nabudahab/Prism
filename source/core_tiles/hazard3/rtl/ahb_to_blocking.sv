@@ -27,7 +27,8 @@
 // the announcement holds only on an edge where no access is active or the
 // active one completes without error. An exclusive that must first take the
 // lock is not announced: it presents read or write unprepared once the lock
-// is granted.
+// is granted. The cache keeps an announcement until the next access starts,
+// so prepare stays low while an exclusive waits for its lock or drains.
 module ahb_to_blocking #(
     parameter bit EXCLUSIVES = 0,
     parameter int HOLD_CYCLES = 0
@@ -133,12 +134,16 @@ module ahb_to_blocking #(
     // A read issues on the edge that accepts its address, which IDLE and
     // ERROR_LAST do at once and ACCESS does on its completion edge. A write
     // issues after WRITE_DATA, so it is announced there from the command.
-    // ERROR_FIRST and WRITE_DATA hold HREADY low and accept no address.
+    // ERROR_FIRST and WRITE_DATA hold HREADY low and accept no address. In
+    // ACCESS an exclusive without its lock presents no access, and a locked
+    // write accepts an address only on the edge that ends its drain.
     // Any lock ends on the edge that accepts an ordinary read, so the read
     // runs unlocked.
     assign read_offered = request.htrans[1] && !request.hwrite && !refused &&
         !(EXCLUSIVES && request.hexcl) &&
-        (state == IDLE || state == ERROR_LAST || state == ACCESS);
+        (state == IDLE || state == ERROR_LAST ||
+            (state == ACCESS && (failed_sc || read || (write && !locked_command) ||
+                (lock_state == LOCK_DRAIN && lock_wait))));
     assign write_staged = state == WRITE_DATA && !failed_sc && (!locked_command || lock_state == LOCK_HELD);
     assign prepare = read_offered || write_staged;
     assign prepare_address = write_staged ? command.haddr : request.haddr;
@@ -184,9 +189,10 @@ module ahb_to_blocking #(
 
     assign accepting=response.hready && request.htrans[1];
     // Only exclusives in installed RAM reach ACCESS, so eligibility depends
-    // on the reservation alone.
+    // on the reservation alone. A snoop on this edge already clears it.
     assign eligible=EXCLUSIVES && request.hexcl && !refused &&
-        (!request.hwrite || (effective_reserved && effective_reservation==request.haddr[31:LINE_W] &&
+        (!request.hwrite || (effective_reserved && !snoop_hits_reservation &&
+        effective_reservation==request.haddr[31:LINE_W] &&
         effective_size==request.hsize && effective_priv==request.hprot[1]));
     assign continues_lock=lock_ready && request.hexcl && request.hwrite &&
         request.haddr==command.haddr && eligible;

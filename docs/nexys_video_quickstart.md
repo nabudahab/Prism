@@ -157,7 +157,7 @@ service, which copies it into RAM, checks its CRC and starts it. Expect these tw
 lines in the output, with the image size in place of `N`:
 
 ```text
-Press CPU_RESETN before upload to enter the boot service. FPGA configuration is unchanged.
+Press the board's reset button before upload to enter the boot service. FPGA configuration is unchanged.
 Uploaded and CRC-verified N bytes; application is starting.
 ```
 

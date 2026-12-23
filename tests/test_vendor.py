@@ -4,11 +4,14 @@ Run: PYTHONPATH=.:verification python3 -m unittest tests.test_vendor
 """
 from contextlib import contextmanager, nullcontext, redirect_stdout
 import io
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
+import tomllib
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -16,10 +19,12 @@ from unittest.mock import Mock, patch
 from scripts import workflow
 from scripts.build import component_tests, implementation, system_tests, test_inventory, vendor
 from scripts.build.components import Components
+from scripts.build.isolation import rename_units
+from scripts.build.layout import Layout
 from scripts.build.system import Clock, SoC, System, SystemLayout
 from scripts.build.system_platform import Board, ClockSource, render_board
 from tests.component_inputs import ComponentFixture
-from tests.soc_inputs import ROOT, fixture_board, fixture_input
+from tests.soc_inputs import ROOT, fixture_board, fixture_input, fixture_path, fixture_tile, soc_text
 
 
 class VendorSourceTests(unittest.TestCase):
@@ -302,7 +307,7 @@ endmodule
                 self.assertNotEqual(implementation.digest(simulate()[1], {}), key)
 
         def synthesis():
-            hardware = SystemLayout(spec, output=output, synthesis=True)
+            hardware = SystemLayout(spec, output=output, synthesis=True, board=board)
             rendered = render_board(hardware, board)
             return hardware, rendered, implementation.digest(rendered['synthesis_inputs'], {})
         hardware, rendered, key = synthesis()
@@ -324,8 +329,6 @@ endmodule
         # The assembly follows the upstream sources in a SoC's compilation order.
         later = assembly.parent / Components().load(assembly)['entrypoints']['soc']['files'][0]
         self.assertTrue(later.resolve().is_relative_to(self.root.resolve()))
-        other = {'checkouts': ('other',)}
-        tree = r'left and right: .*\[vendor\].* must be identical'
         context = 'upstream and Prism sources use macros or headers from each other'
         names = 'Prism and upstream sources declare the same design units: '
         feature = {variant: variant.read_text() + '\n[integration]\ndefines = ["FIXTURE_FEATURE"]\n',
@@ -333,10 +336,6 @@ endmodule
         spaces = self.unit.replace('= 1;', '= ^"A  B";').replace('= `FIXTURE_VALUE ^ `FIXTURE_OPTION;', '= ^"A B";')
         package = '`ifndef NESTED\n`define NESTED\n`define FIXTURE_OPTION 1\npackage upstream_pkg; endpackage\n`endif\n'
         cases = [
-            ('different module', tree, {'unit.sv': 'module upstream_unit(output wire value); endmodule\n'}, {}, other),
-            ('different header', tree, {'headers/params.svh': '`define FIXTURE_VALUE 0\n'}, {}, other),
-            ('different search order', tree, {},
-             {variant: variant.read_text() + 'include_dirs = ["src/rtl/headers", "src/rtl/priority"]\n'}, {}),
             ('Prism macro in one SoC', 'right: ' + context, {}, feature, {}),
             ('Prism macro adds a space to a string', 'right: ' + context, {'unit.sv': spaces}, feature, {}),
             ('Prism header replaces an upstream header', 'left: ' + context, {},
@@ -378,6 +377,268 @@ endmodule
                      self.unit.replace('endmodule', 'initial $display("\xe9");\nendmodule') + '`endif\n')
         with self.subTest('exclusive copies are accepted'), self.changed(component, {'unit.sv': exclusive}):
             SystemLayout(spec, output=self.root / 'exclusive')
+
+    def clashing_trees(self):
+        """Commit two upstream versions that declare the same module, macro, header and package names.
+
+        Version n drives value n + 1. Return the commits, oldest first."""
+        commits = []
+        for index in range(2):
+            for name, text in (
+                    ('headers/params.svh', f'// Header notice {index}\n`define FIXTURE_VALUE {index + 1} // value\n'),
+                    ('unit.sv', f'''// Licence notice {index}
+`include "params.svh"
+`default_nettype none
+package upstream_pkg; localparam int VALUE = `FIXTURE_VALUE; endpackage
+module upstream_leaf(output wire [3:0] upstream_unit);
+    assign upstream_unit = upstream_pkg::VALUE + 0;
+endmodule
+module upstream_unit(output wire [3:0] value);
+    // synthesis translate_off
+    initial $display("upstream_unit");
+    // synthesis translate_on
+`ifdef SYNTHESIS
+    wire [{index}:0] synthesis_only = 0;
+`endif
+    upstream_leaf #() upstream_leaf (.upstream_unit(value)); // same instance and module name
+endmodule
+''')):
+                (self.hdl / name).write_text(text)
+            self.commit(self.upstream, f'Version {index}')
+            commits.append(self.git(self.upstream, 'rev-parse', 'HEAD'))
+        return commits
+
+    def array_tiles(self, commits):
+        """Write one coherent tile per commit, whose core instantiates that commit's upstream_unit."""
+        tile = tomllib.loads(fixture_tile('coherent_pair').read_text())
+        core_path = fixture_tile('coherent_pair', 'core')
+        record = Components().load(core_path)
+        entry = record['entrypoints']['tile']
+        files = [str(core_path.parent / file) for file in entry['files']]
+        tiles = []
+        for index, commit in enumerate(commits):
+            directory = self.root / f'tiles/{index}'
+            directory.mkdir(parents=True)
+            self.install(directory / 'chip')
+            self.git(directory / 'chip', 'checkout', '-q', commit)
+            self.git(self.root, 'add', str(directory / 'chip'))
+            (directory / 'vendored_tile.sv').write_text(f'''`include "cache_fabric_if.vh"
+`include "coherent_bus_if.vh"
+`include "datapath_report_if.vh"
+module vendored_tile #(parameter int CORE_ID = 0, HART_ID = 0, parameter logic [31:0] RESET_PC = 0) (
+    input logic clk, n_rst, soft_irq, timer_irq, external_irq,
+    cache_fabric_if cache_bus, coherent_bus_if.cache coherent, datapath_report_if.producer report,
+    output logic halted, flushed
+);
+    wire [3:0] value;
+    upstream_unit upstream_unit (.value(value));
+    initial $display("%0d", upstream_unit.upstream_leaf.upstream_unit);
+    {entry["top"]} #(.CORE_ID(CORE_ID), .HART_ID(HART_ID), .RESET_PC(RESET_PC)) tile (.*);
+endmodule
+''')
+            (directory / 'core.toml').write_text(f'''extends = {json.dumps(str(core_path))}
+name = "vendored{index}"
+
+[vendor]
+submodule = "chip"
+hdl = "src/rtl"
+files = ["unit.sv"]
+include_dirs = ["headers"]
+
+[entrypoints.tile]
+top = "vendored_tile"
+files = {json.dumps([*files, "vendored_tile.sv"])}
+''')
+            caches = ''.join(f'{key} = {json.dumps(str(fixture_tile("coherent_pair", key)))}\n'
+                             for key in ('instruction_cache', 'data_cache') if tile[key])
+            (directory / 'tile.toml').write_text(f'name = "vendored{index}"\ncore = "core.toml"\n{caches}')
+            tiles.append(directory / 'tile.toml')
+        return tiles
+
+    def array_manifest(self, name, tiles):
+        text, count = re.subn(r'(?m)^(tile|num_tiles|boot_service) = .*\n', '',
+                              soc_text(fixture_path('coherent_pair')))
+        self.assertEqual(count, 3)
+        path = self.root / f'{name}.toml'
+        path.write_text(f'tiles = {json.dumps(list(map(str, tiles)))}\nboot_service = false\n{text}')
+        return path
+
+    def verilate(self, *arguments):
+        result = subprocess.run([os.environ.get('VERILATOR', 'verilator'), '--timing', '-Wno-fatal', '-Wno-WIDTH',
+                                 *map(str, arguments)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def upstream_values(self, sources, include_dirs, units):
+        """Simulate one instance of each unit after sources and return the values that they drive."""
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        instances = ''.join(f'    wire [3:0] value{index};\n    {unit} unit{index} (.value(value{index}));\n'
+                            f'    initial #1 $display("value %0d", value{index});\n'
+                            for index, unit in enumerate(units))
+        # The implicit net compiles only while default_nettype is wire.
+        (directory / 'probe.sv').write_text('module child(input wire a); endmodule\n'
+                                            f'module probe;\n    child implicit (.a(undeclared));\n{instances}endmodule\n')
+        self.verilate('--binary', '--top-module', 'probe', '--Mdir', directory / 'model', '-o', 'simulate',
+                      *['-I' + str(path) for path in include_dirs], *sources, directory / 'probe.sv')
+        output = subprocess.check_output([directory / 'model/simulate'], text=True)
+        return [int(value) for value in re.findall(r'^value (\d+)$', output, re.M)]
+
+    @unittest.skipUnless(shutil.which(os.environ.get('VERILATOR', 'verilator')), 'Verilator unavailable')
+    def test_tile_array_compiles_each_distinct_upstream_tree_once(self):
+        first, second = self.clashing_trees()
+        tiles = self.array_tiles([first, second, first])
+        # Slot 0 has no upstream sources, so the first tree is slot 1's.
+        selected = Layout(self.array_manifest('mixed', [fixture_tile('coherent_pair'), *tiles]),
+                          build_root=self.root / 'mixed')
+        native, renamed = selected.vendor_files
+        self.assertEqual(native, selected.tiles[1].vendor_files[0])
+        pinned = subprocess.check_output(['git', '-C', str(self.upstream), 'show', f'{first}:src/rtl/unit.sv'])
+        self.assertEqual(native.read_bytes(), pinned)
+        self.assertEqual(renamed, selected.generated / 'vendor/vendored1/upstream1.sv')
+        text = renamed.read_text()
+        for line in ('// Licence notice 1', '// Header notice 1', '// synthesis translate_off',
+                     'module prism_upstream1_upstream_unit(output wire [3:0] value);',
+                     'prism_upstream1_upstream_leaf #() upstream_leaf (.upstream_unit(value)); '
+                     '// same instance and module name',
+                     'assign upstream_unit = prism_upstream1_upstream_pkg::VALUE + 0;',
+                     'initial $display("upstream_unit");'):
+            # The file holds a simulation view and a SYNTHESIS view.
+            self.assertEqual(text.count(line), 2, line)
+        self.assertEqual(text.count('synthesis_only'), 1)
+        for slot, prefix in ((1, ''), (2, 'prism_upstream1_'), (3, '')):
+            tile = (selected.generated / f'tile_{slot}.sv').read_text()
+            self.assertEqual(tile.count(f' {prefix}upstream_unit upstream_unit (.value(value));'), 2)
+        for scope in ('cpu', 'soc'):
+            self.assertEqual(selected.synthesis_sources(scope)[:2], [native, renamed])
+        for flags in ((), ('-DSYNTHESIS', '-UVERILATOR')):
+            self.verilate('--lint-only', *flags, *selected.verilator_flags(), '--top-module', 'cpu_synthesis_top',
+                          *selected.synthesis_sources('cpu'))
+        units = ('upstream_unit', 'prism_upstream1_upstream_unit')
+        self.assertEqual(self.upstream_values(selected.vendor_files, selected.vendor_include_dirs, units), [1, 2])
+        with redirect_stdout(io.StringIO()):
+            warnings = test_inventory.report(selected, self.root / 'inventory')
+        for core in ('vendored0', 'vendored1'):
+            self.assertIn(f'WARN no dedicated benches for pinned third-party modules ({core}; 2 modules)', warnings)
+
+        with self.subTest('an upstream module cannot replace a shared memory primitive'):
+            primitive = next(iter(selected.memory_primitives().values()))
+            chip = tiles[1].parent / 'chip'
+            (chip / 'src/rtl/unit.sv').write_text(f'module {primitive}; endmodule\n')
+            self.commit(chip, 'Declare a primitive')
+            self.git(self.root, 'add', str(chip))
+            with self.assertRaisesRegex(ValueError, f'declare the same design units: {primitive}$'):
+                Layout(selected.config_path, build_root=self.root / 'replaced')
+        with self.subTest('slots with one tree share its unmodified copy'):
+            uniform = Layout(self.array_manifest('uniform', tiles[::2]), build_root=self.root / 'uniform')
+            self.assertEqual(uniform.vendor_files, uniform.tiles[0].vendor_files)
+            self.assertEqual(uniform.vendor_files[0].read_bytes(), pinned)
+            self.assertFalse((uniform.generated / 'vendor').exists())
+            self.assertNotIn('prism_upstream', (uniform.generated / 'tile_1.sv').read_text())
+
+    @unittest.skipUnless(shutil.which(os.environ.get('VERILATOR', 'verilator')), 'Verilator unavailable')
+    def test_system_names_each_distinct_upstream_tree_once(self):
+        first, second = self.array_tiles(self.clashing_trees())
+        # The right array numbers the trees in the opposite order to the system.
+        socs = [SoC(name, str(self.array_manifest(name, tiles)), 'cpu', 'cpu')
+                for name, tiles in (('left', (first,)), ('right', (second, first)))]
+        spec = System(tuple(socs), (Clock('cpu'),))
+        expected = {'left': ['', ''], 'right': ['1', '1', '']}
+        for synthesis in (False, True):
+            with self.subTest(synthesis=synthesis):
+                selected = SystemLayout(spec, output=self.root / 'system', synthesis=synthesis)
+                sources = selected.sources[:2]
+                self.assertEqual(sources, [selected.layouts['left'].tiles[0].vendor_files[0],
+                                           selected.generated / 'vendor/vendored1/upstream1.sv'])
+                for name, prefixes in expected.items():
+                    # Slot 0 also appears as the unused native tile that supplies shared types.
+                    isolated = (selected.generated / name / 'isolated.sv').read_text()
+                    self.assertEqual(re.findall(r'\b(?:prism_upstream(\d)_)?upstream_unit upstream_unit ', isolated),
+                                     prefixes)
+                self.assertEqual(sources[1].read_text().count('synthesis_only'), int(synthesis))
+                self.verilate('--lint-only', *(('-DSYNTHESIS',) if synthesis else ()), *selected.verilator_flags(),
+                              '--top-module', 'prism_system', *selected.sources)
+        units = ('upstream_unit', 'prism_upstream1_upstream_unit')
+        self.assertEqual(self.upstream_values(sources, selected.include_dirs, units), [1, 2])
+        with redirect_stdout(io.StringIO()):
+            warnings = test_inventory.report_system(selected, self.root / 'inventory')
+        for index in range(2):
+            self.assertIn('WARN no dedicated benches for pinned third-party modules '
+                          f'(vendored{index}; 2 modules)', warnings)
+
+    @unittest.skipUnless(shutil.which(os.environ.get('VERILATOR', 'verilator')), 'Verilator unavailable')
+    def test_any_difference_between_vendor_inputs_makes_a_second_tree(self):
+        component, spec, _ = self.vendored_system()
+        variant = component / 'variant.toml'
+        other = {'checkouts': ('other',)}
+        cases = [
+            ('module', {'unit.sv': 'module upstream_unit(output wire value); endmodule\n'}, {}, other),
+            ('header', {'headers/params.svh': '`define FIXTURE_VALUE 0\n'}, {}, other),
+            ('search order', {},
+             {variant: variant.read_text() + 'include_dirs = ["src/rtl/headers", "src/rtl/priority"]\n'}, {}),
+        ]
+        for index, (label, upstream, files, options) in enumerate(cases):
+            with self.subTest(label), self.changed(component, upstream, files, **options):
+                selected = SystemLayout(spec, output=self.root / f'system{index}')
+                self.assertEqual(selected.sources[1], selected.generated / 'vendor/variant/upstream1.sv')
+                self.assertIn(' prism_upstream1_upstream_unit native(',
+                              (selected.generated / 'right/isolated.sv').read_text())
+
+    @unittest.skipUnless(shutil.which(os.environ.get('VERILATOR', 'verilator')), 'Verilator unavailable')
+    def test_renamed_copies_keep_comments_and_macros(self):
+        unit = '''// Licence \xe9
+// ASCII box \\
+`define ONE 1 // one
+`define SUM(x, y) (x /* first */ \\
+    + y) // tail \\
+    + `ONE
+/* two
+   lines */
+module upstream_unit(output wire [3:0] value);
+    assign value = `SUM(1 /* argument */, `ONE);
+    initial $display("%s:%0d // `ONE", `__FILE__, `__LINE__);
+endmodule // end
+'''
+        component, spec, _ = self.vendored_system()
+        with self.changed(component, {'unit.sv': unit}, checkouts=('other',)):
+            selected = SystemLayout(spec, output=self.root / 'system')
+            copy = selected.sources[1]
+            content = copy.read_bytes()
+            SystemLayout(spec, output=self.root / 'system')
+            self.assertEqual(copy.read_bytes(), content)
+        text = content.decode('latin-1')
+        for part in ('// Licence \xe9\n', '// ASCII box \\', '/* first */', '/* argument */', '/* two\n   lines */',
+                     'endmodule // end\n', f'{selected.layouts["right"].vendor_root}/src/rtl/unit.sv", 11);',
+                     '"%s:%0d // `ONE"'):
+            self.assertIn(part, re.sub(r'[ \t]+(?=\n)', '', text).replace(',11', ', 11').replace(',  ', ', '))
+        self.assertEqual(self.upstream_values([copy], [], ['prism_upstream1_upstream_unit']), [3])
+
+    def test_renaming_leaves_other_uses_of_a_unit_name(self):
+        source = '''module foo import pkg::*; #(parameter W = 1)(input wire bar, input foo, bus.mp b); // foo
+    bar #(.foo(1)) bar (.foo(foo), .bar(bar.foo));
+    always @(foo or bar) if (foo) bar <= #foo x;
+    assign #foo y = foo;
+    if (x) begin : foo
+        foo foo [1:0] (.*);
+    end : foo
+    bar u ();
+    case (x) 1: foo e (); endcase
+    assign z = c ? foo : \\foo + 8'hfoo + pkg::foo + bus.mp;
+    initial $display("foo");
+endmodule : foo
+'''
+        expected = '''module N_foo import N_pkg::*; #(parameter W = 1)(input wire bar, input foo, N_bus.mp b); // foo
+    N_bar #(.foo(1)) bar (.foo(foo), .bar(bar.foo));
+    always @(foo or bar) if (foo) bar <= #foo x;
+    assign #foo y = foo;
+    if (x) begin : foo
+        N_foo foo [1:0] (.*);
+    end : foo
+    N_bar u ();
+    case (x) 1: N_foo e (); endcase
+    assign z = c ? foo : \\foo + 8'hfoo + N_pkg::foo + bus.mp;
+    initial $display("foo");
+endmodule : N_foo
+'''
+        self.assertEqual(rename_units(source, {name: 'N_' + name for name in ('foo', 'bar', 'pkg', 'bus')}), expected)
 
     def test_rebuild_restores_a_copy_that_differs_only_in_line_endings(self):
         component = self.install_second_core()

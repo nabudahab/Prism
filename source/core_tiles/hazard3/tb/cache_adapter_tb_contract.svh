@@ -422,7 +422,7 @@
             // halfword), trial 2 halfword at +2.
             for (int trial = 0; trial < 3; trial++) begin
                 @(negedge clk);
-                instruction.haddr = memory_map_pkg::BOOT_ROM_BASE + (trial == 0 ? 4 : (trial == 1 ? 6 : 2));
+                instruction.haddr = memory_map_pkg::RAM_BASE + (trial == 0 ? 4 : (trial == 1 ? 6 : 2));
                 instruction.hsize = trial == 0 ? 2 : 1;
                 instruction.htrans = 2'b10;
                 instruction.hexcl = 1'b1;
@@ -432,7 +432,7 @@
                 repeat (3) begin
                     cycle();
                     assert (contract.memory.instruction_read && !instruction_response.hready &&
-                            contract.memory.instruction_address == memory_map_pkg::BOOT_ROM_BASE)
+                            contract.memory.instruction_address == memory_map_pkg::RAM_BASE)
                     else begin
                         $fatal(1, "Instruction address was not held as an aligned beat");
                     end

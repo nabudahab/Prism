@@ -231,19 +231,26 @@ proc set_false_path {args} {
         tiles = [f'system_i/left/system_i/CPU/hart_links[{hart}].crossing.{kind}_sync_reg'
                  for hart in (0, 3) for kind in ('soft_irq', 'timer_irq', 'external_irq', 'halt')]
         cells += [stem + f'[{stage}]' for stem in tiles for stage in (0, 1)]
+        devices = ['system_i/left/system_i/serial/dma_link.irq_sync_reg']
+        cells += [stem + f'[{stage}]' for stem in devices for stage in (0, 1)]
+        requests = [f'system_i/left/system_i/serial/dma_link.request_meta_reg[{line}]' for line in (1, 31)]
+        cells += requests + [cell.replace('request_meta', 'request_sync') for cell in requests]
         cells += ['domain_cpu_release_reg[0]', 'uart/rx_sync_reg[0]',
                   'bridge/request_meta_reg', 'other/interrupt_crossing.external_sync_reg[2]',
                   'other/not_interrupt_crossing.timer_sync_reg[0]']
         result = self.run_helper(cells)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual({line.removeprefix('EXEMPT ') for line in result.stdout.splitlines()
-                          if line.startswith('EXEMPT ')}, {stem + '[0]/D' for stem in stems + tiles} |
-                         {cell + '/D' for cell in software})
+                          if line.startswith('EXEMPT ')}, {stem + '[0]/D' for stem in stems + tiles + devices} |
+                         {cell + '/D' for cell in software + requests})
 
     def test_tile_irq_without_second_stage_fails(self):
-        result = self.run_helper(['CPU/hart_links[1].crossing.timer_irq_sync_reg[0]'])
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Missing second IRQ synchronizer stage', result.stderr)
+        for cell in ('CPU/hart_links[1].crossing.timer_irq_sync_reg[0]', 'serial/dma_link.irq_sync_reg[0]',
+                     'serial/dma_link.request_meta_reg[1]'):
+            with self.subTest(cell=cell):
+                result = self.run_helper([cell])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Missing second IRQ synchronizer stage', result.stderr)
 
     def test_missing_second_stage_or_data_pin_fails_instead_of_widening_scope(self):
         first = 'interrupt_crossing.timer_sync_reg[0]'
@@ -433,6 +440,9 @@ proc set_false_path {args} {lappend ::exceptions [lindex $args end]}
         actual = {line.removeprefix('EXCEPTION ').strip('{}') for line in result.stdout.splitlines()
                   if line.startswith('EXCEPTION ')}
         expected = {f'soc/tile_reset/release_sync_reg[{stage}]/CLR' for stage in range(3)}
+        # The witnesses clear with the board reset, which can release on another clock.
+        expected.update(('soc/tile_reset/observed_reg/CLR', 'soc/tile_reset/released_reg/CLR',
+                         'soc/tile_resets[1].tile_domain.tile_reset/observed_reg/CLR'))
         # A tile on its own clock gets its own leaf and controller witness bit.
         expected.update(f'soc/tile_resets[1].tile_domain.tile_reset/release_sync_reg[{stage}]/CLR'
                         for stage in (0, 2))
@@ -443,6 +453,67 @@ proc set_false_path {args} {lappend ::exceptions [lindex $args end]}
                          'soc/watchdog_application_restart.request_sync_reg[0]/D',
                          'soc/watchdog_application_restart.hold_sync_reg[0]/D'))
         self.assertEqual(actual, expected)
+
+
+@unittest.skipUnless(shutil.which('tclsh'), 'Tcl unavailable')
+class NetlistExportTests(unittest.TestCase):
+    """Check the names in an exported netlist, which a bench compiles beside its own RTL modules."""
+
+    def test_modules_are_prefixed_before_the_netlist_is_written(self):
+        harness = '''
+foreach command {open_checkpoint rename_ref write_sdf write_verilog} {
+    proc $command {args} "puts \\"CALL $command \\$args\\""
+}
+'''
+        for mode, writers in (('functional', ['write_verilog']), ('timing', ['write_sdf', 'write_verilog'])):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / 'export.tcl'
+                path.write_text(f'{harness}set argv [list netlist design.dcp {{{directory}}} wrapper {mode}]\n'
+                                f'source {{{ROOT / "scripts/vivado/gate_level.tcl"}}}\n')
+                result = subprocess.run(['tclsh', str(path)], capture_output=True, text=True, check=True)
+                calls = [line.split()[1:] for line in result.stdout.splitlines() if line.startswith('CALL ')]
+                self.assertEqual([call[0] for call in calls], ['open_checkpoint', 'rename_ref', *writers])
+                self.assertEqual(calls[1][1:], ['-prefix_all', 'netlist_'])
+
+
+@unittest.skipUnless(shutil.which('tclsh'), 'Tcl unavailable')
+class GateLevelBoundaryTests(unittest.TestCase):
+    """Check the clock that times each port of a gate-level simulation wrapper."""
+
+    def test_every_bit_of_a_peripheral_bus_stays_in_the_peripheral_domain(self):
+        # Vivado reports one port object per bit of a bus.
+        harness = '''
+set directions [dict create clk IN n_rst IN {request[0]} IN {request[1]} IN {pads_in[0]} IN {pads_in[1]} IN \\
+    serial_in IN {reply[0]} OUT {pads_out[0]} OUT {pads_out[1]} OUT serial_out OUT]
+proc open_checkpoint {args} {}
+proc read_xdc {args} {}
+proc write_checkpoint {args} {}
+proc get_clocks {args} {return clock}
+proc get_property {property object} {
+    if {$property eq "PERIOD"} {return 10.0}
+    return $object
+}
+proc get_ports {args} {
+    set direction [lindex [lindex $args end] end]
+    return [dict keys [dict filter $::directions value $direction]]
+}
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'constrain.tcl'
+            path.write_text(f'{harness}set argv [list constrain in.dcp {{{directory}/out.dcp}} registered '
+                            '{pads_in pads_out serial_in serial_out}]\n'
+                            f'source {{{ROOT / "scripts/vivado/gate_level.tcl"}}}\n')
+            subprocess.run(['tclsh', str(path)], capture_output=True, text=True, check=True)
+            lines = (Path(directory) / 'gate_level_boundary.xdc').read_text().splitlines()
+        timed = {}
+        for line in lines:
+            if line.startswith('set_') and '-max' in line:
+                words = line.replace('{', ' ').replace('}', ' ').replace('get_ports', ' ').split()
+                timed[words[0], words[2]] = {word for word in words[5:] if word not in ('[', ']')}
+        self.assertEqual(timed, {
+            ('set_input_delay', 'system_clk'): {'request[0]', 'request[1]'},
+            ('set_output_delay', 'system_clk'): {'reply[0]'},
+            ('set_output_delay', 'peripheral_clk'): {'pads_out[0]', 'pads_out[1]', 'serial_out'}})
 
 
 if __name__ == '__main__':

@@ -22,8 +22,11 @@ module cpu_synthesis_top (
     input logic memory_error,
     input logic [63:0] memory_read_data,
     output logic halted, // every hart halted and flushed
-    output logic [`PRISM_NUM_HARTS * $bits(datapath_report_pkg::retirement_t)-1:0] retired
+    output logic [`PRISM_NUM_HARTS * `PRISM_RETIREMENT_LANES * $bits(datapath_report_pkg::retirement_t)-1:0] retired
 );
+    // One hart's report: PRISM_RETIREMENT_LANES records, lane 0 in the low bits.
+    localparam int REPORT_BITS = `PRISM_RETIREMENT_LANES * $bits(datapath_report_pkg::retirement_t);
+
     memory_port_if memory();
     mmio_if masters[1]();
     assign masters[0].clk = clk;
@@ -50,9 +53,8 @@ module cpu_synthesis_top (
     assign memory.error = memory_error;
     assign memory.read_data = memory_read_data;
 
-    // Hart h's retirement batch occupies retired[h*W +: W], W = $bits(retirement_t).
+    // Hart h's report occupies retired[h*REPORT_BITS +: REPORT_BITS].
     for (genvar hart = 0; hart < `PRISM_NUM_HARTS; hart++) begin : observation
-        assign retired[hart * $bits(datapath_report_pkg::retirement_t) +:
-        $bits(datapath_report_pkg::retirement_t)] = processor.reports[hart].retired;
+        assign retired[hart * REPORT_BITS +: REPORT_BITS] = processor.reports[hart].retired;
     end
 endmodule

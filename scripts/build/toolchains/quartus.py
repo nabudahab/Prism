@@ -71,19 +71,20 @@ def _tcl_path_list(paths, *, root=None):
     return ' '.join(items)
 
 
-def write_sources_tcl(layout, hierarchy, directory, *, root=ROOT):
+def write_sources_tcl(layout, hierarchy, directory, *, architecture, root=ROOT):
     """Write sources.tcl for synthesize.tcl using paths relative to ROOT when possible."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
+    sources = layout.synthesis_sources(hierarchy, architecture=architecture)
     text = '\n'.join([
         f'set quartus_top {_tcl(layout.synthesis_top(hierarchy))}',
         f'set quartus_include_dirs [list {_tcl_path_list(layout.include_dirs, root=root)}]',
-        f'set quartus_sources [list {_tcl_path_list(layout.synthesis_sources(hierarchy), root=root)}]',
+        f'set quartus_sources [list {_tcl_path_list(sources, root=root)}]',
     ]) + '\n'
     return write_changed(directory / 'sources.tcl', text)
 
 
-def soc_synthesis(layout, hierarchy, directory, *, part, family, cpu_mhz, threads, goal, run,
+def soc_synthesis(layout, hierarchy, directory, *, part, family, architecture, cpu_mhz, threads, goal, run,
                   generics=(), environ=None):
     """Synthesize one hierarchy of a SoC with Quartus Prime Pro into DIRECTORY, or reuse it."""
     if not family:
@@ -91,11 +92,12 @@ def soc_synthesis(layout, hierarchy, directory, *, part, family, cpu_mhz, thread
     options = implementation.synth_options(goal, STRATEGIES)
     executable = quartus_sh(environ)
     directory = Path(directory)
-    sources_tcl = write_sources_tcl(layout, hierarchy, directory)
+    sources_tcl = write_sources_tcl(layout, hierarchy, directory, architecture=architecture)
     command = [executable, '-t', SYNTHESIS_SCRIPT, part, family, cpu_mhz, threads, directory,
                hierarchy, *options, *generics]
     key = implementation.digest(
-        [*layout.files, *layout.manifests, sources_tcl, PROJECT_SCRIPT, SYNTHESIS_SCRIPT, CDC_SDC, STRATEGIES],
+        [*layout.files, *layout.manifests, *architecture.inputs(), sources_tcl, PROJECT_SCRIPT, SYNTHESIS_SCRIPT,
+         CDC_SDC, STRATEGIES],
         {'hierarchy': hierarchy, 'part': part, 'family': family, 'cpu_mhz': cpu_mhz,
          'options': options, 'generics': list(generics), 'threads': threads,
          'tool': executable_identity(executable, '--version')},
@@ -198,10 +200,12 @@ def export_netlist(project_dir, netlist_dir, snapshot, *, run, environ=None):
 def write_board_timing_sdc(design, directory):
     """Write Quartus-specific board timing exceptions (uncertainty, CDC, reset, UART bridge)."""
     min_period = min(1000.0 / source.mhz for source in design.board.clocks)
+    crossing = int(any(soc.clock != soc.peripheral_clock for soc in design.layout.instances.values()))
     lines = [
         '# Quartus board clock uncertainty, CDC, reset and UART-bridge exceptions.',
         f"set_clock_uncertainty -add -from [get_clocks *] -to [get_clocks *] {design.clock['uncertainty_ns']}",
         f'set prism_cdc_bound {min_period:.3f}',
+        f'set prism_mmio_crossing {crossing}',
         'source ' + _tcl(CDC_SDC),
         'prism_false_path_pins {*domain_*_release[*]|clrn} 1',
     ]
@@ -209,7 +213,7 @@ def write_board_timing_sdc(design, directory):
         lines += [
             'prism_false_path_pins {*_restart_sync[0]|d} 1',
             'prism_false_path_pins {*_cpu_release[*]|clrn} 1',
-            'prism_false_path_pins {*_peripheral_release[*]|clrn} 1',
+            f'prism_false_path_pins {{*_peripheral_release[*]|clrn}} {crossing}',
         ]
         if design.clock.get('reset_release'):
             lines.append('prism_false_path_pins {*_cold_release[*]|clrn} 1')
@@ -303,6 +307,9 @@ class Quartus:
         if any(domain != design.layout.instances[soc].clock
                for soc, domains in design.layout.tile_domains.items() for domain in domains):
             raise ValueError('TOOLCHAIN=quartus rejects cross-domain tile_clocks')
+        if any(domain != design.layout.instances[soc].peripheral_clock
+               for soc, domains in design.layout.device_domains.items() for domain in domains):
+            raise ValueError('TOOLCHAIN=quartus rejects cross-domain device_clocks')
         pads = [port if width == 1 else f'{port}[{bit}]'
                 for port, width in top_ports(design).items() for bit in range(width)]
         locations, standards = _qsf_pin_assignments(design.qsf.read_text())

@@ -13,7 +13,10 @@
 // peripheral bank. clk clocks the fabric and memory; ASYNC_PERIPHERALS selects
 // peripheral_clk for devices. Hart h runs on clk, or with ASYNC_TILES[h] on
 // tile_clk[h] with source reset tile_n_rst[h]; supply both for every such hart,
-// including when its clock equals clk. cpu receives separate tile/fabric
+// including when its clock equals clk. Peripheral bank device d runs on the bank
+// clock, or with ASYNC_DEVICES[d] on private_clk[d] with source reset
+// private_n_rst[d]; the generated bank crosses its registers and interrupt, and
+// its master port crosses below. cpu receives separate tile/fabric
 // resets, per-hart IRQ levels and the peripheral master ports after their
 // clock crossings. Board/bridge resets assert together across the MMIO
 // crossing. The board-domain sequencer snapshots watchdog EXEMPT, resets
@@ -33,12 +36,15 @@ module system #(
     parameter bit ENABLE_MMIO = 0,
     parameter bit ENABLE_SERIAL = 1,
 
-    // With zero, peripherals use clk/n_rst directly. With one, supply both
+    // With zero, peripherals use clk/n_rst behind mmio_register.sv. With one, supply both
     // peripheral clock/reset inputs, including when their clocks equal clk.
     parameter bit ASYNC_PERIPHERALS = 0,
 
     // Harts whose tiles run on tile_clk[h] through a tile_fabric_cdc crossing.
     parameter logic [NUM_HARTS-1:0] ASYNC_TILES = '0,
+
+    // Devices, in bank order, that run on private_clk[d].
+    parameter logic [`PRISM_PERIPHERAL_PORTS-1:0] ASYNC_DEVICES = '0,
     parameter int RAM_LAT = 1,
 
     // Bridge restart opt-in; installed reset sources always enable the ROM overlay.
@@ -51,6 +57,8 @@ module system #(
     input tri0 peripheral_n_rst,
     input tri0 [NUM_HARTS-1:0] tile_clk,
     input tri0 [NUM_HARTS-1:0] tile_n_rst,
+    input tri0 [`PRISM_PERIPHERAL_PORTS-1:0] private_clk,
+    input tri0 [`PRISM_PERIPHERAL_PORTS-1:0] private_n_rst,
     input tri0 board_n_rst,
     memory_port_if.target test_port,
     output logic halted,
@@ -116,11 +124,26 @@ module system #(
     wire peripheral_input_n_rst = ASYNC_PERIPHERALS ? peripheral_n_rst : n_rst;
     wire cause_n_rst = SEPARATE_BOARD_RESET ? board_n_rst : peripheral_input_n_rst;
     wire tile_input_n_rst = &(tile_n_rst | ~ASYNC_TILES);
-    wire sequence_n_rst = cause_n_rst && n_rst && peripheral_input_n_rst && tile_input_n_rst;
+    wire private_input_n_rst = &(private_n_rst | ~ASYNC_DEVICES);
+    wire sequence_n_rst = cause_n_rst && n_rst && peripheral_input_n_rst && tile_input_n_rst &&
+        private_input_n_rst;
+
+    // The sequencer runs on device_clk. With several clocks, the last reset to
+    // release can come from another one.
+    logic sequencer_n_rst;
+    if (ASYNC_PERIPHERALS || ASYNC_TILES != 0 || ASYNC_DEVICES != 0) begin : sequence_crossing
+        soc_reset_leaf sequencer_reset (
+            .clk(device_clk), .source_n_rst(sequence_n_rst), .board_n_rst(sequence_n_rst), .hold_reset(1'b0),
+            .n_rst(sequencer_n_rst), .observed(), .released()
+        );
+    end
+    else begin : sequence_same_clock
+        assign sequencer_n_rst = sequence_n_rst;
+    end
 
     soc_reset_controller #(.BLOCKS(PERIPHERAL_PORTS + 5), .CPU_BLOCKS(CPU_BLOCKS),
         .EXEMPT_WORDS(EXEMPT_WORDS)) soc_reset (
-        .clk(device_clk), .board_n_rst(sequence_n_rst), .request(soc_reset_request),
+        .clk(device_clk), .board_n_rst(sequencer_n_rst), .request(soc_reset_request),
         .exempt(watchdog_exempt), .observed(reset_observed), .released(reset_released),
         .cpu_observed(cpu_observed), .cpu_released(cpu_released),
         .exempt_snapshot(exempt_snapshot), .reset_active(reset_active), .cpu_hold(cpu_hold),
@@ -227,23 +250,17 @@ module system #(
             .peripheral_n_rst(device_n_rst), .peripheral(peripherals));
     end
     else begin : same_clock_peripherals
-        assign peripherals.clk = cpu_mmio.clk;
-        assign peripherals.n_rst = device_n_rst;
-        assign peripherals.valid = cpu_mmio.valid;
-        assign peripherals.write = cpu_mmio.write;
-        assign peripherals.address = cpu_mmio.address;
-        assign peripherals.write_data = cpu_mmio.write_data;
-        assign peripherals.byte_enable = cpu_mmio.byte_enable;
-        assign cpu_mmio.ready = peripherals.ready;
-        assign cpu_mmio.error = peripherals.error;
-        assign cpu_mmio.read_data = peripherals.read_data;
+        // The register stage keeps the fabric's request decode and the devices'
+        // register enables in separate clock cycles.
+        mmio_register stage (.host(cpu_mmio), .n_rst(device_n_rst), .device(peripherals));
     end
 
     // Bus masters in the peripheral bank, such as a DMA, are mmio_if.vh hosts
-    // in the bank's clock domain; the fabric is their device in clk. With no
-    // master the one array element stays idle.
+    // in their device's clock domain; the fabric is their device in clk. With
+    // no master the one array element stays idle.
     localparam int NUM_MASTERS = `PRISM_NUM_MASTERS;
     localparam int MASTER_PORTS = NUM_MASTERS > 0 ? NUM_MASTERS : 1;
+    localparam logic [MASTER_PORTS-1:0][31:0] MASTER_DEVICES = `PRISM_MASTER_DEVICES; // bank index of each master
     mmio_if master_requests[MASTER_PORTS](); // at the peripheral bank
     mmio_if masters[MASTER_PORTS](); // at the fabric
     for (genvar master = 0; master < MASTER_PORTS; master++) begin : master_ports
@@ -259,9 +276,9 @@ module system #(
             assign master_requests[master].error = 1'b0;
             assign master_requests[master].read_data = '0;
         end
-        else if (ASYNC_PERIPHERALS) begin : crossing
+        else if (ASYNC_PERIPHERALS || ASYNC_DEVICES[MASTER_DEVICES[master]]) begin : crossing
             // mmio_cdc names its sides for the MMIO direction. Here the
-            // master in peripheral_clk is the bridge's cpu side and the
+            // master, on its device's clock, is the bridge's cpu side and the
             // fabric in clk is its peripheral side.
             mmio_cdc bridge (.cpu(master_requests[master]), .peripheral_clk(clk),
                 .peripheral_n_rst(fabric_n_rst), .peripheral(masters[master]));
@@ -280,7 +297,9 @@ module system #(
         end
     end
 
-    soc_peripherals #(.NUM_HARTS(NUM_HARTS), .ENABLE_SERIAL(ENABLE_SERIAL), .ENABLE_EXTERNAL(ENABLE_MMIO)) serial (
+    soc_peripherals #(.NUM_HARTS(NUM_HARTS), .ENABLE_SERIAL(ENABLE_SERIAL), .ENABLE_EXTERNAL(ENABLE_MMIO),
+        .ASYNC_DEVICES(ASYNC_DEVICES)) serial (
+        .private_clk(private_clk), .private_n_rst(private_n_rst),
         .machine_software_irq(peripheral_software_irq),
         .board_n_rst(cause_n_rst), .source_n_rst(peripheral_input_n_rst),
         .reset_active(reset_active), .reset_acknowledge(reset_acknowledge),
@@ -329,14 +348,16 @@ module system #(
     // the jump before a slower hart fetches offset 0. Other ROM reads remain
     // unchanged. The fixed offset is asserted by the ROM linker and checked in
     // simulation. RESTART_PC and the overlay state are declared above cpu,
-    // which reports each hart's fetch of the restart entry.
+    // which reports each hart's fetch of the restart entry. n_rst discards an
+    // unfinished restart, so a bridge LOAD enters the loader at offset 0.
     if (`PRISM_HAS_RESET_SOURCE || ENABLE_APP_RESTART) begin : watchdog_application_restart
         (* ASYNC_REG = "TRUE" *) logic [1:0] request_sync;
         (* ASYNC_REG = "TRUE" *) logic [1:0] hold_sync;
         logic [NUM_HARTS-1:0] restart_pending; // hart has not fetched the restart entry since arming
+        wire restart_n_rst = cause_n_rst && n_rst;
         assign restart_redirect_active = |restart_pending;
-        always_ff @(posedge clk or negedge cause_n_rst) begin
-            if (!cause_n_rst) begin
+        always_ff @(posedge clk or negedge restart_n_rst) begin
+            if (!restart_n_rst) begin
                 request_sync <= 2'b00;
                 hold_sync <= 2'b00;
                 restart_pending <= '0;

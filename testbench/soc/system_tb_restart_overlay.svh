@@ -6,8 +6,9 @@
 // targets return the restart jump at offset 0 while restart is active and
 // preserve other offsets; that a test-port read of +0x40 leaves the overlay
 // armed; that the overlay stays armed until every hart has reported its entry
-// fetch, one hart at a time; and that normal ROM data returns when restart is
-// inactive or cleared.
+// fetch, one hart at a time; that normal ROM data returns when restart is
+// inactive or cleared; and that a source reset with the board reset high, as
+// from a UART bridge LOAD, discards an overlay whose restart never ran.
 // Run: make sim configs/base.toml BENCH=system_tb CASE=directed
 
             bit case_done = 0;
@@ -28,6 +29,7 @@
 
             logic clk = 0;
             logic n_rst = 0;
+            logic board_n_rst = 0;
             logic restart_application = 1'b0;
             always #5 clk = !clk;
 
@@ -37,9 +39,10 @@
             assign system_tb.directed.restart_overlay.mmio.error = 1'b1;
             assign system_tb.directed.restart_overlay.mmio.read_data = '0;
 
-            system #(.MEM_INIT_FILE(""), .ENABLE_SERIAL(0), .ENABLE_APP_RESTART(1)) DUT (
+            system #(.MEM_INIT_FILE(""), .ENABLE_SERIAL(0), .ENABLE_APP_RESTART(1),
+                .SEPARATE_BOARD_RESET(1)) DUT (
                 `include "soc_default_connections.vh"
-                .clk(clk), .n_rst(n_rst), .test_port(test_port), .halted(),
+                .clk(clk), .n_rst(n_rst), .board_n_rst(board_n_rst), .test_port(test_port), .halted(),
                 .dbg_addr('0), .dbg_write(1'b0), .dbg_data_in('0), .dbg_data_out(),
                 .mmio(mmio), .RESTART_APPLICATION(restart_application)
             );
@@ -178,6 +181,10 @@
                 force system_tb.directed.restart_overlay.DUT.rom_storageif.error = 1'b0;
                 force system_tb.directed.restart_overlay.DUT.rom_storageif.read_data = FAST_ROM_BEAT_0;
 
+                repeat (4) begin
+                    @(negedge clk);
+                end
+                board_n_rst = 1'b1;
                 reset_dut(1'b1);
                 assert (system_tb.directed.restart_overlay.DUT.restart_redirect_active)
                     else begin
@@ -202,6 +209,19 @@
                         $fatal(1, "FAIL (same-edge normal): restart_redirect_active set without restart");
                     end
                 read_rom_beat(32'h0000_0000, FAST_ROM_BEAT_0, 1, "same-edge normal beat 0");
+
+                // A LOAD reset arrives before any hart fetches the restart entry.
+                reset_dut(1'b1);
+                assert (system_tb.directed.restart_overlay.DUT.restart_redirect_active)
+                    else begin
+                        $fatal(1, "FAIL (interrupted restart): restart_redirect_active did not latch");
+                    end
+                reset_dut(1'b0);
+                assert (!system_tb.directed.restart_overlay.DUT.restart_redirect_active)
+                    else begin
+                        $fatal(1, "FAIL (interrupted restart): overlay survived a reset without restart");
+                    end
+                read_rom_beat(32'h0000_0000, FAST_ROM_BEAT_0, 1, "interrupted restart beat 0");
 
                 // Installed registered (multi-cycle) ROM target with restart active.
                 fast_rom_mode = 1'b0;

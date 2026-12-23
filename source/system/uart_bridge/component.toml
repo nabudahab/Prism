@@ -1,5 +1,6 @@
 # Key reference: docs/manifests.md (paths in component manifests are manifest-relative).
 name = "buffered_uart_bridge"
+dependencies = ["../../memory_primitives/lut_ram/component.toml"]
 files = ["rtl/uart_byte.sv", "rtl/uart_bridge.sv", "../../../testbench/system/uart_bridge_driver.svh"]
 test_dirs = ["tb"]
 include_dirs = ["../../../testbench/system"]

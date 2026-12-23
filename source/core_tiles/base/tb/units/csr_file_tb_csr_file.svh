@@ -3,6 +3,7 @@
 // eligibility, deferred MWBERR records and MWBERR OVERFLOW from a second lost line
 // while VALID is set or on the hold's release edge; a single deferred loss records
 // without OVERFLOW. A low-half counter write on its carry edge leaves the high half unchanged.
+// MCYCLE pauses while mcycle_hold is high.
 // Each software-writable CSR takes only writes to its own address, and a write
 // request without enable changes no CSR or counter increment.
 // Run: make sim source/core_tiles/base/core.toml BENCH=csr_file_tb
@@ -243,6 +244,7 @@
             bus.writeback_error=0;
             bus.writeback_error_line=0;
             bus.writeback_error_hold=0;
+            bus.mcycle_hold=0;
             repeat(2) begin
                 @(posedge clk);
             end
@@ -444,6 +446,21 @@
             read_check(CSR_MWBERR, 32'h4000_8403);
             write_csr(CSR_MWBERR, '0);
             check_write_decode();
+            // The low half stays at its last value while mcycle_hold is high.
+            write_csr(CSR_MCYCLEH, 32'h7);
+            write_csr(CSR_MCYCLE, 32'hffffffff);
+            bus.mcycle_hold = 1'b1;
+            repeat (3) begin
+                @(posedge clk);
+            end
+            #1;
+            read_check(CSR_MCYCLE, 32'hffffffff);
+            read_check(CSR_MCYCLEH, 32'h7);
+            bus.mcycle_hold = 1'b0;
+            @(posedge clk);
+            #1;
+            read_check(CSR_MCYCLE, '0);
+            read_check(CSR_MCYCLEH, 32'h8);
             $display("CSR_CASE|complete|Base CSR read/write, WARL, counter carry/wrap, retirement, 512 interrupt combinations, write decode");
             done = 1'b1;
         end

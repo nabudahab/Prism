@@ -61,11 +61,11 @@ Some choices work only together:
 
 - The `live_data` data cache needs one tile on the direct fabric, because it has
   no [coherent bus](interfaces.md#coherent-bus) port.
-- On `atomic_snoop`, each data cache is `probed_data` or the
+- On `atomic_snoop`, each data cache is `probed_data`, `nonblocking_data` or the
   [uncached transport](glossary.md). Slots may use different cores; with A, each
   slot's core must declare `shared_memory_atomics`, as Base, Singlecycle and
   Hazard3 do.
-- Singlecycle rejects `m`.
+- Singlecycle rejects `m`. Minor rejects `a` and needs `c`.
 - Software for a tile array uses the ISA every slot implements, and the A
   extension only when every slot has it.
 - A bus-master peripheral, such as [DMA](dma.md), needs a fabric with master
@@ -94,10 +94,10 @@ isa = "rv32imac_zicsr_zifencei"
 
 | Letter | Adds | Cores |
 | --- | --- | --- |
-| `m` | Multiply and divide | Base |
+| `m` | Multiply and divide | Base, Minor |
 | `a` | LR.W, SC.W and the AMOs | Base, Singlecycle |
-| `c` | 16-bit compressed encodings | Base, Singlecycle |
-| `e` in place of `i` | Sixteen integer registers instead of 32 | Base, Singlecycle |
+| `c` | 16-bit compressed encodings | Base, Singlecycle, Minor |
+| `e` in place of `i` | Sixteen integer registers instead of 32 | Base, Singlecycle, Minor |
 
 Keep the letters in this order and keep `_zicsr_zifencei`, which adds
 [CSR instructions](https://docs.riscv.org/reference/isa/v20260120/unpriv/zicsr.html#csrinsts)
@@ -390,7 +390,9 @@ the core and its caches. Point it at another supplied tile:
 | --- | --- | --- |
 | `../source/core_tiles/base/tile.toml` | Base | Instruction cache and `probed_data` |
 | `../source/core_tiles/singlecycle/tile.toml` | Singlecycle | Uncached transport on both channels |
+| `../source/core_tiles/minor/tile.toml` | Minor | Instruction cache and `probed_data` |
 | `../source/core_tiles/hazard3/tile.toml` | Hazard3 | Uncached transport on both channels |
+| `../source/core_tiles/serv/tile.toml` | SERV | Uncached transport on both channels |
 
 To use Singlecycle, set in `configs/duo.toml`:
 
@@ -401,6 +403,18 @@ tile = "../source/core_tiles/singlecycle/tile.toml"
 Run the SoC checks. Expect them to pass with two Singlecycle harts and the same
 memories and peripherals. Singlecycle's supplied ISA is `rv32i_zicsr_zifencei`;
 [Choose ISA extensions](#1-choose-isa-extensions) lists the letters it accepts.
+
+To run two Minor harts, replace the `tile` line in `configs/duo.toml` and keep
+`num_tiles = 2` and the `atomic_snoop` fabric.
+
+```toml
+tile = "../source/core_tiles/minor/tile.toml"
+```
+
+Run `make check configs/duo.toml` and `make lint configs/duo.toml`. Expect both to pass.
+The fabric keeps the data caches coherent. Minor lacks the A extension, so use software
+that can synchronize without atomic instructions. [Use Minor](minor.md) covers the
+one-tile `configs/minor.toml` and a shared-memory check for two harts.
 
 To use Hazard3, [install its source](hazard3.md#1-install-the-pinned-source),
 then set these three lines, because Hazard3 needs one tile on the direct fabric:
@@ -415,6 +429,10 @@ Run `make check` and `make lint` on your SoC manifest and expect both to pass.
 The [Hazard3 guide](hazard3.md#2-test-the-connection) tests the adapters and
 simulates an application on `configs/base.toml`. It uses the edits above to
 [build for the board](hazard3.md#4-build-for-the-board).
+
+To use SERV, [install its source](serv.md#1-install-the-pinned-source), then set
+the `tile` line as for Singlecycle, with the SERV tile manifest. The
+[SERV guide](serv.md) tests it and chooses its datapath width.
 
 ### Change caches
 
@@ -444,7 +462,26 @@ core. Every SoC with a Base tile reads this tile manifest, so restore it:
 git restore source/core_tiles/base/tile.toml
 ```
 
-The other supplied data cache, `live_data`, has no coherent bus port, so it needs
+To let a load or store hit during a [posted store refill](memory.md#nonblocking-data-cache),
+change `data_cache` in `source/core_tiles/base/tile.toml`.
+
+```toml
+data_cache = "../../caches/nonblocking_data/component.toml"
+```
+
+```sh
+make check configs/duo.toml
+make lint configs/duo.toml
+make sim source/caches/nonblocking_data/component.toml
+```
+
+Expect both checks and both cache benches to pass. Restore the tile manifest.
+
+```sh
+git restore source/core_tiles/base/tile.toml
+```
+
+The `live_data` cache has no coherent bus port, so it needs
 one tile on the direct fabric. Set this line in the tile manifest:
 
 ```toml
@@ -479,8 +516,8 @@ Cache geometry lives in the `[microarchitecture]` table of the cache's own
 | `STORE_QUEUE_SIZE` | `probed_data` [store queue](memory.md#store-queue) entries; `0` removes the queue | 0–2147483647, 4 |
 
 The `I` settings belong to `source/caches/instruction/component.toml` and the `D`
-settings to `source/caches/live_data/component.toml` and
-`source/caches/probed_data/component.toml`. A miss uses the lowest invalid way first.
+settings to the selected data cache's `component.toml` under `source/caches/`.
+A miss uses the lowest invalid way first.
 [Choose a replacement policy](#choose-a-replacement-policy) for full sets. A line moves as `LINE_BYTES / 8` fabric [beats](glossary.md).
 
 `make check` also rejects these combinations:
@@ -501,6 +538,8 @@ with at least one tag bit at the supplied line size, or the signed RTL parameter
 can represent. Practical sizes are far smaller: cache storage doubles with each
 index bit, and each store-queue entry adds its own registers and address
 comparison, so choose values that your FPGA and simulation host can hold.
+`probed_data` stores its lines in [`lut_ram`](memory.md#use-a-memory-in-your-rtl) while
+sets × `DLINE_BYTES` / 8 is at most 64, as in the supplied cache, and in `block_ram` above that.
 [`make synth`](build-system.md#verbs) reports the utilization of a build.
 
 The supplied benches derive their addresses from the selected geometry.
@@ -680,7 +719,7 @@ The `Generated inputs:` directory's `software-target.json` gives the profile eve
 hart implements, `rv32iac_zicsr_zifencei` here, and `prism_harts.h` gives each
 hart's own profile for [code that runs on one hart](firmware.md#code-for-one-harts-isa).
 Each slot compiles its own copy of its core's Prism sources; slots with the same
-`[vendor]` sources share one unmodified copy of them. Restore Singlecycle's ISA:
+[`[vendor]` sources](manifests.md#core-components) share one copy of them. Restore Singlecycle's ISA:
 
 ```sh
 git restore source/core_tiles/singlecycle/core.toml
@@ -882,6 +921,55 @@ list with the wrong length, or a domain missing from `[clocks]`, fails the check
 The boot service runs on tile 0, so it takes tile 0's clock rate. Every tile
 clock must keep running while the SoC resets.
 
+### Run a device on its own clock
+
+A device can run slower or faster than the other peripherals. Install
+[DMA](dma.md#add-it-to-your-soc-manifest), then add a domain to `[clocks]` in your
+system manifest and name it for the device in `[socs.mcu]`:
+
+```toml
+[clocks]
+cpu = 100
+peripheral = 100
+slow = 50 # Clock for the DMA controller.
+
+[socs.mcu]
+manifest = "duo.toml"
+clock = "cpu"
+peripheral_clock = "peripheral"
+device_clocks = { dma = "slow" } # Every other device stays on peripheral.
+```
+
+Run `make check configs/system.toml`. Expect `PASS check:`. DMA's registers,
+interrupt, request lines and bus master port now cross between `slow` and the rest
+of the SoC, as [Clocks and reset](interfaces.md#clocks-and-reset) lists, so each
+access takes longer. The check rejects a device that has SoC ports, a DMA request
+output or `serial_enable`, and the timer, the interrupt controller and the
+watchdog, because they work in step with the peripheral clock. Every device clock
+must keep running while the SoC resets.
+
+### Share one clock
+
+Domains with the same rate in `[clocks]` become one clock, named after the first
+of them, and the parts on it connect without a clock crossing. When the CPU and
+peripherals share a clock, a [register stage](interfaces.md#mmio-and-clock-crossing)
+adds two clock cycles to each register access, fewer than a crossing adds.
+`make check` prints each merge:
+
+```text
+Clocks: peripheral and cpu have one rate and share the cpu domain
+```
+
+Give the domains different rates to separate them. A SoC with an external
+[memory controller](manifests.md#memory-controllers) takes its CPU clock from the
+controller, so that domain stays separate from a board clock of the same rate.
+To connect the CPU and the peripherals of such a SoC without a crossing, give
+`clock` and `peripheral_clock` the same name, as `configs/system_mig.toml` does.
+
+The fabric, RAM and ROM run on `clock`. To run the cores and the memory at
+different rates, put the memory's rate on `clock` and every tile on another domain
+through `tile_clocks`.
+
 ## 7. Change board pins
 
 Your system manifest routes GPIO A's outputs to the LEDs and its inputs to the
@@ -936,7 +1024,7 @@ recipe's pin lines. Run `make lint configs/system.toml`, then the board build.
 Expect two SoCs, each with two harts and private RAM and peripheral state, sharing
 the CPU clock and the J13 UART. Both instances read `configs/duo.toml`, so an edit to it changes both.
 [Upload to several SoCs](uart_upload.md#3-upload-to-several-socs) sends applications
-through the bridge. Separate CPU clocks need separate names in `[clocks]`. The
+through the bridge. Separate CPU clocks need separate names and rates in `[clocks]`. The
 bridge runs on its targets' peripheral clock, so every target uses the same
 `peripheral_clock` at 100 MHz and has a boot service.
 
@@ -960,7 +1048,7 @@ Use this table after every recipe. Every system that uses your SoC manifest gets
 | After you change | Redo |
 | --- | --- |
 | Core, microarchitecture, cache, hart count (`num_tiles`), [fabric](glossary.md), memory, devices or DMA request routes | Bitstream, programming, SDK export, firmware build and upload |
-| CPU or tile clocks | Bitstream, programming and upload |
+| CPU, tile or device clocks | Bitstream, programming and upload |
 | Board pins | Bitstream, programming and upload |
 | SoC instances or UART routing | Bitstream, programming and upload |
 | Application code | Firmware build and upload |

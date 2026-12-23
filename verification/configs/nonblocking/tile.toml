@@ -1,0 +1,5 @@
+# Base tile with the nonblocking data cache. Key reference: docs/manifests.md.
+name = "base_nonblocking"
+core = "../../../source/core_tiles/base/core.toml"
+instruction_cache = "../../../source/caches/instruction/component.toml"
+data_cache = "../../../source/caches/nonblocking_data/component.toml"

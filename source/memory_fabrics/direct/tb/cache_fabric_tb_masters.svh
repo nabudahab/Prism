@@ -283,7 +283,25 @@
             hold(HELD_DIRTY, LINE_A, 64'h7777, 64'h8888);
             fail_address = LINE_A + 8;
             beats_before = beats.size();
-            master_access(0, 1, LINE_A, 8'hff, 64'h9999, result, failed);
+            fork
+                master_access(0, 1, LINE_A, 8'hff, 64'h9999, result, failed);
+                begin
+                    // The tile withdraws an upgrade of the lost line in the
+                    // cycle after SNOOP_WRITE_FAILED.
+                    wait (coherent.snoop_command != SNOOP_NONE);
+                    @(negedge clk);
+                    coherent.request = COHERENT_UPGRADE;
+                    bus.data_address = LINE_A;
+                    do begin
+                        @(posedge clk);
+                        check(coherent.upgrade_wait, "upgrade granted before the tile handles its lost line");
+                    end while (coherent.snoop_command != SNOOP_WRITE_FAILED);
+                    @(posedge clk);
+                    check(coherent.upgrade_wait, "upgrade granted while the tile handles its lost line");
+                    #1;
+                    coherent.request = COHERENT_NONE;
+                end
+            join
             check(failed && write_failures == 1 && held_state == HELD_INVALID && beats.size() == beats_before + 2 &&
                 beats[beats_before + 1].error && storage[LINE_A[10:3]] == 64'h7777,
                 "rejected drain fails the master beat without running it");
