@@ -243,8 +243,10 @@ def prove(directory, name, sby, environment):
     return status, time.monotonic() - started, details
 
 
-def run(manifest, output, case=None, jobs=None):
-    """Run every check, or only case, which leaves out the retirement lane suffix (_ch<n>)."""
+def run(manifest, output, case=None, jobs=None, shard=(1, 1)):
+    """Run every check, or only case, which leaves out the retirement lane suffix (_ch<n>).
+
+    shard (n, m) runs every m-th check from the n-th, so m machines share one proof."""
     record = Components().load(manifest)
     table = record.get('proof')
     if table is None or record.get('retirement_stream') is not True:
@@ -268,6 +270,8 @@ def run(manifest, output, case=None, jobs=None):
         if case not in known:
             raise ValueError(f'prove: unknown CASE {case}; use one of ' + ', '.join(known))
         names = [name for name in names if re.sub(r'_ch\d+$', '', name) == case]
+    first, step = shard
+    names = names[first - 1::step]
     failed = 0
     pool = ThreadPoolExecutor(jobs or os.cpu_count())
     try:
