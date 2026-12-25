@@ -61,7 +61,7 @@ top = "core_tile"
 files = ["rtl/serv_data_port.sv", "rtl/serv_csr_file.sv", "rtl/serv_hart.sv", "rtl/core_tile.sv"]
 
 # make prove: every check covers this many cycles after reset. A right shift by
-# 31, the slowest instruction, can retire in the last one.
+# 31, the slowest instruction, can retire in cycle 103.
 [proof]
 cycles = 104
 

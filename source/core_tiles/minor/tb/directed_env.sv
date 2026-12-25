@@ -937,7 +937,7 @@ module directed_env #(
     endtask
 
     always @(negedge clk) begin
-        #2; // the falling-edge retirement publication settles
+        #2; // falling-edge updates settle
         if (n_rst) begin
             int count;
             count = 0;

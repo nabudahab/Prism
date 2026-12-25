@@ -100,7 +100,7 @@
 
             for (genvar hart = 0; hart < NUM_HARTS; hart++) begin : retirement_trace_monitor
                 always @(negedge tile_clk[hart]) begin
-                    #1; // After reports that publish on the falling edge settle.
+                    #1; // falling-edge updates settle
                     if (n_rst) begin
                         for (int lane = 0; lane < $size(`PRISM_TRACE_REPORTS[hart].retired); lane++) begin
                             if (`PRISM_TRACE_REPORTS[hart].retired[lane].valid) begin

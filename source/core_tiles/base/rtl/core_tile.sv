@@ -47,7 +47,7 @@ module core_tile #(
     assign flushed = data.flushed && !cache_bus.instruction_read && !cache_bus.data_read && !cache_bus.data_write &&
         coherent.request == coherence_pkg::COHERENT_NONE;
     // The simulation observer publishes one scalar record in lane zero.
-    // Synthesis ties the core's passive report to zero.
+    // A build without PRISM_RETIREMENT_RECORDS ties the core's report to zero.
     always_comb begin
         report.retired = '0;
         report.retired[0] = core.retired;

@@ -14,7 +14,7 @@ from scripts.build import proof
 
 OBJDUMP = os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'objdump'
 # rvfi_testbench signals of a trace: name -> bits of one lane.
-FIELDS = {'valid': 1, 'insn': 32, 'trap': 1, 'pc_rdata': 32, 'pc_wdata': 32, 'rs1_addr': 5, 'rs1_rdata': 32,
+FIELDS = {'valid': 1, 'insn': 32, 'trap': 1, 'intr': 1, 'pc_rdata': 32, 'pc_wdata': 32, 'rs1_addr': 5, 'rs1_rdata': 32,
           'rs2_addr': 5, 'rd_addr': 5, 'rd_wdata': 32, 'mem_addr': 32, 'mem_rmask': 4, 'mem_rdata': 32,
           'mem_wmask': 4, 'mem_wdata': 32}
 # lb x3,1(x1) of a byte 80 at address 1, which the core did not sign-extend.
@@ -86,6 +86,7 @@ class ProofTests(unittest.TestCase):
         self.assertEqual(self.counterexample({**LOAD, 'trap': 1, 'pc_wdata': 0x40}, trap=0, rd_wdata=0xffffff80)[0],
                          '80000000 00108183 x1 = 00000000 -> traps to 00000040')
         self.assertEqual(self.counterexample(LOAD, trap=1)[1], 'The model expects: a trap')
+        self.assertEqual(self.counterexample({**LOAD, 'intr': 1})[0], 'An interrupt enters its handler:')
 
     def test_a_counterexample_ends_at_the_checked_lane(self):
         younger = {'valid': 1, 'insn': 0x13, 'pc_rdata': 0x80000004, 'pc_wdata': 0x80000008}
@@ -104,14 +105,14 @@ class ProofTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
             root = Path(directory)
             (root / 'checks').mkdir()
-            for name in ('checks/genchecks.py', 'sby', 'yosys', 'boolector'):
+            for name in ('checks/genchecks.py', 'sby', 'yosys', 'bitwuzla'):
                 (root / name).touch(mode=0o755)
             relative = root.relative_to(Path.cwd())
             with mock.patch.dict(os.environ, RISCV_FORMAL=str(relative), SBY=str(relative / 'sby'), PATH=''):
                 checkout, sby, environment = proof.tools()
                 self.assertEqual((checkout, sby, environment['PATH']), (root, root / 'sby', f'{root}{os.pathsep}'))
-                (root / 'boolector').unlink()
-                with self.assertRaisesRegex(ValueError, 'put boolector on PATH'):
+                (root / 'bitwuzla').unlink()
+                with self.assertRaisesRegex(ValueError, 'put bitwuzla on PATH'):
                     proof.tools()
 
     def test_a_check_without_an_answer_is_an_error(self):

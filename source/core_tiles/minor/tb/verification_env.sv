@@ -419,7 +419,7 @@ module verification_env #(
     end
 
     always @(negedge clk) begin
-        #2; // the falling-edge retirement publication settles
+        #2; // falling-edge updates settle
         if (n_rst) begin
             cycles++;
             for (int lane = 0; lane < $size(observed.retired); lane++) begin

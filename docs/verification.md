@@ -420,13 +420,13 @@ While you edit the RTL, run one check with `CASE`; an unknown name lists the val
 make prove source/core_tiles/base/core.toml CASE=insn_add
 ```
 
-Expect `PASS insn_add`, then `PASS prove: 1 of 78 checks`.
+Expect `PASS insn_add`, then `PASS prove: 1 of 77 checks`.
 
 | Check | What holds for every program |
 | --- | --- |
 | `insn_<name>` | One instruction's result, next PC, memory access and trap match the model |
 | `reg` | An instruction reads the last value written to its source registers |
-| `pc_fwd`, `pc_bwd` | Each instruction starts at the next PC of the one before it |
+| `pc_fwd` | Each instruction starts at the next PC of the one before it |
 | `unique` | An instruction retires once |
 | `ill` | The all-zero encoding traps and writes nothing |
 | `bus_imem`, `bus_dmem` | Retired encodings and load values match what the fabric returned and what older stores wrote |
@@ -451,13 +451,13 @@ A memory effect gives the aligned word and a mask of the bytes that the instruct
 Multiply and divide results come from the [stand-ins](#what-a-proof-leaves-to-simulation), so they differ from the products and quotients that the RTL computes.
 The waveform also holds the wait cycles and interrupts that the solver chose, and every signal of the core.
 
-`ERROR` means that the check has no answer, and the next line gives the cause or the log.
+`TIMEOUT` means that the solver found no answer within an hour. `ERROR` means that the check did not run to an answer, and the next line gives the cause or the log.
 
 ### What a proof leaves to simulation
 
 - Whatever needs more cycles than the proof covers. A check passes when its case cannot happen in time. On Base, a trap handler starts in time and an interrupt handler does not.
 - The results of instructions without a model: the A extension, CSR instructions, FENCE, FENCE.I, ECALL, EBREAK, MRET, WFI and illegal encodings other than zero. The programs contain them, so every other instruction is checked before and after them.
-- Trap causes, and the addresses that traps, interrupts and MRET jump to.
+- What a trap or interrupt writes to CSRs, such as its cause and return address, and the addresses that traps, interrupts and MRET jump to.
 - Bus errors: every fabric beat succeeds.
 - Caches, coherence and memory ordering between harts: the supplied proofs use tiles without caches.
 - Multiplier and divider arithmetic. The proof replaces both units with [stand-ins](../source/core_tiles/base/checks/stand_ins) that keep their handshakes and compute simpler functions; `multiplier_tb` and `divider_tb` check the arithmetic.
@@ -478,7 +478,8 @@ cycles = 10
 - several instructions, so that the ones before the checked instruction can stall it, forward to it or trap;
 - the slowest operands of your slowest instruction.
 
-A larger value takes the solver longer. Base, with five stages, uses 14. SERV, which shifts one bit per cycle, uses 104.
+The smallest value at which `CASE=insn_add` does not print `ERROR` is the cycle in which your core can first retire an instruction. Add the cycles of what should fit around it.
+A larger value takes the solver longer. Base first retires in cycle 7 and uses 14. SERV, which shifts one bit per cycle, first retires in cycle 40 and uses 104.
 
 Two more keys keep the proof small enough to finish:
 

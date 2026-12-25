@@ -85,8 +85,8 @@ top = "core_tile"
 files = ["../common/rtl/pipeline/units/branch_control.sv", "rtl/pipeline/datapath.sv", "rtl/core_tile.sv"]
 
 # make prove: every check covers this many cycles after reset. The first
-# instruction after a trap can retire in cycle 13, and in an interrupt handler
-# in cycle 19. The solver needs the tile without caches, and multiply and divide
+# instruction after a trap can retire in cycle 12, and in an interrupt handler
+# in cycle 18. The solver needs the tile without caches, and multiply and divide
 # units that compute simpler functions.
 [proof]
 cycles = 14

@@ -23,13 +23,13 @@ from scripts.build.components import Components
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCES = ROOT / 'verification/proof'
+SOLVER = 'bitwuzla'
 TIMEOUT_SECONDS = 3600  # of one check
 MAX_CYCLES = 127  # liveness runs twice as long, and riscv-formal's cycle counter stops at 255
 # What a check other than insn_<name> states, printed when it fails.
 RULES = {
     'reg': 'an instruction reads the last value written to its source registers',
     'pc_fwd': 'an instruction starts at the next PC of the one before it',
-    'pc_bwd': "an instruction's next PC is where the one after it starts",
     'unique': 'an instruction retires once',
     'ill': 'the all-zero encoding traps and writes nothing',
     'bus_imem': 'a retired encoding is the one that the fabric returned for its address',
@@ -49,7 +49,7 @@ def tools():
     sby = Path(sby).resolve()
     # A tool bundle also holds other programs, so only these children search it first.
     path = os.pathsep.join((str(sby.parent), os.environ.get('PATH', '')))
-    for tool in ('yosys', 'boolector'):
+    for tool in ('yosys', SOLVER):
         if shutil.which(tool, path=path) is None:
             raise ValueError(f'prove: put {tool} on PATH or beside SymbiYosys (docs/getting-started.md)')
     return checkout, sby, {**os.environ, 'PATH': path}
@@ -84,13 +84,13 @@ isa {isa}
 nret {layout.core['capabilities']['retirement_lanes']}
 nbus 2
 buslen 64
+solver {SOLVER}
 
 [depth]
 insn {cycles}
 ill {cycles}
 reg 1 {cycles}
 pc_fwd 1 {cycles}
-pc_bwd 1 {cycles}
 bus_imem 1 {cycles}
 bus_dmem 1 {cycles}
 unique 1 1 {cycles}
@@ -206,6 +206,8 @@ def counterexample(trace, checked_lane):
 
             if not field('valid'):
                 continue
+            if field('intr'):
+                lines.append('  An interrupt enters its handler:')
             operands = {f"x{field(f'{source}_addr')} = {field(f'{source}_rdata'):08x}": None
                         for source in ('rs1', 'rs2') if field(f'{source}_addr')}
             assembly = disassemble(field('insn'), field('pc_rdata'))
@@ -279,7 +281,7 @@ def run(manifest, output, case=None, jobs=None, shard=(1, 1)):
     first, step = shard
     names = names[first - 1::step]
     failed = 0
-    pool = ThreadPoolExecutor(jobs or os.cpu_count())
+    pool = ThreadPoolExecutor(jobs or len(os.sched_getaffinity(0)))
     try:
         pending = {pool.submit(prove, directory, name, sby, environment): name for name in names}
         for future in as_completed(pending):

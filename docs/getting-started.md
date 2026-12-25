@@ -117,7 +117,7 @@ that use the tool.
   locates a [riscv-formal](https://github.com/YosysHQ/riscv-formal) checkout at
   the revision that CI pins as `RISCV_FORMAL_REVISION` in
   [its workflow](../.github/workflows/verification.yml). `SBY` names SymbiYosys.
-  Yosys with the yosys-slang plugin and the Boolector solver come from the
+  Yosys with the yosys-slang plugin and the Bitwuzla solver come from the
   directory that holds SymbiYosys or from `PATH`; the
   [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) contains them.
   [Prove a core's instructions](verification.md#prove-a-cores-instructions).
