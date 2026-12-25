@@ -94,6 +94,17 @@ class CIPlanTests(unittest.TestCase):
                 with self.subTest(part=name, path=path):
                     self.assertTrue((ci_plan.ROOT / path).exists())
 
+    def test_proof_shards_reach_the_proof_runner(self):
+        core = 'source/core_tiles/some_core/core.toml'
+        with patch.object(ci_plan.proof, 'run') as run, \
+                patch('sys.argv', ['ci_plan.py', 'prove', core, '--shard', '2/3']):
+            self.assertEqual(ci_plan.main(), 0)
+        self.assertEqual((run.call_args.args[0], run.call_args.kwargs), (Path(core).resolve(), {'shard': (2, 3)}))
+        for arguments in (['prove'], ['list', core], ['run', '--shard', '0/3'], ['run', '--shard', '4/3']):
+            with self.subTest(arguments=arguments), patch('sys.argv', ['ci_plan.py', *arguments]), \
+                    redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                ci_plan.main()
+
     def test_a_planned_run_that_skips_fails(self):
         def result(output):
             class Process:

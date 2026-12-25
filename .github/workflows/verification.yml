@@ -22,18 +22,22 @@ env:
   CCACHE_COMPILERCHECK: content
   CCACHE_MAXSIZE: 800M
   SPIKE_REVISION: 982f078e65ab52d5d9a91248c2178f5399df7783
+  RISCV_FORMAL_REVISION: c992aa61fdfe0846c5ed90324c596202a1c69b76
+  OSS_CAD_SUITE: 2026-11-22
+  OSS_CAD_SUITE_SHA256: 2aad704349a323e3669e3df73ec893d96fd87c1fc7ef70889e0b0c6a841a0097
   APT_PACKAGES: make g++-13 ccache verilator python3-venv tcl curl ca-certificates device-tree-compiler libboost-regex-dev libboost-system-dev
 
 jobs:
   # A push that changes only documentation runs the python group. Any other push
-  # runs every group, and an upstream core or generator only when a path that
-  # tests/ci.toml lists for it changed. A manual run includes all of them.
-  # N/M marks the N-th of M jobs that share one group.
+  # runs every group and proof, and an upstream core or generator only when a path
+  # that tests/ci.toml lists for it changed. A manual run includes all of them.
+  # N/M marks the N-th of M jobs that share one group or proof.
   select:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
       groups: ${{ steps.groups.outputs.groups }}
+      proofs: ${{ steps.groups.outputs.proofs }}
       apt-key: ${{ steps.apt.outputs.key }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,6 +51,7 @@ jobs:
         env:
           GROUPS_ALWAYS: python
           GROUPS_CODE: rtl core-tiles-1/2 core-tiles-2/2 components integration-1/6 integration-2/6 integration-3/6 integration-4/6 integration-5/6 integration-6/6 reference
+          PROOFS: base-1/2 base-2/2 singlecycle-1/1
           BEFORE: ${{ github.event.before }}
         run: |
           case "$GITHUB_EVENT_NAME $GITHUB_REF" in
@@ -59,8 +64,10 @@ jobs:
             [[ -z $base ]] || ! git diff --quiet "$base" HEAD -- "$@"
           }
           groups=$GROUPS_ALWAYS
+          proofs=
           if changed . ':!*.md' ':!docs/'; then
             groups+=" $GROUPS_CODE"
+            proofs=$PROOFS
           fi
           listing='import tomllib
           for name, part in tomllib.load(open("tests/ci.toml", "rb"))["upstream"].items():
@@ -70,11 +77,17 @@ jobs:
             if changed $paths ':!*.md'; then
               for ((job = 1; job <= jobs; job++)); do
                 groups+=" upstream-$name-$job/$jobs"
+                if grep -qs '^\[proof\]' "source/core_tiles/$name/core.toml"; then
+                  proofs+=" $name-$job/$jobs"
+                fi
               done
             fi
           done <<< "$upstream"
           echo "Groups: $groups"
-          echo "groups=$(jq -cn --arg list "$groups" '$list | split(" ")')" >> "$GITHUB_OUTPUT"
+          echo "Proofs: $proofs"
+          for name in groups proofs; do
+            echo "$name=$(jq -cn --arg list "${!name}" '$list | split(" ") - [""]')" >> "$GITHUB_OUTPUT"
+          done
 
       # The runner's Ubuntu mirror sometimes stalls for many minutes. One job
       # downloads the packages that the runner image lacks, and the others install
@@ -511,3 +524,76 @@ jobs:
         with:
           path: build/ccache
           key: ccache-${{ matrix.group }}-${{ github.sha }}-${{ github.run_attempt }}
+
+  # Each proof runs a core's riscv-formal checks. Verilator only derives the
+  # core's ISA from its manifest.
+  prove:
+    name: prove-${{ matrix.proof }}
+    needs: select
+    if: needs.select.outputs.proofs != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        proof: ${{ fromJSON(needs.select.outputs.proofs) }}
+    env:
+      PROOF: ${{ matrix.proof }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize the core's pinned upstream source, if it has one
+        run: git submodule update --init --depth 1 "source/core_tiles/${PROOF%-*}"
+
+      - name: Restore the host packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/apt
+          key: ${{ needs.select.outputs.apt-key }}
+
+      - name: Install host tools
+        run: |
+          sudo apt-get install -y --no-install-recommends ~/apt/*.deb ||
+            { sudo apt-get update && sudo apt-get install -y --no-install-recommends $APT_PACKAGES; }
+
+      # The cache holds the parts of the suite that the proofs use, a fifth of it.
+      # The key's last part numbers that selection of files.
+      - name: Restore SymbiYosys, Yosys and Bitwuzla
+        id: suite
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/oss-cad-suite
+          key: oss-cad-suite-${{ env.OSS_CAD_SUITE_SHA256 }}-1
+
+      - name: Download SymbiYosys, Yosys and Bitwuzla
+        if: steps.suite.outputs.cache-hit != 'true'
+        run: |
+          archive="$RUNNER_TEMP/oss-cad-suite.tgz"
+          curl -fL --retry 3 -o "$archive" "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/$OSS_CAD_SUITE/oss-cad-suite-linux-x64-${OSS_CAD_SUITE//-/}.tgz"
+          sha256sum -c <<< "$OSS_CAD_SUITE_SHA256  $archive"
+          suite=oss-cad-suite
+          tar -xzf "$archive" -C "$HOME" \
+            --exclude="$suite/lib/python2.7" --exclude="$suite/lib/python3.11/test" --exclude="$suite/lib/ghdl" --exclude="$suite/lib/ivl" \
+            --exclude="$suite/lib/libghdl.a" --exclude="$suite/lib/libLLVM*" --exclude="$suite/lib/libgallium*" \
+            "$suite"/{bin,lib,share/yosys} "$suite"/libexec/{sby,python3.11,yosys,yosys-abc,yosys-smtbmc,yosys-witness}
+
+      - name: Save SymbiYosys, Yosys and Bitwuzla
+        if: steps.suite.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/oss-cad-suite
+          key: oss-cad-suite-${{ env.OSS_CAD_SUITE_SHA256 }}-1
+
+      - name: Fetch riscv-formal
+        run: |
+          git init -q "$RUNNER_TEMP/riscv-formal"
+          git -C "$RUNNER_TEMP/riscv-formal" fetch --depth 1 https://github.com/YosysHQ/riscv-formal.git "$RISCV_FORMAL_REVISION"
+          git -C "$RUNNER_TEMP/riscv-formal" checkout --detach FETCH_HEAD
+
+      # The suite's directory stays off PATH, because it holds another Verilator.
+      - name: Prove the core's instructions
+        run: |
+          export RISCV_FORMAL="$RUNNER_TEMP/riscv-formal" SBY="$HOME/oss-cad-suite/bin/sby"
+          python3 tests/ci_plan.py prove "source/core_tiles/${PROOF%-*}/core.toml" --shard "${PROOF##*-}"

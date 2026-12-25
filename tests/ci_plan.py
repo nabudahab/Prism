@@ -1,4 +1,4 @@
-"""Plan and run CI's integration simulations from tests/ci.toml.
+"""Plan and run CI's integration simulations from tests/ci.toml, and its shards of a proof.
 
 A case's covers tags name the parts it checks. The case runs on the first listed
 SoC manifest where it applies, then on a later manifest only when that manifest
@@ -12,6 +12,7 @@ upstream part are placed last, and only --upstream PART lists or runs their case
 Run: PYTHONPATH=.:verification python3 tests/ci_plan.py list
      PYTHONPATH=.:verification python3 tests/ci_plan.py run --shard 1/3 --jobs 4
      PYTHONPATH=.:verification python3 tests/ci_plan.py run --upstream hazard3
+     PYTHONPATH=.:verification python3 tests/ci_plan.py prove source/core_tiles/base/core.toml --shard 1/2
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -25,7 +26,7 @@ import threading
 import time
 import tomllib
 
-from scripts.build import system_tests
+from scripts.build import proof, system_tests
 from scripts.build.bench_bindings import covered_parts
 from scripts.build.bench_cases import available, integration_benches
 from scripts.build.layout import Layout
@@ -173,17 +174,24 @@ def run_all(commands, jobs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    parser.add_argument('action', choices=('list', 'run'))
-    parser.add_argument('--shard', default='1/1', help='N/M runs every M-th planned simulation starting at N')
+    parser.add_argument('action', choices=('list', 'run', 'prove'))
+    parser.add_argument('core', nargs='?', type=Path, help='core manifest that prove checks')
+    parser.add_argument('--shard', default='1/1', help='N/M runs every M-th planned simulation, or check of a proof, starting at N')
     parser.add_argument('--jobs', type=int, default=1, help='manifests to simulate at the same time')
     parser.add_argument('--upstream', choices=tomllib.loads(CI.read_text()).get('upstream', {}),
                         help='run the cases of this upstream part instead of the per-push plan')
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error('--jobs must be at least 1')
+    if (args.action == 'prove') != (args.core is not None):
+        parser.error('prove needs a core manifest, and only prove takes one')
     shard, count = map(int, args.shard.split('/'))
     if not 1 <= shard <= count:
         parser.error('--shard must be N/M with N from 1 to M')
+    if args.action == 'prove':
+        core = args.core.resolve()
+        proof.run(core, ROOT / 'build/proofs' / core.parent.name, shard=(shard, count))
+        return 0
     # Slice the stable plan so CI shards own disjoint command positions.
     commands = [['make', 'sim', str(manifest), f'BENCH={bench}', f'CASE={case}']
                 for manifest, bench, case in plan(args.upstream)][shard - 1::count]
