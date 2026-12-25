@@ -48,6 +48,7 @@ Its planner, `tests/ci_plan.py`, runs each case on the first listed SoC manifest
 On a SoC with external RAM, a bench that sets `runner.external_memory_cases` runs only the cases whose `case` selector it lists.
 It runs the case again on a later manifest only when that manifest installs a different implementation of a part the case covers.
 CI fails its plan when a case applies to no listed manifest, or when a listed manifest adds no run.
+The manifests under `[upstream]` run only when a path listed for that part changes, so run a case that applies only to them yourself.
 Run the new case with `make sim configs/duo.toml CASE=<name>`, or on `configs/base.toml` for a case that needs one [hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts), and expect `PASS <bench> case=<name>`.
 To check its tags, run the same manifest with `COVERS=<tag>` for each tag, and expect that `PASS` line after the part's own checks.
 

@@ -28,14 +28,15 @@ systems = [
 
 # Pinned upstream cores and generators. CI simulates one only when a path listed
 # for it changes: its directory, which holds the pin and Prism's adapter, its own
-# manifests, the contracts its adapter implements, or the script that runs its
-# generator. Documentation in those paths does not count. suites are the
-# component manifests whose benches run; socs join the plan above. jobs is the
-# number of CI jobs that share the part's simulations, and its proof if it has
-# one. paths and suites are relative to the repository root, and socs to this file.
+# manifests and test programs, the contracts its adapter implements, or the
+# script that runs its generator. Documentation in those paths does not count.
+# suites are the component manifests whose benches run; socs join the plan above.
+# jobs is the number of CI jobs that share the part's simulations, and its proof
+# if it has one. paths and suites are relative to the repository root, and socs
+# to this file.
 [upstream.hazard3]
 jobs = 3
-paths = ["source/core_tiles/hazard3", "source/contracts", "verification/configs/hazard3", "verification/configs/hazard3.toml", "verification/configs/hazard3_base.toml", "verification/configs/hazard3_pair.toml"]
+paths = ["source/core_tiles/hazard3", "source/contracts", "verification/configs/hazard3", "verification/configs/hazard3.toml", "verification/configs/hazard3_base.toml", "verification/configs/hazard3_pair.toml", "verification/programs/hazard3_native.c"]
 suites = ["source/core_tiles/hazard3/core.toml"]
 socs = ["../verification/configs/hazard3_base.toml", "../verification/configs/hazard3_pair.toml", "../verification/configs/hazard3.toml"]
 

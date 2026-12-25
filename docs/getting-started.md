@@ -38,8 +38,8 @@ that use the tool.
     [Install PlatformIO Core](https://docs.platformio.org/en/stable/core/installation/index.html).
 - **GNU Make** runs every command. [GNU Make](https://www.gnu.org/software/make/).
 - **Verilator 5.020** checks manifests, elaborates RTL and builds simulations.
-  `check`, `lint`, `sim`, `benchmark`, `synth`, `route`, `gls`, `bitstream`,
-  `sdk` and `editor-sv` use it. Prism builds its benches with Verilator's
+  `check`, `lint`, `sim`, `prove`, `benchmark`, `synth`, `route`, `gls`,
+  `bitstream`, `sdk` and `editor-sv` use it. Prism builds its benches with Verilator's
   `--timing` option. `VERILATOR` names the command; the default is `verilator`.
   CI tests 5.020. [Install Verilator](https://verilator.org/guide/latest/install.html).
   - **A C++20 compiler** builds Verilator's simulation models for `sim` and
@@ -54,7 +54,8 @@ that use the tool.
   [C examples](manifests.md#shared-component-keys) and
   firmware-compiling [runners](test-catalog.md#runners) in a suite, for
   `benchmark`, and for `check`, `lint`, `sim`, `synth`, `route` and
-  `bitstream` on a system manifest whose SoCs have a boot service.
+  `bitstream` on a system manifest whose SoCs have a boot service. `prove`
+  prints a failing program as assembly with it, and as hexadecimal without it.
   `CROSS_COMPILE` selects it ([step 3](#3-set-cross_compile)). CI tests
   15.2.0-1. [Install xPack RISC-V GCC](https://xpack-dev-tools.github.io/riscv-none-elf-gcc-xpack/docs/install/)
   from its [15.2.0-1 release](https://github.com/xpack-dev-tools/riscv-none-elf-gcc-xpack/releases/tag/v15.2.0-1).
