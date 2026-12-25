@@ -35,26 +35,32 @@ def write_trace(path, *lanes, **model):
 
 
 class ProofTests(unittest.TestCase):
-    def configuration(self, isa, cycles=9, stand_ins=Path('/stand_ins')):
+    def configuration(self, isa, cycles=9, stand_ins=None):
         layout = SimpleNamespace(isa=isa, include_dirs=[Path('/rtl')], core={'capabilities': {'retirement_lanes': 2}},
-                                 synthesis_sources=lambda hierarchy: [Path('/rtl/tile.sv')])
+                                 synthesis_sources=lambda hierarchy: [Path('/rtl/divider.sv'), Path('/rtl/tile.sv')])
         return proof.configuration(layout, cycles, stand_ins)
 
-    def test_the_core_supplies_isa_lanes_cycles_and_stand_ins(self):
-        text = self.configuration('rv32imac_zicsr_zifencei')
-        self.assertIn('isa rv32imc\nnret 2\n', text)
+    def test_the_core_supplies_isa_lanes_and_cycles(self):
+        text = self.configuration('rv32iac_zicsr_zifencei')
+        self.assertIn('isa rv32ic\nnret 2\n', text)
         self.assertIn('insn 9\n', text)
         self.assertIn('reg 1 9\n', text)
-        self.assertIn('-I /stand_ins -I /rtl --top rvfi_tile /rtl/tile.sv', text)
+        self.assertIn('-I /rtl --top rvfi_tile /rtl/divider.sv /rtl/tile.sv', text)
+
+    def test_stand_ins_replace_listed_and_included_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'divider.sv').touch()
+            text = self.configuration('rv32im', stand_ins=Path(directory))
+        self.assertIn(f'-I {directory} -I /rtl --top rvfi_tile {directory}/divider.sv /rtl/tile.sv', text)
 
     def test_unique_and_liveness_leave_cycles_after_every_trigger(self):
-        text = self.configuration('rv32i', cycles=9, stand_ins=None)
+        text = self.configuration('rv32i')
         self.assertIn('unique 1 1 9\nliveness 1 1 18\n', text)
         self.assertEqual(text.count('RISCV_FORMAL_TRIG_CYCLE (1 + $anyconst % 6)'), 2)
 
     def test_a_multiplier_needs_stand_ins(self):
         with self.assertRaisesRegex(ValueError, 'needs proof.stand_ins'):
-            self.configuration('rv32im', stand_ins=None)
+            self.configuration('rv32im')
 
     def test_cycles_fit_the_counter_of_riscv_formal(self):
         for cycles in (None, 0, 128, 9.0, True):
@@ -85,6 +91,7 @@ class ProofTests(unittest.TestCase):
         younger = {'valid': 1, 'insn': 0x13, 'pc_rdata': 0x80000004, 'pc_wdata': 0x80000008}
         self.assertEqual(len(self.counterexample(LOAD, younger, checked_lane=0)), 1)
         self.assertEqual(self.counterexample(LOAD, younger, checked_lane=1)[1], '80000004 00000013')
+        self.assertEqual(len(self.counterexample(LOAD, younger, checked_lane=None)), 2)
 
     @unittest.skipUnless(shutil.which(OBJDUMP), 'RISC-V objdump unavailable')
     def test_every_encoding_a_core_can_report_has_a_text(self):
@@ -92,6 +99,34 @@ class ProofTests(unittest.TestCase):
                                (0x12340001, '12340001'), (0xffffffff, 'ffffffff')):
             with self.subTest(encoding=f'{encoding:08x}'):
                 self.assertEqual(proof.disassemble(encoding, 0x80000000), text)
+
+    def test_the_tools_run_from_any_directory(self):
+        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+            root = Path(directory)
+            (root / 'checks').mkdir()
+            for name in ('checks/genchecks.py', 'sby', 'yosys', 'boolector'):
+                (root / name).touch(mode=0o755)
+            relative = root.relative_to(Path.cwd())
+            with mock.patch.dict(os.environ, RISCV_FORMAL=str(relative), SBY=str(relative / 'sby'), PATH=''):
+                checkout, sby, environment = proof.tools()
+                self.assertEqual((checkout, sby, environment['PATH']), (root, root / 'sby', f'{root}{os.pathsep}'))
+                (root / 'boolector').unlink()
+                with self.assertRaisesRegex(ValueError, 'put boolector on PATH'):
+                    proof.tools()
+
+    def test_a_check_without_an_answer_is_an_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sby = root / 'sby'
+            sby.write_text('#!/bin/sh\necho "$TEXT"\nmkdir -p reg_ch0\nprintf "$STATUS" > reg_ch0/status\n')
+            sby.chmod(0o755)
+            for status, text, expected, detail in (
+                    ('PASS 0 1', '', 'PASS', ''), ('', 'killed', 'ERROR', 'Log: '), ('TIMEOUT 8 1', '', 'TIMEOUT', 'Log: '),
+                    ('ERROR 16 1', 'Assumptions are unsatisfiable!', 'ERROR', 'Raise proof.cycles')):
+                with self.subTest(status=status):
+                    result, _, details = proof.prove(root, 'reg_ch0', sby, {**os.environ, 'STATUS': status, 'TEXT': text})
+                    self.assertEqual(result, expected)
+                    self.assertIn(detail, ' '.join(details))
 
     def test_a_manifest_that_cannot_be_proved_is_rejected(self):
         core = {'retirement_stream': True, 'test_tile': 'tile.toml', 'proof': {'cycles': 9}}

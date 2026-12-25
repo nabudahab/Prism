@@ -412,7 +412,7 @@ export RISCV_FORMAL=/path/to/riscv-formal SBY=/path/to/oss-cad-suite/bin/sby
 make prove source/core_tiles/singlecycle/core.toml
 ```
 
-Expect a `PASS` line for each check, then `PASS prove` with the number of checks and cycles.
+Expect a `PASS` line for each check, then `PASS prove:` with the number of checks and cycles.
 `JOBS` limits how many checks run at once.
 While you edit the RTL, run one check with `CASE`; an unknown name lists the valid ones:
 
@@ -420,7 +420,7 @@ While you edit the RTL, run one check with `CASE`; an unknown name lists the val
 make prove source/core_tiles/base/core.toml CASE=insn_add
 ```
 
-Expect `PASS insn_add`, then `PASS prove` for one check.
+Expect `PASS insn_add`, then `PASS prove: 1 of 78 checks`.
 
 | Check | What holds for every program |
 | --- | --- |
@@ -478,14 +478,14 @@ cycles = 10
 - several instructions, so that the ones before the checked instruction can stall it, forward to it or trap;
 - the slowest operands of your slowest instruction.
 
-A larger value takes the solver longer. Base, with five stages, uses 14. SERV, which shifts one bit per cycle, uses 116.
+A larger value takes the solver longer. Base, with five stages, uses 14. SERV, which shifts one bit per cycle, uses 104.
 
 Two more keys keep the proof small enough to finish:
 
 - `tile` names a tile manifest with [uncached transports](glossary.md), for a core whose `test_tile` has caches.
 - `stand_ins` names a directory with replacements for the core's multiplier and divider files. A core with the M extension needs it. Each replacement has the name and the ports of the file it replaces, and returns the function that riscv-formal's models expect, as [Base's](../source/core_tiles/base/checks/stand_ins) do.
 
-Run `make prove` with your core's manifest and expect `PASS prove`.
+Run `make prove` with your core's manifest and expect `PASS prove:`.
 
 ## Measure a benchmark
 

@@ -89,7 +89,7 @@ def _threads(value):
 # name: (meaning shown by help, value check and conversion)
 VARIABLES = {
     'BENCH': ('bench name, SV file or bench-description TOML', _bench),
-    'CASE': ('one applicable case by name, including expanded names', _text),
+    'CASE': ('one applicable case by name, including expanded names, or one check of prove', _text),
     'COVERS': ('part of a SoC to check, named by a covers tag', _text),
     'PROGRAM': ('workload source: RAM-linked C or RAM-linked assembly', _path),
     'IMAGE': ('prepared test image instead of PROGRAM', _path),

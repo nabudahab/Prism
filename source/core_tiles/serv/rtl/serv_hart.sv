@@ -620,17 +620,24 @@ module serv_hart #(
 `ifdef PRISM_RETIREMENT_RECORDS
     logic operand_pass;
 
-    always_ff @(posedge clk) begin : operand_observation
-        if (ibus_ack && !trap) begin
-            operand_pass <= 1'b1;
-        end
-        else if (cpu.cnt_done) begin
+    always_ff @(posedge clk or negedge n_rst) begin : operand_observation
+        if (!n_rst) begin
             operand_pass <= 1'b0;
+            rs1_value <= '0;
+            rs2_value <= '0;
         end
+        else begin
+            if (ibus_ack && !trap) begin
+                operand_pass <= 1'b1;
+            end
+            else if (cpu.cnt_done) begin
+                operand_pass <= 1'b0;
+            end
 
-        if (cpu.cnt_en && operand_pass) begin
-            rs1_value <= {read_stream0, rs1_value[31:W]};
-            rs2_value <= {read_stream1, rs2_value[31:W]};
+            if (cpu.cnt_en && operand_pass) begin
+                rs1_value <= {read_stream0, rs1_value[31:W]};
+                rs2_value <= {read_stream1, rs2_value[31:W]};
+            end
         end
     end
 `else

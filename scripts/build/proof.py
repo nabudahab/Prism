@@ -43,11 +43,12 @@ def tools():
     checkout = Path(os.environ.get('RISCV_FORMAL', '')).expanduser().resolve()
     if not os.environ.get('RISCV_FORMAL') or not (checkout / 'checks/genchecks.py').is_file():
         raise ValueError('prove: set RISCV_FORMAL to a riscv-formal checkout (docs/getting-started.md)')
-    sby = shutil.which(os.environ.get('SBY', 'sby'))
+    sby = shutil.which(os.path.expanduser(os.environ.get('SBY', 'sby')))
     if sby is None:
         raise ValueError('prove: put SymbiYosys on PATH or set SBY (docs/getting-started.md)')
+    sby = Path(sby).resolve()
     # A tool bundle also holds other programs, so only these children search it first.
-    path = os.pathsep.join((str(Path(sby).resolve().parent), os.environ.get('PATH', '')))
+    path = os.pathsep.join((str(sby.parent), os.environ.get('PATH', '')))
     for tool in ('yosys', 'boolector'):
         if shutil.which(tool, path=path) is None:
             raise ValueError(f'prove: put {tool} on PATH or beside SymbiYosys (docs/getting-started.md)')
@@ -69,7 +70,10 @@ def configuration(layout, cycles, stand_ins=None):
         raise ValueError(f'prove: proof.cycles must be an integer from 1 to {MAX_CYCLES}')
     if 'm' in isa and stand_ins is None:
         raise ValueError('prove: a core with the M extension needs proof.stand_ins (docs/verification.md)')
-    sources = [*layout.synthesis_sources('tile'), SOURCES / 'rvfi_tile.sv']
+    # A stand-in replaces a listed source here and an included one through the first -I.
+    replacements = {path.name: path for path in stand_ins.iterdir()} if stand_ins else {}
+    sources = [*(replacements.get(path.name, path) for path in layout.synthesis_sources('tile')),
+               SOURCES / 'rvfi_tile.sv']
     read = ' '.join(['read_slang --single-unit --allow-use-before-declare -D PRISM_RETIREMENT_RECORDS',
                      *(f'-I {path}' for path in filter(None, (stand_ins, *layout.include_dirs))),
                      '--top rvfi_tile', *map(str, sources)])
@@ -185,9 +189,9 @@ def effects(field):
 
 
 def counterexample(trace, checked_lane):
-    """List a trace's instructions up to the checked one with operands and effects.
+    """List a trace's instructions with operands and effects, then the model's answer if the check has one.
 
-    The model's answer follows if the check has one."""
+    The list ends at the last instruction of checked_lane, or holds every lane for None."""
     lines, end, answer = [], 0, []
     for values in trace_cycles(trace):
         lanes = len(values['rvfi_valid'])
@@ -207,7 +211,7 @@ def counterexample(trace, checked_lane):
             assembly = disassemble(field('insn'), field('pc_rdata'))
             summary = ' '.join(filter(None, (', '.join(operands), effects(field) and '-> ' + effects(field))))
             lines.append(f"  {field('pc_rdata'):08x}  {assembly:<28}  {summary}".rstrip())
-            if lane == checked_lane:
+            if checked_lane in (lane, None):
                 end = len(lines)
                 if 'spec_trap' in values:
                     text = 'a trap' if expected('trap') else effects(expected) or 'no effect'
@@ -234,8 +238,9 @@ def prove(directory, name, sby, environment):
     elif status == 'FAIL' and trace.is_file():
         check, lane = name.rsplit('_ch', 1)
         rule = RULES.get(check, 'the core and the model agree on this instruction')
-        details = [f'  Rule: {rule}. This program breaks it:', *counterexample(trace, int(lane)),
-                   f'  Waveform: {trace}']
+        # Any lane can hold the second or the missing retirement of these two.
+        lane = None if check in ('unique', 'liveness') else int(lane)
+        details = [f'  Rule: {rule}. This program breaks it:', *counterexample(trace, lane), f'  Waveform: {trace}']
     elif 'Assumptions are unsatisfiable' in log.read_text():
         details = ['  The checked instruction cannot retire this soon after reset. Raise proof.cycles.']
     else:
@@ -253,9 +258,9 @@ def run(manifest, output, case=None, jobs=None, shard=(1, 1)):
         raise ValueError(f'{manifest}: make prove needs a core with a [proof] table and retirement_stream = true '
                          '(docs/verification.md)')
     tile = table.get('tile', record.get('test_tile'))
-    if tile is None:
+    if not tile:
         raise ValueError(f'{manifest}: make prove needs proof.tile or test_tile')
-    stand_ins = (Path(manifest).parent / table['stand_ins']).resolve() if 'stand_ins' in table else None
+    stand_ins = (Path(manifest).parent / table['stand_ins']).resolve() if table.get('stand_ins') else None
     if stand_ins is not None and not stand_ins.is_dir():
         raise ValueError(f'{manifest}: proof.stand_ins is not a directory: {stand_ins}')
     checkout, sby, environment = tools()
@@ -265,6 +270,7 @@ def run(manifest, output, case=None, jobs=None, shard=(1, 1)):
         raise ValueError('prove: ' + '; '.join(skipped))
     directory = generate(configuration(layout, table.get('cycles'), stand_ins), checkout, output)
     names = sorted(path.stem for path in directory.glob('*.sby'))
+    total = len(names)
     known = sorted({re.sub(r'_ch\d+$', '', name) for name in names})
     if case is not None:
         if case not in known:
@@ -287,4 +293,4 @@ def run(manifest, output, case=None, jobs=None, shard=(1, 1)):
         pool.shutdown(cancel_futures=True)  # Ctrl-C starts no further check
     if failed:
         raise RuntimeError(f'prove: {failed} of {len(names)} checks did not pass')
-    print(f'PASS prove: {len(names)} checks, {table["cycles"]} cycles after reset: {manifest}', flush=True)
+    print(f'PASS prove: {len(names)} of {total} checks, {table["cycles"]} cycles after reset: {manifest}', flush=True)
