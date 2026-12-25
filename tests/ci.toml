@@ -9,6 +9,7 @@ socs = [
     "../verification/configs/mixed_cache.toml",
     "../verification/configs/nonblocking.toml",
     "../verification/configs/heterogeneous.toml",
+    "../verification/configs/hazard3_base.toml",
     "../verification/configs/hazard3_pair.toml",
     "../verification/configs/base_peripherals.toml",
     "../verification/configs/base_dma.toml",

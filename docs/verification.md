@@ -191,9 +191,10 @@ Case names choose RAM latency 2 or 7 and seed 1, 17 or 103. For another seed, [c
 
 `configs/duo.toml` has two Base tiles with caches on the coherent `atomic_snoop` fabric.
 Its suite runs the programs below as the `coherent_*` [SoC cases](test-catalog.md#soc-cases). They use `RAM_LAT = 3` with the peripherals on their own clock, except `coherent_atomics_ram1_async0`, which repeats the atomics program with `RAM_LAT = 1` and the peripherals on the CPU clock. `CASE` runs one alone; a bench description runs a program at the RAM latency and clock mode you choose.
-`verification/configs/hazard3_pair.toml` has two cached Hazard3 tiles, and
-`verification/configs/heterogeneous.toml` has a Base, a Singlecycle and a Hazard3
-tile; their suites run the same programs with the profile every hart implements.
+`verification/configs/hazard3_pair.toml` has two cached Hazard3 tiles,
+`verification/configs/hazard3_base.toml` adds a Base tile to them, and
+`verification/configs/heterogeneous.toml` has a Base and a Singlecycle tile;
+their suites run the same programs with the profile every hart implements.
 These programs check their own results. On tiles that all publish retirement records, such as Base, `coherent_parallel`, `coherent_atomics`, `coherent_atomics_tile_clocks` and `coherent_litmus` also boot Spike from the boot service and compare every hart's retirement records and final RAM against the memory model ([Compare several harts with Spike](#compare-several-harts-with-spike)).
 
 ### Two-hart shared-memory program

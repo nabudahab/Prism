@@ -12,6 +12,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import tomllib
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -20,7 +21,7 @@ from scripts import gate_level
 from scripts.build import implementation, layout as layout_module
 from scripts.build.memory_primitives import Architecture, Undeclared
 from scripts.build.soc import gls_peripheral_outputs
-from tests.soc_inputs import copy_configs, fixture_input, fixture_path, soc_text
+from tests.soc_inputs import copy_configs, fixture_input, fixture_path, fixture_tile, soc_text
 from tests.source_gate import require_socs
 from scripts.build.layout import Layout
 
@@ -388,10 +389,18 @@ class SelectionTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('verilator'), 'Verilator unavailable')
     def test_mixed_core_tile_array_skips_all_suite_cases_when_no_ram_case_applies(self):
-        require_socs(fixture_path('mixed_cores'))
+        require_socs(fixture_path('mixed_cores'), fixture_path('upstream'))
+        # The mixed cores share no M extension, and the added one has no
+        # retirement stream, so every RAM case lacks something it needs.
+        mixed_cores = Path(fixture_path('mixed_cores'))
+        tiles = [str((mixed_cores.parent / tile).resolve()) for tile in tomllib.loads(mixed_cores.read_text())['tiles']]
+        tiles.append(str(fixture_tile('upstream')))
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            mixed = Layout(fixture_path('mixed_cores'), build_root=root / 'mixed')
+            manifest = root / 'mixed.toml'
+            manifest.write_text(f"extends = {json.dumps(str(mixed_cores))}\n"
+                                f'name = "mixed"\ntiles = {json.dumps(tiles)}\n')
+            mixed = Layout(manifest, build_root=root / 'mixed')
             mixed_suite = gate_level.run(mixed, None, root / 'mixed-suite',
                                          mode="functional", cpu_mhz=100, part="test")
             self.assertTrue(mixed_suite)

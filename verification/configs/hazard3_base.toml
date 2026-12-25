@@ -1,0 +1,7 @@
+# configs/duo.toml with two Hazard3 tiles and a Base tile sharing coherent
+# memory: slot n is hart n. Software built for the SoC uses the ISA profile both
+# cores implement, RV32IMAC; prism_harts.h gives each hart's own profile.
+# Key reference: docs/manifests.md.
+extends = "../../configs/duo.toml"
+name = "hazard3_base"
+tiles = ["hazard3/tile.toml", "hazard3/tile.toml", "../../source/core_tiles/base/tile.toml"]
