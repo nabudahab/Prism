@@ -39,7 +39,7 @@ RULES = {
 
 
 def tools():
-    """Return the riscv-formal checkout and an environment whose PATH finds SymbiYosys first."""
+    """Return the riscv-formal checkout, SymbiYosys and an environment whose PATH finds its tools first."""
     checkout = Path(os.environ.get('RISCV_FORMAL', '')).expanduser().resolve()
     if not os.environ.get('RISCV_FORMAL') or not (checkout / 'checks/genchecks.py').is_file():
         raise ValueError('prove: set RISCV_FORMAL to a riscv-formal checkout (docs/getting-started.md)')
@@ -48,7 +48,10 @@ def tools():
         raise ValueError('prove: put SymbiYosys on PATH or set SBY (docs/getting-started.md)')
     # A tool bundle also holds other programs, so only these children search it first.
     path = os.pathsep.join((str(Path(sby).resolve().parent), os.environ.get('PATH', '')))
-    return checkout, {**os.environ, 'PATH': path}
+    for tool in ('yosys', 'boolector'):
+        if shutil.which(tool, path=path) is None:
+            raise ValueError(f'prove: put {tool} on PATH or beside SymbiYosys (docs/getting-started.md)')
+    return checkout, sby, {**os.environ, 'PATH': path}
 
 
 def model_isa(isa):
@@ -129,17 +132,18 @@ def generate(text, checkout, output):
 
 
 def disassemble(instruction, pc):
-    """Return the instruction as assembly, or as hexadecimal without a RISC-V objdump."""
+    """Return the instruction as assembly, or as hexadecimal without a RISC-V objdump or a RISC-V length."""
     objdump = shutil.which(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'objdump')
-    if objdump is None:
+    if objdump is None or instruction & 3 != 3 and instruction >> 16:
         return f'{instruction:08x}'
     with tempfile.NamedTemporaryFile() as image:
         image.write(instruction.to_bytes(4 if instruction & 3 == 3 else 2, 'little'))
         image.flush()
-        text = subprocess.run([objdump, '-D', '-b', 'binary', '-m', 'riscv:rv32', '-M', 'numeric',
+        text = subprocess.run([objdump, '-Dz', '-b', 'binary', '-m', 'riscv:rv32', '-M', 'numeric',
                                f'--adjust-vma={pc:#x}', image.name], text=True, capture_output=True, check=True).stdout
-    # objdump repeats an address in hexadecimal after a #.
-    return ' '.join(text.splitlines()[-1].partition('#')[0].split('\t')[2:]).strip()
+    # One line per instruction: address, encoding, assembly, then an address repeated after a #.
+    lines = [line for line in text.splitlines() if re.match(r'\s*[0-9a-f]+:\t', line)]
+    return ' '.join(lines[0].partition('#')[0].split('\t')[2:]).strip() if len(lines) == 1 else f'{instruction:08x}'
 
 
 def trace_cycles(trace):
@@ -168,7 +172,7 @@ def trace_cycles(trace):
 def effects(field):
     """Describe the effects of one instruction, except on CSRs; field returns a value by its RVFI name."""
     if field('trap'):
-        return 'traps'
+        return f"traps to {field('pc_wdata'):08x}"
     result = []
     if field('pc_wdata') != field('pc_rdata') + (4 if field('insn') & 3 == 3 else 2):
         result.append(f"jumps to {field('pc_wdata'):08x}")
@@ -181,8 +185,10 @@ def effects(field):
 
 
 def counterexample(trace, checked_lane):
-    """List a trace's instructions with operands and effects, then the model's answer if the check has one."""
-    lines = []
+    """List a trace's instructions up to the checked one with operands and effects.
+
+    The model's answer follows if the check has one."""
+    lines, end, answer = [], 0, []
     for values in trace_cycles(trace):
         lanes = len(values['rvfi_valid'])
         for lane in range(lanes):
@@ -201,23 +207,27 @@ def counterexample(trace, checked_lane):
             assembly = disassemble(field('insn'), field('pc_rdata'))
             summary = ' '.join(filter(None, (', '.join(operands), effects(field) and '-> ' + effects(field))))
             lines.append(f"  {field('pc_rdata'):08x}  {assembly:<28}  {summary}".rstrip())
-            if lane == checked_lane and 'spec_trap' in values:
-                answer = f"  The model expects: {effects(expected) or 'no effect'}"
+            if lane == checked_lane:
                 end = len(lines)
-    return [*lines[:end], answer] if 'spec_trap' in values else lines
+                if 'spec_trap' in values:
+                    text = 'a trap' if expected('trap') else effects(expected) or 'no effect'
+                    answer = [f'  The model expects: {text}']
+    return lines[:end] + answer
 
 
-def prove(directory, name, environment):
+def prove(directory, name, sby, environment):
     """Run one check; return its status, its duration and the lines that explain a failure.
 
     The .sby files expect PASS or FAIL alike, so the status file decides."""
     started = time.monotonic()
     log = directory / f'{name}.log'
     with log.open('w') as output:
-        subprocess.run(['sby', '-f', f'{name}.sby'], cwd=directory, env=environment, stdout=output,
+        subprocess.run([sby, '-f', f'{name}.sby'], cwd=directory, env=environment, stdout=output,
                        stderr=subprocess.STDOUT)
     file = directory / name / 'status'
-    status = file.read_text().split()[0] if file.is_file() else 'ERROR'
+    # SymbiYosys creates the file last; a killed one leaves it missing or empty.
+    words = file.read_text().split() if file.is_file() else []
+    status = words[0] if words else 'ERROR'
     trace = directory / name / 'engine_0/trace.vcd'
     if status == 'PASS':
         details = []
@@ -237,15 +247,20 @@ def run(manifest, output, case=None, jobs=None):
     """Run every check, or only case, which leaves out the retirement lane suffix (_ch<n>)."""
     record = Components().load(manifest)
     table = record.get('proof')
-    if table is None:
-        raise ValueError(f'{manifest}: make prove needs a [proof] table (docs/verification.md)')
-    checkout, environment = tools()
+    if table is None or record.get('retirement_stream') is not True:
+        raise ValueError(f'{manifest}: make prove needs a core with a [proof] table and retirement_stream = true '
+                         '(docs/verification.md)')
+    tile = table.get('tile', record.get('test_tile'))
+    if tile is None:
+        raise ValueError(f'{manifest}: make prove needs proof.tile or test_tile')
+    stand_ins = (Path(manifest).parent / table['stand_ins']).resolve() if 'stand_ins' in table else None
+    if stand_ins is not None and not stand_ins.is_dir():
+        raise ValueError(f'{manifest}: proof.stand_ins is not a directory: {stand_ins}')
+    checkout, sby, environment = tools()
     output = Path(output).resolve()
-    layout, skipped = tile_component_layout(
-        manifest, {**record, 'test_tile': table.get('tile', record.get('test_tile'))}, output)
+    layout, skipped = tile_component_layout(manifest, {**record, 'test_tile': tile}, output)
     if skipped:
         raise ValueError('prove: ' + '; '.join(skipped))
-    stand_ins = (Path(manifest).parent / table['stand_ins']).resolve() if 'stand_ins' in table else None
     directory = generate(configuration(layout, table.get('cycles'), stand_ins), checkout, output)
     names = sorted(path.stem for path in directory.glob('*.sby'))
     known = sorted({re.sub(r'_ch\d+$', '', name) for name in names})
@@ -256,7 +271,7 @@ def run(manifest, output, case=None, jobs=None):
     failed = 0
     pool = ThreadPoolExecutor(jobs or os.cpu_count())
     try:
-        pending = {pool.submit(prove, directory, name, environment): name for name in names}
+        pending = {pool.submit(prove, directory, name, sby, environment): name for name in names}
         for future in as_completed(pending):
             status, seconds, details = future.result()
             name = pending[future]

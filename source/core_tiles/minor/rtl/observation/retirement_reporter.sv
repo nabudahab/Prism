@@ -8,8 +8,8 @@
 
 // Publishes execute's commit records on report (datapath_report_if.vh), one
 // lane per record, on clk with asynchronous active-low n_rst, which clears
-// the report and restarts order numbering at zero. Records are published in
-// builds without SYNTHESIS; a build that defines it ties every lane to zero.
+// the report and restarts order numbering at zero. A build without
+// PRISM_RETIREMENT_RECORDS (datapath_report_pkg.vh) ties every lane to zero.
 // commits holds the records of one cycle in program order, lane 0 oldest.
 // The records of cycle c are published from the rising edge that ends c
 // until the next edge, in the same lanes, with order numbers contiguous

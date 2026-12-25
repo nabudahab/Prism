@@ -27,8 +27,8 @@
 // answers the lookup as a faulted line. A lookup that the cache defers
 // completes later on line_complete, while the next one uses the port.
 // report carries RETIREMENT_LANES records per cycle, lane 0 oldest; the
-// connected datapath_report_if needs at least that many lanes. A build that
-// defines SYNTHESIS ties every lane to zero.
+// connected datapath_report_if needs at least that many lanes. A build without
+// PRISM_RETIREMENT_RECORDS (datapath_report_pkg.vh) ties every lane to zero.
 module datapath #(
     parameter logic [31:0] RESET_PC = 32'h0,
     parameter logic [31:0] HART_ID = 32'd0

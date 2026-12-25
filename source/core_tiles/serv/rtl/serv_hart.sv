@@ -11,7 +11,8 @@
 //
 // SERV decodes only valid RV32I and Zicsr encodings, implements eight CSRs, one
 // interrupt and no access faults, and executes FENCE as a load. This module
-// supplies the rest at SERV's own ports, without reading its internal signals:
+// supplies the rest at SERV's own ports; only the retirement records read its
+// internal signals:
 // - Fetch: each instruction is held in a register and decoded here. SERV
 //   receives it unchanged, or a replacement: ADDI for a CSR that serv_csr_file.sv
 //   holds, NOP for FENCE, FENCE.I and WFI, and EBREAK for every trap that
@@ -612,14 +613,15 @@ module serv_hart #(
     assign lane_mask = {{8{dbus_select[3]}}, {8{dbus_select[2]}}, {8{dbus_select[1]}}, {8{dbus_select[0]}}};
 
     // Operands as SERV streams them from the register file in the first pass of
-    // an instruction. A second pass writes, or reads mtvec for a trap.
+    // an instruction. A second pass writes, or reads mtvec for a trap. The
+    // EBREAK of a failed access leaves the operands of the load or store.
     logic [31:0] rs1_value;
     logic [31:0] rs2_value;
 `ifdef PRISM_RETIREMENT_RECORDS
     logic operand_pass;
 
     always_ff @(posedge clk) begin : operand_observation
-        if (ibus_ack) begin
+        if (ibus_ack && !trap) begin
             operand_pass <= 1'b1;
         end
         else if (cpu.cnt_done) begin

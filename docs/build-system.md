@@ -436,7 +436,7 @@ strategy adds Fitter QSF assignments:
 | Variable | Applies to | Meaning |
 | --- | --- | --- |
 | `BENCH` | `sim`, `gls`, SoC `lint` | Bench name, SV file or bench TOML. SoC lint defaults to its synthesis top |
-| `CASE` | `sim`, `gls` | One applicable case by name |
+| `CASE` | `sim`, `gls`, `prove` | One applicable case by name, or one check of `prove` |
 | `COVERS` | SoC `sim` | [Tag](#simulation-modes) of one part to check. Use it without another selector |
 | `PROGRAM` | `sim`, `benchmark`, `gls` | Workload source |
 | `IMAGE` | `sim` | Prepared image instead of source |
@@ -455,7 +455,7 @@ strategy adds Fitter QSF assignments:
 | `SIMULATOR`, `GUI` | Directed SoC runs and standalone component benches | `verilator` (default), `xsim` or `questa`. Set `GUI=1` with `SIMULATOR=xsim` or `SIMULATOR=questa` to open the waveform viewer |
 | `TOOLCHAIN` | `check`, `synth`, `route`, `gls`, `bitstream` | [FPGA toolchain](#fpga-toolchains): `vivado`, `quartus`, `placebo`, `vivado-placebo` or `openxc7`. Defaults to the platform's `toolchain` (`vivado` when omitted). `check` applies it to a system manifest |
 | `THREADS` | `synth`, `route`, `gls`, `bitstream` | Vivado, Quartus, Placebo or nextpnr-xilinx threads, 1–8, default 4 |
-| `JOBS` | `sim`, `benchmark` | Parallel C++ compile jobs for each Verilator model. Default is the number of CPUs the command may use. A model built with another value is reused |
+| `JOBS` | `sim`, `benchmark`, `prove` | Parallel C++ compile jobs for each Verilator model, or parallel checks of `prove`. Default is the number of CPUs the command may use. A model built with another value is reused |
 | `GOAL` | `synth`, `route`, `gls`, `bitstream` | [Synthesis goal](#synthesis-goal-and-effort): `fmax` (default) or `area` |
 | `EFFORT` | `route`, `gls`, `bitstream` | [Place-and-route effort](#synthesis-goal-and-effort): `low`, `medium`, `high` (default) or `max` |
 | `INSTANCE` | System `upload`, `sdk` | SoC instance; `upload` also takes a UART bridge. Required when the system has several |
@@ -467,7 +467,7 @@ strategy adds Fitter QSF assignments:
 | `BITSTREAM` | `program` | Explicit image; bypasses manifest matching |
 | `OUTPUT_DIR` | `sdk` | Application directory; required |
 | `ARGS` | Directed SoC runs, `benchmark` | Extra script options |
-| `OUTPUT` | `check`, `sim`, `benchmark`, `synth`, `route`, `gls`, `bitstream`, `program`, `upload` | [Output directory](#output-locations). Repeat on consuming actions |
+| `OUTPUT` | `check`, `sim`, `prove`, `benchmark`, `synth`, `route`, `gls`, `bitstream`, `program`, `upload` | [Output directory](#output-locations). Repeat on consuming actions |
 
 `PROGRAM` is source, `IMAGE` is prepared test data, and `APP` is a built application.
 `lint` and `sim` elaborate a [bench description](manifests.md#bench)'s `top` with its `parameters`.

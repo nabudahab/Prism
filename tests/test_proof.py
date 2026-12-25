@@ -2,7 +2,9 @@
 
 Run: PYTHONPATH=. python3 -m unittest tests.test_proof
 """
+import os
 from pathlib import Path
+import shutil
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -10,54 +12,26 @@ from unittest import mock
 
 from scripts.build import proof
 
-# One cycle of a trace: a load of byte 1 that the core did not sign-extend.
-TRACE = """$scope module rvfi_testbench $end
-$var wire 1 a rvfi_valid $end
-$var wire 32 b rvfi_insn $end
-$var wire 1 c rvfi_trap $end
-$var wire 32 d rvfi_pc_rdata $end
-$var wire 32 e rvfi_pc_wdata $end
-$var wire 5 f rvfi_rd_addr $end
-$var wire 5 o rvfi_rs1_addr $end
-$var wire 32 p rvfi_rs1_rdata $end
-$var wire 5 q rvfi_rs2_addr $end
-$var wire 32 g rvfi_rd_wdata $end
-$var wire 32 h rvfi_mem_addr $end
-$var wire 4 i rvfi_mem_rmask $end
-$var wire 32 j rvfi_mem_rdata $end
-$var wire 4 k rvfi_mem_wmask $end
-$var wire 32 l rvfi_mem_wdata $end
-$scope module checker_inst $end
-$var wire 32 m spec_rd_wdata $end
-$var wire 1 c spec_trap $end
-$upscope $end
-$scope module wrapper $end
-$var wire 1 n rvfi_valid $end
-$upscope $end
-$upscope $end
-$enddefinitions $end
-#0
-b0 a
-b0 n
-#5
-b1 a
-b00000000000100001000000110000011 b
-b00001 o
-b00000000000000000000000000000000 p
-b00000 q
-b0 c
-b10000000000000000000000000000000 d
-b10000000000000000000000000000100 e
-b00011 f
-b00000000000000000000000010000000 g
-b00000000000000000000000000000000 h
-b0010 i
-b00000000000000001000000000000000 j
-b0000 k
-b00000000000000000000000000000000 l
-b11111111111111111111111110000000 m
-#10
-"""
+OBJDUMP = os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'objdump'
+# rvfi_testbench signals of a trace: name -> bits of one lane.
+FIELDS = {'valid': 1, 'insn': 32, 'trap': 1, 'pc_rdata': 32, 'pc_wdata': 32, 'rs1_addr': 5, 'rs1_rdata': 32,
+          'rs2_addr': 5, 'rd_addr': 5, 'rd_wdata': 32, 'mem_addr': 32, 'mem_rmask': 4, 'mem_rdata': 32,
+          'mem_wmask': 4, 'mem_wdata': 32}
+# lb x3,1(x1) of a byte 80 at address 1, which the core did not sign-extend.
+LOAD = {'valid': 1, 'insn': 0x00108183, 'pc_rdata': 0x80000000, 'pc_wdata': 0x80000004, 'rs1_addr': 1, 'rs1_rdata': 0,
+        'rd_addr': 3, 'rd_wdata': 0x80, 'mem_rmask': 2, 'mem_rdata': 0x8000}
+
+
+def write_trace(path, *lanes, **model):
+    """Write a VCD trace with one cycle of retirements, lane 0 first, and the checker's spec_* values."""
+    signals = [(f'rvfi_{name}', ''.join(f'{lane.get(name, 0):0{width}b}' for lane in reversed(lanes)))
+               for name, width in FIELDS.items()]
+    signals += [(f'spec_{name}', f'{value:b}') for name, value in model.items()]
+    variables = [f'$var wire {len(bits)} s{n} {name} $end' for n, (name, bits) in enumerate(signals)]
+    path.write_text('\n'.join(['$scope module rvfi_testbench $end', *variables[:len(FIELDS)],
+                               '$scope module checker_inst $end', *variables[len(FIELDS):], '$upscope $end',
+                               '$upscope $end', '$enddefinitions $end', '#0',
+                               *(f'b{bits} s{n}' for n, (name, bits) in enumerate(signals)), '#5', '#10', '']))
 
 
 class ProofTests(unittest.TestCase):
@@ -91,14 +65,43 @@ class ProofTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'no RV32E models'):
             self.configuration('rv32ec')
 
-    def test_a_counterexample_lists_the_program_and_the_answer_of_the_model(self):
-        with tempfile.NamedTemporaryFile('w') as trace, mock.patch.object(proof.shutil, 'which', return_value=None):
-            trace.write(TRACE)
-            trace.flush()
-            instruction, answer = proof.counterexample(Path(trace.name), checked_lane=0)
-        self.assertEqual(' '.join(instruction.split()),
-                         '80000000 00108183 x1 = 00000000 -> x3 = 00000080; reads 00008000 at 00000000 (bytes 0010)')
-        self.assertEqual(answer, '  The model expects: x3 = ffffff80; reads 00008000 at 00000000 (bytes 0010)')
+    def counterexample(self, *lanes, checked_lane=0, **model):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(proof.shutil, 'which', return_value=None):
+            trace = Path(directory) / 'trace.vcd'
+            write_trace(trace, *lanes, **model)
+            return [' '.join(line.split()) for line in proof.counterexample(trace, checked_lane)]
+
+    def test_a_counterexample_ends_with_the_answer_of_the_model(self):
+        self.assertEqual(self.counterexample(LOAD, trap=0, rd_wdata=0xffffff80), [
+            '80000000 00108183 x1 = 00000000 -> x3 = 00000080; reads 00008000 at 00000000 (bytes 0010)',
+            'The model expects: x3 = ffffff80; reads 00008000 at 00000000 (bytes 0010)'])
+
+    def test_a_trap_shows_its_handler_only_where_the_core_took_it(self):
+        self.assertEqual(self.counterexample({**LOAD, 'trap': 1, 'pc_wdata': 0x40}, trap=0, rd_wdata=0xffffff80)[0],
+                         '80000000 00108183 x1 = 00000000 -> traps to 00000040')
+        self.assertEqual(self.counterexample(LOAD, trap=1)[1], 'The model expects: a trap')
+
+    def test_a_counterexample_ends_at_the_checked_lane(self):
+        younger = {'valid': 1, 'insn': 0x13, 'pc_rdata': 0x80000004, 'pc_wdata': 0x80000008}
+        self.assertEqual(len(self.counterexample(LOAD, younger, checked_lane=0)), 1)
+        self.assertEqual(self.counterexample(LOAD, younger, checked_lane=1)[1], '80000004 00000013')
+
+    @unittest.skipUnless(shutil.which(OBJDUMP), 'RISC-V objdump unavailable')
+    def test_every_encoding_a_core_can_report_has_a_text(self):
+        for encoding, text in ((0x00108183, 'lb x3,1(x1)'), (0x4501, 'li x10,0'), (0, 'unimp'),
+                               (0x12340001, '12340001'), (0xffffffff, 'ffffffff')):
+            with self.subTest(encoding=f'{encoding:08x}'):
+                self.assertEqual(proof.disassemble(encoding, 0x80000000), text)
+
+    def test_a_manifest_that_cannot_be_proved_is_rejected(self):
+        core = {'retirement_stream': True, 'test_tile': 'tile.toml', 'proof': {'cycles': 9}}
+        for change, message in (({'proof': None}, 'needs a core with a'), ({'retirement_stream': False}, 'needs a core'),
+                                ({'test_tile': None}, 'needs proof.tile or test_tile'),
+                                ({'proof': {'cycles': 9, 'stand_ins': 'absent'}}, 'stand_ins is not a directory')):
+            with self.subTest(message=message), mock.patch.object(proof, 'Components') as components:
+                components.return_value.load.return_value = {**core, **change}
+                with self.assertRaisesRegex(ValueError, message):
+                    proof.run(Path('/core/core.toml'), '/output')
 
 
 if __name__ == '__main__':

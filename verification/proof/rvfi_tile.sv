@@ -179,8 +179,10 @@ module rvfi_tile #(
             interrupt_entry = retired[lane].trap && retired[lane].cause[31];
             source = retired[lane].instruction[1:0] == 2'b11 ? sources(retired[lane].instruction) :
                 compressed_sources(retired[lane].instruction[15:0]);
-            // An encoding the core rejects names no operands.
-            if (retired[lane].trap && retired[lane].cause == trap_causes_pkg::ILLEGAL_INSTRUCTION) begin
+            // An encoding the core rejects names no operands, nor does the zero
+            // of a trap without an instruction.
+            if (retired[lane].trap && (retired[lane].cause == trap_causes_pkg::ILLEGAL_INSTRUCTION ||
+                    retired[lane].instruction == '0)) begin
                 source = '0;
             end
 

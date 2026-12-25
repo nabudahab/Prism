@@ -106,7 +106,7 @@ if (!PROGRAM && (CASE == "" || CASE == "masked_wfi")) begin : masked_wfi
 
     always @(negedge clk) begin
         if (n_rst) begin
-            #2; // falling-edge retirement publication settles
+            #2; // falling-edge updates settle
             for (int lane = 0; lane < $size(report.retired); lane++) begin
                 automatic datapath_report_pkg::retirement_t entry = report.retired[lane];
                 if (entry.valid && entry.write_mask != 0) begin

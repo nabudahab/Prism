@@ -64,8 +64,8 @@
 
             // A request held through an edge without its acknowledgment advances
             // the model's count; release returns it to zero. report publishes a
-            // retirement on the falling edge after its rising edge, so the
-            // retiring cycle's invalidate_instruction is sampled here.
+            // retirement on the rising edge that ends it, so the retiring
+            // cycle's invalidate_instruction is sampled here.
             always @(posedge clk) begin
                 invalidate_at_edge = invalidate;
                 if (n_rst) begin

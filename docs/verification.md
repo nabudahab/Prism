@@ -455,9 +455,9 @@ The waveform also holds the wait cycles and interrupts that the solver chose, an
 
 ### What a proof leaves to simulation
 
-- Behavior that needs more cycles than the proof covers.
-- The A extension, CSR values, trap causes and FENCE.I effects.
-- The addresses that traps, interrupts and MRET jump to.
+- Whatever needs more cycles than the proof covers. A check passes when its case cannot happen in time. On Base, a trap handler starts in time and an interrupt handler does not.
+- The results of instructions without a model: the A extension, CSR instructions, FENCE, FENCE.I, ECALL, EBREAK, MRET, WFI and illegal encodings other than zero. The programs contain them, so every other instruction is checked before and after them.
+- Trap causes, and the addresses that traps, interrupts and MRET jump to.
 - Bus errors: every fabric beat succeeds.
 - Caches, coherence and memory ordering between harts: the supplied proofs use tiles without caches.
 - Multiplier and divider arithmetic. The proof replaces both units with [stand-ins](../source/core_tiles/base/checks/stand_ins) that keep their handshakes and compute simpler functions; `multiplier_tb` and `divider_tb` check the arithmetic.
@@ -473,9 +473,12 @@ Then add this to its `core.toml`:
 cycles = 10
 ```
 
-`cycles` is how long after reset each check looks. Several instructions must fit in it, so that the ones before the checked instruction can stall it and forward to it.
-Choose it for the slowest case of your slowest instruction: with a smaller value, the operands that take longer stay unchecked and the proof still passes.
-Base, with five stages, uses 12. SERV, which shifts one bit per cycle, uses 116.
+`cycles` is how long after reset each check looks. A case that needs longer stays unchecked and the proof still passes, so leave room for:
+
+- several instructions, so that the ones before the checked instruction can stall it, forward to it or trap;
+- the slowest operands of your slowest instruction.
+
+A larger value takes the solver longer. Base, with five stages, uses 14. SERV, which shifts one bit per cycle, uses 116.
 
 Two more keys keep the proof small enough to finish:
 

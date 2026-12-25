@@ -84,11 +84,12 @@ coherent = "prism_coherent_bus_v1"
 top = "core_tile"
 files = ["../common/rtl/pipeline/units/branch_control.sv", "rtl/pipeline/datapath.sv", "rtl/core_tile.sv"]
 
-# make prove: every check covers this many cycles after reset. The solver needs
-# the tile without caches, and multiply and divide units that compute simpler
-# functions.
+# make prove: every check covers this many cycles after reset. The first
+# instruction after a trap can retire in cycle 13, and in an interrupt handler
+# in cycle 19. The solver needs the tile without caches, and multiply and divide
+# units that compute simpler functions.
 [proof]
-cycles = 12
+cycles = 14
 tile = "uncached/tile.toml"
 stand_ins = "checks/stand_ins"
 

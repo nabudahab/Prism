@@ -38,6 +38,7 @@ class ManifestKeyTests(unittest.TestCase):
             (manifests.COMPONENT, '[entrypoints.core]\nfliles = []', 'entrypoints.core.fliles'),
             (manifests.COMPONENT, '[entrypoints.data_cache.integration]\ndefnes = []', 'entrypoints.data_cache.integration.defnes'),
             (manifests.COMPONENT, '[bus_master]\ninteface = "x"', 'bus_master.inteface'),
+            (manifests.COMPONENT, '[proof]\ncycels = 12', 'proof.cycels'),
             (manifests.COMPONENT, '[dma_controller]\nrequest_port = "requests"', 'dma_controller.request_port'),
             (manifests.COMPONENT, '[dma_requests.tx]\nprot = "tx_request"', 'dma_requests.tx.prot'),
             (manifests.COMPONENT, '[integration]\nmasters_count_parameter = "NUM_MASTERS"', 'integration.masters_count_parameter'),
