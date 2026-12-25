@@ -455,7 +455,7 @@ The waveform also holds the wait cycles and interrupts that the solver chose, an
 
 ### What a proof leaves to simulation
 
-- Whatever needs more cycles than the proof covers. A check passes when its case cannot happen in time. On Base, a trap handler starts in time and an interrupt handler does not.
+- Whatever needs more cycles than the proof covers. A check passes when its case cannot happen in time. On Base, a trap handler starts in time and an interrupt handler does not. On SERV, a right shift by more than 8 places does not finish in time.
 - The results of instructions without a model: the A extension, CSR instructions, FENCE, FENCE.I, ECALL, EBREAK, MRET, WFI and illegal encodings other than zero. The programs contain them, so every other instruction is checked before and after them.
 - What a trap or interrupt writes to CSRs, such as its cause and return address, and the addresses that traps, interrupts and MRET jump to.
 - Bus errors: every fabric beat succeeds.
@@ -479,7 +479,7 @@ cycles = 10
 - the slowest operands of your slowest instruction.
 
 The smallest value at which `CASE=insn_add` does not print `ERROR` is the cycle in which your core can first retire an instruction. Add the cycles of what should fit around it.
-A larger value takes the solver longer. Base first retires in cycle 7 and uses 14. SERV, which shifts one bit per cycle, first retires in cycle 40 and uses 104.
+A larger value takes the solver longer. Base first retires in cycle 7 and uses 14. SERV, which works on one bit per cycle, first retires in cycle 40 and uses 80.
 
 Two more keys keep the proof small enough to finish:
 

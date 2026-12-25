@@ -60,10 +60,12 @@ report = "prism_retirement_v1"
 top = "core_tile"
 files = ["rtl/serv_data_port.sv", "rtl/serv_csr_file.sv", "rtl/serv_hart.sv", "rtl/core_tile.sv"]
 
-# make prove: every check covers this many cycles after reset. A right shift by
-# 31, the slowest instruction, can retire in cycle 103.
+# make prove: every check covers this many cycles after reset, enough for two
+# instructions. A right shift by n places first retires in cycle 72 + n, so
+# shifts by more than 8 stay unchecked. The reg check takes more than twice as
+# long for every 8 cycles more.
 [proof]
-cycles = 104
+cycles = 80
 
 # Reviewed integrated-tile capabilities; not an ISA compliance certification.
 [capabilities]
