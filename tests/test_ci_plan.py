@@ -88,8 +88,9 @@ class CIPlanTests(unittest.TestCase):
         # Every plan places the upstream manifests, so a case that only they run is not a gap.
         self.assertTrue(all(set().union(*pinned.values()) <= set(names) for names in planned[::2]))
 
-    def test_upstream_paths_and_suites_exist(self):
+    def test_upstream_parts_have_jobs_and_existing_paths(self):
         for name, part in tomllib.loads(ci_plan.CI.read_text())['upstream'].items():
+            self.assertGreaterEqual(part['jobs'], 1, name)
             for path in [*part['paths'], *part['suites']]:
                 with self.subTest(part=name, path=path):
                     self.assertTrue((ci_plan.ROOT / path).exists())
