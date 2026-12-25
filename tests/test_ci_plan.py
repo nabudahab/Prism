@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import tempfile
 import threading
+import tomllib
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -63,6 +64,35 @@ class CIPlanTests(unittest.TestCase):
         self.assertTrue(planned)
         for _, bench, case in planned:
             self.assertTrue(connected[(bench, case)], f'{bench} CASE={case}')
+
+    def test_upstream_manifests_run_only_when_their_part_is_selected(self):
+        listed = tomllib.loads(ci_plan.CI.read_text())
+        pinned = {name: {(ci_plan.CI.parent / soc).resolve() for soc in part['socs']}
+                  for name, part in listed['upstream'].items()}
+        planned = []
+
+        def schedule(names, keys, identity):
+            # The first call places the SoC manifests and the second the systems.
+            planned.append(names)
+            return [(name, 'bench', 'case') for name in names], [], []
+
+        with patch.object(ci_plan, 'schedule', schedule), patch.object(ci_plan, 'Layout'), \
+                patch.object(ci_plan, 'integration_benches', return_value=[]), \
+                patch.object(ci_plan, 'load_system', return_value=(None, SimpleNamespace(socs=[]), None, None)), \
+                patch.object(ci_plan.system_tests, 'cases', return_value=[]):
+            everyday = {(ci_plan.ROOT / run[0]) for run in ci_plan.plan()}
+            for name, socs in pinned.items():
+                self.assertEqual({(ci_plan.ROOT / run[0]) for run in ci_plan.plan(name)}, socs)
+        self.assertTrue(everyday)
+        self.assertFalse(everyday & set().union(*pinned.values()))
+        # Every plan places the upstream manifests, so a case that only they run is not a gap.
+        self.assertTrue(all(set().union(*pinned.values()) <= set(names) for names in planned[::2]))
+
+    def test_upstream_paths_and_suites_exist(self):
+        for name, part in tomllib.loads(ci_plan.CI.read_text())['upstream'].items():
+            for path in [*part['paths'], *part['suites']]:
+                with self.subTest(part=name, path=path):
+                    self.assertTrue((ci_plan.ROOT / path).exists())
 
     def test_a_planned_run_that_skips_fails(self):
         def result(output):

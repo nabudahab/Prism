@@ -8,8 +8,10 @@ name: Verification
 permissions:
   contents: read
 
+# Each main commit keeps its own run, because a push there checks only what it
+# changed; a branch run checks everything the branch changed since main.
 concurrency:
-  group: verification-${{ github.workflow }}-${{ github.ref }}
+  group: verification-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -20,19 +22,109 @@ env:
   CCACHE_COMPILERCHECK: content
   CCACHE_MAXSIZE: 800M
   SPIKE_REVISION: 982f078e65ab52d5d9a91248c2178f5399df7783
+  APT_PACKAGES: make g++-13 ccache verilator python3-venv tcl curl ca-certificates device-tree-compiler libboost-regex-dev libboost-system-dev
 
 jobs:
+  # A push that changes only documentation runs the python group. Any other push
+  # runs every group, and an upstream core or generator only when a path that
+  # tests/ci.toml lists for it changed. A manual run includes all of them.
+  # N/M marks the N-th of M jobs that share one group.
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      groups: ${{ steps.groups.outputs.groups }}
+      apt-key: ${{ steps.apt.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Select the groups this push needs
+        id: groups
+        env:
+          GROUPS_ALWAYS: python
+          GROUPS_CODE: rtl core-tiles-1/2 core-tiles-2/2 components integration-1/6 integration-2/6 integration-3/6 integration-4/6 integration-5/6 integration-6/6 reference
+          BEFORE: ${{ github.event.before }}
+        run: |
+          case "$GITHUB_EVENT_NAME $GITHUB_REF" in
+            workflow_dispatch*) base= ;;
+            'push refs/heads/main') base=$(git rev-parse --verify --quiet "$BEFORE^{commit}" || true) ;;
+            *) base=$(git merge-base origin/main HEAD || true) ;;
+          esac
+          echo "Comparing with ${base:-nothing: every group runs}"
+          changed() {
+            [[ -z $base ]] || ! git diff --quiet "$base" HEAD -- "$@"
+          }
+          groups=$GROUPS_ALWAYS
+          if changed . ':!*.md' ':!docs/'; then
+            groups+=" $GROUPS_CODE"
+          fi
+          listing='import tomllib
+          for name, part in tomllib.load(open("tests/ci.toml", "rb"))["upstream"].items():
+              print(name, part["jobs"], *part["paths"])'
+          upstream=$(python3 -c "$listing")
+          while read -r name jobs paths; do
+            if changed $paths ':!*.md'; then
+              for ((job = 1; job <= jobs; job++)); do
+                groups+=" upstream-$name-$job/$jobs"
+              done
+            fi
+          done <<< "$upstream"
+          echo "Groups: $groups"
+          echo "groups=$(jq -cn --arg list "$groups" '$list | split(" ")')" >> "$GITHUB_OUTPUT"
+
+      # The runner's Ubuntu mirror sometimes stalls for many minutes. One job
+      # downloads the packages that the runner image lacks, and the others install
+      # its copy. A stalled attempt is cut off and the next one uses other mirrors.
+      - name: Identify the host packages
+        id: apt
+        run: echo "key=apt-${ImageOS:?}-${ImageVersion:?}-$(sha256sum <<< "$APT_PACKAGES" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Look up the host packages
+        id: apt-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/apt
+          key: ${{ steps.apt.outputs.key }}
+          lookup-only: true
+
+      - name: Download the host packages
+        if: steps.apt-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/apt/partial
+          for attempt in 1 2 3 4 5; do
+            if sudo timeout 60 apt-get update &&
+                sudo timeout 120 apt-get install -y --no-install-recommends --download-only -o Dir::Cache::archives="$HOME/apt" $APT_PACKAGES; then
+              sudo chown -R "$USER" ~/apt
+              rm -r ~/apt/partial ~/apt/lock
+              exit 0
+            fi
+            sudo sed -i '/azure/d' /etc/apt/apt-mirrors.txt || true
+          done
+          exit 1
+
+      - name: Save the host packages
+        if: steps.apt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/apt
+          key: ${{ steps.apt.outputs.key }}
+
   verify:
     name: ${{ matrix.group }}
+    needs: select
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    # Only the components group runs upstream generators. Others stop or print SKIP at a missing output.
+    # Only an upstream group runs upstream generators. Others stop or print SKIP at a missing output.
     env:
-      GENERATE: ${{ matrix.group == 'components' && '1' || '0' }}
+      GENERATE: ${{ startsWith(matrix.group, 'upstream-') && '1' || '0' }}
     strategy:
       fail-fast: false
       matrix:
-        group: [python, rtl, core-tiles, components, integration-1, integration-2, integration-3, integration-4, reference]
+        group: ${{ fromJSON(needs.select.outputs.groups) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,10 +137,17 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Restore the host packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/apt
+          key: ${{ needs.select.outputs.apt-key }}
+
       - name: Install host tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends make g++-13 ccache verilator python3-venv tcl curl ca-certificates
+          # The copies can be missing, or not fit when this runner has another image.
+          sudo apt-get install -y --no-install-recommends ~/apt/*.deb ||
+            { sudo apt-get update && sudo apt-get install -y --no-install-recommends $APT_PACKAGES; }
           python3 -m venv "$RUNNER_TEMP/python"
           "$RUNNER_TEMP/python/bin/pip" install platformio==6.1.18
           echo "$RUNNER_TEMP/python/bin" >> "$GITHUB_PATH"
@@ -84,7 +183,7 @@ jobs:
       # Steps that run several commands at once give each a verification store,
       # because commands that share a store wait for each other. SLOT numbers the
       # concurrent commands, and each prints its log when it finishes.
-      - name: Define the parallel runner
+      - name: Define the parallel runner and list the upstream suites
         run: |
           cat > "$RUNNER_TEMP/in-slot" <<'EOF'
           #!/bin/bash
@@ -101,12 +200,18 @@ jobs:
           exit "$status"
           EOF
           chmod +x "$RUNNER_TEMP/in-slot"
+          suites='import tomllib
+          for name, part in tomllib.load(open("tests/ci.toml", "rb"))["upstream"].items():
+              for suite in part["suites"]:
+                  print(name, suite)'
+          python3 -c "$suites" > "$RUNNER_TEMP/upstream-suites"
 
+      # Reverse order starts the slowest modules first, here and in the rtl group.
       - name: Check whitespace and framework tests without optional upstream
         if: matrix.group == 'python'
         run: |
           git show --format= --check HEAD
-          ls tests/test_*.py | sed 's/\.py$//; s,/,.,' |
+          ls -r tests/test_*.py | sed 's/\.py$//; s,/,.,' |
             xargs -P 4 -n 1 --process-slot-var=SLOT "$RUNNER_TEMP/in-slot" python3 -m unittest
           python3 scripts/build/trap_defs.py --check
 
@@ -122,7 +227,7 @@ jobs:
           make -C examples/ddr_memory SWEEP=1
 
       - name: Initialize the pinned upstream core submodules
-        if: matrix.group == 'rtl' || matrix.group == 'core-tiles' || matrix.group == 'components' || startsWith(matrix.group, 'integration-')
+        if: matrix.group == 'rtl' || startsWith(matrix.group, 'integration-') || startsWith(matrix.group, 'upstream-')
         run: git submodule update --init --depth 1
 
       - name: Validate and elaborate supplied configurations
@@ -170,20 +275,19 @@ jobs:
             make benchmark local/policy_soc.toml PROGRAM=benchmarks/matrix_multiply.c PROFILE=1 CACHE_OPT=1 ARGS=--counters
           done
 
-      # The digest covers the runner image, install prefix, compilers, packages
-      # and the steps below that restore and build Spike, so an edit elsewhere in
-      # this file keeps the build. Keep the digest last so that no cache key is a
-      # prefix of another.
+      # The digest covers the operating system, install prefix, compilers, the
+      # libraries Spike links and the steps below that restore and build it, so
+      # another runner image or an edit elsewhere in this file keeps the build.
+      # Keep the digest last so that no cache key is a prefix of another.
       - name: Identify the pinned Spike build
         id: spike
-        if: matrix.group == 'core-tiles' || matrix.group == 'components' || matrix.group == 'reference' || startsWith(matrix.group, 'integration-')
+        if: startsWith(matrix.group, 'core-tiles-') || matrix.group == 'components' || matrix.group == 'reference' || startsWith(matrix.group, 'integration-') || startsWith(matrix.group, 'upstream-')
         run: |
-          sudo apt-get install -y --no-install-recommends device-tree-compiler libboost-regex-dev libboost-system-dev
           {
-            echo "${ImageOS:?} ${ImageVersion:?} ${RUNNER_TEMP:?}"
+            echo "${ImageOS:?} ${RUNNER_TEMP:?}"
             "$CXX" --version
             gcc --version
-            dpkg-query -W
+            dpkg-query -W libc6 libstdc++6 'libboost-*' device-tree-compiler
             sed -n '/name: Restore the pinned Spike build/,/name: Check the built/p' .github/workflows/verification.yml
           } > "$RUNNER_TEMP/spike-inputs"
           digest=$(sha256sum < "$RUNNER_TEMP/spike-inputs")
@@ -257,10 +361,10 @@ jobs:
               names |= found
               pattern = re.compile(r"\b(" + "|".join(names) + r")\b")
               found = {name for name, text in files.items() if pattern.search(text)}
-          print(*sorted("tests." + name for name in names if name.startswith("test_")))'
+          print(*sorted(("tests." + name for name in names if name.startswith("test_")), reverse=True))'
           modules=$(python3 -c "$dependents")
           echo "${modules:?no test module depends on the source}"
-          python3 -m unittest $modules
+          xargs -P 4 -n 1 --process-slot-var=SLOT "$RUNNER_TEMP/in-slot" python3 -m unittest <<< "$modules"
 
       # tests/ci.toml lists the simulated manifests. The plan runs each SoC
       # case once per covered part it has not run with, and each system case once.
@@ -268,14 +372,22 @@ jobs:
         if: startsWith(matrix.group, 'integration-')
         env:
           GROUP: ${{ matrix.group }}
-        run: python3 tests/ci_plan.py run --shard "${GROUP#integration-}/4" --jobs 4
+        run: python3 tests/ci_plan.py run --shard "${GROUP#integration-}" --jobs 4
+
+      - name: Run planned SoC integration of the upstream part
+        if: startsWith(matrix.group, 'upstream-')
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          part=${GROUP#upstream-}
+          python3 tests/ci_plan.py run --upstream "${part%-*}" --shard "${part##*-}" --jobs 4
 
       # Generated sources change only with their component's pin and its generator
       # files. An older cache still serves a pin that did not change, because each
       # pin has its own directory and the build checks every file's SHA-256.
       - name: Restore sources from upstream generators
         id: generated-cache
-        if: matrix.group == 'components'
+        if: startsWith(matrix.group, 'upstream-rayflex-')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/upstream
@@ -283,7 +395,7 @@ jobs:
           restore-keys: upstream-
 
       - name: Generate the missing sources and check all of them
-        if: matrix.group == 'components'
+        if: startsWith(matrix.group, 'upstream-rayflex-')
         run: |
           generate='import sys
           from scripts.build import generator
@@ -297,7 +409,7 @@ jobs:
 
       # Save before the tests run, so that a failing test keeps the checked sources.
       - name: Save sources from upstream generators
-        if: matrix.group == 'components' && steps.generated-cache.outputs.cache-hit != 'true'
+        if: startsWith(matrix.group, 'upstream-rayflex-') && steps.generated-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/upstream
@@ -312,8 +424,9 @@ jobs:
               with open(path, "rb") as handle:
                   if {"unit_tests", "test_tile_benches", "test_runners", "examples"} & tomllib.load(handle).keys():
                       print(path)'
-          git ls-files -z -- 'source/*.toml' ':!source/core_tiles/' |
-            xargs -0 -r python3 -c "$suites" |
+          git ls-files -- 'source/*.toml' ':!source/core_tiles/' |
+            grep -vxFf <(cut -d' ' -f2 "$RUNNER_TEMP/upstream-suites") |
+            xargs -r python3 -c "$suites" |
             LC_ALL=C sort |
             xargs -P 4 -I{} --process-slot-var=SLOT "$RUNNER_TEMP/in-slot" make sim {} JOBS=2
 
@@ -323,9 +436,11 @@ jobs:
       # A BENCH command leaves out runners and examples, so a manifest that
       # declares either runs as one suite. Commands for one manifest would share
       # its default output directory, so each uses its slot's store.
-      - name: Run the core benches
-        if: matrix.group == 'core-tiles'
+      - name: Run the core benches and upstream suites
+        if: startsWith(matrix.group, 'core-tiles-') || startsWith(matrix.group, 'upstream-')
         shell: bash
+        env:
+          GROUP: ${{ matrix.group }}
         run: |
           benches='import pathlib, sys, tomllib
           for path in sys.argv[1:]:
@@ -336,10 +451,16 @@ jobs:
               for name in names:
                   print(path + (" BENCH=" + name if name else ""))'
           run='make sim "$@" JOBS=2 OUTPUT="$PRISM_VERIFY_ROOT/outputs/$(dirname "$1")"'
-          git ls-files -z -- 'source/core_tiles/*.toml' |
-            xargs -0 -r python3 -c "$benches" |
+          part=${GROUP#upstream-}
+          shard=${GROUP##*-}
+          case "$GROUP" in
+            upstream-*) sed -n "s/^${part%-*} //p" "$RUNNER_TEMP/upstream-suites" ;;
+            *) git ls-files -- 'source/core_tiles/*.toml' | grep -vxFf <(cut -d' ' -f2 "$RUNNER_TEMP/upstream-suites") ;;
+          esac |
+            xargs -r python3 -c "$benches" |
             LC_ALL=C sort -s -k1,1 | tac |
-            xargs -P 4 -L 1 --process-slot-var=SLOT "$RUNNER_TEMP/in-slot" bash -c "$run" bench
+            awk -v n="${shard%/*}" -v m="${shard#*/}" 'NR % m == n % m' |
+            xargs -r -P 4 -L 1 --process-slot-var=SLOT "$RUNNER_TEMP/in-slot" bash -c "$run" bench
 
       - name: Exercise Base prediction policies and target tables
         if: matrix.group == 'components'

@@ -6,10 +6,12 @@ installs an implementation of a covered part the case has not run with. A
 tile's implementation is its core RTL and caches, so a manifest that changes
 only ISA extensions adds only the cases those extensions select. Each listed
 system runs the system cases no earlier system selects. Planning fails when a
-case runs nowhere or a listed manifest adds no run.
+case runs nowhere or a listed manifest adds no run. The SoC manifests of an
+upstream part are placed last, and only --upstream PART lists or runs their cases.
 
 Run: PYTHONPATH=.:verification python3 tests/ci_plan.py list
      PYTHONPATH=.:verification python3 tests/ci_plan.py run --shard 1/3 --jobs 4
+     PYTHONPATH=.:verification python3 tests/ci_plan.py run --upstream hazard3
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tomllib
 
 from scripts.build import system_tests
@@ -62,10 +65,17 @@ def schedule(names, keys, identity):
     return runs, [key for key in keys if key not in seen], [name for name in names if name not in used]
 
 
-def plan():
-    """Return (manifest, bench, case) runs, or raise ValueError naming every coverage gap."""
+def plan(upstream=None):
+    """Return (manifest, bench, case) runs, or raise ValueError naming every coverage gap.
+
+    The runs are those of the upstream part's SoCs, or without a part those of
+    every manifest that belongs to none."""
     listed = tomllib.loads(CI.read_text())
+    parts = {name: [(CI.parent / path).resolve() for path in part['socs']]
+             for name, part in listed.get('upstream', {}).items()}
+    pinned = [soc for part in parts.values() for soc in part]
     socs, systems = ([(CI.parent / name).resolve() for name in listed[key]] for key in ('socs', 'systems'))
+    socs += pinned
     with tempfile.TemporaryDirectory(prefix='prism-ci-plan-') as directory:
         layouts = {}
 
@@ -103,7 +113,8 @@ def plan():
         problems += [f'{name.relative_to(ROOT)} adds no run; remove it from {CI.name}' for name in unused]
     if problems:
         raise ValueError('\n'.join(problems))
-    return [(manifest.relative_to(ROOT), bench, case) for runs, _, _ in results for manifest, bench, case in runs]
+    return [(manifest.relative_to(ROOT), bench, case) for runs, _, _ in results for manifest, bench, case in runs
+            if (manifest in parts[upstream] if upstream else manifest not in pinned)]
 
 
 def run(command, store=None):
@@ -118,11 +129,12 @@ def run(command, store=None):
     environment = {**os.environ, **({'PRISM_VERIFY_ROOT': str(store)} if store else {})}
     # Simulation is single-threaded, so concurrent runs share the CPUs for model builds.
     shared = [f'JOBS={max(2, os.cpu_count() // 4)}'] if store else []
+    started = time.monotonic()
     process = subprocess.Popen([*command, *shared], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                env=environment)
     lines = list(process.stdout)
     passed = process.wait() == 0 and not any(line.startswith(runner_skip) for line in lines)
-    return ''.join(lines), passed
+    return f'{time.monotonic() - started:.0f} s\n' + ''.join(lines), passed
 
 
 def run_all(commands, jobs):
@@ -145,7 +157,7 @@ def run_all(commands, jobs):
             for command in selected:
                 output, passed = run(command, store)
                 with printing:
-                    print('==> ' + ' '.join(command) + '\n' + output, end='', flush=True)
+                    print('==> ' + ' '.join(command) + ' ' + output, end='', flush=True)
                     if not passed:
                         failed.append(command)
         finally:
@@ -164,13 +176,17 @@ def main():
     parser.add_argument('action', choices=('list', 'run'))
     parser.add_argument('--shard', default='1/1', help='N/M runs every M-th planned simulation starting at N')
     parser.add_argument('--jobs', type=int, default=1, help='manifests to simulate at the same time')
+    parser.add_argument('--upstream', choices=tomllib.loads(CI.read_text()).get('upstream', {}),
+                        help='run the cases of this upstream part instead of the per-push plan')
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error('--jobs must be at least 1')
     shard, count = map(int, args.shard.split('/'))
+    if not 1 <= shard <= count:
+        parser.error('--shard must be N/M with N from 1 to M')
     # Slice the stable plan so CI shards own disjoint command positions.
     commands = [['make', 'sim', str(manifest), f'BENCH={bench}', f'CASE={case}']
-                for manifest, bench, case in plan()][shard - 1::count]
+                for manifest, bench, case in plan(args.upstream)][shard - 1::count]
     failed = []
     if args.action == 'list':
         for command in commands:

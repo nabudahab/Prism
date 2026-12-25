@@ -2,6 +2,7 @@
 # Each integration case runs on the first SoC manifest where it applies, and on a
 # later one only when that manifest installs a different implementation of a part
 # the case covers. Every case must run somewhere and every manifest must add a run.
+# The upstream manifests at the end of this file are placed after these.
 socs = [
     "../configs/base.toml",
     "../configs/duo.toml",
@@ -9,13 +10,9 @@ socs = [
     "../verification/configs/mixed_cache.toml",
     "../verification/configs/nonblocking.toml",
     "../verification/configs/heterogeneous.toml",
-    "../verification/configs/hazard3_base.toml",
-    "../verification/configs/hazard3_pair.toml",
     "../verification/configs/base_peripherals.toml",
     "../verification/configs/base_dma.toml",
     "../verification/configs/singlecycle.toml",
-    "../verification/configs/hazard3.toml",
-    "../verification/configs/qerv.toml",
     "../configs/minor.toml",
     "../verification/configs/base_rv32ima.toml",
     "../verification/configs/base_rv32emc.toml",
@@ -28,3 +25,28 @@ systems = [
     "../verification/configs/system_uart.toml",
     "../verification/configs/system_uart_bridge.toml",
 ]
+
+# Pinned upstream cores and generators. CI simulates one only when a path listed
+# for it changes: its directory, which holds the pin and Prism's adapter, its own
+# manifests, the contracts its adapter implements, or the script that runs its
+# generator. Documentation in those paths does not count. suites are the
+# component manifests whose benches run; socs join the plan above. jobs is the
+# number of CI jobs that share the part's simulations. paths and suites are
+# relative to the repository root, and socs to this file.
+[upstream.hazard3]
+jobs = 3
+paths = ["source/core_tiles/hazard3", "source/contracts", "verification/configs/hazard3", "verification/configs/hazard3.toml", "verification/configs/hazard3_base.toml", "verification/configs/hazard3_pair.toml"]
+suites = ["source/core_tiles/hazard3/core.toml"]
+socs = ["../verification/configs/hazard3_base.toml", "../verification/configs/hazard3_pair.toml", "../verification/configs/hazard3.toml"]
+
+[upstream.serv]
+jobs = 2
+paths = ["source/core_tiles/serv", "source/contracts", "verification/configs/qerv", "verification/configs/qerv.toml"]
+suites = ["source/core_tiles/serv/core.toml"]
+socs = ["../verification/configs/qerv.toml"]
+
+[upstream.rayflex]
+jobs = 1
+paths = ["source/soc/peripherals/rayflex", "source/soc/interfaces/mmio_if.vh", "scripts/build/generator.py"]
+suites = ["source/soc/peripherals/rayflex/component.toml"]
+socs = []
