@@ -113,6 +113,12 @@ that use the tool.
   `PROGRAM`, program cases and `benchmark` compare with it. Cases that compare
   with Spike print `SKIP` when it is missing.
   [Set up Spike](verification.md#set-up-spike).
+- **riscv-formal and SymbiYosys**, optional, for `make formal`. `RISCV_FORMAL`
+  locates a [riscv-formal](https://github.com/YosysHQ/riscv-formal) checkout and
+  `SBY` names SymbiYosys. Yosys with the yosys-slang plugin and the Boolector
+  solver come from the directory that holds SymbiYosys or from `PATH`; the
+  [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) contains them.
+  [Prove a core's instructions](verification.md#prove-a-cores-instructions).
 
 On Ubuntu 24.04, this command installs the packages that CI installs for Make,
 the C++ compiler, ccache, Verilator and Python:

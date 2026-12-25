@@ -384,6 +384,10 @@ These commands compare the supplied Base core with Spike. They do not test your 
 Once your core meets the requirements, select it as in
 [step 3](#3-test-the-connection) and run the two `make sim` commands again.
 
+To prove instructions for every operand value as well, fill `rs1_value` and
+`rs2_value` in each record and add a
+[`[formal]` table](verification.md#prove-your-own-core).
+
 ## 5. Synthesize the core alone
 
 A flat synthesis wrapper lets Vivado measure the core without the SoC around it.

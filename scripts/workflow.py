@@ -108,7 +108,8 @@ VARIABLES = {
     'SIMULATOR': (f'{", ".join(simulators.NAMES)}; default {simulators.DEFAULT}', _choice(*simulators.NAMES)),
     'GUI': ('1 opens the Xsim or Questa waveform viewer', _flag),
     'THREADS': ('host worker threads for Vivado, Quartus, Placebo or nextpnr-xilinx, 1..8; default 4', _threads),
-    'JOBS': ('parallel C++ compile jobs per Verilator model; default: CPUs available', _positive),
+    'JOBS': ('parallel C++ compile jobs per Verilator model, or parallel formal checks; default: CPUs available',
+             _positive),
     'GOAL': (f'synthesis goal: {", ".join(GOALS)}; default {DEFAULT_GOAL}', _choice(*GOALS)),
     'EFFORT': (f'place-and-route effort: {", ".join(EFFORTS)}; default {DEFAULT_EFFORT}', _choice(*EFFORTS)),
     'INSTANCE': ('system SoC instance for sdk, or SoC instance or UART bridge to upload to', _text),
@@ -134,7 +135,8 @@ ENVIRONMENT = {'CROSS_COMPILE', 'CXX', 'VERILATOR', 'VIVADO', 'XVLOG', 'XELAB', 
                'GENERATE', 'PIO', 'PRISM_VERIFY_ROOT', 'PRISM_VERIFY_KEEP_MODELS', 'PRISM_VERIFY_BUDGET_MIB',
                'PLACEBO', 'PLACEBO_GRAPH', 'PLACEBO_DB_ROOT', 'PLACEBO_FRONTEND', 'PLACEBO_YOSYS', 'OPENFPGALOADER',
                'YOSYS', 'NEXTPNR_XILINX', 'OPENXC7_CHIPDB', 'OPENXC7_DB_ROOT', 'FASM2FRAMES', 'XC7FRAMES2BIT',
-               'QUARTUS_ROOTDIR', 'QUARTUS_SH', 'QUARTUS_PGM', 'QUESTA_BIN', 'VLIB', 'VLOG', 'VSIM'}
+               'QUARTUS_ROOTDIR', 'QUARTUS_SH', 'QUARTUS_PGM', 'QUESTA_BIN', 'VLIB', 'VLOG', 'VSIM',
+               'RISCV_FORMAL', 'SBY'}
 
 VERBS = {
     'help': Verb((), (), 'Show verbs, variables and hardware boundaries'),
@@ -144,6 +146,8 @@ VERBS = {
                 ('BENCH', 'CASE', 'COVERS', 'PROGRAM', 'IMAGE', 'APP', 'EXPECT', 'TIMEOUT_MS', 'PROFILE', 'CACHE_OPT', 'PROFILE_TRACE',
                  'MAX_CYCLES', 'MAX_INSTRUCTIONS', 'SIMULATOR', 'GUI', 'JOBS', 'OUTPUT', 'ARGS'),
                 'Run the manifest suite, selected benches or programs, or a ROM-loaded application'),
+    'formal': Verb(('component',), ('CASE', 'JOBS', 'OUTPUT'),
+                   "Prove a core's instructions with riscv-formal; CASE runs one check"),
     'benchmark': Verb(('soc',), ('PROGRAM', 'MAX_CYCLES', 'MAX_INSTRUCTIONS', 'JOBS', 'OUTPUT', 'ARGS',
                                    'PROFILE', 'CACHE_OPT', 'PROFILE_TRACE'),
                       'Measure C workloads'),
@@ -551,6 +555,14 @@ def sim_app(verb, manifest, values):
             timeout_ms=values.get('TIMEOUT_MS', 100), record=action.record,
             profile=values.get('PROFILE', False), profile_trace=values.get('PROFILE_TRACE'),
             cache_opt=values.get('CACHE_OPT', False))
+
+
+def formal(verb, manifest, kind, values):
+    from scripts.build import formal as checks
+    # sim binds the component's directory to its artifact store, so proofs live outside it.
+    output = values.get('OUTPUT') or ROOT / 'build/formal' / component_output(manifest).name
+    with Action(verb, manifest, values, output):
+        checks.run(manifest, output, values.get('CASE'), values.get('JOBS'))
 
 
 def benchmark(verb, manifest, kind, values):
@@ -1069,9 +1081,9 @@ def clean(*_):
             remove_generated(cache)
 
 
-HANDLERS = {'check': check, 'lint': lint, 'sim': sim, 'benchmark': benchmark, 'synth': synthesize, 'route': synthesize,
-            'gls': gls, 'bitstream': build_system, 'program': program, 'upload': upload, 'sdk': sdk,
-            'editor-sv': editor_sv, 'clean': clean}
+HANDLERS = {'check': check, 'lint': lint, 'sim': sim, 'formal': formal, 'benchmark': benchmark,
+            'synth': synthesize, 'route': synthesize, 'gls': gls, 'bitstream': build_system, 'program': program,
+            'upload': upload, 'sdk': sdk, 'editor-sv': editor_sv, 'clean': clean}
 
 
 def dispatch(verb, manifest, values):

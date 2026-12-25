@@ -84,6 +84,24 @@ coherent = "prism_coherent_bus_v1"
 top = "core_tile"
 files = ["../common/rtl/pipeline/units/branch_control.sv", "rtl/pipeline/datapath.sv", "rtl/core_tile.sv"]
 
+# make formal: the tile to check and, per riscv-formal check, its cycle bounds
+# from reset. reg, pc_* and bus_* give first and last cycle; unique and
+# liveness put the cycle of the observed retirement between them.
+[formal]
+tile = "uncached/tile.toml"
+include_dirs = ["checks/stand_ins"]
+
+[formal.depth]
+insn = [12]
+ill = [12]
+reg = [1, 12]
+pc_fwd = [1, 12]
+pc_bwd = [1, 12]
+unique = [1, 8, 12]
+bus_imem = [1, 12]
+bus_dmem = [1, 12]
+liveness = [1, 7, 22]
+
 # Reviewed integrated-tile capabilities; not an ISA compliance certification.
 [capabilities]
 # Verified RAM code-visibility contract, independent of UART implementation.

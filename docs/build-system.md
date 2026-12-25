@@ -76,6 +76,7 @@ Keep each assignment in one argument, with no spaces around `=`. For example,
 | `check` | [SoC](glossary.md) or system | — | Validate and prepare build inputs |
 | `lint` | SoC or system | — | Elaborate connected RTL with Verilator |
 | `sim` | Component, SoC or system | — | Run a suite, bench, case, program or boot-service application |
+| `formal` | Component | — | [Prove a core's instructions](verification.md#prove-a-cores-instructions) with riscv-formal; `CASE` runs one check |
 | `benchmark` | SoC | — | Measure C workloads on on-chip RAM |
 | `synth` | SoC or system | `PLATFORM` for a SoC | Netlist, utilization and timing estimate |
 | `route` | SoC or system | `PLATFORM` for a SoC | Place, route and report timing |
@@ -492,6 +493,7 @@ SoC synthesis, GLS and `sim APP=...`. A system's `[clocks]` supplies board clock
 | `YOSYS`, `NEXTPNR_XILINX`, `FASM2FRAMES`, `XC7FRAMES2BIT` | Executables of `TOOLCHAIN=openxc7`; the defaults are `yosys`, `nextpnr-xilinx`, `fasm2frames` and `xc7frames2bit`. Yosys loads the yosys-slang plugin as `slang` |
 | `OPENXC7_DB_ROOT`, `OPENXC7_CHIPDB` | The prjxray-db directory that holds one directory per device family, required for OpenXC7 place and route; and, optionally, a nextpnr-xilinx chip database that replaces the one installed for the board's part |
 | `SPIKE_ROOT`, `SPIKE_LIB` | Spike headers and libraries |
+| `RISCV_FORMAL`, `SBY` | riscv-formal checkout, and the SymbiYosys executable of `make formal`, default `sby` |
 | `GENERATE` | `0` keeps a build from running an [upstream generator](manifests.md#generated-sources). Benches that need sources not yet generated print `SKIP`, and other commands stop. Default runs it when a build first needs its output |
 | `PIO` | PlatformIO executable for SDK preparation and application Makefiles |
 | `PRISM_VERIFY_ROOT` | Test artifact store. Defaults to `build/verification`. After you change it, each output link moves to the new store on its next run unless a session using the old store holds it |
@@ -520,6 +522,8 @@ build directory, `build/objects/<name>-<hash>/<isa>/`, or
 `configs/duo.toml`. A system action writes to `build/systems/<name>-<hash>`. Each
 hash identifies the manifest path, so two manifests with the same name keep
 separate output.
+
+`formal` writes to `build/formal/<core directory>-<hash>/`.
 
 Sources that an [upstream generator](manifests.md#generated-sources) produces go
 to `build/upstream/<component name>-<hash>/`, which every build in the checkout

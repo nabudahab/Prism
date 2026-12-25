@@ -1,0 +1,5 @@
+# Base without caches, so make formal checks the pipeline against the fabric.
+name = "base_uncached"
+core = "../core.toml"
+instruction_cache = "../../../caches/uncached/component.toml"
+data_cache = "../../../caches/uncached/component.toml"
