@@ -318,6 +318,7 @@ module datapath #(
     assign verification_wfi_stop = finish_on_wfi && wfi_sleeping &&
         !memwb_r.valid && !(|csrfif.mie_value);
 `else
+    wire finish_on_wfi = 1'b0;
     assign verification_wfi_stop = 1'b0;
 `endif
 
@@ -1974,7 +1975,7 @@ module datapath #(
         .action(memwb_action), .packet_in(memwb_n), .packet_out(memwb_r)
 );
 
-`ifndef SYNTHESIS
+`ifdef PRISM_RETIREMENT_RECORDS
     // The fault packet holds in MEM through the CSR entry edge. An interrupt
     // or a failed instruction fetch supplies no instruction encoding.
     logic trap_without_instruction;

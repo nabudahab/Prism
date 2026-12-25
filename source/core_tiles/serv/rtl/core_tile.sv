@@ -20,9 +20,9 @@ module core_tile #(
     datapath_report_if.producer report,
     output logic halted,
     output logic flushed,
-    input tri0 soft_irq,
-    input tri0 timer_irq,
-    input tri0 external_irq
+    input logic soft_irq,
+    input logic timer_irq,
+    input logic external_irq
 );
     icache_if fetch();
     dcache_if data();

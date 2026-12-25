@@ -37,8 +37,8 @@ module datapath_reporter (
     // Consumers sample the record after rising-edge updates settle.
     output datapath_report_pkg::retirement_t retired,
     // Classify the WB WFI as terminal under the simulation harness policy;
-    // reads 0 when unconnected.
-    input tri0 terminal_wfi
+    // tie low without one.
+    input logic terminal_wfi
 );
     import riscv_pkg::*;
     import core_uarch_pkg::*;
@@ -116,6 +116,8 @@ module datapath_reporter (
                 entry.order = next_order;
                 entry.pc = memwb.instruction.pc;
                 entry.instruction = memwb.instruction.encoding.raw;
+                entry.rs1_value = memwb.operands.rs1_data;
+                entry.rs2_value = memwb.operands.rs2_data;
                 entry.rd_write = memwb.control.writeback.write && memwb.registers.rd != '0;
                 entry.rd = entry.rd_write ? memwb.registers.rd : 5'd0;
                 entry.rd_value = entry.rd_write ? wb_data : 32'd0;
@@ -130,6 +132,8 @@ module datapath_reporter (
                 entry.order = next_order;
                 entry.pc = trap_pc;
                 entry.instruction = trap_instruction;
+                entry.rs1_value = exmem.operands.rs1_data;
+                entry.rs2_value = exmem.operands.rs2_data;
                 entry.pc_after = trap_target;
                 entry.trap = 1'b1;
                 entry.cause = trap_cause;

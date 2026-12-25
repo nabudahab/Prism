@@ -1,6 +1,12 @@
 `ifndef DATAPATH_REPORT_PKG_VH
 `define DATAPATH_REPORT_PKG_VH
 
+// Selects the reporters that exist only to publish records. A build that
+// defines SYNTHESIS omits them unless it defines this macro itself.
+`ifndef SYNTHESIS
+`define PRISM_RETIREMENT_RECORDS
+`endif
+
 // Retirement record carried by datapath_report_if.vh; the interface sizes
 // each publication batch independently of the producing core.
 package datapath_report_pkg;
@@ -19,10 +25,16 @@ package datapath_report_pkg;
         logic [31:0] pc_after;
         // A trap entry reports the written mepc, the faulting instruction and
         // the handler PC. Use encoding zero for interrupts and fetch faults
-        // without an instruction. Cause is the written mcause; every other
-        // effect is zero. The excepting instruction does not retire.
+        // without an instruction. Cause is the written mcause; every
+        // effect below is zero. The excepting instruction does not retire.
         logic trap;
         logic [31:0] cause;
+        // Operand values that the instruction at pc used from the registers its
+        // rs1 and rs2 fields name, also on a trap entry with an instruction.
+        // Unspecified for an operand the instruction does not read; zero from a
+        // producer that does not report operands.
+        logic [31:0] rs1_value;
+        logic [31:0] rs2_value;
         // Only nonzero GPR destinations count; zero all three fields otherwise.
         logic rd_write;
         logic [4:0] rd;

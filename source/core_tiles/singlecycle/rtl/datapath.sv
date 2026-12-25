@@ -18,7 +18,7 @@
 // invalidate_instruction is high for the cycle in which FENCE.I retires.
 // With A_EXTENSION, LR/SC track cache snoops and SC checks its reservation under
 // a line lock. An AMO holds that lock across its read and write.
-// report publishes the committed retirement or trap on the falling edge.
+// report publishes the committed retirement or trap on the rising edge.
 module datapath #(
     parameter logic [31:0] PC_INIT = 0,
     parameter logic [31:0] HART_ID = 0
@@ -779,8 +779,8 @@ module datapath #(
         end
     end
 
-    // Capture committed effects at the architectural edge; publish the
-    // passive observation at the following falling edge for the test harness.
+    // Capture committed effects at the architectural edge, for passive
+    // observers on report.
     always_ff @(posedge clk or negedge n_rst) begin : retirement_observation
         if (!n_rst) begin
             retired <= '0;
@@ -788,6 +788,10 @@ module datapath #(
         end
         else begin
             retired <= '0;
+`ifdef PRISM_RETIREMENT_RECORDS
+            retired.rs1_value <= rfif.read_data[0];
+            retired.rs2_value <= rfif.read_data[1];
+`endif
             if (csrfif.trap_enter) begin
                 order <= order + 64'd1;
                 retired.valid <= 1'b1;
@@ -821,13 +825,8 @@ module datapath #(
         end
     end
 
-    always_ff @(negedge clk or negedge n_rst) begin
-        if (!n_rst) begin
-            report.retired <= '0;
-        end
-        else begin
-            report.retired <= '0;
-            report.retired[0] <= retired;
-        end
+    always_comb begin
+        report.retired = '0;
+        report.retired[0] = retired;
     end
 endmodule

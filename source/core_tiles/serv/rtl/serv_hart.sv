@@ -611,6 +611,31 @@ module serv_hart #(
 
     assign lane_mask = {{8{dbus_select[3]}}, {8{dbus_select[2]}}, {8{dbus_select[1]}}, {8{dbus_select[0]}}};
 
+    // Operands as SERV streams them from the register file in the first pass of
+    // an instruction. A second pass writes, or reads mtvec for a trap.
+    logic [31:0] rs1_value;
+    logic [31:0] rs2_value;
+`ifdef PRISM_RETIREMENT_RECORDS
+    logic operand_pass;
+
+    always_ff @(posedge clk) begin : operand_observation
+        if (ibus_ack) begin
+            operand_pass <= 1'b1;
+        end
+        else if (cpu.cnt_done) begin
+            operand_pass <= 1'b0;
+        end
+
+        if (cpu.cnt_en && operand_pass) begin
+            rs1_value <= {read_stream0, rs1_value[31:W]};
+            rs2_value <= {read_stream1, rs2_value[31:W]};
+        end
+    end
+`else
+    assign rs1_value = '0;
+    assign rs2_value = '0;
+`endif
+
     always_ff @(posedge clk or negedge n_rst) begin : retirement_observation
         if (!n_rst) begin
             retired <= '0;
@@ -625,6 +650,8 @@ module serv_hart #(
         end
         else begin
             retired <= '0;
+            retired.rs1_value <= rs1_value;
+            retired.rs2_value <= rs2_value;
             if (state == ANSWER) begin
                 rd_written <= 1'b0;
                 memory_completed <= 1'b0;

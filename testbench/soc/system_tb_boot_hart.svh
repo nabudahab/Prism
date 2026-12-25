@@ -43,7 +43,7 @@
         logic [31:0] vector_value;
         always @(negedge clk) begin
             if (n_rst) begin
-                #1; // after the falling-edge retirement report settles
+                #1; // after the retirement report settles
                 for (int lane=0;lane<$size(report.retired);lane++) begin
                     if (report.retired[lane].valid) begin
                         if (report.retired[lane].rd_write && report.retired[lane].rd == 6) begin

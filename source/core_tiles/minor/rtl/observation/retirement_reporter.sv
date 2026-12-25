@@ -37,7 +37,7 @@ module retirement_reporter #(
         $fatal(1, "retirement_reporter: LANES (%0d) must be at least 1", LANES);
     end
 
-`ifndef SYNTHESIS
+`ifdef PRISM_RETIREMENT_RECORDS
     // A narrower report would drop the records of the lanes it lacks.
     initial begin
         if ($size(report.retired) < LANES) begin

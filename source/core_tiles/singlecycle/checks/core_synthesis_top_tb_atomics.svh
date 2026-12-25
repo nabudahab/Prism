@@ -48,7 +48,7 @@
                 n_rst = 1'b1;
             end
 
-            // The report publishes on the falling edge.
+            // The report publishes on the rising edge; sample it mid-cycle.
             always @(negedge clk) begin
                 #1;
                 if (n_rst && record.valid) begin
