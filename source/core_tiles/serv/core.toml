@@ -60,24 +60,10 @@ report = "prism_retirement_v1"
 top = "core_tile"
 files = ["rtl/serv_data_port.sv", "rtl/serv_csr_file.sv", "rtl/serv_hart.sv", "rtl/core_tile.sv"]
 
-# make formal: the tile to check and, per riscv-formal check, its cycle bounds
-# from reset. reg, pc_* and bus_* give first and last cycle; unique and
-# liveness put the cycle of the observed retirement between them.
-[formal]
-tile = "tile.toml"
-
-[formal.depth]
-insn = [84]
-# A right shift takes up to 32 cycles more. The last matching name applies.
-"insn_sr[al]i?" = [116]
-ill = [84]
-reg = [1, 84]
-pc_fwd = [1, 84]
-pc_bwd = [1, 84]
-unique = [1, 45, 84]
-bus_imem = [1, 84]
-bus_dmem = [1, 84]
-liveness = [1, 41, 200]
+# make prove: every check covers this many cycles after reset, enough to finish
+# a right shift by 31, the slowest instruction.
+[proof]
+cycles = 116
 
 # Reviewed integrated-tile capabilities; not an ISA compliance certification.
 [capabilities]

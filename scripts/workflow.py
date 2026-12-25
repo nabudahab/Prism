@@ -108,7 +108,7 @@ VARIABLES = {
     'SIMULATOR': (f'{", ".join(simulators.NAMES)}; default {simulators.DEFAULT}', _choice(*simulators.NAMES)),
     'GUI': ('1 opens the Xsim or Questa waveform viewer', _flag),
     'THREADS': ('host worker threads for Vivado, Quartus, Placebo or nextpnr-xilinx, 1..8; default 4', _threads),
-    'JOBS': ('parallel C++ compile jobs per Verilator model, or parallel formal checks; default: CPUs available',
+    'JOBS': ('parallel C++ compile jobs per Verilator model, or parallel checks of prove; default: CPUs available',
              _positive),
     'GOAL': (f'synthesis goal: {", ".join(GOALS)}; default {DEFAULT_GOAL}', _choice(*GOALS)),
     'EFFORT': (f'place-and-route effort: {", ".join(EFFORTS)}; default {DEFAULT_EFFORT}', _choice(*EFFORTS)),
@@ -146,8 +146,8 @@ VERBS = {
                 ('BENCH', 'CASE', 'COVERS', 'PROGRAM', 'IMAGE', 'APP', 'EXPECT', 'TIMEOUT_MS', 'PROFILE', 'CACHE_OPT', 'PROFILE_TRACE',
                  'MAX_CYCLES', 'MAX_INSTRUCTIONS', 'SIMULATOR', 'GUI', 'JOBS', 'OUTPUT', 'ARGS'),
                 'Run the manifest suite, selected benches or programs, or a ROM-loaded application'),
-    'formal': Verb(('component',), ('CASE', 'JOBS', 'OUTPUT'),
-                   "Prove a core's instructions with riscv-formal; CASE runs one check"),
+    'prove': Verb(('component',), ('CASE', 'JOBS', 'OUTPUT'),
+                  "Prove a core's instructions for every program within a cycle bound"),
     'benchmark': Verb(('soc',), ('PROGRAM', 'MAX_CYCLES', 'MAX_INSTRUCTIONS', 'JOBS', 'OUTPUT', 'ARGS',
                                    'PROFILE', 'CACHE_OPT', 'PROFILE_TRACE'),
                       'Measure C workloads'),
@@ -557,12 +557,12 @@ def sim_app(verb, manifest, values):
             cache_opt=values.get('CACHE_OPT', False))
 
 
-def formal(verb, manifest, kind, values):
-    from scripts.build import formal as checks
+def prove(verb, manifest, kind, values):
+    from scripts.build import proof
     # sim binds the component's directory to its artifact store, so proofs live outside it.
-    output = values.get('OUTPUT') or ROOT / 'build/formal' / component_output(manifest).name
+    output = values.get('OUTPUT') or ROOT / 'build/proofs' / component_output(manifest).name
     with Action(verb, manifest, values, output):
-        checks.run(manifest, output, values.get('CASE'), values.get('JOBS'))
+        proof.run(manifest, output, values.get('CASE'), values.get('JOBS'))
 
 
 def benchmark(verb, manifest, kind, values):
@@ -1081,7 +1081,7 @@ def clean(*_):
             remove_generated(cache)
 
 
-HANDLERS = {'check': check, 'lint': lint, 'sim': sim, 'formal': formal, 'benchmark': benchmark,
+HANDLERS = {'check': check, 'lint': lint, 'sim': sim, 'prove': prove, 'benchmark': benchmark,
             'synth': synthesize, 'route': synthesize, 'gls': gls, 'bitstream': build_system, 'program': program,
             'upload': upload, 'sdk': sdk, 'editor-sv': editor_sv, 'clean': clean}
 

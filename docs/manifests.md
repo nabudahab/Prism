@@ -414,10 +414,10 @@ with the SHA-256 of the new file. Review that file's ports, store the new value 
 | `integration.data_cache_instance` | No | Dotted instance path of the data cache below the tile's entry module, such as `data_cache`; benches reach slot n's cache through `PRISM_SLOT<n>_DCACHE` |
 | `retirement_stream` | Yes | Whether the tile publishes retirement records |
 | `unit_full_sources` | No | Use the complete SoC source set in place of the private unit list |
-| `[formal]` | For `make formal` | How to [prove the core's instructions](verification.md#prove-a-cores-instructions); needs `retirement_stream = true` |
-| `formal.tile` | With `[formal]` | Tile manifest to check |
-| `formal.include_dirs` | No | Directories searched before the core's own. A file there stands in for the core's file of the same name |
-| `[formal.depth]` | With `[formal]` | riscv-formal check name, or a regular expression for names → list of cycle numbers, as in a riscv-formal `[depth]` section. The last matching entry applies, and checks without one do not run |
+| `[proof]` | For `make prove` | How to [prove the core's instructions](verification.md#prove-your-own-core); needs `retirement_stream = true` |
+| `proof.cycles` | With `[proof]` | Cycles after reset that each check covers, 1 to 127 |
+| `proof.tile` | No | Tile manifest to prove; default `test_tile` |
+| `proof.stand_ins` | With the M extension | Directory of files that replace the core's multiplier and divider files of the same name |
 | `[vendor]` | Upstream cores | Pinned sources for this core's generated build copies |
 | `vendor.submodule` | With `[vendor]` | Git submodule path relative to the declaring manifest |
 | `vendor.hdl` | With `[vendor]` | HDL tree inside the submodule, or `"."` for its root |

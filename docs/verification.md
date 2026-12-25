@@ -1,6 +1,6 @@
 # Check a hardware change
 
-You will check and lint your SoC, run its simulation suite and single cases, compare programs with Spike, run programs on several [harts](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts) and compare a gate-level netlist with RTL.
+You will check and lint your SoC, run its simulation suite and single cases, compare programs with Spike, prove a core's instructions, run programs on several [harts](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts) and compare a gate-level netlist with RTL.
 
 ## Before you start
 
@@ -401,64 +401,88 @@ See Base timing GLS in [known issues](roadmap.md#known-issues), and the [FPGA wo
 
 ## Prove a core's instructions
 
-`make formal` checks a core against [riscv-formal](https://github.com/YosysHQ/riscv-formal)'s models of RV32I, M and C.
-Simulation runs the programs you give it. Here a solver chooses every fetched word, load value, wait cycle and interrupt, and looks for any choice that makes the core disagree with the model within a fixed number of cycles after reset.
+`make sim` runs the programs you give it. `make prove` searches for a program that your core executes wrongly.
+A solver chooses every instruction word, load value, wait cycle and interrupt, and each retired instruction is compared with [riscv-formal](https://github.com/YosysHQ/riscv-formal)'s models of RV32I, M and C.
+The search covers a fixed number of cycles after reset, so run it after you change decode, the ALU, forwarding or stalls, and keep simulation for whole programs.
 
-Clone riscv-formal, install the tools that [Getting started](getting-started.md) lists, and set two variables:
+Get the revision of riscv-formal and the tools that [Getting started](getting-started.md#2-install-the-tools) names, set two variables, then pass a core's manifest:
 
 ```sh
 export RISCV_FORMAL=/path/to/riscv-formal SBY=/path/to/oss-cad-suite/bin/sby
-make formal source/core_tiles/singlecycle/core.toml
+make prove source/core_tiles/singlecycle/core.toml
 ```
 
-Expect a `PASS` line for each check, then `PASS formal` with the number of checks. `CASE` runs one check, and `JOBS` limits how many run at once:
+Expect a `PASS` line for each check, then `PASS prove` with the number of checks and cycles.
+`JOBS` limits how many checks run at once.
+While you edit the RTL, run one check with `CASE`; an unknown name lists the valid ones:
 
 ```sh
-make formal source/core_tiles/base/core.toml CASE=insn_add
+make prove source/core_tiles/base/core.toml CASE=insn_add
 ```
 
-| Check | What it proves within its cycles |
+Expect `PASS insn_add`, then `PASS prove` for one check.
+
+| Check | What holds for every program |
 | --- | --- |
-| `insn_<name>` | Result, next PC, memory access and trap of one instruction, for all operands |
-| `reg` | Each operand equals the last value written to its register |
-| `pc_fwd`, `pc_bwd` | Each instruction starts at the previous one's next PC |
-| `unique` | No instruction retires twice |
+| `insn_<name>` | One instruction's result, next PC, memory access and trap match the model |
+| `reg` | An instruction reads the last value written to its source registers |
+| `pc_fwd`, `pc_bwd` | Each instruction starts at the next PC of the one before it |
+| `unique` | An instruction retires once |
 | `ill` | The all-zero encoding traps and writes nothing |
-| `bus_imem`, `bus_dmem` | Retired encodings and load values match what the fabric returned or accepted |
+| `bus_imem`, `bus_dmem` | Retired encodings and load values match what the fabric returned and what older stores wrote |
 | `liveness` | Another instruction retires after each one, when no beat waits more than one cycle and no WFI runs |
 
-A failing check prints `FAIL`. Its directory under `riscv-formal/cores/prism/checks/` in the `Output:` directory holds `engine_0/trace.vcd`, the waveform of a program and memory timing that break the rule.
-`ERROR` with `Assumptions are unsatisfiable` in the check's log means that the instruction cannot retire in the given cycles, so the bound is too small.
+### Read a failure
 
-A pass covers the core up to its cycle bounds. These parts need the simulation checks above:
+A failing check prints its rule and a program that breaks it. This is `insn_lb` on a Singlecycle core whose LB fills the upper bits with zeros:
 
+```text
+FAIL insn_lb (3 s)
+  Rule: the core and the model agree on this instruction. This program breaks it:
+  80000000  csrwi mie,8
+  80000004  wfi
+  80000008  lb x16,55(x0)                 -> x16 = 00000080; reads 80000000 at 00000034 (bytes 1000)
+  The model expects: x16 = ffffff80; reads 80000000 at 00000034 (bytes 1000)
+  Waveform: <output directory>/riscv-formal/cores/prism/checks/insn_lb_ch0/engine_0/trace.vcd
+```
+
+Each line is one retired instruction: its PC, its assembly, its operands and, after `->`, its effects. The check fails at the last one; the others lead to it.
+A memory effect gives the aligned word and a mask of the bytes that the instruction uses.
+Multiply and divide results come from the [stand-ins](#what-a-proof-leaves-to-simulation), so they differ from the products and quotients that the RTL computes.
+The waveform also holds the wait cycles and interrupts that the solver chose, and every signal of the core.
+
+`ERROR` means that the check has no answer, and the next line gives the cause or the log.
+
+### What a proof leaves to simulation
+
+- Behavior that needs more cycles than the proof covers.
 - The A extension, CSR values, trap causes and FENCE.I effects.
 - The addresses that traps, interrupts and MRET jump to.
 - Bus errors: every fabric beat succeeds.
-- Multiplier and divider arithmetic. Base's stand-ins keep the units' handshakes and return simpler functions, which riscv-formal's models expect; `multiplier_tb` and `divider_tb` check the arithmetic.
-- Caches: Base runs on uncached transports.
-- Coherence and memory ordering between harts.
+- Caches, coherence and memory ordering between harts: the supplied proofs use tiles without caches.
+- Multiplier and divider arithmetic. The proof replaces both units with [stand-ins](../source/core_tiles/base/checks/stand_ins) that keep their handshakes and compute simpler functions; `multiplier_tb` and `divider_tb` check the arithmetic.
 
 ### Prove your own core
 
 Your core needs [retirement records](interfaces.md#retirement-report) with `rs1_value` and `rs2_value`.
-A reporter that a synthesis build leaves out belongs under `` `ifdef PRISM_RETIREMENT_RECORDS``, which `make formal` defines together with `SYNTHESIS`.
-Add this to its `core.toml`:
+Put a reporter that synthesis leaves out under `` `ifdef PRISM_RETIREMENT_RECORDS``, which is defined for a proof.
+Then add this to its `core.toml`:
 
 ```toml
-[formal]
-tile = "tile.toml" # A tile with uncached transports keeps the proof small.
-
-[formal.depth]
-insn = [10] # Cycle, counted from reset, at which the checked instruction retires.
-reg = [1, 10] # First and last cycle.
-pc_fwd = [1, 10]
+[proof]
+cycles = 10
 ```
 
-Choose a bound that lets several instructions retire, so that the ones before the checked instruction can stall it and forward to it.
-Give an instruction whose latency depends on its operands a bound that fits its slowest case; a smaller one leaves those operand values unchecked and still passes.
-[Core components](manifests.md#core-components) lists the keys.
-A core with the M extension also supplies stand-ins for its multiplier and divider through `formal.include_dirs`, as [Base's](../source/core_tiles/base/checks/stand_ins) do.
+`cycles` is how long after reset each check looks. Several instructions must fit in it, so that the ones before the checked instruction can stall it and forward to it.
+Choose it for the slowest case of your slowest instruction: with a smaller value, the operands that take longer stay unchecked and the proof still passes.
+Base, with five stages, uses 12. SERV, which shifts one bit per cycle, uses 116.
+
+Two more keys keep the proof small enough to finish:
+
+- `tile` names a tile manifest with [uncached transports](glossary.md), for a core whose `test_tile` has caches.
+- `stand_ins` names a directory with replacements for the core's multiplier and divider files. A core with the M extension needs it. Each replacement has the name and the ports of the file it replaces, and returns the function that riscv-formal's models expect, as [Base's](../source/core_tiles/base/checks/stand_ins) do.
+
+Run `make prove` with your core's manifest and expect `PASS prove`.
 
 ## Measure a benchmark
 
@@ -716,7 +740,7 @@ probe in the testbench so upstream RTL stays unmodified.
 | Anything inside a SoC | `make sim` on your SoC manifest ([step 3](#3-run-your-socs-suite)) |
 | SoC composition, routes, UART bridges | `make sim` on your system manifest ([step 5](#5-test-your-system-manifest)), and on each of its SoC manifests for the SoC's own checks |
 | Instruction execution | `PROGRAM` on `configs/base.toml` ([step 6](#6-compare-programs-with-spike)) |
-| Decode, ALU, forwarding, stalls and next PC of a core | `make formal` on its core manifest ([prove a core's instructions](#prove-a-cores-instructions)) |
+| Decode, ALU, forwarding, stalls and next PC of a core | `make prove` on its core manifest ([prove a core's instructions](#prove-a-cores-instructions)) |
 | Coherence and shared memory | The coherent cases ([step 7](#7-run-programs-on-several-harts)) |
 | Applications and the boot service | `make sim` with `APP` ([application simulation](firmware.md#2-simulate-an-application)) |
 | Synthesized logic | `make gls` ([step 8](#8-compare-a-netlist-with-rtl)) |

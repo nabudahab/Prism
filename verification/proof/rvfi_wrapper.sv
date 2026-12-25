@@ -84,7 +84,7 @@ module rvfi_wrapper (
     assign rvfi_bus_wdata = {data_write_data, 64'd0};
 `endif
 
-`ifdef PRISM_FORMAL_MAX_WAIT
+`ifdef PRISM_PROOF_MAX_WAIT
     // Liveness needs a fabric that answers, with at most this many wait cycles
     // in a row, and a program without WFI, which sleeps until an interrupt.
     reg [3:0] instruction_waits = 0;
@@ -95,7 +95,7 @@ module rvfi_wrapper (
     always @(posedge clock) begin
         instruction_waits <= instruction_read && instruction_wait ? instruction_waits + 4'd1 : 4'd0;
         data_waits <= (data_read || data_write) && data_wait ? data_waits + 4'd1 : 4'd0;
-        assume (instruction_waits <= `PRISM_FORMAL_MAX_WAIT && data_waits <= `PRISM_FORMAL_MAX_WAIT);
+        assume (instruction_waits <= `PRISM_PROOF_MAX_WAIT && data_waits <= `PRISM_PROOF_MAX_WAIT);
         for (lane = 0; lane < LANES; lane = lane + 1) begin
             assume (!rvfi_valid[lane] || rvfi_insn[32*lane +: 32] != WFI);
         end

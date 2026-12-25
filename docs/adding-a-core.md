@@ -386,7 +386,7 @@ Once your core meets the requirements, select it as in
 
 To prove instructions for every operand value as well, fill `rs1_value` and
 `rs2_value` in each record and add a
-[`[formal]` table](verification.md#prove-your-own-core).
+[`[proof]` table](verification.md#prove-your-own-core).
 
 ## 5. Synthesize the core alone
 

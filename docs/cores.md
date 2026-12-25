@@ -229,6 +229,7 @@ and final RAM match Spike.
 To compare the custom instruction too, add NOR to Spike by following its
 [procedure for a new instruction](https://github.com/riscv-software-src/riscv-isa-sim#simulating-a-new-instruction).
 For a C workload, follow [Compare one program](verification.md#compare-one-program).
+To check the standard instructions for every operand and every order, [prove them](verification.md#prove-a-cores-instructions).
 
 ### 5. Restore the supplied core
 

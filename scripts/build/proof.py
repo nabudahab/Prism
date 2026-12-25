@@ -1,0 +1,271 @@
+"""Prove a core's instructions against riscv-formal's RISC-V models with SymbiYosys.
+
+make prove calls run with a core component manifest. Its [proof] table gives how
+many cycles after reset every check covers. verification/proof converts the
+tile's retirement records to the interface that riscv-formal checks, and
+riscv-formal's genchecks.py writes one SymbiYosys file per check.
+
+RISCV_FORMAL names a riscv-formal checkout. SBY names SymbiYosys (default sby);
+Yosys with the slang plugin and the solver come from the same directory or PATH.
+"""
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+from scripts.build.component_tests import tile_component_layout
+from scripts.build.components import Components
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCES = ROOT / 'verification/proof'
+TIMEOUT_SECONDS = 3600  # of one check
+MAX_CYCLES = 127  # liveness runs twice as long, and riscv-formal's cycle counter stops at 255
+# What a check other than insn_<name> states, printed when it fails.
+RULES = {
+    'reg': 'an instruction reads the last value written to its source registers',
+    'pc_fwd': 'an instruction starts at the next PC of the one before it',
+    'pc_bwd': "an instruction's next PC is where the one after it starts",
+    'unique': 'an instruction retires once',
+    'ill': 'the all-zero encoding traps and writes nothing',
+    'bus_imem': 'a retired encoding is the one that the fabric returned for its address',
+    'bus_dmem': 'a load returns what the fabric returned or an older store wrote',
+    'liveness': 'another instruction retires after each one',
+}
+
+
+def tools():
+    """Return the riscv-formal checkout and an environment whose PATH finds SymbiYosys first."""
+    checkout = Path(os.environ.get('RISCV_FORMAL', '')).expanduser().resolve()
+    if not os.environ.get('RISCV_FORMAL') or not (checkout / 'checks/genchecks.py').is_file():
+        raise ValueError('prove: set RISCV_FORMAL to a riscv-formal checkout (docs/getting-started.md)')
+    sby = shutil.which(os.environ.get('SBY', 'sby'))
+    if sby is None:
+        raise ValueError('prove: put SymbiYosys on PATH or set SBY (docs/getting-started.md)')
+    # A tool bundle also holds other programs, so only these children search it first.
+    path = os.pathsep.join((str(Path(sby).resolve().parent), os.environ.get('PATH', '')))
+    return checkout, {**os.environ, 'PATH': path}
+
+
+def model_isa(isa):
+    """Return the part of the core's ISA that riscv-formal models: I, M and C."""
+    base, extensions = re.match(r'rv32([ie])([a-z]*)', isa).groups()
+    if base == 'e':
+        raise ValueError('prove: riscv-formal has no RV32E models')
+    return 'rv32i' + ''.join(letter for letter in 'mc' if letter in extensions)
+
+
+def configuration(layout, cycles, stand_ins=None):
+    """Return the checks.cfg text that genchecks.py reads."""
+    isa = model_isa(layout.isa)
+    if type(cycles) is not int or not 1 <= cycles <= MAX_CYCLES:
+        raise ValueError(f'prove: proof.cycles must be an integer from 1 to {MAX_CYCLES}')
+    if 'm' in isa and stand_ins is None:
+        raise ValueError('prove: a core with the M extension needs proof.stand_ins (docs/verification.md)')
+    sources = [*layout.synthesis_sources('tile'), SOURCES / 'rvfi_tile.sv']
+    read = ' '.join(['read_slang --single-unit --allow-use-before-declare -D PRISM_RETIREMENT_RECORDS',
+                     *(f'-I {path}' for path in filter(None, (stand_ins, *layout.include_dirs))),
+                     '--top rvfi_tile', *map(str, sources)])
+    # unique and liveness follow one retirement. The solver picks its cycle from the first two thirds.
+    trigger = f'`define RISCV_FORMAL_TRIG_CYCLE (1 + $anyconst % {cycles - cycles // 3})'
+    return f"""[options]
+isa {isa}
+nret {layout.core['capabilities']['retirement_lanes']}
+nbus 2
+buslen 64
+
+[depth]
+insn {cycles}
+ill {cycles}
+reg 1 {cycles}
+pc_fwd 1 {cycles}
+pc_bwd 1 {cycles}
+bus_imem 1 {cycles}
+bus_dmem 1 {cycles}
+unique 1 1 {cycles}
+liveness 1 1 {2 * cycles}
+
+[defines]
+`define RISCV_FORMAL_ALIGNED_MEM
+`define RISCV_FORMAL_ALTOPS
+
+[defines unique]
+{trigger}
+
+[defines liveness]
+{trigger}
+`define PRISM_PROOF_MAX_WAIT 1
+
+[verilog-files]
+{SOURCES / 'rvfi_wrapper.sv'}
+
+[script-sources]
+plugin -i slang
+{read}
+"""
+
+
+def generate(text, checkout, output):
+    """Write one SymbiYosys file per check of the checks.cfg text; return their directory."""
+    core = output / 'riscv-formal/cores/prism'
+    core.mkdir(parents=True, exist_ok=True)
+    # genchecks.py finds its models two directories above the core's.
+    for name in ('checks', 'insns'):
+        link = output / 'riscv-formal' / name
+        link.unlink(missing_ok=True)
+        link.symlink_to(checkout / name)
+    (core / 'checks.cfg').write_text(text)
+    log = subprocess.run([sys.executable, checkout / 'checks/genchecks.py'], cwd=core, text=True,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if log.returncode:
+        raise RuntimeError(f'prove: genchecks.py failed:\n{log.stdout}')
+    for path in (core / 'checks').glob('*.sby'):
+        path.write_text(path.read_text().replace('[options]\n', f'[options]\ntimeout {TIMEOUT_SECONDS}\n', 1))
+    return core / 'checks'
+
+
+def disassemble(instruction, pc):
+    """Return the instruction as assembly, or as hexadecimal without a RISC-V objdump."""
+    objdump = shutil.which(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'objdump')
+    if objdump is None:
+        return f'{instruction:08x}'
+    with tempfile.NamedTemporaryFile() as image:
+        image.write(instruction.to_bytes(4 if instruction & 3 == 3 else 2, 'little'))
+        image.flush()
+        text = subprocess.run([objdump, '-D', '-b', 'binary', '-m', 'riscv:rv32', '-M', 'numeric',
+                               f'--adjust-vma={pc:#x}', image.name], text=True, capture_output=True, check=True).stdout
+    # objdump repeats an address in hexadecimal after a #.
+    return ' '.join(text.splitlines()[-1].partition('#')[0].split('\t')[2:]).strip()
+
+
+def trace_cycles(trace):
+    """Yield each clock cycle of a VCD trace as signal name -> bits.
+
+    The signals are rvfi_testbench's rvfi_*, with a slice for each retirement
+    lane, and the checker's spec_*, the model's answer for the checked lane.
+    SymbiYosys gives each clock cycle ten time units."""
+    names, values, scope = {}, {}, []
+    for line in trace.read_text().splitlines():
+        words = line.split()
+        if line.startswith('$scope'):
+            scope.append(words[2])
+        elif line.startswith('$upscope'):
+            scope.pop()
+        elif line.startswith('$var'):
+            if (scope == ['rvfi_testbench'] and words[4].startswith('rvfi_')
+                    or scope == ['rvfi_testbench', 'checker_inst'] and words[4].startswith('spec_')):
+                names.setdefault(words[3], []).append(words[4])
+        elif line.startswith('#') and int(line[1:]) and int(line[1:]) % 10 == 0:
+            yield values
+        elif line.startswith('b'):
+            values.update((name, words[0][1:]) for name in names.get(words[1], ()))
+
+
+def effects(field):
+    """Describe the effects of one instruction, except on CSRs; field returns a value by its RVFI name."""
+    if field('trap'):
+        return 'traps'
+    result = []
+    if field('pc_wdata') != field('pc_rdata') + (4 if field('insn') & 3 == 3 else 2):
+        result.append(f"jumps to {field('pc_wdata'):08x}")
+    if field('rd_addr'):
+        result.append(f"x{field('rd_addr')} = {field('rd_wdata'):08x}")
+    for mask, data, verb in (('mem_rmask', 'mem_rdata', 'reads'), ('mem_wmask', 'mem_wdata', 'writes')):
+        if field(mask):
+            result.append(f"{verb} {field(data):08x} at {field('mem_addr'):08x} (bytes {field(mask):04b})")
+    return '; '.join(result)
+
+
+def counterexample(trace, checked_lane):
+    """List a trace's instructions with operands and effects, then the model's answer if the check has one."""
+    lines = []
+    for values in trace_cycles(trace):
+        lanes = len(values['rvfi_valid'])
+        for lane in range(lanes):
+            def field(name):
+                bits = values['rvfi_' + name]
+                width = len(bits) // lanes
+                return int(bits[len(bits) - (lane + 1) * width:len(bits) - lane * width], 2)
+
+            def expected(name):
+                return int(values['spec_' + name], 2) if 'spec_' + name in values else field(name)
+
+            if not field('valid'):
+                continue
+            operands = {f"x{field(f'{source}_addr')} = {field(f'{source}_rdata'):08x}": None
+                        for source in ('rs1', 'rs2') if field(f'{source}_addr')}
+            assembly = disassemble(field('insn'), field('pc_rdata'))
+            summary = ' '.join(filter(None, (', '.join(operands), effects(field) and '-> ' + effects(field))))
+            lines.append(f"  {field('pc_rdata'):08x}  {assembly:<28}  {summary}".rstrip())
+            if lane == checked_lane and 'spec_trap' in values:
+                answer = f"  The model expects: {effects(expected) or 'no effect'}"
+                end = len(lines)
+    return [*lines[:end], answer] if 'spec_trap' in values else lines
+
+
+def prove(directory, name, environment):
+    """Run one check; return its status, its duration and the lines that explain a failure.
+
+    The .sby files expect PASS or FAIL alike, so the status file decides."""
+    started = time.monotonic()
+    log = directory / f'{name}.log'
+    with log.open('w') as output:
+        subprocess.run(['sby', '-f', f'{name}.sby'], cwd=directory, env=environment, stdout=output,
+                       stderr=subprocess.STDOUT)
+    file = directory / name / 'status'
+    status = file.read_text().split()[0] if file.is_file() else 'ERROR'
+    trace = directory / name / 'engine_0/trace.vcd'
+    if status == 'PASS':
+        details = []
+    elif status == 'FAIL' and trace.is_file():
+        check, lane = name.rsplit('_ch', 1)
+        rule = RULES.get(check, 'the core and the model agree on this instruction')
+        details = [f'  Rule: {rule}. This program breaks it:', *counterexample(trace, int(lane)),
+                   f'  Waveform: {trace}']
+    elif 'Assumptions are unsatisfiable' in log.read_text():
+        details = ['  The checked instruction cannot retire this soon after reset. Raise proof.cycles.']
+    else:
+        details = [f'  Log: {log}']
+    return status, time.monotonic() - started, details
+
+
+def run(manifest, output, case=None, jobs=None):
+    """Run every check, or only case, which leaves out the retirement lane suffix (_ch<n>)."""
+    record = Components().load(manifest)
+    table = record.get('proof')
+    if table is None:
+        raise ValueError(f'{manifest}: make prove needs a [proof] table (docs/verification.md)')
+    checkout, environment = tools()
+    output = Path(output).resolve()
+    layout, skipped = tile_component_layout(
+        manifest, {**record, 'test_tile': table.get('tile', record.get('test_tile'))}, output)
+    if skipped:
+        raise ValueError('prove: ' + '; '.join(skipped))
+    stand_ins = (Path(manifest).parent / table['stand_ins']).resolve() if 'stand_ins' in table else None
+    directory = generate(configuration(layout, table.get('cycles'), stand_ins), checkout, output)
+    names = sorted(path.stem for path in directory.glob('*.sby'))
+    known = sorted({re.sub(r'_ch\d+$', '', name) for name in names})
+    if case is not None:
+        if case not in known:
+            raise ValueError(f'prove: unknown CASE {case}; use one of ' + ', '.join(known))
+        names = [name for name in names if re.sub(r'_ch\d+$', '', name) == case]
+    failed = 0
+    pool = ThreadPoolExecutor(jobs or os.cpu_count())
+    try:
+        pending = {pool.submit(prove, directory, name, environment): name for name in names}
+        for future in as_completed(pending):
+            status, seconds, details = future.result()
+            name = pending[future]
+            if layout.core['capabilities']['retirement_lanes'] == 1:
+                name = name.removesuffix('_ch0')
+            print('\n'.join([f'{status} {name} ({seconds:.0f} s)', *details]), flush=True)
+            failed += status != 'PASS'
+    finally:
+        pool.shutdown(cancel_futures=True)  # Ctrl-C starts no further check
+    if failed:
+        raise RuntimeError(f'prove: {failed} of {len(names)} checks did not pass')
+    print(f'PASS prove: {len(names)} checks, {table["cycles"]} cycles after reset: {manifest}', flush=True)

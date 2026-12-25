@@ -76,7 +76,7 @@ Keep each assignment in one argument, with no spaces around `=`. For example,
 | `check` | [SoC](glossary.md) or system | — | Validate and prepare build inputs |
 | `lint` | SoC or system | — | Elaborate connected RTL with Verilator |
 | `sim` | Component, SoC or system | — | Run a suite, bench, case, program or boot-service application |
-| `formal` | Component | — | [Prove a core's instructions](verification.md#prove-a-cores-instructions) with riscv-formal; `CASE` runs one check |
+| `prove` | Core component | — | [Prove a core's instructions](verification.md#prove-a-cores-instructions) for every program within a cycle bound |
 | `benchmark` | SoC | — | Measure C workloads on on-chip RAM |
 | `synth` | SoC or system | `PLATFORM` for a SoC | Netlist, utilization and timing estimate |
 | `route` | SoC or system | `PLATFORM` for a SoC | Place, route and report timing |
@@ -493,7 +493,7 @@ SoC synthesis, GLS and `sim APP=...`. A system's `[clocks]` supplies board clock
 | `YOSYS`, `NEXTPNR_XILINX`, `FASM2FRAMES`, `XC7FRAMES2BIT` | Executables of `TOOLCHAIN=openxc7`; the defaults are `yosys`, `nextpnr-xilinx`, `fasm2frames` and `xc7frames2bit`. Yosys loads the yosys-slang plugin as `slang` |
 | `OPENXC7_DB_ROOT`, `OPENXC7_CHIPDB` | The prjxray-db directory that holds one directory per device family, required for OpenXC7 place and route; and, optionally, a nextpnr-xilinx chip database that replaces the one installed for the board's part |
 | `SPIKE_ROOT`, `SPIKE_LIB` | Spike headers and libraries |
-| `RISCV_FORMAL`, `SBY` | riscv-formal checkout, and the SymbiYosys executable of `make formal`, default `sby` |
+| `RISCV_FORMAL`, `SBY` | riscv-formal checkout, and the SymbiYosys executable of `make prove`, default `sby` |
 | `GENERATE` | `0` keeps a build from running an [upstream generator](manifests.md#generated-sources). Benches that need sources not yet generated print `SKIP`, and other commands stop. Default runs it when a build first needs its output |
 | `PIO` | PlatformIO executable for SDK preparation and application Makefiles |
 | `PRISM_VERIFY_ROOT` | Test artifact store. Defaults to `build/verification`. After you change it, each output link moves to the new store on its next run unless a session using the old store holds it |
@@ -523,7 +523,7 @@ build directory, `build/objects/<name>-<hash>/<isa>/`, or
 hash identifies the manifest path, so two manifests with the same name keep
 separate output.
 
-`formal` writes to `build/formal/<core directory>-<hash>/`.
+`prove` writes to `build/proofs/<core directory>-<hash>/`.
 
 Sources that an [upstream generator](manifests.md#generated-sources) produces go
 to `build/upstream/<component name>-<hash>/`, which every build in the checkout
@@ -606,6 +606,7 @@ with the same store; Prism rejects a directory that the store did not create.
 | Change how a manifest kind is read or checked | `scripts/build/manifests.py`, then `layout.py` (SoC), `components.py` (component), `system.py` (system), `memory.py` (memory map) or `platforms.py` (platform) | `test_manifest_keys.py`, `test_manifest_inheritance.py`, `test_system_manifest.py`, `test_memory_config.py` |
 | Change a generated input | The generator in `scripts/build/` for that part: `isa.py`, `microarchitecture.py`, `fabric.py`, `dcache.py`, `tiles.py`, `multitile.py`, `soc.py`, `registers.py`, `memory.py`, `software.py` | `test_isa_config.py`, `test_fabric_config.py`, `test_dcache_config.py`, `test_tiles.py`, `test_multitile.py`, `test_soc_composition.py`, `test_registers.py`, `test_software_target.py` |
 | Change which benches `make sim` runs | `scripts/build/component_tests.py`, `bench_cases.py`, `system_tests.py`, `test_inventory.py` | `test_component_tests.py`, `test_system_tests.py`, `test_test_inventory.py` |
+| Change what `make prove` checks | `scripts/build/proof.py`, `verification/proof/` | `test_proof.py` |
 | Change synthesis or its reports | `scripts/vivado/synthesize.tcl`, `synthesis_reports.tcl` | `test_workflow.py`, `test_tcl_audits.py` |
 | Change what `GOAL` or `EFFORT` runs | `scripts/vivado/strategies.toml`, or `strategies.toml` in `scripts/placebo/` or `scripts/openxc7/` | `test_implementation.py`, `test_placebo_backend.py`, `test_openxc7_backend.py` |
 | Change how an FPGA build picks its memories | `scripts/build/memory_primitives.py`; the files are in `source/memory_primitives/architectures/` | `test_memory_primitives.py` |

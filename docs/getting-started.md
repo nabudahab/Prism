@@ -113,10 +113,12 @@ that use the tool.
   `PROGRAM`, program cases and `benchmark` compare with it. Cases that compare
   with Spike print `SKIP` when it is missing.
   [Set up Spike](verification.md#set-up-spike).
-- **riscv-formal and SymbiYosys**, optional, for `make formal`. `RISCV_FORMAL`
-  locates a [riscv-formal](https://github.com/YosysHQ/riscv-formal) checkout and
-  `SBY` names SymbiYosys. Yosys with the yosys-slang plugin and the Boolector
-  solver come from the directory that holds SymbiYosys or from `PATH`; the
+- **riscv-formal and SymbiYosys**, optional, for `make prove`. `RISCV_FORMAL`
+  locates a [riscv-formal](https://github.com/YosysHQ/riscv-formal) checkout at
+  the revision that CI pins as `RISCV_FORMAL_REVISION` in
+  [its workflow](../.github/workflows/verification.yml). `SBY` names SymbiYosys.
+  Yosys with the yosys-slang plugin and the Boolector solver come from the
+  directory that holds SymbiYosys or from `PATH`; the
   [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) contains them.
   [Prove a core's instructions](verification.md#prove-a-cores-instructions).
 
