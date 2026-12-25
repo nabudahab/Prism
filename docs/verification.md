@@ -484,7 +484,7 @@ A larger value takes the solver longer. Base first retires in cycle 7 and uses 1
 Two more keys keep the proof small enough to finish:
 
 - `tile` names a tile manifest with [uncached transports](glossary.md), for a core whose `test_tile` has caches.
-- `stand_ins` names a directory with replacements for the core's multiplier and divider files. A core with the M extension needs it. Each replacement has the name and the ports of the file it replaces, and returns the function that riscv-formal's models expect, as [Base's](../source/core_tiles/base/checks/stand_ins) do.
+- `stand_ins` names a directory with replacements for the core's multiplier and divider files. A core with the M extension needs it. Each replacement has the name and the ports of a file that the manifest lists or that a file in another directory includes, and returns the function that riscv-formal's models expect, as [Base's](../source/core_tiles/base/checks/stand_ins) do.
 
 Run `make prove` with your core's manifest and expect `PASS prove:`.
 
