@@ -85,12 +85,14 @@ module serv_csr_file #(
     logic timer_pending;
     logic external_pending;
     logic writeback_pending;
+    logic [4:0] code; // exception code of cause
     logic cycle_inhibit; // mcountinhibit.CY
     logic instret_inhibit; // mcountinhibit.IR
     logic instret_inhibited; // IR before the instruction in progress
 
     logic [W-1:0] fixed_bits; // of the CSRs without a shift register
     logic [31:0] mcause;
+    logic [W-1:0] cause_bits; // the part of cause that a trap writes in this clock
     logic mcause_valid; // mcause has been written since reset
     logic mstatus_shift;
     logic mie_shift;
@@ -153,21 +155,22 @@ module serv_csr_file #(
     // Among pending enabled interrupts: write-back error, external, software, then timer.
     always_comb begin
         if (!interrupt) begin
-            cause = 32'(exception);
+            code = 5'(exception);
         end
         else if (writeback_pending) begin
-            cause = INTERRUPT_BIT | 32'(IRQ_WRITEBACK_ERROR);
+            code = 5'(IRQ_WRITEBACK_ERROR);
         end
         else if (external_pending) begin
-            cause = INTERRUPT_BIT | 32'(IRQ_EXTERNAL);
+            code = 5'(IRQ_EXTERNAL);
         end
         else if (software_pending) begin
-            cause = INTERRUPT_BIT | 32'(IRQ_SOFTWARE);
+            code = 5'(IRQ_SOFTWARE);
         end
         else begin
-            cause = INTERRUPT_BIT | 32'(IRQ_TIMER);
+            code = 5'(IRQ_TIMER);
         end
     end
+    assign cause = {interrupt, 26'b0, code};
 
     // Every address that this tile implements; the others are illegal.
     always_comb begin : address_decode
@@ -298,9 +301,12 @@ module serv_csr_file #(
         minstret <= {access && instret_selected ? write_bits : minstret[W-1:0], minstret[63:2*W], minstret_sum};
     end
 
+    assign cause_bits = place(0, code[0]) | place(1, code[1]) | place(2, code[2]) | place(3, code[3]) |
+        place(4, code[4]) | place(31, interrupt);
+
     always_ff @(posedge clk) begin : cause_rotation
         if (trap_access || (access && mcause_selected)) begin
-            mcause <= {trap_access ? cause[32'(BEAT_W'(slot - 2)) * W +: W] : write_bits, mcause[31:W]};
+            mcause <= {trap_access ? cause_bits : write_bits, mcause[31:W]};
         end
     end
 

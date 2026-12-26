@@ -124,7 +124,7 @@ module serv_hart #(
     logic write_enable1;
     logic [W-1:0] write_stream0; // from SERV
     logic [W-1:0] write_stream1;
-    logic rf_write_enable1;
+    logic csr_access; // serv_csr_file.sv replaces the register file on both port 1 streams.
     logic [W-1:0] rf_write_stream0; // to the register file
     logic [W-1:0] rf_write_stream1;
     logic [5:0] read_index0;
@@ -160,7 +160,7 @@ module serv_hart #(
         .writeback_failed(writeback_failed), .writeback_failed_line(writeback_failed_line),
         .address(instruction[31:20]), .exists(csr_exists), .native(csr_native),
         .selected(csr_emulated), .writes(csr_writes), .aligned(csr_aligned),
-        .slot(slot), .access(write_enable1 && !trapped && csr_emulated), .trap_access(write_enable1 && trapped),
+        .slot(slot), .access(csr_access), .trap_access(write_enable1 && trapped),
         .read_bits(csr_read_bits), .write_bits(write_stream1),
         .boundary(boundary), .trapped(trapped), .mret(privileged && instruction[29]), .sleeping(sleeping),
         .exception(exception), .cause(cause),
@@ -292,7 +292,8 @@ module serv_hart #(
             end
 
             held <= (instruction_read && instruction_ready) || (held && !csr_aligned);
-            sleeping <= cpu_ack ? privileged && instruction[22] && !replaced : sleeping && !wakeup;
+            // An illegal encoding or failed fetch that looks like WFI traps, which clears sleeping.
+            sleeping <= cpu_ack ? privileged && instruction[22] : sleeping && !wakeup && !trapped;
             // The first request after reset or after the trap clears data_failed.
             data_failed <= !cpu_request &&
                 (data_failed || (data_active && !data_fence && data_ready && data_error));
@@ -331,7 +332,7 @@ module serv_hart #(
     // two ports in turn. Only port 1 has a CSR index in a CSR or trap pass, so the
     // index bit tells the turns apart.
     assign slot = {rf_read_address[BEAT_W-2:0], rf_read_address[RF_ADDRESS_W-1]};
-    assign rf_write_enable1 = write_enable1 && (trapped || !csr_emulated);
+    assign csr_access = write_enable1 && !trapped && csr_emulated;
 
     // The address enters bufreg at the top during a load's or store's first pass,
     // so o_dbus_adr repeats it one clock later. The pass shifts one bit more than
@@ -389,7 +390,7 @@ module serv_hart #(
         .o_rreg0(read_index0),
         .o_rreg1(read_index1),
         .i_rdata0(read_stream0),
-        .i_rdata1(csr_emulated && !trapped ? csr_read_bits : read_stream1),
+        .i_rdata1(csr_access ? csr_read_bits : read_stream1),
         .o_ibus_adr(instruction_address),
         .o_ibus_cyc(cpu_request),
         .i_ibus_rdt(cpu_instruction),
@@ -418,7 +419,7 @@ module serv_hart #(
         .i_wreg0(write_index0),
         .i_wreg1(write_index1),
         .i_wen0(write_enable0),
-        .i_wen1(rf_write_enable1),
+        .i_wen1(write_enable1 && !csr_access),
         .i_wdata0(rf_write_stream0),
         .i_wdata1(rf_write_stream1),
         .i_rreg0(read_index0),
