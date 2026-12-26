@@ -773,6 +773,11 @@ def compile_model(command, log, *, inputs=(), timeout=900):
     return True
 
 
+# Simulation models build despite lint warnings, which make lint reports, but an
+# elaboration $error marks parameters that the RTL does not support.
+MODEL_WARNINGS = ('-Wno-fatal', '-Werror-USERERROR')
+
+
 def compiler_flags(opt_fast='-Os', opt_slow='-O0'):
     """Pass the compiler and optimization macros through the generated makefile.
 
