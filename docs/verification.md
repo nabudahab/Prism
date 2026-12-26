@@ -339,7 +339,7 @@ make gls configs/base.toml BENCH=system_tb CASE=unchecked_memory NETLIST=functio
 
 Expect `PASS system_tb CASE=unchecked_memory` when the traces and every word of final RAM agree, as [What GLS compares](#what-gls-compares) describes, then `Gate-level summary: 1 passed, 0 failed, 0 skipped`.
 The bench loads the program and reads final RAM through the [RAM debug port](interfaces.md#physical-ram-debug-port), so a program change reuses the SoC netlist.
-`system_tb/unchecked_memory/REPORT.md` in the printed output directory gives the compared cycles and any failure.
+`system_tb/unchecked_memory/REPORT.md` in the printed output directory gives the compared cycles, whether retirement records were compared and any failure.
 GLS keeps the exported netlist and timing data compressed. If those files go missing
 or change, GLS exports them again from the matching checkpoint.
 
@@ -358,6 +358,7 @@ Each gate-level bench records a trace of the signals below on every CPU cycle. P
 | Core, `core_synthesis_top_tb` | The core's memory requests and controls while enabled, and any retirement records that the core keeps in synthesis |
 
 The supplied cores leave retirement records out of synthesis, so GLS compares their netlists without them.
+GLS then misses a wrong register value that the program overwrites before it reaches a traced signal or RAM. To check a result, have your program store it to RAM.
 
 Prism compares the traces and RAM images one hexadecimal digit at a time. A digit that is `x` or `z` in the RTL run matches any netlist value; an unknown netlist digit where the RTL value is known is a mismatch.
 Peripheral outputs run on the peripheral clock, so they are compared as a sequence of values: the same initial value, the same values in the same order and the same number of changes. The first change can come at any cycle offset, and each later change can shift from the previous offset by up to four CPU cycles. Every other traced signal must match on every cycle.
@@ -452,13 +453,13 @@ Each line is one retired instruction: its PC, its assembly, its operands and, af
 A memory effect gives the aligned word and a mask of the bytes that the instruction uses.
 Multiply and divide results come from the [stand-ins](#what-a-proof-leaves-to-simulation), so they differ from the products and quotients that the RTL computes.
 The waveform also holds the wait cycles and interrupts that the solver chose, and every signal of the core.
-The next `make prove` for the same core deletes it, so copy a waveform that you want to keep.
+The next `make prove` with the same output directory deletes it, even for another `CASE`. Copy a waveform that you want to keep, or give the next run its own `OUTPUT`.
 
 `TIMEOUT` means that the solver found no answer within an hour. `ERROR` means that the check did not run to an answer, and the next line gives the cause or the log.
 
 ### What a proof leaves to simulation
 
-- Whatever needs more cycles than the proof covers. A check passes when its case cannot happen in time. On Base, a trap handler starts in time and an interrupt handler does not. On SERV, a load, store, branch, jump, shift, compare or fence fills the time alone, so no check reads a register that one of them wrote or the memory that a store changed. A right shift by more than 9 places does not finish in time.
+- Whatever needs more cycles than the proof covers. When no instruction can retire in time, `bus_imem` and `bus_dmem` pass; every other check stops with `ERROR`, and the proof fails. Any other case that cannot happen in time stays unchecked, and its check passes. On Base, a trap handler starts in time and an interrupt handler does not. On SERV, a load, store, branch, jump, shift, compare or fence fills the time alone, so no check reads a register that one of them wrote or the memory that a store changed. A right shift by more than 9 places does not finish in time.
 - The results of instructions without a model: the A extension, CSR instructions, FENCE, FENCE.I, ECALL, EBREAK, MRET, WFI and illegal encodings other than zero. The programs contain them, so every other instruction is checked before and after them.
 - Whether and when the core takes an interrupt, what a trap or interrupt writes to CSRs, such as its cause and return address, and the addresses that traps, interrupts and MRET jump to.
 - The address of the first instruction after reset.
@@ -478,7 +479,8 @@ Then add this to its `core.toml`:
 cycles = 10
 ```
 
-`cycles` is how long after reset each check looks. A case that needs longer stays unchecked and the proof still passes, so leave room for:
+`cycles` is how long after reset each check looks. If your core cannot retire the checked instruction by then, the check prints `ERROR` and the proof fails.
+If it can, slower cases of the same check stay unchecked and the check passes, so leave room for:
 
 - several instructions, so that the ones before the checked instruction can stall it, forward to it or trap;
 - the slowest operands of your slowest instruction.

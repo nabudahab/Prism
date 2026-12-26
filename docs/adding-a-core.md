@@ -506,6 +506,8 @@ The bench connects the `core_synthesis` top to two modules that Prism compiles
 with it. `gate_level_harness` drives the clock and reset and records the outputs,
 and `gate_level_memory` loads `+IMAGE`. The bench tells the harness when the core
 has stopped and flushed, then writes that memory to `+DUMP`.
+When your wrapper has report ports, connect them to the low bits of `observed` and set
+`RETIRED_W` to their width, so that the report says whether records were compared.
 The teaching wrapper has no data or report ports, and its core starts at address 0.
 Add the data ports, and the report ports when your core publishes records. GLS
 programs run from RAM, so set the core's reset address in the wrapper to

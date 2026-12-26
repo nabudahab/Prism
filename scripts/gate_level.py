@@ -509,7 +509,8 @@ def simulate(layout, plan, args, directory, *, view, image, cycles=None):
     window_cycles = int(windows[0])
     if window_cycles < 1 or (cycles is not None and window_cycles != cycles):
         raise RuntimeError(f"{view} simulation ended at cycle {window_cycles}, expected {cycles}")
-    result = {"log": str(directory / "simulate.log"), "window_cycles": window_cycles}
+    result = {"log": str(directory / "simulate.log"), "window_cycles": window_cycles,
+              "retired": "GATE_LEVEL_RETIRED" in log}
     halt = re.search(r"GATE_LEVEL_HALT cycle=(\d+)", log)
     if halt:
         result["halt_cycle"] = int(halt.group(1))
@@ -732,6 +733,9 @@ def write_report(work, report):
         lines.append(f"- Routed slack: setup {slack_values['setup']} ns, hold {slack_values['hold']} ns{note}")
     if "window_cycles" in report:
         lines.append(f"- Compared cycles: {report['window_cycles']}")
+    if isinstance(report.get("rtl"), dict):
+        lines.append("- Retirement records: " + ("compared" if report["rtl"].get("retired") else
+                     "none compared; a wrong register value shows only when it reaches a compared signal or RAM"))
     if report["mode"] == "timing" and isinstance(report.get("netlist"), dict):
         lines.append(f"- Timing-check violations: {report['netlist'].get('timing_violations', 'n/a')}")
     if report.get("error"):
