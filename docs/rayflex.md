@@ -99,13 +99,18 @@ Offsets are relative to `PRISM_RAYFLEX_BASE`. The software interface is
 | `0x18` | IRQ_PENDING | RO | COMPLETION[0]: STATUS holds DONE or an error |
 | `0x40`–`0x48` | ORIGIN_X, ORIGIN_Y, ORIGIN_Z | RW | Point where the ray starts |
 | `0x4c`–`0x54` | DIRECTION_X, DIRECTION_Y, DIRECTION_Z | RW | Direction of the ray, of any length |
-| `0x58`–`0x60` | INVERSE_X, INVERSE_Y, INVERSE_Z | RW | 1 / direction for each component |
+| `0x58`–`0x60` | INVERSE_X, INVERSE_Y, INVERSE_Z | RW | 1 / direction for each component; +infinity for a zero component |
 | `0x64` | EXTENT | RW | Largest distance at which a box counts as hit |
 | `0x68`–`0x70` | SHEAR_X, SHEAR_Y, SHEAR_Z | RW | Direction ratios for the triangle test |
 | `0x74` | AXES | RW | X[1:0], Y[3:2], Z[5:4]: axis numbers, 0 for x to 2 for z |
 
 The registers from ORIGIN_X to SHEAR_Z hold binary32 values. Distances count in
 lengths of the direction vector.
+
+Write +infinity to INVERSE for a direction component of either 0 or -0. With
+-infinity, which 1 / -0 gives, the ray misses every box. When a direction component is
+zero, also keep the origin off the planes of the box faces on that axis: the box test
+multiplies zero by infinity there, and can report a miss or too small a distance.
 
 The triangle test looks along the ray, so it needs the axes reordered. AXES.Z is
 the axis where the direction has its largest absolute value, and AXES.X and
@@ -136,6 +141,8 @@ A triangle result has hit equal to 1 when the ray meets the triangle's front fac
 the side from which vertices A, B and C run counterclockwise in right-handed
 coordinates. The distance is the numerator divided by the denominator, and
 firmware compares it with its own limit. Both words are meaningful only with a hit.
+Keep NaN out of the vertices, because such a triangle can report a hit whose
+numerator and denominator are NaN.
 
 ### Start, stop and errors
 
@@ -223,8 +230,9 @@ static uint32_t bits(float value)
     return word.bits;
 }
 
-// Load the ray and the values that RayFlex derives from its direction. Division
-// by a zero component gives the infinity that the box test expects.
+// Load the ray and the values that RayFlex needs from its direction. The box test
+// expects +infinity for a zero component. -0 equals 0, so the comparison turns it
+// into +0 before the division, which gives -infinity for -0.
 static void set_ray(const float origin[3], const float direction[3], float extent)
 {
     volatile uint32_t *origin_words = &PRISM_RAYFLEX->origin_x;
@@ -236,9 +244,11 @@ static void set_ray(const float origin[3], const float direction[3], float exten
     uint32_t z = 0;
 
     for (uint32_t i = 0; i < 3u; i++) {
+        float component = direction[i] == 0 ? 0 : direction[i];
+
         origin_words[i] = bits(origin[i]);
-        direction_words[i] = bits(direction[i]);
-        inverse_words[i] = bits(1.0f / direction[i]);
+        direction_words[i] = bits(component);
+        inverse_words[i] = bits(1.0f / component);
         size[i] = direction[i] < 0 ? -direction[i] : direction[i];
         if (size[i] > size[z]) {
             z = i;

@@ -36,9 +36,12 @@
 // 0x4C    DIRECTION_X   RW      [31:0] VALUE, binary32: ray direction, x component.
 // 0x50    DIRECTION_Y   RW      [31:0] VALUE, binary32: ray direction, y component.
 // 0x54    DIRECTION_Z   RW      [31:0] VALUE, binary32: ray direction, z component.
-// 0x58    INVERSE_X     RW      [31:0] VALUE, binary32: 1 / DIRECTION_X.
-// 0x5C    INVERSE_Y     RW      [31:0] VALUE, binary32: 1 / DIRECTION_Y.
-// 0x60    INVERSE_Z     RW      [31:0] VALUE, binary32: 1 / DIRECTION_Z.
+// 0x58    INVERSE_X     RW      [31:0] VALUE, binary32: 1 / DIRECTION_X, or
+//                               +infinity for 0 and -0.
+// 0x5C    INVERSE_Y     RW      [31:0] VALUE, binary32: 1 / DIRECTION_Y, or
+//                               +infinity for 0 and -0.
+// 0x60    INVERSE_Z     RW      [31:0] VALUE, binary32: 1 / DIRECTION_Z, or
+//                               +infinity for 0 and -0.
 // 0x64    EXTENT        RW      [31:0] VALUE, binary32: largest distance at which
 //                               a box counts as hit.
 // 0x68    SHEAR_X       RW      [31:0] VALUE, binary32: direction along AXES.X /
