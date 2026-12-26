@@ -126,8 +126,10 @@ def generate(text, checkout, output):
         raise RuntimeError(f'prove: genchecks.py failed:\n{log.stdout}')
     for path in (core / 'checks').glob('*.sby'):
         # vcd_sim has Yosys simulate a failure's trace; the solver writes a long one slower than it finds the bug.
-        path.write_text(path.read_text().replace(
-            '[options]\n', f'[options]\ntimeout {TIMEOUT_SECONDS}\nvcd_sim on\n', 1))
+        head, options, rest = path.read_text().partition('[options]\n')
+        if not options:
+            raise RuntimeError(f'prove: genchecks.py wrote no [options] section: {path}')
+        path.write_text(f'{head}{options}timeout {TIMEOUT_SECONDS}\nvcd_sim on\n{rest}')
     return core / 'checks'
 
 
@@ -174,7 +176,7 @@ def effects(field):
     if field('trap'):
         return f"traps to {field('pc_wdata'):08x}"
     result = []
-    if field('pc_wdata') != field('pc_rdata') + (4 if field('insn') & 3 == 3 else 2):
+    if field('pc_wdata') != (field('pc_rdata') + (4 if field('insn') & 3 == 3 else 2)) % 2**32:
         result.append(f"jumps to {field('pc_wdata'):08x}")
     if field('rd_addr'):
         result.append(f"x{field('rd_addr')} = {field('rd_wdata'):08x}")

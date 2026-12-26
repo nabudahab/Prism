@@ -88,6 +88,11 @@ class ProofTests(unittest.TestCase):
         self.assertEqual(self.counterexample(LOAD, trap=1)[1], 'The model expects: a trap')
         self.assertEqual(self.counterexample({**LOAD, 'intr': 1})[0], 'An interrupt enters its handler:')
 
+    def test_the_pc_after_the_last_address_is_zero(self):
+        last = {'valid': 1, 'insn': 0x13, 'pc_rdata': 0xfffffffc}
+        self.assertEqual(self.counterexample(last), ['fffffffc 00000013'])
+        self.assertEqual(self.counterexample({**last, 'pc_wdata': 4}), ['fffffffc 00000013 -> jumps to 00000004'])
+
     def test_a_counterexample_ends_at_the_checked_lane(self):
         younger = {'valid': 1, 'insn': 0x13, 'pc_rdata': 0x80000004, 'pc_wdata': 0x80000008}
         self.assertEqual(len(self.counterexample(LOAD, younger, checked_lane=0)), 1)
