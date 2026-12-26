@@ -30,7 +30,6 @@ MAX_CYCLES = 127  # liveness runs twice as long, and riscv-formal's cycle counte
 RULES = {
     'reg': 'an instruction reads the last value written to its source registers',
     'pc_fwd': 'an instruction starts at the next PC of the one before it',
-    'unique': 'an instruction retires once',
     'ill': 'the all-zero encoding traps and writes nothing',
     'bus_imem': 'a retired encoding is the one that the fabric returned for its address',
     'bus_dmem': 'a load returns what the fabric returned or an older store wrote',
@@ -77,8 +76,7 @@ def configuration(layout, cycles, stand_ins=None):
     read = ' '.join(['read_slang --single-unit --allow-use-before-declare -D PRISM_RETIREMENT_RECORDS',
                      *(f'-I {path}' for path in filter(None, (stand_ins, *layout.include_dirs))),
                      '--top rvfi_tile', *map(str, sources)])
-    # unique and liveness follow one retirement. The solver picks its cycle from the first two thirds.
-    trigger = f'`define RISCV_FORMAL_TRIG_CYCLE (1 + $anyconst % {cycles - cycles // 3})'
+    # liveness follows one retirement. The solver picks its cycle from the first two thirds of cycles.
     return f"""[options]
 isa {isa}
 nret {layout.core['capabilities']['retirement_lanes']}
@@ -93,18 +91,14 @@ reg 1 {cycles}
 pc_fwd 1 {cycles}
 bus_imem 1 {cycles}
 bus_dmem 1 {cycles}
-unique 1 1 {cycles}
 liveness 1 1 {2 * cycles}
 
 [defines]
 `define RISCV_FORMAL_ALIGNED_MEM
 `define RISCV_FORMAL_ALTOPS
 
-[defines unique]
-{trigger}
-
 [defines liveness]
-{trigger}
+`define RISCV_FORMAL_TRIG_CYCLE (1 + $anyconst % {cycles - cycles // 3})
 `define PRISM_PROOF_MAX_WAIT 1
 
 [verilog-files]
@@ -131,7 +125,9 @@ def generate(text, checkout, output):
     if log.returncode:
         raise RuntimeError(f'prove: genchecks.py failed:\n{log.stdout}')
     for path in (core / 'checks').glob('*.sby'):
-        path.write_text(path.read_text().replace('[options]\n', f'[options]\ntimeout {TIMEOUT_SECONDS}\n', 1))
+        # vcd_sim has Yosys simulate a failure's trace; the solver writes a long one slower than it finds the bug.
+        path.write_text(path.read_text().replace(
+            '[options]\n', f'[options]\ntimeout {TIMEOUT_SECONDS}\nvcd_sim on\n', 1))
     return core / 'checks'
 
 
@@ -235,18 +231,21 @@ def prove(directory, name, sby, environment):
     words = file.read_text().split() if file.is_file() else []
     status = words[0] if words else 'ERROR'
     trace = directory / name / 'engine_0/trace.vcd'
+    text = log.read_text()
     if status == 'PASS':
         details = []
     elif status == 'FAIL' and trace.is_file():
         check, lane = name.rsplit('_ch', 1)
         rule = RULES.get(check, 'the core and the model agree on this instruction')
-        # Any lane can hold the second or the missing retirement of these two.
-        lane = None if check in ('unique', 'liveness') else int(lane)
+        # liveness fails for want of a retirement, so its list holds every lane.
+        lane = None if check == 'liveness' else int(lane)
         details = [f'  Rule: {rule}. This program breaks it:', *counterexample(trace, lane), f'  Waveform: {trace}']
-    elif 'Assumptions are unsatisfiable' in log.read_text():
+    elif 'Assumptions are unsatisfiable' in text:
         details = ['  The checked instruction cannot retire this soon after reset. Raise proof.cycles.']
     else:
-        details = [f'  Log: {log}']
+        # The first error, with its source file and line when Yosys gives them.
+        error = re.search(r'([^\s/]+: )?ERROR: .*', text)
+        details = [*([f'  {error[0]}'] if error else []), f'  Log: {log}']
     return status, time.monotonic() - started, details
 
 

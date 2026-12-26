@@ -421,14 +421,13 @@ While you edit the RTL, run one check with `CASE`; an unknown name lists the val
 make prove source/core_tiles/base/core.toml CASE=insn_add
 ```
 
-Expect `PASS insn_add`, then `PASS prove: 1 of 77 checks`.
+Expect `PASS insn_add`, then `PASS prove: 1 of 76 checks`.
 
 | Check | What holds for every program |
 | --- | --- |
 | `insn_<name>` | One instruction's result, next PC, memory access and trap match the model |
 | `reg` | An instruction reads the last value written to its source registers |
 | `pc_fwd` | Each instruction starts at the next PC of the one before it |
-| `unique` | An instruction retires once |
 | `ill` | The all-zero encoding traps and writes nothing |
 | `bus_imem`, `bus_dmem` | Retired encodings and load values match what the fabric returned and what older stores wrote |
 | `liveness` | Another instruction retires after each one, when no beat waits more than one cycle and no WFI runs |

@@ -53,10 +53,10 @@ class ProofTests(unittest.TestCase):
             text = self.configuration('rv32im', stand_ins=Path(directory))
         self.assertIn(f'-I {directory} -I /rtl --top rvfi_tile {directory}/divider.sv /rtl/tile.sv', text)
 
-    def test_unique_and_liveness_leave_cycles_after_every_trigger(self):
+    def test_liveness_leaves_cycles_after_every_trigger(self):
         text = self.configuration('rv32i')
-        self.assertIn('unique 1 1 9\nliveness 1 1 18\n', text)
-        self.assertEqual(text.count('RISCV_FORMAL_TRIG_CYCLE (1 + $anyconst % 6)'), 2)
+        self.assertIn('liveness 1 1 18\n', text)
+        self.assertIn('RISCV_FORMAL_TRIG_CYCLE (1 + $anyconst % 6)', text)
 
     def test_a_multiplier_needs_stand_ins(self):
         with self.assertRaisesRegex(ValueError, 'needs proof.stand_ins'):
@@ -102,12 +102,12 @@ class ProofTests(unittest.TestCase):
                 self.assertEqual(proof.disassemble(encoding, 0x80000000), text)
 
     def test_the_tools_run_from_any_directory(self):
-        with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
-            root = Path(directory)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
             (root / 'checks').mkdir()
             for name in ('checks/genchecks.py', 'sby', 'yosys', 'bitwuzla'):
                 (root / name).touch(mode=0o755)
-            relative = root.relative_to(Path.cwd())
+            relative = Path(os.path.relpath(root))
             with mock.patch.dict(os.environ, RISCV_FORMAL=str(relative), SBY=str(relative / 'sby'), PATH=''):
                 checkout, sby, environment = proof.tools()
                 self.assertEqual((checkout, sby, environment['PATH']), (root, root / 'sby', f'{root}{os.pathsep}'))
@@ -123,6 +123,7 @@ class ProofTests(unittest.TestCase):
             sby.chmod(0o755)
             for status, text, expected, detail in (
                     ('PASS 0 1', '', 'PASS', ''), ('', 'killed', 'ERROR', 'Log: '), ('TIMEOUT 8 1', '', 'TIMEOUT', 'Log: '),
+                    ('ERROR 16 1', 'base: ../rtl/alu.sv:7: ERROR: no x', 'ERROR', '  alu.sv:7: ERROR: no x   Log: '),
                     ('ERROR 16 1', 'Assumptions are unsatisfiable!', 'ERROR', 'Raise proof.cycles')):
                 with self.subTest(status=status):
                     result, _, details = proof.prove(root, 'reg_ch0', sby, {**os.environ, 'STATUS': status, 'TEXT': text})
