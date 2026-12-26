@@ -420,6 +420,9 @@ def check(verb, manifest, kind, values):
         output = values.get('OUTPUT')
         with directory_lock(output) if output else nullcontext():
             layout = soc_layout(manifest, output)
+            if layout.boot_service is not None:
+                from scripts.build.software import boot_service
+                boot_service(layout)
         print(f'PASS check: {layout.config_path}')
         print(f'Generated inputs: {layout.generated}')
         return
