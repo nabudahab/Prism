@@ -1,6 +1,6 @@
-// Run both record kinds at one to eight cycles per beat. From the first read beat to
-// the last, the port must have a request in every cycle, so memory alone sets the
-// cycles per record: 15 beats for boxes and 7 for a triangle.
+// Check the first read after START and continuous port use through the last read
+// at one to eight cycles per beat. Stall the first write to queue a second result,
+// then check that its first beat follows the previous result without a gap.
 // Run: make sim source/soc/peripherals/rayflex/component.toml BENCH=rayflex_tb
 
         reset_case("throughput");
@@ -11,6 +11,7 @@
                 wait_cycles = waits;
                 fill(32'h8000_0100, 32, triangle[0], 5);
                 start(32'h8000_0100, 32'h8000_1000, 32, triangle[0]);
+                check(memory.valid && !memory.write, "no read in the cycle after START");
                 await_stop(2, 32, 0);
                 check(idle_cycles == 0, $sformatf("the port idles for %0d cycles", idle_cycles));
                 if (triangle == 1) begin
@@ -19,5 +20,27 @@
                 else begin
                     check_boxes(32'h8000_0100, 32'h8000_1000, 32);
                 end
+            end
+
+            trial = $sformatf("queued results triangle=%0d", triangle);
+            wait_cycles = 0;
+            fill(32'h8000_0100, 2, triangle[0], 5);
+            start(32'h8000_0100, 32'h8000_1000, 2, triangle[0]);
+            wait (memory.valid && memory.write);
+            // Both records fit before the first write. Hold it longer than
+            // the datapath latency so the second result is waiting.
+            wait_cycles = 20;
+            wait (writes == 1);
+            wait_cycles = 0;
+            repeat (2 * write_beats - 1) begin
+                @(posedge clk);
+                check(memory.valid && memory.write && memory.ready, "gap between queued writes");
+            end
+            await_stop(2, 2, 0);
+            if (triangle == 1) begin
+                check_triangles(32'h8000_0100, 32'h8000_1000, 2);
+            end
+            else begin
+                check_boxes(32'h8000_0100, 32'h8000_1000, 2);
             end
         end

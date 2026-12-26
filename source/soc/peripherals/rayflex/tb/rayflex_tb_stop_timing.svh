@@ -23,10 +23,15 @@
                     repeat (delay) begin
                         @(negedge clk);
                     end
-                    write_word(CONTROL, {30'b0, triangle[0], 1'b0});
+                    // start returns on a falling edge. Delay zero puts STOP on
+                    // the first read, even if that request has to wait.
+                    raw_access(1, CONTROL, 8'h0f, {62'b0, triangle[0], 1'b0}, result, 0, 1);
                     boundary_stops += int'(boundary_at_stop);
                     reserved_stops += int'(reserved_at_stop);
                     finished = begun_at_stop;
+                    if (delay == 0) begin
+                        check(finished == 1, "an immediate stop must finish the first record");
+                    end
                     await_stop(finished == 4 ? 2 : 0, finished, 4 - finished);
                     check(reads == finished * read_beats && writes == finished * write_beats, "a stop leaves a record half done");
                     if (triangle == 1) begin

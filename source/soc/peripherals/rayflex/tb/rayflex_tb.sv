@@ -14,7 +14,7 @@
 // registers: reset values, byte merging, byte-0 effects, illegal accesses.
 // boxes: random box records with and without memory waits, checked for hit, distance and order.
 // triangles: random triangles from both sides, checked for hit and distance fraction.
-// throughput: the port has a request in every cycle from a run's first read to its last.
+// throughput: immediate first read, continuous requests through the last read and consecutive queued results.
 // control: refused and empty starts, busy-write protection, stop and restart, irq.
 // stop_timing: a stop in any cycle finishes exactly the records whose first read was on the port.
 // errors: read and write failures on the first and last beat keep the failed record's registers.
@@ -207,8 +207,10 @@ module rayflex_tb;
     end
 
     task automatic raw_access(input bit writing, input logic [31:0] address, input logic [7:0] lanes,
-        input logic [63:0] value, output logic [63:0] result, input bit error = 0);
-        @(negedge clk);
+        input logic [63:0] value, output logic [63:0] result, input bit error = 0, input bit back_to_back = 0);
+        if (!back_to_back) begin
+            @(negedge clk);
+        end
         bus.valid = 1;
         bus.write = writing;
         bus.address = address;

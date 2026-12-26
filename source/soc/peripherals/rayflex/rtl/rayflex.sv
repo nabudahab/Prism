@@ -14,9 +14,10 @@
 //
 // Offset  Name          Access  Fields and side effects
 // 0x00    CONTROL       RW      [0] ENABLE: writing 1 clears the STATUS flags
-//                               and starts. Clears when COUNT reaches zero or an
-//                               error stops the engine. Writing 0 stops it after
-//                               the records whose first read is on the port.
+//                               and starts. The first read follows an accepted
+//                               nonempty start in the next cycle. ENABLE clears
+//                               on completion or error. Writing 0 stops after
+//                               records whose first read has reached the port.
 //                               [1] TRIANGLE: records are triangles, else boxes.
 // 0x04    STATUS        RO/W1C  [0] BUSY (RO): ENABLE is set or a record is in
 //                               the engine. The other flags set as BUSY clears.
@@ -149,9 +150,10 @@ module rayflex (
     logic write_failed; // the record at SOURCE failed to write
     logic empty; // no record is in the engine
 
-    logic begin_record; // reading of the next record starts after this edge
+    logic launch; // an accepted start with at least one record
     logic cancel_record; // a stop drops the record whose first read is not on the port
     logic last_read; // the record's final beat arrives on this edge
+    logic last_write; // the result's final beat succeeds on this edge
     logic issue; // the datapath takes record on this edge
     logic accept; // the datapath's oldest result leaves it on this edge
 
@@ -168,6 +170,7 @@ module rayflex (
 
     // Datapath handshake and result
     logic issue_ready;
+    logic result_ready;
     logic result_valid;
     logic [31:0] distance[4];
     logic [3:0] box_hit;
@@ -256,17 +259,17 @@ module rayflex (
     assign start = register_write && index == CONTROL_INDEX && lanes[0] && write_data[0] && !busy;
     assign stop = register_write && index == CONTROL_INDEX && lanes[0] && !write_data[0];
     assign refused = |(source[2:0] | destination[2:0]);
+    assign launch = start && !refused && count != 0;
 
-    // The next record starts as the last beat of the previous one arrives, which
-    // keeps reads back to back. A stop on this edge or before the record's first read
-    // reaches the port leaves the record for the next start.
     assign last_read = read_done && !memory.error && read_beat == (triangle ? 4'd4 : 4'd11);
-    assign begin_record = enable && !stop && !read_failed && !write_failed && read_left != 0 &&
-        (!reading || last_read);
     assign cancel_record = stop && reading && read_beat == 0 && !read_select;
 
+    // A successful final write frees the slot on the same edge that takes
+    // the next result. A failed write leaves later results in the datapath.
+    assign last_write = write_done && !memory.error && result_beat == (triangle ? 2'd1 : 2'd2);
+    assign result_ready = !result_full || last_write;
     assign issue = record_full && issue_ready;
-    assign accept = result_valid && !result_full;
+    assign accept = result_valid && result_ready;
 
     // Master port. A waiting result goes ahead of reads, which bounds the results
     // held in the datapath. The first beat of a record may overwrite record on the
@@ -349,9 +352,7 @@ module rayflex (
                             read_error <= 1'b0;
                             write_error <= 1'b0;
                             configuration_error <= refused;
-                            enable <= !refused && count != 0;
-                            read_address <= source;
-                            read_left <= count;
+                            enable <= launch;
                         end
                     end
 
@@ -407,6 +408,14 @@ module rayflex (
             end
             computing <= computing + COMPUTING_BITS'(issue) - COMPUTING_BITS'(accept);
 
+            // Reserve the first record on the CONTROL write. Even a stop
+            // on the next edge sees its first request on the port.
+            if (launch) begin
+                reading <= 1'b1;
+                read_beat <= 4'd0;
+                read_address <= source;
+                read_left <= count - 32'd1;
+            end
             if (read_done) begin
                 if (memory.error) begin
                     reading <= 1'b0;
@@ -419,31 +428,18 @@ module rayflex (
                 end
             end
             if (last_read) begin
-                reading <= 1'b0;
                 record_full <= 1'b1;
-            end
-            if (begin_record) begin
-                reading <= 1'b1;
-                read_beat <= 4'd0;
-                read_left <= read_left - 32'd1;
+                // A stop on this edge prevents reserving the next record.
+                if (enable && !stop && read_left != 0) begin
+                    read_beat <= 4'd0;
+                    read_left <= read_left - 32'd1;
+                end
+                else begin
+                    reading <= 1'b0;
+                end
             end
             if (cancel_record) begin
                 reading <= 1'b0;
-            end
-
-            // After a failed write, results leave the datapath without being kept.
-            if (accept && !write_failed) begin
-                result_full <= 1'b1;
-                result_beat <= 2'd0;
-                if (triangle) begin
-                    result[0] <= {denominator, numerator};
-                    result[1] <= {63'b0, triangle_hit};
-                end
-                else begin
-                    result[0] <= {distance[1], distance[0]};
-                    result[1] <= {distance[3], distance[2]};
-                    result[2] <= {48'b0, box_order, 4'b0, box_hit};
-                end
             end
 
             // This follows the read updates, so a failed write abandons the record being
@@ -455,18 +451,34 @@ module rayflex (
                     reading <= 1'b0;
                     result_full <= 1'b0;
                 end
+                else if (last_write) begin
+                    result_full <= 1'b0;
+                    source <= source + (triangle ? 32'd40 : 32'd96);
+                    destination <= destination + (triangle ? 32'd16 : 32'd24);
+                    count <= count - 32'd1;
+                    if (count == 32'd1) begin
+                        done <= 1'b1;
+                        enable <= 1'b0;
+                    end
+                end
                 else begin
                     result_beat <= result_beat + 2'd1;
-                    if (result_beat == (triangle ? 2'd1 : 2'd2)) begin
-                        result_full <= 1'b0;
-                        source <= source + (triangle ? 32'd40 : 32'd96);
-                        destination <= destination + (triangle ? 32'd16 : 32'd24);
-                        count <= count - 32'd1;
-                        if (count == 32'd1) begin
-                            done <= 1'b1;
-                            enable <= 1'b0;
-                        end
-                    end
+                end
+            end
+
+            // A refill takes priority over clearing the slot above. After a
+            // failed write, results leave the datapath without being kept.
+            if (accept && !write_failed) begin
+                result_full <= 1'b1;
+                result_beat <= 2'd0;
+                if (triangle) begin
+                    result[0] <= {denominator, numerator};
+                    result[1] <= {63'b0, triangle_hit};
+                end
+                else begin
+                    result[0] <= {distance[1], distance[0]};
+                    result[1] <= {distance[3], distance[2]};
+                    result[2] <= {48'b0, box_order, 4'b0, box_hit};
                 end
             end
 
@@ -482,8 +494,8 @@ module rayflex (
         end
     end
 
-    // Results leave in issue order. While result is occupied the finished ones wait
-    // here, because each stage holds up to two records. BUSY keeps the ray stable.
+    // Results leave in issue order. Each stage holds up to two records while
+    // the master port waits. BUSY keeps the ray stable.
     UnifiedDatapath datapath (
         .clock(bus.clk),
         .reset(!bus.n_rst),
@@ -539,7 +551,7 @@ module rayflex (
         .in_bits_triangle_C_x(value[6]),
         .in_bits_triangle_C_y(value[7]),
         .in_bits_triangle_C_z(value[8]),
-        .out_ready(!result_full),
+        .out_ready(result_ready),
         .out_valid(result_valid),
         .out_bits_opcode(),
         .out_bits_tmin_out_0(distance[0]),
