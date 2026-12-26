@@ -275,10 +275,12 @@ takes the family directory (`artix7`, `kintex7`, `spartan7` or `zynq7`) from
 the part number. `THREADS` sets the nextpnr-xilinx thread count, and each
 strategy of a higher `EFFORT` tries another placer seed.
 
-The yosys-slang plugin of OSS CAD Suite 2026-12-09 cannot yet read Prism's SoC
-RTL: it rejects the `tri0` and `tri1` SoC input nets and cannot evaluate the
-boot ROM's initial image. Until it can, a system `synth` with
-`TOOLCHAIN=openxc7` stops in `read_slang`.
+The yosys-slang plugin in the OSS CAD Suite release that CI pins as
+`OSS_CAD_SUITE` in [its workflow](../.github/workflows/verification.yml) cannot
+read Prism's SoC RTL: it rejects the `tri0` and `tri1` SoC input nets and cannot
+evaluate the boot ROM's initial image. With that release, the `synth` of a system
+that passes the board checks below, such as `verification/configs/system_urbana.toml`,
+stops in `read_slang`.
 
 Prism gives nextpnr-xilinx the board's pad assignments and reference clock,
 and a clock constraint for each domain that the clock generator supplies.

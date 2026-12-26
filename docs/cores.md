@@ -19,7 +19,7 @@ Choose a core for your SoC, then add a NOR instruction to the Base core.
 | Hazard3 | Pinned upstream pipelined CPU with PMP and optional U mode | Configurable RV32I/E, M, A, C, B and [Z extensions](hazard3.md#native-cpu-reference) | Like Base |
 | SERV | Pinned upstream bit-serial CPU, 1 or 4 operand bits per clock | RV32I; Zicsr and Zifencei | Like Base |
 
-One tile array can mix Base, Singlecycle, Hazard3 and SERV, one per slot; software uses the ISA every
+One tile array can mix the supplied cores, one per slot; software uses the ISA every
 slot implements ([Configuration](configuration.md#3-change-the-tile-count-or-fabric)).
 
 Each tile runs one [hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts); slot n is hart n.

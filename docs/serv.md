@@ -49,7 +49,7 @@ compared with Spike and a final `PASS sim` line with the path of
 `source/core_tiles/serv/core.toml`.
 
 SERV tiles also share memory with other harts in a [tile array](glossary.md),
-beside SERV, Base, Singlecycle or Hazard3.
+beside SERV or other supplied cores.
 [Change the tile count or fabric](configuration.md#3-change-the-tile-count-or-fabric)
 mixes cores.
 

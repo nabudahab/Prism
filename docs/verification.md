@@ -71,7 +71,7 @@ PASS sim /path/to/Prism/configs/duo.toml
 ```
 
 `Summary:` counts the `SKIP` lines printed during the run and the inventory's coverage warnings. Each `SKIP` line follows it again, in order, with its reason; a skipped bench, case or test did not run.
-Here the four skips are [litmus tests](#rvwmo-litmus-suite) that need more harts. Without Spike, each program case adds a `SKIP ... needs spike` line.
+Here the four skips are [litmus tests](#rvwmo-litmus-suite) that need more harts, from the report that `coherent_litmus_tile_clocks` prints. Without Spike, each program case adds a `SKIP ... needs spike` line.
 `PASS sim` means every bench and case that ran passed. Coverage warnings never fail the suite.
 
 The inventory elaborates your SoC's synthesis top, prints the path of `modules.txt`, then one line per gap, and ends with `WARN inventory: <n> warning(s)`. `warnings.txt` beside `modules.txt` repeats them.
@@ -117,7 +117,7 @@ make sim configs/system.toml
 Prism runs the component suite of any UART bridge and a module inventory, then each `prism_system_tb` case whose fixture matches the system's SoCs, routes and clocks.
 Each SoC's own checks come from `make sim` on its SoC manifest ([step 3](#3-run-your-socs-suite)), so run that suite for every SoC in the system. For this system, that is `make sim configs/duo.toml`.
 Expect `SKIP prism_system_tb CASE=composition`, `CASE=uart` and `CASE=bridge`, because this system matches none of their fixtures; [system cases](test-catalog.md#system-cases) names the system manifest that runs each.
-Then expect the inventory, `PASS prism_system_tb CASE=reset`, a summary and `PASS sim` with the system manifest's path.
+Then expect the inventory with one `WARN no dedicated bench for module prism_instance_mcu` line for the generated module that wraps the SoC this system names `mcu`, `PASS prism_system_tb CASE=reset`, `Summary: 3 skipped, 1 coverage warnings` and `PASS sim` with the system manifest's path.
 The inventory counts the benches of each SoC's suite as well as the system's own. A module without a warning can have its bench in a SoC's suite, which this command does not run.
 
 ## 6. Compare programs with Spike
@@ -195,7 +195,7 @@ Its suite runs the programs below as the `coherent_*` [SoC cases](test-catalog.m
 `verification/configs/hazard3_base.toml` adds a Base tile to them, and
 `verification/configs/heterogeneous.toml` has a Base and a Singlecycle tile;
 their suites run the same programs with the profile every hart implements.
-These programs check their own results. On tiles that all publish retirement records, such as Base, `coherent_parallel`, `coherent_atomics`, `coherent_atomics_tile_clocks` and `coherent_litmus` also boot Spike from the boot service and compare every hart's retirement records and final RAM against the memory model ([Compare several harts with Spike](#compare-several-harts-with-spike)).
+These programs check their own results. On tiles that all publish retirement records, such as Base, `coherent_parallel`, `coherent_atomics`, `coherent_atomics_tile_clocks` and `coherent_litmus` also boot Spike from the boot service and compare every hart's retirement records and final RAM against the memory model ([Compare several harts with Spike](#compare-several-harts-with-spike)). These comparisons print `SKIP` until you [set up Spike](#set-up-spike), and write the program's own reports to a log file.
 
 ### Two-hart shared-memory program
 
@@ -258,8 +258,8 @@ The suite runs on `configs/duo.toml` with either the Base or the uncached Single
 make sim configs/duo.toml CASE=coherent_litmus
 ```
 
-Expect a `LITMUS` histogram for each test that fits the hart count, `PASS system_tb CASE=coherent_program CHECK_FIXTURE=0`, then `PASS system_tb case=coherent_litmus`.
-To change RAM timing, create `local/bench.toml` with:
+Expect `PASS system_tb case=coherent_litmus`. The run also records a `LITMUS` histogram for each test that fits the hart count. The histograms are in `system_tb/coherent_litmus/inputs/app/rtl.log` below the directory that the `Output:` line names.
+To change only the RAM latency, create `local/bench.toml` with:
 
 ```toml
 source = "../testbench/soc/system_tb.sv"
@@ -267,7 +267,8 @@ source = "../testbench/soc/system_tb.sv"
 [parameters]
 CASE = '"coherent_program"'
 CHECK_FIXTURE = 0 # Print the program's reports instead of checking coherent_dual.c.
-RAM_LAT = 7
+ASYNC_PERIPHERALS = 1 # Run the peripherals on their own clock, as coherent_litmus does.
+RAM_LAT = 7 # coherent_litmus uses 3.
 ```
 
 Run:
@@ -276,11 +277,11 @@ Run:
 make sim configs/duo.toml BENCH=local/bench.toml PROGRAM=verification/programs/coherent_litmus.c MAX_CYCLES=30000000
 ```
 
-Expect the same histograms and `PASS system_tb case=coherent_litmus`. `MAX_CYCLES` raises the simulated-cycle limit from 5,000,000.
+Expect the command to print a histogram for each of the same tests, then `PASS system_tb case=coherent_litmus`. The bin counts can differ, because they depend on timing. This run checks the program's own report and makes no Spike comparison. `MAX_CYCLES` raises the simulated-cycle limit from 5,000,000.
 
 Two harts run CoRR, CoWR, CoRW, CoWW, MP, SB, LB and fenced 2+2W; WRC needs three harts and IRIW four, and each has a fenced variant.
-A test that needs more harts prints `SKIP` with the count it requires; set `num_tiles = 4` to run every test.
-In each histogram, `samples` must be 256 and `forbidden` must be zero.
+The report shows `SKIP` and the required count for a test that needs more harts; set `num_tiles = 4` to run every test.
+In every histogram of both runs, `samples` must be 256 and `forbidden` must be zero.
 `relaxed` counts the weak outcome that RVWMO permits, and any count passes: MP `(1,0)`, SB `(0,0)`, LB `(1,1)`, WRC `(1,1,0)` and IRIW `(1,0,1,0)`. The fenced variants reject these outcomes.
 The `_line` variants place both words in one cache line.
 
@@ -305,7 +306,7 @@ The atomics case needs a core with the A extension whose manifest declares `shar
 make sim configs/duo.toml CASE=coherent_atomics
 ```
 
-Expect a `BENCH` row with `errors=0` for each workload, `PASS system_tb CASE=coherent_program CHECK_FIXTURE=0`, then `PASS system_tb case=coherent_atomics`.
+Expect `PASS system_tb case=coherent_atomics`. The run also records a `BENCH` row with `errors=0` for each workload. The rows are in `system_tb/coherent_atomics/inputs/app/rtl.log` below the directory that the `Output:` line names.
 Every hart updates shared counters with AMOADD, LR/SC, an AMOSWAP spinlock, AMOMIN, AMOMAX and AMOOR; each checksum is a counter's final value.
 The `amoadd_vs_store` and `lr_sc_vs_store` rows race plain stores from hart 1 against hart 0's atomics and count unexpected values that hart 1 reads back, so their checksum must be zero.
 The `sc_after_peer_store` row orders a store from hart 1 between hart 0's LR and SC. Expect the SC to report failure and the word to retain hart 1's value.
