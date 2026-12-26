@@ -13,8 +13,8 @@
 // core_tile, with gate_level_memory behind the caches and interrupts held low.
 // The cache coherence inputs tie to zero for this private memory fixture.
 // +IMAGE supplies the program at RAM_BASE; inactive request payloads trace as zero.
-// Compares enabled requests, controls, every retirement lane and final backing
-// RAM with the netlist.
+// Compares enabled requests, controls and final backing RAM with the netlist.
+// Retirement lanes are zero in both compared runs, because synthesis omits them.
 // Run: make gls configs/minor.toml BOUNDARY=core NETLIST=routed PLATFORM=nexys_video
 module core_synthesis_top_tb;
     localparam int SIZE_W = $bits(core_uarch_pkg::access_size_t);
@@ -131,15 +131,15 @@ module core_synthesis_top_tb;
     assign data.write_data = data_write_data;
     assign data.size = core_uarch_pkg::access_size_t'(data_size);
 
-    // core_synthesis_top has no deferred responses or second access, so the caches
-    // answer one request at a time.
+    // core_synthesis_top takes blocking responses: the caches defer no miss and
+    // answer no paired data access.
     assign fetch.defer_ready = 1'b0;
     assign data.defer_ready = 1'b0;
     assign data.access_id = '0;
     assign data.next_enable = 1'b0;
     assign data.next_write = 1'b0;
     assign data.next_address = '0;
-    assign data.next_size = core_uarch_pkg::access_size_t'('0);
+    assign data.next_size = core_memory_pkg::ACCESS_WORD;
     assign data.next_write_data = '0;
 
     `PRISM_ICACHE_MODULE instruction_cache(clk, n_rst, fetch, bus);

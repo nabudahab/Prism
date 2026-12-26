@@ -334,6 +334,10 @@ and `route` take their top from `[board]`. Omit `BOUNDARY` for those builds.
 | `cpu` | Tiles and [fabric](glossary.md) | — |
 | `soc` | Complete SoC | SoC gate-level bench |
 
+At `BOUNDARY=core`, Minor's memory ports take one answer at a time, so the
+resource and timing reports leave out its logic for deferred misses and paired
+data accesses. Use `BOUNDARY=tile` to include that logic with your caches.
+
 On a tile array such as `configs/duo.toml`, `synth` and `route` accept `cpu` and
 `soc`. `gls` accepts `soc` and skips the scalar-only `core` and `tile` views in
 suite runs; the [one-tile rule](#verbs) covers `BOUNDARY=core` and

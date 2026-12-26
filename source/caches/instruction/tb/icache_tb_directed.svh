@@ -48,6 +48,7 @@
         icache_if fetch();
         cache_fabric_if bus();
         icache #(.INDEX_W(IIDX_W), .WAYS(1), .LINE_BYTES(8)) DUT(clk,n_rst,fetch,bus);
+        assign fetch.defer_ready = 1'b0;
         int age=0;
         int beats=0;
         logic inject_fault = 0;

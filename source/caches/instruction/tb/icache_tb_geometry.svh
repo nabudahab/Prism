@@ -49,6 +49,7 @@
             assign fetch.address = fetch_address;
             assign fetch.read_enable = fetch_enable;
             assign fetch.invalidate = fetch_invalidate;
+            assign fetch.defer_ready = 1'b0;
 
             int age = 0; // waiting cycles of the current beat
             int beats = 0; // completed beats, including failed ones
