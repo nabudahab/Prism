@@ -1,4 +1,5 @@
-// uncached_instruction with DIRECT = 1. Holds lookups of both words of a beat through
+// uncached_instruction with DIRECT = 1, under the terms that icache_if.vh gives the direct
+// connection. Holds lookups of both words of a beat through
 // fabric waits. Checks that the read passes through unchanged and unanswered while the
 // fabric waits, that it completes with the addressed word on the edge with wait low, that
 // an error faults it instead, that a repeated lookup of the failed line reads again, and

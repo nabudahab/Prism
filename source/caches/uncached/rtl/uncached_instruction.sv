@@ -8,10 +8,7 @@
 // up or invalidation completes (icache_if.vh). Asynchronous active-low n_rst
 // cancels pending work; issue resumes after the first rising clk after release.
 //
-// DIRECT = 1 connects the channel without storage. It serves a hart that holds a
-// lookup and its address until the lookup completes, sends none during reset, before
-// the first rising clk after release or with invalidate, and takes a second fetch
-// of a failed line as a new one.
+// DIRECT = 1 is the direct connection of icache_if.vh, which has no storage.
 module uncached_instruction #(
     parameter bit DIRECT = 1'b0
 )(

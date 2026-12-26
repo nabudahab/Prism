@@ -2,8 +2,9 @@
 // model of WORDS words at RAM_BASE, where the core also starts. The including case
 // defines WORDS and HART_ID and owns memory, latency, the interrupt levels, the failing
 // beat and n_rst. records collects every retirement and trap entry since reset. Checks
-// that a waiting request holds its fields, that no request leaves the model and that
-// record order is contiguous. done ends the clock.
+// that a waiting request holds its fields, that maintenance never meets a request, as the
+// direct connection of icache_if.vh and dcache_if.vh requires, that no request leaves the
+// model and that record order is contiguous. done ends the clock.
 
         localparam logic [31:0] BASE = memory_map_pkg::RAM_BASE;
         bit done = 1'b0;
@@ -95,6 +96,11 @@
                 assert (data_age == 0 || data_request == data_held)
                 else begin
                     $fatal(1, "Data access changed while waiting");
+                end
+                assert (!(dut.fetch.invalidate && dut.fetch.read_enable) &&
+                    !(dut.data.clean && (dut.data.read_enable || dut.data.write_enable)))
+                else begin
+                    $fatal(1, "Maintenance during a request");
                 end
                 assert (!(bus.instruction_read && !bus.instruction_wait && !bus.instruction_error) ||
                     word_index(bus.instruction_address) < WORDS)

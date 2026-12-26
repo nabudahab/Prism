@@ -10,8 +10,8 @@
 // coherent follows coherent_bus_if.vh alongside the data channel of cache_bus.
 //
 // serv_hart.sv holds every request until it completes and keeps data in byte
-// lanes. A transport, which allocates no lines, therefore runs with DIRECT = 1
-// (uncached_instruction.sv, uncached_data.sv) and stores nothing.
+// lanes, as the direct connection of icache_if.vh and dcache_if.vh requires. A
+// channel whose component declares that connection runs with DIRECT = 1.
 module core_tile #(
     parameter int CORE_ID = 0,
     parameter logic [31:0] RESET_PC = 0,
@@ -28,10 +28,10 @@ module core_tile #(
     input logic timer_irq,
     input logic external_irq
 );
-`ifdef PRISM_HAS_DCACHE
-    localparam bit DIRECT_DATA = 1'b0;
-`else
+`ifdef PRISM_DCACHE_DIRECT
     localparam bit DIRECT_DATA = 1'b1;
+`else
+    localparam bit DIRECT_DATA = 1'b0;
 `endif
 
     logic data_read;
@@ -70,15 +70,15 @@ module core_tile #(
         .halted(halted), .data(data)
     );
 
-`ifdef PRISM_HAS_ICACHE
-    `PRISM_ICACHE_MODULE instruction_cache(clk, n_rst, fetch, cache_bus);
-`else
+`ifdef PRISM_ICACHE_DIRECT
     `PRISM_ICACHE_MODULE #(.DIRECT(1'b1)) instruction_cache(clk, n_rst, fetch, cache_bus);
-`endif
-`ifdef PRISM_HAS_DCACHE
-    `PRISM_DCACHE_MODULE data_cache(clk, n_rst, data, cache_bus, coherent);
 `else
+    `PRISM_ICACHE_MODULE instruction_cache(clk, n_rst, fetch, cache_bus);
+`endif
+`ifdef PRISM_DCACHE_DIRECT
     `PRISM_DCACHE_MODULE #(.DIRECT(1'b1)) data_cache(clk, n_rst, data, cache_bus, coherent);
+`else
+    `PRISM_DCACHE_MODULE data_cache(clk, n_rst, data, cache_bus, coherent);
 `endif
     assign flushed = halted && data.flushed && !cache_bus.instruction_read &&
         !cache_bus.data_read && !cache_bus.data_write;

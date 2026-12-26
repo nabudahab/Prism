@@ -16,11 +16,8 @@
 // SNOOP_INVALIDATE it receives reaches the hart as snooped, one edge later,
 // so the hart clears a matching LR reservation.
 //
-// DIRECT = 1 connects the channel without storage or byte shifters. It serves a
-// hart that sends no request during reset and before the first rising clk after
-// release, ignores snoop reports and never raises lock. Such a hart departs from
-// dcache_if.vh in where it places a byte or halfword: write_data and read_data
-// hold it in its byte lanes of the word at address & ~3.
+// DIRECT = 1 is the direct connection of dcache_if.vh, which has no storage and takes
+// a byte or halfword in its byte lanes.
 module uncached_data #(
     parameter bit DIRECT = 1'b0
 )(

@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 from scripts.build import manifests
 from scripts.build.layout import Layout
 from scripts.build.vendor import missing_checkout
-from tests.tile_inputs import tile_soc
+from tests.tile_inputs import tile_soc, transport_for
 
 ROOT = Path(__file__).resolve().parents[1]
 TILES = sorted((ROOT / 'source/core_tiles').glob('*/tile.toml'))
@@ -55,6 +55,51 @@ class TileTests(unittest.TestCase):
                             component, _ = manifests.load_inherited(cache, manifests.COMPONENT, ())
                             self.assertIn(component['entrypoints'][entry]['top'], names)
                     self.assertEqual(layout.software_target['core'], layout.core['name'])
+
+    def test_transport_that_declares_only_interfaces_elaborates(self):
+        # Wrappers without parameters stand for a transport from elsewhere.
+        with tempfile.TemporaryDirectory() as directory:
+            for tile in TILES:
+                core = tile.parent / manifests.load(tile, manifests.TILE)['core']
+                data, _ = manifests.load_inherited(core, manifests.COMPONENT, ())
+                if not {'instruction', 'data'} <= data['interfaces'].keys() or missing_checkout(core, data):
+                    continue
+                with self.subTest(tile=tile):
+                    root = Path(directory) / data['name']
+                    root.mkdir()
+                    paths = [transport_for(core, channel) for channel in ('instruction', 'data')]
+                    supplied = [manifests.load_inherited(path, manifests.COMPONENT, ())[0] for path in paths]
+                    fetch, access = (component['entrypoints'][channel + '_cache']['top']
+                                     for component, channel in zip(supplied, ('instruction', 'data')))
+                    (root / 'plain.sv').write_text(f'''
+`include "icache_if.vh"
+`include "dcache_if.vh"
+`include "cache_fabric_if.vh"
+`include "coherent_bus_if.vh"
+module plain_instruction(input logic clk, input logic n_rst, icache_if.cache fetch, cache_fabric_if.icache bus);
+    {fetch} transport(clk, n_rst, fetch, bus);
+endmodule
+module plain_data(input logic clk, input logic n_rst, dcache_if.cache data, cache_fabric_if.dcache bus,
+                  coherent_bus_if.cache coherent);
+    {access} transport(clk, n_rst, data, bus, coherent);
+endmodule
+''')
+                    interfaces = {**supplied[0]['interfaces'], **supplied[1]['interfaces']}
+                    component = root / 'component.toml'
+                    verification = (paths[1].parent / supplied[1]['verification']).resolve()
+                    component.write_text('name = "plain"\nfiles = ["plain.sv"]\n'
+                        f'verification = {json.dumps(str(verification))}\n'
+                        f'dependencies = {json.dumps(sorted(set(map(str, paths))))}\n[interfaces]\n'
+                        + ''.join(f'{key} = {json.dumps(value)}\n' for key, value in interfaces.items())
+                        + '[capabilities]\nallocates_lines = false\n'
+                        + ''.join(f'[entrypoints.{channel}_cache]\ntop = "plain_{channel}"\nfiles = ["plain.sv"]\n'
+                                  for channel in ('instruction', 'data')))
+                    config = tile_soc(root, core, instruction_cache=component, data_cache=component)
+                    layout = Layout(config, build_root=root / 'build')
+                    result = subprocess.run(['verilator', '--lint-only', '--timing', '-Wno-fatal', '-DSYNTHESIS',
+                        *layout.verilator_flags(), '--top-module', layout.synthesis_top('tile'),
+                        *map(str, layout.synthesis_sources('tile'))], capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_core_swap_edits_only_the_tile(self):
         cores = []

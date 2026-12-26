@@ -1,4 +1,5 @@
-// uncached_data with DIRECT = 1. Drives every byte, halfword and word position of a beat
+// uncached_data with DIRECT = 1, under the terms that dcache_if.vh gives the direct
+// connection. Drives every byte, halfword and word position of a beat
 // as a load and as a store, with the payload in the byte lanes of its word. Checks the
 // beat address, mask and lanes, that a request passes through unchanged and unanswered
 // while the fabric waits, that completion takes the edge with wait low, that an error

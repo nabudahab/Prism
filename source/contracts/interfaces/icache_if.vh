@@ -32,6 +32,13 @@
 // n_rst clears that state and any refill request. Miss/invalidate progress
 // needs the fabric to complete the outstanding beat; one refill is outstanding
 // on the fabric at a time.
+// Direct connection: a transport whose entry point defines PRISM_ICACHE_DIRECT has a
+// parameter DIRECT. DIRECT = 1 joins the hart to the fabric without storage, for a hart
+// that holds each lookup and its address until it completes, enables none in reset or
+// before the first rising clk after it, and raises invalidate only with no lookup
+// enabled. The transport then keeps no fault: access_fault completes one lookup, and
+// the next one reads the fabric again, also in the same line. invalidate_done follows
+// invalidate in the same cycle, because there is nothing to clear.
 interface icache_if;
     import riscv_pkg::*;
     logic read_enable;
