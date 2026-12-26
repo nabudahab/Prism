@@ -28,10 +28,11 @@ rules](memory.md#bus-masters-and-cache-coherence) when sharing the arrays.
 
 The accelerator reads the next records while it tests and writes earlier ones. Reads and
 writes share one bus master port, which carries one beat of 8 bytes at a time, so a run
-needs at least 15 beats for each box record and 7 for each triangle. Each beat also
-waits for the fabric and, on a [slower clock](#give-it-a-slower-clock), for the clock
-crossing. The first record must be read and tested before its result is written, which
-adds most to the time per record in a short run.
+needs at least 15 beats for each box record and 7 for each triangle. Each beat waits for
+the fabric and, in the simulation and the FPGA build below, for a clock crossing. In a
+SoC, that wait sets the speed of a run, not the box or triangle test. The first record
+must be read and tested before its result is written, which adds most to the time per
+record in a short run.
 
 RayFlex is written in [Chisel](https://www.chisel-lang.org), a hardware language that
 compiles to Verilog. The build does this for you. The first command that uses a SoC
@@ -166,14 +167,17 @@ Each finished record advances SOURCE and DESTINATION and decrements COUNT. When
 COUNT reaches zero, ENABLE clears and DONE sets, with every result in RAM. A failed
 RAM access sets READ_ERROR or WRITE_ERROR and clears ENABLE; SOURCE, DESTINATION
 and COUNT then name the failed record. Every result before it is in RAM and none
-after it is written. BUSY clears as a flag sets, so an interrupt handler can start the
+after it is written. After WRITE_ERROR, the failed record's own result can be partly
+written. BUSY clears as a flag sets, so an interrupt handler can start the
 next run at once.
 
 While BUSY is set, writes to every register from SOURCE to COUNT and from ORIGIN_X
 to AXES are ignored, and a CONTROL write can only clear ENABLE. To stop, write
 CONTROL with ENABLE clear and wait for BUSY to clear. A record whose first beat is
-already on the bus finishes first, as do the records before it. Setting ENABLE again
-continues with the next one.
+already on the bus finishes first, as do the records before it. Poll BUSY for the end
+of a stopped run: a stop sets no flag and raises no interrupt, unless those records
+include the last one or one of them fails. Setting ENABLE again continues with the
+next record.
 
 The interrupt output is high while IRQ_ENABLE and IRQ_PENDING are both set. In
 `rayflex_irq_handler`, clear the flags through STATUS before returning

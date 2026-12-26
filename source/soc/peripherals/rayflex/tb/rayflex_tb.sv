@@ -60,6 +60,7 @@ module rayflex_tb;
     int begun_at_stop = -1; // records whose first read was on the port by the first stop, or -1
     bit reserved_at_stop = 0; // that stop met a write with a record left to read
     bit boundary_at_stop = 0; // that stop met the last read beat of a record
+    int last_read_waits = 0; // extra wait cycles on each record's last read beat
     int idle_cycles = 0; // cycles without a request between a run's first and last read
     bit stalled = 0;
     logic [31:0] held_address;
@@ -127,7 +128,7 @@ module rayflex_tb;
     endtask
 
     always_comb begin
-        memory.ready = age >= wait_cycles;
+        memory.ready = age >= wait_cycles + (!memory.write && reads % read_beats == read_beats - 1 ? last_read_waits : 0);
         memory.error = memory.write ? writes == fail_write : reads == fail_read;
         memory.read_data = {storage[(memory.address % MEMORY_BYTES) / 4 + 1], storage[(memory.address % MEMORY_BYTES) / 4]};
     end
@@ -254,6 +255,7 @@ module rayflex_tb;
         fail_read = -1;
         fail_write = -1;
         wait_cycles = 0;
+        last_read_waits = 0;
         random_waits = 0;
         n_rst = 1;
     endtask

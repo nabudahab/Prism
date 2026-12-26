@@ -11,10 +11,13 @@
             int finished;
             boundary_stops = 0;
             reserved_stops = 0;
-            for (int waits = 0; waits < 5; waits++) begin
-                for (int delay = 0; delay < 3 * (triangle == 1 ? 7 : 15) * (waits + 1); delay++) begin
-                    trial = $sformatf("stop_timing triangle=%0d waits=%0d delay=%0d", triangle, waits, delay);
-                    wait_cycles = waits;
+            for (int setting = 0; setting < 6; setting++) begin
+                // Setting 5 slows only each record's last read, so a box result is
+                // written before the next record's first read.
+                wait_cycles = setting % 5;
+                last_read_waits = setting / 5;
+                for (int delay = 0; delay < 3 * ((triangle == 1 ? 7 : 15) * (wait_cycles + 1) + last_read_waits); delay++) begin
+                    trial = $sformatf("stop_timing triangle=%0d setting=%0d delay=%0d", triangle, setting, delay);
                     fill(32'h8000_0100, 4, triangle[0], 5);
                     start(32'h8000_0100, 32'h8000_1000, 4, triangle[0]);
                     repeat (delay) begin
@@ -37,7 +40,5 @@
             $display("stop timing triangle=%0d: %0d at a last read, %0d during a write before a first read",
                 triangle, boundary_stops, reserved_stops);
             check(boundary_stops > 0, "no stop meets a last read");
-            // A box record takes longer to read than to test, so its result is written
-            // while the next record is part read.
-            check(triangle == 0 || reserved_stops > 0, "no stop meets a write before a first read");
+            check(reserved_stops > 0, "no stop meets a write before a first read");
         end
