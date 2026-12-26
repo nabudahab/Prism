@@ -6,6 +6,7 @@ from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
+import re
 import tempfile
 import threading
 import tomllib
@@ -94,6 +95,14 @@ class CIPlanTests(unittest.TestCase):
             for path in [*part['paths'], *part['suites']]:
                 with self.subTest(part=name, path=path):
                     self.assertTrue((ci_plan.ROOT / path).exists())
+
+    def test_every_core_with_a_proof_is_proved(self):
+        workflow = (ci_plan.ROOT / '.github/workflows/verification.yml').read_text()
+        listed = set(re.findall(r'(\w+)-\d+/\d+', re.search(r'PROOFS: (.*)', workflow)[1]))
+        upstream = tomllib.loads(ci_plan.CI.read_text())['upstream']
+        cores = {path.parent.name for path in (ci_plan.ROOT / 'source/core_tiles').glob('*/core.toml')
+                 if 'proof' in tomllib.loads(path.read_text())}
+        self.assertEqual(listed, cores - set(upstream))
 
     def test_proof_shards_reach_the_proof_runner(self):
         core = 'source/core_tiles/some_core/core.toml'
