@@ -477,9 +477,10 @@ make sim source/caches/nonblocking_data/component.toml
 ```
 
 Expect both checks to pass, then `PASS` lines for `nonblocking_cache_tb`,
-`nonblocking_data_tb` and the cases of Base's `core_tile_tb`. The suite also prints
-`SKIP nonblocking_cache_tb hit pair order`, because that check needs
-`REPLACEMENT_POLICY = "LRU"`. Restore the tile manifest.
+`nonblocking_data_tb` and the cases of Base's `core_tile_tb`. Cases that compare
+programs with Spike print `SKIP` until you [set up Spike](verification.md#set-up-spike).
+The suite also prints `SKIP nonblocking_cache_tb hit pair order`, because that check
+needs `REPLACEMENT_POLICY = "LRU"`. Restore the tile manifest.
 
 ```sh
 git restore source/core_tiles/base/tile.toml

@@ -71,7 +71,7 @@ PASS sim /path/to/Prism/configs/duo.toml
 ```
 
 `Summary:` counts the `SKIP` lines printed during the run and the inventory's coverage warnings. Each `SKIP` line follows it again, in order, with its reason; a skipped bench, case or test did not run.
-Here the four skips are [litmus tests](#rvwmo-litmus-suite) that need more harts. Without Spike, each program case adds a `SKIP ... needs spike` line.
+Here the four skips are [litmus tests](#rvwmo-litmus-suite) that need more harts, from the report that `coherent_litmus_tile_clocks` prints. Without Spike, each program case adds a `SKIP ... needs spike` line.
 `PASS sim` means every bench and case that ran passed. Coverage warnings never fail the suite.
 
 The inventory elaborates your SoC's synthesis top, prints the path of `modules.txt`, then one line per gap, and ends with `WARN inventory: <n> warning(s)`. `warnings.txt` beside `modules.txt` repeats them.
@@ -259,7 +259,7 @@ make sim configs/duo.toml CASE=coherent_litmus
 ```
 
 Expect `PASS system_tb case=coherent_litmus`. The run also records a `LITMUS` histogram for each test that fits the hart count. The histograms are in `system_tb/coherent_litmus/inputs/app/rtl.log` below the directory that the `Output:` line names.
-To change RAM timing, create `local/bench.toml` with:
+To change only the RAM latency, create `local/bench.toml` with:
 
 ```toml
 source = "../testbench/soc/system_tb.sv"
@@ -267,7 +267,8 @@ source = "../testbench/soc/system_tb.sv"
 [parameters]
 CASE = '"coherent_program"'
 CHECK_FIXTURE = 0 # Print the program's reports instead of checking coherent_dual.c.
-RAM_LAT = 7
+ASYNC_PERIPHERALS = 1 # Run the peripherals on their own clock, as coherent_litmus does.
+RAM_LAT = 7 # coherent_litmus uses 3.
 ```
 
 Run:
@@ -276,11 +277,11 @@ Run:
 make sim configs/duo.toml BENCH=local/bench.toml PROGRAM=verification/programs/coherent_litmus.c MAX_CYCLES=30000000
 ```
 
-Expect the command to print the same histograms, then `PASS system_tb case=coherent_litmus`. `MAX_CYCLES` raises the simulated-cycle limit from 5,000,000.
+Expect the command to print a histogram for each of the same tests, then `PASS system_tb case=coherent_litmus`. The bin counts can differ, because they depend on timing. This run checks the program's own report and makes no Spike comparison. `MAX_CYCLES` raises the simulated-cycle limit from 5,000,000.
 
 Two harts run CoRR, CoWR, CoRW, CoWW, MP, SB, LB and fenced 2+2W; WRC needs three harts and IRIW four, and each has a fenced variant.
 The report shows `SKIP` and the required count for a test that needs more harts; set `num_tiles = 4` to run every test.
-In each histogram, `samples` must be 256 and `forbidden` must be zero.
+In every histogram of both runs, `samples` must be 256 and `forbidden` must be zero.
 `relaxed` counts the weak outcome that RVWMO permits, and any count passes: MP `(1,0)`, SB `(0,0)`, LB `(1,1)`, WRC `(1,1,0)` and IRIW `(1,0,1,0)`. The fenced variants reject these outcomes.
 The `_line` variants place both words in one cache line.
 

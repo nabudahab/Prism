@@ -537,8 +537,9 @@ Connect a pinned RV32 core to Prism through a tile adapter and run its bench.
 The adapter in these steps connects to the fabric directly, so the core runs as one
 tile on a fabric without a tile array, such as the direct fabric, in a SoC without DMA.
 A core whose manifest declares both channel interfaces, as Hazard3's and SERV's do, can
-use cache components, run in a tile array and share a SoC with DMA;
-[direct and cached cores](interfaces.md#direct-and-cached-cores) gives the rules.
+use cache components with matching interfaces. To run in a tile array or share a SoC with
+DMA, the core and its data cache must also declare the same `interfaces.coherent`.
+[Direct and cached cores](interfaces.md#direct-and-cached-cores) gives the rules.
 
 ### Before you start
 

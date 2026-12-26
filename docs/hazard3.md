@@ -208,8 +208,8 @@ RV32IMACB with Zbkb, Zcb, Zcmp and Zifencei, U mode and the optional XH3
 extensions. B comprises Zba, Zbb and Zbs. The
 [`core_uarch_pkg.vh`](../source/core_tiles/hazard3/rtl/packages/core_uarch_pkg.vh)
 sets machine CSRs, counters, eight PMP entries and the other CPU parameters. Each
-PMP entry matches a naturally aligned power-of-two (NAPOT) region of at least
-32 bytes; writing the top-of-range (TOR) mode turns the entry off.
+enabled PMP entry matches a naturally aligned power-of-two (NAPOT) region of at
+least 32 bytes. Writing the top-of-range (TOR) mode to an unlocked entry turns it off.
 [Change the ISA](configuration.md#configure-hazard3) describes the configurable
 extensions and privilege mode. The
 [Hazard3 documentation](https://github.com/Wren6991/Hazard3/tree/8af992930f71a69b0e06c38734c1094f41a05ca0/doc)
