@@ -16,7 +16,7 @@
 // 0x00    CONTROL       RW      [0] ENABLE: writing 1 clears the STATUS flags
 //                               and starts. Clears when COUNT reaches zero or an
 //                               error stops the engine. Writing 0 stops it after
-//                               the records whose reading has begun.
+//                               the records whose first read is on the port.
 //                               [1] TRIANGLE: records are triangles, else boxes.
 // 0x04    STATUS        RO/W1C  [0] BUSY (RO): ENABLE is set or a record is in
 //                               the engine. The other flags set as BUSY clears.
@@ -150,6 +150,7 @@ module rayflex (
     logic empty; // no record is in the engine
 
     logic begin_record; // reading of the next record starts after this edge
+    logic cancel_record; // a stop drops the record whose first read is not on the port
     logic last_read; // the record's final beat arrives on this edge
     logic issue; // the datapath takes record on this edge
     logic accept; // the datapath's oldest result leaves it on this edge
@@ -157,6 +158,7 @@ module rayflex (
     // Master port arbitration
     logic read_request; // record has room for the beat at read_address
     logic write_select; // the port carries a result beat, else a read
+    logic read_select; // the port carries a read beat
     logic held; // the last cycle's request is incomplete
     logic held_write; // and it is a write
     logic read_done; // a read beat completes on this edge
@@ -256,10 +258,12 @@ module rayflex (
     assign refused = |(source[2:0] | destination[2:0]);
 
     // The next record starts as the last beat of the previous one arrives, which
-    // keeps reads back to back.
+    // keeps reads back to back. A stop on this edge or before the record's first read
+    // reaches the port leaves the record for the next start.
     assign last_read = read_done && !memory.error && read_beat == (triangle ? 4'd4 : 4'd11);
-    assign begin_record = enable && !read_failed && !write_failed && read_left != 0 &&
+    assign begin_record = enable && !stop && !read_failed && !write_failed && read_left != 0 &&
         (!reading || last_read);
+    assign cancel_record = stop && reading && read_beat == 0 && !read_select;
 
     assign issue = record_full && issue_ready;
     assign accept = result_valid && !result_full;
@@ -271,6 +275,7 @@ module rayflex (
     // write_data, because result can fill while the read waits.
     assign read_request = reading && (!record_full || issue);
     assign write_select = held ? held_write : result_full;
+    assign read_select = read_request && !write_select;
     assign memory.clk = bus.clk;
     assign memory.n_rst = bus.n_rst;
     assign memory.valid = write_select || read_request;
@@ -278,8 +283,8 @@ module rayflex (
     assign memory.address = write_select ? destination + {27'b0, result_beat, 3'b000} : read_address;
     assign memory.byte_enable = 8'hff;
     assign memory.write_data = write_select ? result[result_beat] : 64'b0;
-    assign read_done = memory.valid && memory.ready && !write_select;
-    assign write_done = memory.valid && memory.ready && write_select;
+    assign read_done = read_select && memory.ready;
+    assign write_done = write_select && memory.ready;
 
     for (genvar word = 0; word < 2 * RECORD_BEATS; word++) begin : record_words
         assign value[word] = record[word / 2][32 * (word % 2) +: 32];
@@ -421,6 +426,9 @@ module rayflex (
                 reading <= 1'b1;
                 read_beat <= 4'd0;
                 read_left <= read_left - 32'd1;
+            end
+            if (cancel_record) begin
+                reading <= 1'b0;
             end
 
             // After a failed write, results leave the datapath without being kept.

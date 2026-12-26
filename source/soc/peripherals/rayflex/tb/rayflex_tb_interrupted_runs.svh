@@ -53,11 +53,13 @@
                 32'h0: begin
                     check(stopping && finished < records && finished <= failed_read && finished <= failed_write,
                         "a run ends without a flag");
+                    check(finished == begun_at_stop, $sformatf("a stop finishes %0d records, %0d had begun", finished, begun_at_stop));
                     check(reads == finished * read_beats && writes == finished * write_beats, "a stop leaves a record half done");
                 end
 
                 32'h2: begin
                     check(finished == records && failed_read == records && failed_write == records, "DONE with records left");
+                    check(!stopping || begun_at_stop == records, "a stop lets a later record begin");
                 end
 
                 32'h4: begin

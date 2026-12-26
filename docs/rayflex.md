@@ -22,11 +22,16 @@ floating point. Prism connects it to the register bus and gives it a bus master 
 Firmware writes one ray into registers and points the accelerator at an array in RAM.
 Each array record holds four boxes or one triangle. The accelerator reads a record,
 tests it, writes a result record to a second array and continues until COUNT records are
-done. It reads the next records while it tests and writes earlier ones, so RAM access
-sets its speed: 15 transfers of 8 bytes for each box record and 7 for each triangle.
-Results are written in record order. Like [DMA](dma.md), it reads and writes RAM
+done. Results are written in record order. Like [DMA](dma.md), it reads and writes RAM
 coherently with the data caches; follow the [buffer handoff
 rules](memory.md#bus-masters-and-cache-coherence) when sharing the arrays.
+
+The accelerator reads the next records while it tests and writes earlier ones. Reads and
+writes share one bus master port, which carries one beat of 8 bytes at a time, so a run
+needs at least 15 beats for each box record and 7 for each triangle. Each beat also
+waits for the fabric and, on a [slower clock](#give-it-a-slower-clock), for the clock
+crossing. The first record must be read and tested before its result is written, which
+adds most to the time per record in a short run.
 
 RayFlex is written in [Chisel](https://www.chisel-lang.org), a hardware language that
 compiles to Verilog. The build does this for you. The first command that uses a SoC
@@ -126,7 +131,12 @@ INVERSE and EXTENT.
 ### Records and results
 
 Align both arrays to 8 bytes. Every field is one 32-bit word. Records are read before
-earlier results are written, so keep the result array apart from the record array.
+earlier results are written, so keep the result array apart from the record array. Each
+array must fit in RAM without passing address `0xffffffff`.
+
+Every coordinate of the origin, the direction, the boxes and the triangles must be
+finite, and at least one direction component must be nonzero. An infinity or a NaN can
+report a hit on a box or triangle that the ray misses.
 
 | Array | Bytes | Words in address order |
 | --- | --- | --- |
@@ -144,8 +154,6 @@ A triangle result has hit equal to 1 when the ray meets the triangle's front fac
 the side from which vertices A, B and C run counterclockwise in right-handed
 coordinates. The distance is the numerator divided by the denominator, and
 firmware compares it with its own limit. Both words are meaningful only with a hit.
-Keep NaN out of the vertices, because such a triangle can report a hit whose
-numerator and denominator are NaN.
 
 ### Start, stop and errors
 
@@ -163,8 +171,9 @@ next run at once.
 
 While BUSY is set, writes to every register from SOURCE to COUNT and from ORIGIN_X
 to AXES are ignored, and a CONTROL write can only clear ENABLE. To stop, write
-CONTROL with ENABLE clear and wait for BUSY to clear. Records whose reading has
-begun finish first, and setting ENABLE again continues with the next one.
+CONTROL with ENABLE clear and wait for BUSY to clear. A record whose first beat is
+already on the bus finishes first, as do the records before it. Setting ENABLE again
+continues with the next one.
 
 The interrupt output is high while IRQ_ENABLE and IRQ_PENDING are both set. In
 `rayflex_irq_handler`, clear the flags through STATUS before returning
@@ -235,9 +244,9 @@ static uint32_t bits(float value)
     return word.bits;
 }
 
-// Load the ray and the values that RayFlex needs from its direction. The box test
-// expects +infinity for a zero component. -0 equals 0, so the comparison turns it
-// into +0 before the division, which gives -infinity for -0.
+// Load the ray and the values that RayFlex needs from its direction. INVERSE is
+// +infinity for a component of either 0 or -0: both equal 0 in the comparison, which
+// selects +0 for the division.
 static void set_ray(const float origin[3], const float direction[3], float extent)
 {
     volatile uint32_t *origin_words = &PRISM_RAYFLEX->origin_x;

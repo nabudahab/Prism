@@ -16,6 +16,7 @@
 // triangles: random triangles from both sides, checked for hit and distance fraction.
 // throughput: the port has a request in every cycle from a run's first read to its last.
 // control: refused and empty starts, busy-write protection, stop and restart, irq.
+// stop_timing: a stop in any cycle finishes exactly the records whose first read was on the port.
 // errors: read and write failures on the first and last beat keep the failed record's registers.
 // interrupted_runs: random stops and failures leave the state of a one-record-at-a-time engine.
 // reset_run: asynchronous reset during a read, a computation and a write.
@@ -56,6 +57,9 @@ module rayflex_tb;
     int writes = 0; // write beats completed since the last start
     int fail_read = -1; // read beat that completes with error
     int fail_write = -1; // write beat that completes with error
+    int begun_at_stop = -1; // records whose first read was on the port by the first stop, or -1
+    bit reserved_at_stop = 0; // that stop met a write with a record left to read
+    bit boundary_at_stop = 0; // that stop met the last read beat of a record
     int idle_cycles = 0; // cycles without a request between a run's first and last read
     bit stalled = 0;
     logic [31:0] held_address;
@@ -126,6 +130,20 @@ module rayflex_tb;
         memory.ready = age >= wait_cycles;
         memory.error = memory.write ? writes == fail_write : reads == fail_read;
         memory.read_data = {storage[(memory.address % MEMORY_BYTES) / 4 + 1], storage[(memory.address % MEMORY_BYTES) / 4]};
+    end
+
+    // CONTROL is at offset 0, so byte 0 of its beat holds ENABLE.
+    always @(posedge clk) begin : stop_monitor
+        if (n_rst && begun_at_stop < 0 && bus.valid && bus.write && bus.address[6:0] == 7'(CONTROL) &&
+            bus.byte_enable[0] && !bus.write_data[0]) begin
+            begun_at_stop = (reads + read_beats - 1) / read_beats;
+            if (memory.valid && !memory.write && reads % read_beats == 0) begin
+                begun_at_stop++;
+            end
+            reserved_at_stop = memory.valid && memory.write && reads % read_beats == 0 && reads < run_count * read_beats;
+            boundary_at_stop = memory.valid && !memory.write && memory.ready && reads % read_beats == read_beats - 1 &&
+                reads < run_count * read_beats - 1;
+        end
     end
 
     always @(posedge clk) begin : memory_device
@@ -332,6 +350,7 @@ module rayflex_tb;
         reads = 0;
         writes = 0;
         idle_cycles = 0;
+        begun_at_stop = -1;
         write_word(SOURCE, source);
         write_word(DESTINATION, destination);
         write_word(COUNT, 32'(count));
@@ -469,6 +488,7 @@ module rayflex_tb;
         `include "rayflex_tb_triangles.svh"
         `include "rayflex_tb_throughput.svh"
         `include "rayflex_tb_control.svh"
+        `include "rayflex_tb_stop_timing.svh"
         `include "rayflex_tb_errors.svh"
         `include "rayflex_tb_interrupted_runs.svh"
         `include "rayflex_tb_reset_run.svh"
