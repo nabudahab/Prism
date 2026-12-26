@@ -18,7 +18,7 @@
 // address describe an ended instruction. The interrupt inputs are sampled while an
 // instruction executes and while sleeping, until one is due. They hold from the
 // request to the end of a trap, so that cause names the interrupt that SERV took, and
-// from the start of a CSR pass past bit 16, so that mip reads as one sample.
+// while SERV reads mip up to its last interrupt bit, so that mip reads as one sample.
 //
 // mstatus and mie are rings of the bits they implement. The clock of such a bit
 // moves the ring by one place, so the bit leaves, its new value enters and a pass
@@ -103,6 +103,7 @@ module serv_csr_file #(
     logic mstatus_shift;
     logic mie_shift;
     logic mie_input;
+    logic mip_hold; // mip's interrupt bits, 3 to 16, are leaving
 
     // The addressed CSR. Only an address that exists and is not native is decoded,
     // so a few bits tell the CSRs apart.
@@ -301,6 +302,7 @@ module serv_csr_file #(
                 cycle_counting <= !cycle_inhibit;
                 mcycle_carry <= 1'b0;
                 minstret_carry <= retired_once;
+                // A retirement in this clock belongs to the next rotation.
                 retired_once <= retired;
                 retired_twice <= retired_twice;
             end
@@ -369,6 +371,7 @@ module serv_csr_file #(
 
     assign mstatus_shift = access && mstatus_selected && (at(3) || at(7));
     assign mie_shift = access && mie_selected && (at(3) || at(7) || at(11) || at(16));
+    assign mip_hold = access && mip_selected && slot inside {[BEAT_W'(2):BEAT_W'(16 / W + 1)]};
     assign mie_input = at(16) ? write_bits[16 % W] : write_bits[3 % W];
 
     always_ff @(posedge clk or negedge n_rst) begin : machine_state
@@ -385,8 +388,7 @@ module serv_csr_file #(
             mcause_valid <= 1'b0;
         end
         else begin
-            // The two top slot bits are set only after mip's last bit has left.
-            if (sleeping ? !wakeup : !requesting && !trapped && (!access || slot[BEAT_W-1 -: 2] == 2'b11)) begin
+            if (sleeping ? !wakeup : !requesting && !trapped && !mip_hold) begin
                 software_sample <= soft_irq;
                 timer_sample <= timer_irq;
                 external_sample <= external_irq;

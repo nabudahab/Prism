@@ -83,7 +83,7 @@ module serv_hart #(
     logic boundary; // First cycle of cpu_request. After reset it has none, since nothing ended.
 
     // The instruction register follows the fetch channel while it waits. It holds
-    // the fetched instruction from there to the next boundary.
+    // the fetched instruction from there to the next fetch.
     logic [31:0] instruction;
     logic fetch_failed; // instruction is meaningless
     logic held; // SERV has not received the instruction or interrupt yet.
@@ -263,7 +263,7 @@ module serv_hart #(
     // clock later, like a fetched instruction: in the first clock of cpu_request,
     // register_streams still writes the last bits of a CSR.
     assign boundary = cpu_request && !request_seen;
-    assign interrupt = interrupt_ready && !held && (boundary || (cpu_request && sleeping));
+    assign interrupt = interrupt_ready && (boundary || (cpu_request && sleeping));
     assign cpu_ack = (held && (csr_aligned || interrupted)) || (data_failed && data_request);
     assign instruction_read = cpu_request && !held && !sleeping && !interrupt;
 
@@ -349,7 +349,7 @@ module serv_hart #(
     assign csr_access = write_enable1 && !trapped && csr_emulated;
 
     // The address enters bufreg at the top during a load's or store's first pass,
-    // so o_dbus_adr repeats it one clock later. The pass shifts one bit more than
+    // so o_dbus_adr repeats it one clock later. The pass shifts W bits more than
     // address_bits holds. The trap's pass shifts the address out again.
     assign trap_value_selected = trapped && !interrupted && !fetch_failed && (data_failed || illegal);
     assign trap_value = data_failed ? address_bits[W-1:0] : instruction[32'(BEAT_W'(slot - 2)) * W +: W];

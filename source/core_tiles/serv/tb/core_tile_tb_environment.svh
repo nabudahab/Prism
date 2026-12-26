@@ -66,7 +66,7 @@
         assign instruction_request = '{read: bus.instruction_read, write: 1'b0,
             address: bus.instruction_address, write_data: '0, mask: '0};
         assign data_request = '{read: bus.data_read, write: bus.data_write, address: bus.data_address,
-            write_data: bus.data_write ? bus.data_write_data : '0, mask: bus.data_write ? bus.data_mask : '0};
+            write_data: bus.data_write ? bus.data_write_data : '0, mask: bus.data_mask};
         assign bus.instruction_wait = instruction_age < latency;
         assign bus.data_wait = data_age < latency;
         assign bus.instruction_error = fail && bus.instruction_address == fail_address;
