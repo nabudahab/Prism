@@ -464,7 +464,7 @@ The next `make prove` for the same core deletes it, so copy a waveform that you 
 - The address of the first instruction after reset.
 - How the core uses the bus: reads that no instruction asked for, repeated accesses, and requests that change before they complete.
 - Bus errors: every fabric beat succeeds.
-- Caches, coherence and memory ordering between harts: the supplied proofs use tiles without caches.
+- Caches, coherence and memory ordering between harts: the supplied proofs use tiles without caches. The transports in those tiles ignore the [probe](interfaces.md#core-and-cache-channels) that a core sends before each data access, so no check compares it with the access.
 - Multiplier and divider arithmetic. The proof replaces both units with [stand-ins](../source/core_tiles/base/checks/stand_ins) that keep their handshakes, finish every divide after one held cycle and compute simpler functions; `multiplier_tb` and `divider_tb` check the arithmetic.
 
 ### Prove your own core

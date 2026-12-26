@@ -281,6 +281,8 @@ def run(manifest, output, case=None, jobs=None, shard=(1, 1)):
         names = [name for name in names if re.sub(r'_ch\d+$', '', name) == case]
     first, step = shard
     names = names[first - 1::step]
+    if not names:
+        raise ValueError(f'prove: shard {first}/{step} holds none of the {total} checks')
     failed = 0
     pool = ThreadPoolExecutor(jobs or len(os.sched_getaffinity(0)))
     try:

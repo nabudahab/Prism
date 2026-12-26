@@ -656,8 +656,10 @@ address in `pc_after`. Use the faulting instruction's encoding, or zero for
 interrupts and fetch faults without an instruction. Zero all other effects.
 The faulting instruction does not retire.
 `rs1_value` and `rs2_value` hold the operands the instruction used, also on the
-trap entry of a faulting instruction. `make prove` reads them and the Spike
-comparison ignores them, so a producer without them leaves them zero.
+trap entry of a faulting instruction. A 16-bit instruction has the operands of the
+32-bit instruction it expands to, so C.MV reports its source as `rs2_value`.
+`make prove` reads the operands and the Spike comparison ignores them, so a producer
+without them leaves them zero.
 Memory lanes belong to the 32-bit word at `memory_address & ~3`; the address itself is the original byte address.
 This differs from the fabric's 64-bit lane placement.
 Hazard3 drives all report lanes to zero and declares `retirement_stream = false`.
