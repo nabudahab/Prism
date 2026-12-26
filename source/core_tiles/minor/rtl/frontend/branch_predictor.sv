@@ -308,7 +308,11 @@ module branch_predictor #(
 
     distance_t held_count; // records in [head, next_id)
 
-    assign held_count = from_head(next_id);
+    // from_head reads head directly. always_comb is sensitive to it; an assign
+    // is sensitive only to the call's argument.
+    always_comb begin : held_records
+        held_count = from_head(next_id);
+    end
 
     // Outcome decode (gem5 Fetch2::updateBranchPrediction).
     logic outcome_usable;
@@ -336,10 +340,14 @@ module branch_predictor #(
     assign own_recorded = outcome.predictor_id[PREDICTOR_ID_W-1];
     assign own_id = outcome.predictor_id[ID_W-1:0];
     assign own_slot = slot_of(own_id);
-    assign younger_from = from_head(own_id + 1'b1);
     assign own_undo = squash && own_recorded && !squash_taken && own_ras_used;
     assign younger_exist = own_id != next_id_m1;
     assign btb_write = squash && squash_taken && !outcome.is_return;
+
+    // always_comb for the reason given at held_records.
+    always_comb begin : younger_distance
+        younger_from = from_head(own_id + 1'b1);
+    end
 
     (* max_fanout = 16 *) record_id_t done_view; // done after this cycle's update
     logic [1:0] own_previous; // value of own_id's counter before the record's update

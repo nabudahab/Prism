@@ -91,4 +91,20 @@ module core_synthesis_top (
     assign data.flushed = data_flushed;
     assign data.writeback_failed = data_writeback_failed;
     assign data.writeback_failed_line = data_writeback_failed_line;
+
+    // This boundary has blocking responses: no miss is deferred, and the queued
+    // data access takes the primary port after the current one completes.
+    // Synthesis removes the core's deferred-miss and paired-access logic.
+    assign fetch.deferred = 1'b0;
+    assign fetch.completion = 1'b0;
+    assign fetch.completion_fault = 1'b0;
+    assign fetch.completion_beat = '0;
+    assign data.deferred = 1'b0;
+    assign data.completion = 1'b0;
+    assign data.completion_id = '0;
+    assign data.completion_fault = 1'b0;
+    assign data.completion_data = '0;
+    assign data.next_hit = 1'b0;
+    assign data.next_deferred = 1'b0;
+    assign data.next_read_data = '0;
 endmodule
