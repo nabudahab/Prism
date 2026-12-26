@@ -6,10 +6,10 @@
 // memory aliases every address into 8 KiB. The device checks each beat's address
 // and byte enables, that a record is read before its result is written, that no
 // read follows a failure and no write follows a failed write, and that a stalled
-// request stays stable. Results are
-// compared with a model in real arithmetic. Coordinates are small integers and
-// directions are zero or a power of two, so every intermediate value is exact in
-// binary32 and the comparison needs no tolerance.
+// request stays stable. Results are compared with a model in real arithmetic.
+// Coordinates are small integers and directions are zero or a power of two, so
+// every intermediate value is exact in binary32 and the comparison needs no
+// tolerance.
 // Cases run in order, each from reset:
 // registers: reset values, byte merging, byte-0 effects, illegal accesses.
 // boxes: random box records with and without memory waits, checked for hit, distance and order.

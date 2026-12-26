@@ -19,13 +19,13 @@ is an open-source datapath from Purdue University that performs both tests in
 [binary32](https://en.wikipedia.org/wiki/Single-precision_floating-point_format)
 floating point. Prism connects it to the register bus and gives it a bus master port.
 
-Firmware writes one ray into registers and points the accelerator at an array in
-RAM. Each array record holds four boxes or one triangle. The accelerator reads a
-record, tests it, writes a result record to a second array and continues until
-COUNT records are done. It reads the next records while it tests and writes earlier
-ones, so RAM access sets its speed: 15 transfers of 8 bytes for each box record and 7
-for each triangle. Results are written in record order. Like [DMA](dma.md), it reads and writes RAM coherently with
-the data caches; follow the [buffer handoff
+Firmware writes one ray into registers and points the accelerator at an array in RAM.
+Each array record holds four boxes or one triangle. The accelerator reads a record,
+tests it, writes a result record to a second array and continues until COUNT records are
+done. It reads the next records while it tests and writes earlier ones, so RAM access
+sets its speed: 15 transfers of 8 bytes for each box record and 7 for each triangle.
+Results are written in record order. Like [DMA](dma.md), it reads and writes RAM
+coherently with the data caches; follow the [buffer handoff
 rules](memory.md#bus-masters-and-cache-coherence) when sharing the arrays.
 
 RayFlex is written in [Chisel](https://www.chisel-lang.org), a hardware language that
