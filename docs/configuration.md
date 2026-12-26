@@ -369,7 +369,8 @@ the machine interrupt CSRs without programming the Hazard3 interrupt controller.
 The ISA can select `e` instead of `i`, `m`, `a`, `c`, `b`, and the named
 extensions Zba, Zbb, Zbs, Zbc, Zbkb, Zbkx, Zcb, Zcmp, Zilsd, Zclsd and Zifencei.
 B selects Zba, Zbb and Zbs as a group. Zbkb requires Zbb, Zcb and Zcmp require
-C, and Zclsd requires both Zilsd and C. Keep Zicsr for the machine CSRs.
+C, and Zclsd requires both Zilsd and C. Without Zifencei, the CPU is built without
+its branch predictor. Keep Zicsr for the machine CSRs.
 For firmware built with the [required GCC](getting-started.md#2-install-the-tools),
 leave Zilsd and Zclsd disabled. To enable U mode, set `U_MODE = true` and
 `privilege_modes = ["m", "u"]` together. See the

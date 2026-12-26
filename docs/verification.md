@@ -195,7 +195,7 @@ Its suite runs the programs below as the `coherent_*` [SoC cases](test-catalog.m
 `verification/configs/hazard3_base.toml` adds a Base tile to them, and
 `verification/configs/heterogeneous.toml` has a Base and a Singlecycle tile;
 their suites run the same programs with the profile every hart implements.
-These programs check their own results. On tiles that all publish retirement records, such as Base, `coherent_parallel`, `coherent_atomics`, `coherent_atomics_tile_clocks` and `coherent_litmus` also boot Spike from the boot service and compare every hart's retirement records and final RAM against the memory model ([Compare several harts with Spike](#compare-several-harts-with-spike)). These comparisons print `SKIP` until you [set up Spike](#set-up-spike), and write the program's own reports to a log file.
+These programs check their own results. On tiles that all publish retirement records, such as Base, `coherent_parallel`, `coherent_atomics`, `coherent_atomics_tile_clocks` and `coherent_litmus` also boot Spike from the boot service and compare every hart's retirement records and final RAM against the memory model ([Compare several harts with Spike](#compare-several-harts-with-spike)). These comparisons print `SKIP` until you [set up Spike](#set-up-spike). With Spike, the program's own reports go to a log file instead of the terminal.
 
 ### Two-hart shared-memory program
 
@@ -460,7 +460,7 @@ The next `make prove` with the same output directory deletes it, even for anothe
 
 ### What a proof leaves to simulation
 
-- Whatever needs more cycles than the proof covers. A check that needs an instruction to retire stops with `ERROR` when none can in time, and the proof fails. Any other case that cannot happen in time stays unchecked, and its check passes. On Base, a trap handler starts in time and an interrupt handler does not. On SERV, a load, store, branch, jump, shift or compare fills the time alone, so no check reads a register that one of them wrote or the memory that a store changed. A right shift by more than 8 places does not finish in time.
+- Whatever needs more cycles than the proof covers. When no instruction can retire in time, `bus_imem` and `bus_dmem` pass; every other check stops with `ERROR`, and the proof fails. Any other case that cannot happen in time stays unchecked, and its check passes. On Base, a trap handler starts in time and an interrupt handler does not. On SERV, a load, store, branch, jump, shift or compare fills the time alone, so no check reads a register that one of them wrote or the memory that a store changed. A right shift by more than 8 places does not finish in time.
 - The results of instructions without a model: the A extension, CSR instructions, FENCE, FENCE.I, ECALL, EBREAK, MRET, WFI and illegal encodings other than zero. The programs contain them, so every other instruction is checked before and after them.
 - Whether and when the core takes an interrupt, what a trap or interrupt writes to CSRs, such as its cause and return address, and the addresses that traps, interrupts and MRET jump to.
 - The address of the first instruction after reset.
