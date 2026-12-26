@@ -1,5 +1,6 @@
 // Fail the first and last beat of a second record's read and write. Each failure
 // stops the engine with the registers naming that record, and a restart finishes it.
+// When a failed read follows a failed write, only the write's record is reported.
 // Run: make sim source/soc/peripherals/rayflex/component.toml BENCH=rayflex_tb
 
         reset_case("errors");
@@ -10,27 +11,29 @@
                 fill(32'h8000_0100, 3, triangle[0], 5);
                 read_beats = triangle == 1 ? 5 : 12;
                 write_beats = triangle == 1 ? 2 : 3;
-                fail_beat = read_beats + write_beats;
                 case (place)
+                    0: begin
+                        fail_read = read_beats;
+                    end
+
                     1: begin
-                        fail_beat += read_beats - 1;
+                        fail_read = 2 * read_beats - 1;
                     end
 
                     2: begin
-                        fail_beat += read_beats;
-                    end
-
-                    3: begin
-                        fail_beat += read_beats + write_beats - 1;
+                        fail_write = write_beats;
                     end
 
                     default: begin
+                        fail_write = 2 * write_beats - 1;
+                        fail_read = 2 * read_beats;
                     end
                 endcase
                 start(32'h8000_0100, 32'h8000_1000, 3, triangle[0]);
                 await_stop(place < 2 ? 4 : 8, 1, 2);
-                check(beats == fail_beat + 1, "no beat follows a failed one");
-                fail_beat = -1;
+                check(writes == (place < 2 ? write_beats : fail_write + 1), "results before the failed record are written");
+                fail_read = -1;
+                fail_write = -1;
                 start(32'h8000_0100, 32'h8000_1000, 3, triangle[0]);
                 await_stop(2, 3, 0);
                 if (triangle == 1) begin

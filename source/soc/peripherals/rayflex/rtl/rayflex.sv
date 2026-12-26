@@ -4,7 +4,9 @@
 // Firmware writes the ray, a source address, a destination address and a record
 // count. For each record the engine reads it through the bus master port, runs
 // it through RayFlex's UnifiedDatapath and writes one result record. A record is
-// four boxes, or one triangle with CONTROL.TRIANGLE set.
+// four boxes, or one triangle with CONTROL.TRIANGLE set. The engine reads, tests
+// and writes different records at once and finishes them in address order, so a
+// run takes 15 beats per box record or 7 per triangle on the master port.
 // bus (mmio_if.vh) carries the registers and supplies clk and the asynchronous
 // active-low n_rst, which must stay low through one rising clk edge because
 // UnifiedDatapath resets synchronously. memory is the master port: mmio_if.vh
@@ -14,20 +16,21 @@
 // 0x00    CONTROL       RW      [0] ENABLE: writing 1 clears the STATUS flags
 //                               and starts. Clears when COUNT reaches zero or an
 //                               error stops the engine. Writing 0 stops it after
-//                               the record in flight.
+//                               the records whose reading has begun.
 //                               [1] TRIANGLE: records are triangles, else boxes.
 // 0x04    STATUS        RO/W1C  [0] BUSY (RO): ENABLE is set or a record is in
-//                               flight.
+//                               the engine. The other flags set as BUSY clears.
 //                               [1] DONE (W1C): COUNT reached zero.
 //                               [2] READ_ERROR (W1C): a source beat failed.
 //                               [3] WRITE_ERROR (W1C): a destination beat failed.
 //                               [4] CONFIGURATION_ERROR (W1C): a start was
 //                               refused.
-// 0x08    SOURCE        RW      [31:0] ADDRESS of the next record. Advances by
-//                               96 bytes per box record, 40 per triangle.
-// 0x0C    DESTINATION   RW      [31:0] ADDRESS of the next result. Advances by
-//                               24 bytes per box result, 16 per triangle.
-// 0x10    COUNT         RW      [31:0] RECORDS left.
+// 0x08    SOURCE        RW      [31:0] ADDRESS of the first unfinished record.
+//                               Advances by 96 bytes per box record, 40 per
+//                               triangle, as each result is written.
+// 0x0C    DESTINATION   RW      [31:0] ADDRESS of that record's result. Advances
+//                               by 24 bytes per box result, 16 per triangle.
+// 0x10    COUNT         RW      [31:0] RECORDS unfinished.
 // 0x14    IRQ_ENABLE    RW      [0] COMPLETION enables irq.
 // 0x18    IRQ_PENDING   RO      [0] COMPLETION: STATUS holds DONE or an error.
 // 0x40    ORIGIN_X      RW      [31:0] VALUE, binary32: ray origin, x coordinate.
@@ -64,7 +67,9 @@
 // with COUNT zero sets DONE at once. While BUSY is set, a CONTROL write can only
 // clear ENABLE and writes to SOURCE, DESTINATION, COUNT and the ray are ignored.
 // An error stops the engine with SOURCE, DESTINATION and COUNT naming the failed
-// record. A write merges each enabled byte; the effects of ENABLE, TRIANGLE, AXES,
+// record: every earlier result is written and no later one is. Records are read
+// ahead of the results, so a result must not overlap a later record.
+// A write merges each enabled byte; the effects of ENABLE, TRIANGLE, AXES,
 // the W1C flags and IRQ_ENABLE need byte 0. An access that enables no bytes, spans
 // two words or addresses an offset outside the table completes with error and
 // has no effect.
@@ -85,18 +90,11 @@ module rayflex (
 
     localparam int RAY_WORDS = 13; // the binary32 registers from ORIGIN_X to SHEAR_Z
     localparam int RECORD_BEATS = 12; // the larger record: 4 boxes * 24 bytes / 8
+    localparam int COMPUTING_BITS = 5; // counts to 31, above the 24 records that UnifiedDatapath's 12 two-entry stages hold
 
     // UnifiedDatapathOpCode in RayFlex's IOSpec.scala.
     localparam logic [1:0] OP_TRIANGLE = 2'd0;
     localparam logic [1:0] OP_QUADBOX = 2'd1;
-
-    typedef enum logic [2:0] {
-        IDLE,
-        READ,   // Record beats from SOURCE.
-        ISSUE,  // Offer the record to the datapath.
-        RESULT, // Wait for its result.
-        WRITE   // Result beats to DESTINATION.
-    } state_t;
 
     // Register access, narrowed to one 32-bit word. The CPU is the requester.
     logic upper; // the access is to the upper word of the 64-bit beat
@@ -130,13 +128,40 @@ module rayflex (
     logic stop;
     logic refused;
 
-    // Engine
-    state_t state;
-    logic [3:0] beat; // beat of the current record or result
-    logic [3:0] last_beat;
-    logic beat_done; // the current memory beat completes on this edge
+    // Engine. Records pass through four places in order:
+    // reading: beats at read_address fill record; read_left counts the records after it.
+    // record_full: record waits for the datapath to take it.
+    // computing: UnifiedDatapath holds this many records.
+    // result_full: beats of result go to DESTINATION. The last one finishes the record.
+    // A failure empties the engine before it reaches STATUS. After a failed read the
+    // earlier records finish; after a failed write the later ones are dropped.
+    logic reading;
+    logic [3:0] read_beat;
+    logic [31:0] read_address;
+    logic [31:0] read_left;
     logic [63:0] record[RECORD_BEATS];
+    logic record_full;
+    logic [COMPUTING_BITS-1:0] computing;
     logic [63:0] result[3];
+    logic result_full;
+    logic [1:0] result_beat;
+    logic read_failed; // the record after those in the engine failed to read
+    logic write_failed; // the record at SOURCE failed to write
+    logic empty; // no record is in the engine
+
+    logic begin_record; // reading of the next record starts after this edge
+    logic last_read; // the record's final beat arrives on this edge
+    logic issue; // the datapath takes record on this edge
+    logic accept; // the datapath's oldest result leaves it on this edge
+
+    // Master port arbitration
+    logic read_request; // record has room for the beat at read_address
+    logic write_select; // the port carries a result beat, else a read
+    logic held; // the last cycle's request is incomplete
+    logic held_write; // and it is a write
+    logic read_done; // a read beat completes on this edge
+    logic write_done; // a write beat completes on this edge
+
     logic [31:0] value[2*RECORD_BEATS]; // the record as words in address order
 
     // Datapath handshake and result
@@ -174,7 +199,8 @@ module rayflex (
     // Return the word in the half it was requested from.
     assign bus.read_data = upper ? {read_data, 32'b0} : {32'b0, read_data};
 
-    assign busy = enable || state != IDLE;
+    assign empty = !reading && !record_full && computing == 0 && !result_full;
+    assign busy = enable || !empty || read_failed || write_failed;
     assign pending = done || read_error || write_error || configuration_error;
     assign irq = bus.n_rst && pending && irq_enable;
 
@@ -229,26 +255,31 @@ module rayflex (
     assign stop = register_write && index == CONTROL_INDEX && lanes[0] && !write_data[0];
     assign refused = |(source[2:0] | destination[2:0]);
 
-    // Beats 0 to 11 or 0 to 4 of a record; 0 to 2 or 0 to 1 of a result.
-    always_comb begin
-        if (state == WRITE) begin
-            last_beat = triangle ? 4'd1 : 4'd2;
-        end
-        else begin
-            last_beat = triangle ? 4'd4 : 4'd11;
-        end
-    end
+    // The next record starts as the last beat of the previous one arrives, which
+    // keeps reads back to back.
+    assign last_read = read_done && !memory.error && read_beat == (triangle ? 4'd4 : 4'd11);
+    assign begin_record = enable && !read_failed && !write_failed && read_left != 0 &&
+        (!reading || last_read);
 
-    // Master port. BUSY keeps the registers from changing, which holds these
-    // fields stable until completion.
+    assign issue = record_full && issue_ready;
+    assign accept = result_valid && !result_full;
+
+    // Master port. A waiting result goes ahead of reads, which bounds the results
+    // held in the datapath. The first beat of a record may overwrite record on the
+    // edge that issues it. A request keeps the port until it completes; its fields
+    // come from registers that change only on that completion. A read drives zero
+    // write_data, because result can fill while the read waits.
+    assign read_request = reading && (!record_full || issue);
+    assign write_select = held ? held_write : result_full;
     assign memory.clk = bus.clk;
     assign memory.n_rst = bus.n_rst;
-    assign memory.valid = state == READ || state == WRITE;
-    assign memory.write = state == WRITE;
-    assign memory.address = (state == WRITE ? destination : source) + {25'b0, beat, 3'b000};
+    assign memory.valid = write_select || read_request;
+    assign memory.write = write_select;
+    assign memory.address = write_select ? destination + {27'b0, result_beat, 3'b000} : read_address;
     assign memory.byte_enable = 8'hff;
-    assign memory.write_data = result[beat[1:0]];
-    assign beat_done = memory.valid && memory.ready;
+    assign memory.write_data = write_select ? result[result_beat] : 64'b0;
+    assign read_done = memory.valid && memory.ready && !write_select;
+    assign write_done = memory.valid && memory.ready && write_select;
 
     for (genvar word = 0; word < 2 * RECORD_BEATS; word++) begin : record_words
         assign value[word] = record[word / 2][32 * (word % 2) +: 32];
@@ -276,8 +307,18 @@ module rayflex (
             for (int word = 0; word < 3; word++) begin
                 result[word] <= 64'b0;
             end
-            state <= IDLE;
-            beat <= 4'd0;
+            reading <= 1'b0;
+            read_beat <= 4'd0;
+            read_address <= 32'b0;
+            read_left <= 32'b0;
+            record_full <= 1'b0;
+            computing <= '0;
+            result_full <= 1'b0;
+            result_beat <= 2'd0;
+            read_failed <= 1'b0;
+            write_failed <= 1'b0;
+            held <= 1'b0;
+            held_write <= 1'b0;
         end
         else begin
             // Write decoder. It comes before the engine so that a flag the
@@ -304,6 +345,8 @@ module rayflex (
                             write_error <= 1'b0;
                             configuration_error <= refused;
                             enable <= !refused && count != 0;
+                            read_address <= source;
+                            read_left <= count;
                         end
                     end
 
@@ -351,89 +394,92 @@ module rayflex (
                 endcase
             end
 
-            case (state)
-                // A stop accepted while idle takes priority over the next record.
-                IDLE: begin
-                    if (enable && !stop) begin
-                        beat <= 4'd0;
-                        state <= READ;
-                    end
-                end
+            held <= memory.valid && !memory.ready;
+            held_write <= write_select;
 
-                READ: begin
-                    if (beat_done) begin
-                        if (memory.error) begin
-                            read_error <= 1'b1;
+            if (issue) begin
+                record_full <= 1'b0;
+            end
+            computing <= computing + COMPUTING_BITS'(issue) - COMPUTING_BITS'(accept);
+
+            if (read_done) begin
+                if (memory.error) begin
+                    reading <= 1'b0;
+                    read_failed <= 1'b1;
+                end
+                else begin
+                    record[read_beat] <= memory.read_data;
+                    read_beat <= read_beat + 4'd1;
+                    read_address <= read_address + 32'd8;
+                end
+            end
+            if (last_read) begin
+                reading <= 1'b0;
+                record_full <= 1'b1;
+            end
+            if (begin_record) begin
+                reading <= 1'b1;
+                read_beat <= 4'd0;
+                read_left <= read_left - 32'd1;
+            end
+
+            // After a failed write, results leave the datapath without being kept.
+            if (accept && !write_failed) begin
+                result_full <= 1'b1;
+                result_beat <= 2'd0;
+                if (triangle) begin
+                    result[0] <= {denominator, numerator};
+                    result[1] <= {63'b0, triangle_hit};
+                end
+                else begin
+                    result[0] <= {distance[1], distance[0]};
+                    result[1] <= {distance[3], distance[2]};
+                    result[2] <= {48'b0, box_order, 4'b0, box_hit};
+                end
+            end
+
+            // This follows the read updates, so a failed write abandons the record being
+            // read and replaces a later record's failed read.
+            if (write_done) begin
+                if (memory.error) begin
+                    write_failed <= 1'b1;
+                    read_failed <= 1'b0;
+                    reading <= 1'b0;
+                    result_full <= 1'b0;
+                end
+                else begin
+                    result_beat <= result_beat + 2'd1;
+                    if (result_beat == (triangle ? 2'd1 : 2'd2)) begin
+                        result_full <= 1'b0;
+                        source <= source + (triangle ? 32'd40 : 32'd96);
+                        destination <= destination + (triangle ? 32'd16 : 32'd24);
+                        count <= count - 32'd1;
+                        if (count == 32'd1) begin
+                            done <= 1'b1;
                             enable <= 1'b0;
-                            state <= IDLE;
-                        end
-                        else begin
-                            record[beat] <= memory.read_data;
-                            beat <= beat + 4'd1;
-                            if (beat == last_beat) begin
-                                state <= ISSUE;
-                            end
                         end
                     end
                 end
+            end
 
-                ISSUE: begin
-                    if (issue_ready) begin
-                        state <= RESULT;
-                    end
-                end
-
-                RESULT: begin
-                    if (result_valid) begin
-                        if (triangle) begin
-                            result[0] <= {denominator, numerator};
-                            result[1] <= {63'b0, triangle_hit};
-                        end
-                        else begin
-                            result[0] <= {distance[1], distance[0]};
-                            result[1] <= {distance[3], distance[2]};
-                            result[2] <= {48'b0, box_order, 4'b0, box_hit};
-                        end
-                        beat <= 4'd0;
-                        state <= WRITE;
-                    end
-                end
-
-                // The record counts as finished when its last result beat succeeds.
-                WRITE: begin
-                    if (beat_done) begin
-                        beat <= beat + 4'd1;
-                        if (memory.error) begin
-                            write_error <= 1'b1;
-                            enable <= 1'b0;
-                            state <= IDLE;
-                        end
-                        else if (beat == last_beat) begin
-                            source <= source + (triangle ? 32'd40 : 32'd96);
-                            destination <= destination + (triangle ? 32'd16 : 32'd24);
-                            count <= count - 32'd1;
-                            state <= IDLE;
-                            if (count == 32'd1) begin
-                                done <= 1'b1;
-                                enable <= 1'b0;
-                            end
-                        end
-                    end
-                end
-
-                default: begin
-                    state <= IDLE;
-                end
-            endcase
+            // ENABLE and BUSY clear on the edge that sets the flag, so a handler
+            // can start the next run at once.
+            if (empty && (read_failed || write_failed)) begin
+                enable <= 1'b0;
+                read_error <= read_failed;
+                write_error <= write_failed;
+                read_failed <= 1'b0;
+                write_failed <= 1'b0;
+            end
         end
     end
 
-    // One record is in the pipeline at a time. ISSUE holds the record and the ray
-    // stable until in_ready; RESULT accepts the result on its first valid cycle.
+    // Results leave in issue order. While result is occupied the finished ones wait
+    // here, because each stage holds up to two records. BUSY keeps the ray stable.
     UnifiedDatapath datapath (
         .clock(bus.clk),
         .reset(!bus.n_rst),
-        .in_valid(state == ISSUE),
+        .in_valid(record_full),
         .in_ready(issue_ready),
         .in_bits_opcode(triangle ? OP_TRIANGLE : OP_QUADBOX),
         .in_bits_ray_origin_x(ray[0]),
@@ -485,7 +531,7 @@ module rayflex (
         .in_bits_triangle_C_x(value[6]),
         .in_bits_triangle_C_y(value[7]),
         .in_bits_triangle_C_z(value[8]),
-        .out_ready(state == RESULT),
+        .out_ready(!result_full),
         .out_valid(result_valid),
         .out_bits_opcode(),
         .out_bits_tmin_out_0(distance[0]),

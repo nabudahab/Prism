@@ -22,7 +22,9 @@ floating point. Prism connects it to the register bus and gives it a bus master 
 Firmware writes one ray into registers and points the accelerator at an array in
 RAM. Each array record holds four boxes or one triangle. The accelerator reads a
 record, tests it, writes a result record to a second array and continues until
-COUNT records are done. Like [DMA](dma.md), it reads and writes RAM coherently with
+COUNT records are done. It reads the next records while it tests and writes earlier
+ones, so RAM access sets its speed: 15 transfers of 8 bytes for each box record and 7
+for each triangle. Results are written in record order. Like [DMA](dma.md), it reads and writes RAM coherently with
 the data caches; follow the [buffer handoff
 rules](memory.md#bus-masters-and-cache-coherence) when sharing the arrays.
 
@@ -92,9 +94,9 @@ Offsets are relative to `PRISM_RAYFLEX_BASE`. The software interface is
 | --- | --- | --- | --- |
 | `0x00` | CONTROL | RW | ENABLE[0]; TRIANGLE[1]: records hold triangles instead of boxes |
 | `0x04` | STATUS | RO/W1C | BUSY[0] RO; DONE[1], READ_ERROR[2], WRITE_ERROR[3], CONFIGURATION_ERROR[4] W1C |
-| `0x08` | SOURCE | RW | Address of the next record |
-| `0x0c` | DESTINATION | RW | Address of the next result |
-| `0x10` | COUNT | RW | Records left |
+| `0x08` | SOURCE | RW | Address of the first unfinished record |
+| `0x0c` | DESTINATION | RW | Address of that record's result |
+| `0x10` | COUNT | RW | Unfinished records |
 | `0x14` | IRQ_ENABLE | RW | COMPLETION[0]: enable the interrupt |
 | `0x18` | IRQ_PENDING | RO | COMPLETION[0]: STATUS holds DONE or an error |
 | `0x40`–`0x48` | ORIGIN_X, ORIGIN_Y, ORIGIN_Z | RW | Point where the ray starts |
@@ -123,7 +125,8 @@ INVERSE and EXTENT.
 
 ### Records and results
 
-Align both arrays to 8 bytes. Every field is one 32-bit word.
+Align both arrays to 8 bytes. Every field is one 32-bit word. Records are read before
+earlier results are written, so keep the result array apart from the record array.
 
 | Array | Bytes | Words in address order |
 | --- | --- | --- |
@@ -154,12 +157,14 @@ DONE at once.
 Each finished record advances SOURCE and DESTINATION and decrements COUNT. When
 COUNT reaches zero, ENABLE clears and DONE sets, with every result in RAM. A failed
 RAM access sets READ_ERROR or WRITE_ERROR and clears ENABLE; SOURCE, DESTINATION
-and COUNT then name the failed record.
+and COUNT then name the failed record. Every result before it is in RAM and none
+after it is written. BUSY clears as a flag sets, so an interrupt handler can start the
+next run at once.
 
 While BUSY is set, writes to every register from SOURCE to COUNT and from ORIGIN_X
 to AXES are ignored, and a CONTROL write can only clear ENABLE. To stop, write
-CONTROL with ENABLE clear and wait for BUSY to clear. The record in progress
-finishes first, and setting ENABLE again continues with the next one.
+CONTROL with ENABLE clear and wait for BUSY to clear. Records whose reading has
+begun finish first, and setting ENABLE again continues with the next one.
 
 The interrupt output is high while IRQ_ENABLE and IRQ_PENDING are both set. In
 `rayflex_irq_handler`, clear the flags through STATUS before returning
@@ -363,6 +368,7 @@ make sim source/soc/peripherals/rayflex/component.toml
 ```
 
 Expect `PASS rayflex_tb`, followed by a `PASS sim` line. The bench compares random boxes and triangles
-with a reference model and checks the registers, errors, stop, restart and reset.
+with a reference model and checks the registers, errors, stop, restart and reset. It also
+checks that the bus master port has a request in every cycle from the first read to the last.
 With [`GENERATE=0`](build-system.md#environment) and no earlier build of RayFlex, the command prints
 `SKIP rayflex_tb` instead.

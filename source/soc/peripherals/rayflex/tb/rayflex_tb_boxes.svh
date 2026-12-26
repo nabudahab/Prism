@@ -12,7 +12,7 @@
             fill(32'h8000_0100, 8, 0, 32);
             start(32'h8000_0100, 32'h8000_1000, 8, 0);
             await_stop(2, 8, 0);
-            check(beats == 8 * 15, "box run beat count");
+            check(reads == 8 * 12 && writes == 8 * 3, "box run beat count");
             check_boxes(32'h8000_0100, 32'h8000_1000, 8);
         end
         check(hits > 50 && misses > 50, "box stimulus reaches both outcomes");
