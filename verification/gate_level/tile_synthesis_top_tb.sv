@@ -97,7 +97,7 @@ module tile_synthesis_top_tb;
             data_wait, data_error, data_read_data})
     );
 
-    gate_level_harness #(.WIDTH(1 + 32 + 2 + 32 + 64 + 8 + 2 + RETIRED_W)) harness (
+    gate_level_harness #(.WIDTH(1 + 32 + 2 + 32 + 64 + 8 + 2 + RETIRED_W), .RETIRED_W(RETIRED_W)) harness (
         .clk(clk),
         .peripheral_clk(peripheral_clk),
         .n_rst(n_rst),
