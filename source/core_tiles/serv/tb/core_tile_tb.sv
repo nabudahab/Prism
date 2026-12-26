@@ -10,7 +10,7 @@
 
 // SERV core_tile with the tile's selected transports and a delayed local memory.
 // PROGRAM selects the RAM-image harness that Prism compares with Spike.
-// CASE="" runs traps, interrupts, CSR updates and the shared masked_wfi fixture;
+// CASE="" runs traps, interrupts, CSR updates, counters, encodings and the shared masked_wfi fixture;
 // CASE="masked_wfi" runs only that fixture.
 // Run: make sim source/core_tiles/serv/core.toml
 module core_tile_tb #(
@@ -33,9 +33,17 @@ module core_tile_tb #(
         `include "core_tile_tb_csr_updates.svh"
     end
 
+    if (!PROGRAM && CASE == "") begin : counters
+        `include "core_tile_tb_counters.svh"
+    end
+
+    if (!PROGRAM && CASE == "") begin : encodings
+        `include "core_tile_tb_encodings.svh"
+    end
+
     if (!PROGRAM && CASE == "") begin : directed
         initial begin
-            wait (masked_wfi.done && traps.done && interrupts.done && csr_updates.done);
+            wait (masked_wfi.done && traps.done && interrupts.done && csr_updates.done && counters.done && encodings.done);
             $display("PASS core_tile_tb: all directed cases");
             $finish;
         end

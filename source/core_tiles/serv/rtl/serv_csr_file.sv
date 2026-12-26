@@ -257,8 +257,10 @@ module serv_csr_file #(
         end
     end
 
-    assign aligned = !(selected && counter_selected) ||
-        phase == PHASE_W'((address[7] ? PHASES / 2 : PHASES) - ACCESS_LEAD);
+    // The high half of a counter also waits for the rotation that adds the last
+    // retirement, because that one can carry into it.
+    assign aligned = !(selected && counter_selected) || (address[7] ?
+        phase == PHASE_W'(PHASES / 2 - ACCESS_LEAD) && !retired_once : phase == PHASE_W'(PHASES - ACCESS_LEAD));
 
     // mcycle gains PHASES on each rotation, which is a one at bit log2(PHASES).
     // minstret gains its retirements at bit 0.
