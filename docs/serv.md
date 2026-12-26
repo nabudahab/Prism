@@ -128,7 +128,8 @@ instruction first and supplies the rest of the machine-mode behavior,
   wait for the caches.
 - `mcycle` advances in steps of 64 / `DATAPATH_BITS` clocks. Because every access to it or
   to `mcountinhibit` falls on a step, a difference between two reads is the exact number of
-  clocks between them with CY clear. `minstret` counts each instruction as on Singlecycle.
+  clocks between them with CY clear. With IR clear, `minstret` counts each retired
+  instruction except one that writes `minstret` or `minstreth`.
 - `MWBERR` records [lost write-backs](memory.md#memory-errors).
 - The integer registers, `mtvec`, `mscratch`, `mepc` and `mtval` share one RAM
   and keep their values across reset.

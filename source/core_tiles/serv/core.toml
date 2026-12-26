@@ -96,12 +96,12 @@ limitations = ["mtvec is direct; its MODE field reads zero."]
 [entrypoints.core]
 top = "serv_hart"
 interface = "component_private"
-files = ["rtl/serv_data_port.sv", "rtl/serv_csr_file.sv", "rtl/serv_hart.sv"]
+files = ["rtl/serv_csr_file.sv", "rtl/serv_hart.sv"]
 
 # Flat synthesis adapter for this component's native private boundary.
 [entrypoints.core_synthesis]
 top = "core_synthesis_top"
-files = ["rtl/serv_data_port.sv", "rtl/serv_csr_file.sv", "rtl/serv_hart.sv", "checks/core_synthesis_top.sv"]
+files = ["rtl/serv_csr_file.sv", "rtl/serv_hart.sv", "checks/core_synthesis_top.sv"]
 
 [covered_by]
 serv_hart = "core_tile_tb"

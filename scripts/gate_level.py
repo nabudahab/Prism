@@ -728,7 +728,8 @@ def write_report(work, report):
     if slack_values:
         note = "" if report["mode"] == "timing" else " (informational; this mode simulates without delays)"
         lines.append(f"- Routed slack: setup {slack_values['setup']} ns, hold {slack_values['hold']} ns{note}")
-    if "mismatches" in report:
+    # A comparison that finds mismatches can stop before the end of the window.
+    if report.get("mismatches") == []:
         lines.append(f"- Compared cycles: {report['window_cycles']}")
         lines.append("- Retirement records: " + ("compared" if report["rtl"].get("retired") else
                      "none compared; a wrong register value shows only when it reaches a compared signal or RAM"))

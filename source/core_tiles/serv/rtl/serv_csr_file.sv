@@ -302,6 +302,7 @@ module serv_csr_file #(
                 cycle_counting <= !cycle_inhibit;
                 mcycle_carry <= 1'b0;
                 minstret_carry <= retired_once;
+                // A retirement in this clock belongs to the next rotation.
                 retired_once <= retired;
                 retired_twice <= retired_twice;
             end

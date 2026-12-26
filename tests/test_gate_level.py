@@ -860,9 +860,10 @@ class GateLevelModelTests(unittest.TestCase):
                               'cpu_mhz': 50, 'part': 'test', 'window_cycles': 10, 'rtl': rtl}
                     gate_level.write_report(root, {**report, 'mismatches': []})
                     self.assertIn(line, (root / 'REPORT.md').read_text())
-                    # A run that stops before the comparison claims nothing about the records.
-                    gate_level.write_report(root, {**report, 'status': 'failed'})
-                    self.assertNotRegex((root / 'REPORT.md').read_text(), 'Compared|Retirement')
+                    # A run without a complete comparison claims nothing about the window or the records.
+                    for result in ({}, {'mismatches': ['cycle 1: RTL 0 netlist 1']}):
+                        gate_level.write_report(root, {**report, 'status': 'failed', **result})
+                        self.assertNotRegex((root / 'REPORT.md').read_text(), 'Compared|Retirement')
 
     def test_snapshot_is_reused_between_cases_with_distinct_images(self):
         with tempfile.TemporaryDirectory() as directory:
