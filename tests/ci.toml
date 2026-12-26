@@ -14,6 +14,7 @@ socs = [
     "../verification/configs/base_dma.toml",
     "../verification/configs/singlecycle.toml",
     "../configs/minor.toml",
+    "../verification/configs/minor_rv32ic.toml",
     "../verification/configs/base_rv32ima.toml",
     "../verification/configs/base_rv32emc.toml",
 ]

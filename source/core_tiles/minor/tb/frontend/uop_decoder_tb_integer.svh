@@ -76,14 +76,18 @@ task automatic check_integer();
     for (int index = 0; index < 8; index++) begin
         funct3 = 3'(index);
         decode($sformatf("M funct3 %0d x7, x8, x9", index), r_type(7'h01, 9, 8, funct3, 7, 7'b0110011));
-        expect_registers(7, 8, 9);
-        if (funct3[2]) begin
+        if (!M_EXTENSION) begin
+            expect_illegal();
+        end
+        else if (funct3[2]) begin
+            expect_registers(7, 8, 9);
             expect_class(KIND_DIV, FU_DIV, 1'b0, 1'b0);
             if (uop.div_op !== divop_t'(funct3[1:0])) begin
                 fail("div_op differs from funct3[1:0]");
             end
         end
         else begin
+            expect_registers(7, 8, 9);
             expect_class(KIND_MUL, FU_MUL, 1'b0, 1'b0);
             if (uop.mul_op !== mulop_t'(funct3[1:0])) begin
                 fail("mul_op differs from funct3[1:0]");
