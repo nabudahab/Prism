@@ -459,9 +459,10 @@ The waveform also holds the wait cycles and interrupts that the solver chose, an
 - The results of instructions without a model: the A extension, CSR instructions, FENCE, FENCE.I, ECALL, EBREAK, MRET, WFI and illegal encodings other than zero. The programs contain them, so every other instruction is checked before and after them.
 - Whether and when the core takes an interrupt, what a trap or interrupt writes to CSRs, such as its cause and return address, and the addresses that traps, interrupts and MRET jump to.
 - The address of the first instruction after reset.
+- How the core uses the bus: reads that no instruction asked for, repeated accesses, and requests that change before they complete.
 - Bus errors: every fabric beat succeeds.
 - Caches, coherence and memory ordering between harts: the supplied proofs use tiles without caches.
-- Multiplier and divider arithmetic. The proof replaces both units with [stand-ins](../source/core_tiles/base/checks/stand_ins) that keep their handshakes and compute simpler functions; `multiplier_tb` and `divider_tb` check the arithmetic.
+- Multiplier and divider arithmetic. The proof replaces both units with [stand-ins](../source/core_tiles/base/checks/stand_ins) that keep their handshakes, finish every divide after one held cycle and compute simpler functions; `multiplier_tb` and `divider_tb` check the arithmetic.
 
 ### Prove your own core
 
