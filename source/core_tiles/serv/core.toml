@@ -40,7 +40,7 @@ files = [
 
 # SoC benches find the tile's data cache at data_cache_instance.
 [integration]
-data_cache_instance = "cached_data.data_cache"
+data_cache_instance = "data_cache"
 
 [microarchitecture]
 # Bits of each operand that the CPU processes per clock: 1 builds SERV, 4 builds QERV.

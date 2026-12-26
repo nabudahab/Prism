@@ -34,8 +34,8 @@ Change the `tile` line of `configs/base.toml` to:
 tile = "../source/core_tiles/serv/tile.toml"
 ```
 
-The supplied SERV tile names the [uncached transport](glossary.md) for both channels.
-SERV holds each request until it completes, so such a channel connects straight to the fabric. Run:
+The supplied SERV tile uses [uncached transports](glossary.md) for both channels. SERV holds
+each request until it completes, so its tile runs them without storage for a waiting request. Run:
 
 ```sh
 make check configs/base.toml
