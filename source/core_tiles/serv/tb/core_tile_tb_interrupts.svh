@@ -57,7 +57,7 @@
             start(12'h008, 1'b1);
             memory[6] = 32'h4000a203; // lw x4, 0x400(x1)
             n_rst = 1'b1;
-            wait (dut.data.read_enable);
+            wait (dut.data_read);
             repeat (2) begin
                 @(negedge clk);
             end
@@ -71,7 +71,7 @@
             start(12'h080, 1'b1);
             memory[6] = 32'h4030a223; // sw x3, 0x404(x1)
             n_rst = 1'b1;
-            wait (dut.data.write_enable);
+            wait (dut.data_write);
             repeat (2) begin
                 @(negedge clk);
             end
@@ -91,7 +91,7 @@
             start(12'h7f8, 1'b1); // Bits of mie without an interrupt read zero.
             memory[6] = 32'h30402273; // csrrs x4, mie, x0
             n_rst = 1'b1;
-            wait (dut.fetch.read_enable && dut.fetch.address == BASE + 32'h18);
+            wait (dut.instruction_read && dut.instruction_address == BASE + 32'h18);
             repeat (2) begin
                 @(negedge clk);
             end

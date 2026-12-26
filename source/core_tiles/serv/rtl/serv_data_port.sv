@@ -1,29 +1,32 @@
 `include "core_memory_pkg.vh"
 `include "dcache_if.vh"
 
-// SERV data bus to the hart side of dcache_if.vh. SERV raises cyc with a stable
-// word address, byte-lane select and lane-placed write data, holds them until ack
-// and drops cyc on the following edge. Each access spends its first cycle on the
-// probe that dcache_if.vh requires. ack also completes a faulting access; fault
-// qualifies it. The caller drives the clean and halt requests of data.
+// Data channel of serv_hart.sv to the hart side of dcache_if.vh, for a tile with
+// a data cache. The two sides differ in where they place a byte or halfword: in
+// the byte lanes of select, and in the low bits. Each access spends its first
+// cycle on the probe that dcache_if.vh requires. fence requests a clean; cleaned
+// is high from its end until fence falls. State uses clk and asynchronous
+// active-low n_rst.
 module serv_data_port (
     input logic clk,
     input logic n_rst,
-    input logic cyc,
-    input logic we,
+    input logic read,
+    input logic write,
+    input logic fence,
     input logic [31:0] address, // word-aligned
     input logic [3:0] select,
     input logic [31:0] write_data, // in the lanes of select
-    output logic ack,
-    output logic fault, // meaningful with ack
-    output logic [31:0] read_data, // in the lanes of select, meaningful with ack
-    output logic [31:0] byte_address, // address of the lowest selected lane
+    output logic ready, // completes a read or write
+    output logic error, // meaningful with ready
+    output logic [31:0] read_data, // in the lanes of select, meaningful with ready
+    output logic cleaned,
+    input logic halted,
     dcache_if.hart data
 );
     import core_memory_pkg::*;
 
     logic prepared; // The cache has taken the probe of the held access.
-    logic [1:0] offset;
+    logic [1:0] offset; // of the lowest selected lane
 
     always_comb begin
         casez (select)
@@ -58,14 +61,15 @@ module serv_data_port (
         endcase
     end
 
-    assign byte_address = {address[31:2], offset};
-    assign data.address = byte_address;
+    assign data.address = {address[31:2], offset};
     assign data.write_data = write_data >> (8 * offset);
-    assign data.probe_accept = cyc && !prepared;
-    assign data.probe_address = byte_address;
+    assign data.probe_accept = (read || write) && !prepared;
+    assign data.probe_address = data.address;
     assign data.probe_size = data.size;
-    assign data.read_enable = cyc && prepared && !we;
-    assign data.write_enable = cyc && prepared && we;
+    assign data.read_enable = read && prepared;
+    assign data.write_enable = write && prepared;
+    assign data.clean = fence && !cleaned;
+    assign data.halt = halted;
     assign data.lock = 1'b0;
     assign data.defer_ready = 1'b0;
     assign data.access_id = 1'b0;
@@ -74,16 +78,18 @@ module serv_data_port (
     assign data.next_address = '0;
     assign data.next_size = ACCESS_WORD;
     assign data.next_write_data = '0;
-    assign ack = cyc && prepared && (data.hit || data.access_fault);
-    assign fault = data.access_fault;
+    assign ready = prepared && (data.hit || data.access_fault);
+    assign error = data.access_fault;
     assign read_data = data.read_data << (8 * offset);
 
     always_ff @(posedge clk or negedge n_rst) begin
         if (!n_rst) begin
             prepared <= 1'b0;
+            cleaned <= 1'b0;
         end
         else begin
-            prepared <= cyc && !ack;
+            prepared <= (read || write) && !ready;
+            cleaned <= fence && (cleaned || data.clean_done);
         end
     end
 endmodule

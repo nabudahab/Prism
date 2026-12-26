@@ -1,28 +1,34 @@
 `include "riscv_pkg.vh"
 `include "trap_causes_pkg.vh"
 `include "core_uarch_pkg.vh"
-`include "icache_if.vh"
-`include "dcache_if.vh"
 `include "datapath_report_if.vh"
 
 // One RV32I machine-mode hart around the pinned SERV CPU. State uses clk and
-// asynchronous active-low n_rst; RESET_PC is word-aligned. fetch and data follow
-// icache_if.vh and dcache_if.vh. The interrupt inputs are clk-domain levels.
+// asynchronous active-low n_rst; RESET_PC is word-aligned. The interrupt inputs
+// are clk-domain levels.
+//
+// Instruction and data channels: the hart holds a request and its fields until the
+// rising edge with ready, which completes it; error, sampled with ready, fails it.
+// Only one channel requests at a time. Loads and stores name a word and its byte
+// lanes, and both directions carry data in those lanes. data_fence asks for the
+// maintenance of FENCE, or of FENCE.I with data_fence_i, and has no error.
 //
 // SERV decodes only valid RV32I and Zicsr encodings, implements eight CSRs, one
-// interrupt and no access faults, and executes FENCE as a load. This module
-// supplies the rest at SERV's own ports; only the retirement records read its
-// internal signals:
-// - Fetch: each instruction is held in a register and decoded here. SERV
-//   receives it unchanged, or a replacement: ADDI for a CSR that serv_csr_file.sv
-//   holds, NOP for FENCE, FENCE.I and WFI, and EBREAK for every trap that
-//   starts at an instruction boundary.
-// - Register file: SERV writes each result as a stream, DATAPATH_BITS per clock
-//   and least significant bits first. Port 0 carries rd, or mtval on a trap.
-//   Port 1 carries a CSR write, or mepc on a trap. The streams are replaced here
-//   with the CSR's old value, the trap value and the trapping PC.
-// A failed load or store completes in SERV with its rd write suppressed. The next
-// boundary then traps with the failed instruction's PC.
+// interrupt and no access faults. This module supplies the rest at SERV's own
+// ports; only the retirement records read its internal signals:
+// - Instructions: each one is held in a register, decoded here and passed to SERV
+//   with at most a few bits changed. An interrupt, a failed fetch or an illegal
+//   encoding becomes an EBREAK or ECALL, which SERV traps on without executing.
+//   A CSR that serv_csr_file.sv holds is renamed to one that SERV keeps in its
+//   register file, so SERV does the read, the update and the write.
+// - Register file: SERV reads and writes each register as a stream, W bits per
+//   clock and least significant bits first. Read port 1 carries the old CSR value
+//   and write port 1 the new one; the CSR file's bits replace the register's there.
+//   A trap writes mtval on port 0 and mepc on port 1. SERV supplies both, except
+//   mtval for an illegal instruction and for a failed load or store.
+// - Data: SERV waits for a load or store between its two passes. A failed one is
+//   answered with an EBREAK as the next instruction instead of an acknowledge.
+//   SERV then drops the access and traps with the PC still at it and rd unwritten.
 //
 // halted latches on a FINISH_ON_WFI simulation stop until reset. A build without
 // PRISM_RETIREMENT_RECORDS (datapath_report_pkg.vh) ties report to zero.
@@ -32,8 +38,23 @@ module serv_hart #(
 )(
     input logic clk,
     input logic n_rst,
-    icache_if.hart fetch,
-    dcache_if.hart data,
+    output logic instruction_read,
+    output logic [31:0] instruction_address, // word-aligned
+    input logic instruction_ready,
+    input logic instruction_error,
+    input logic [31:0] instruction_data,
+    output logic data_read,
+    output logic data_write,
+    output logic data_fence,
+    output logic data_fence_i,
+    output logic [31:0] data_address, // word-aligned
+    output logic [3:0] data_select, // byte lanes of a load or store
+    output logic [31:0] data_write_data,
+    input logic data_ready,
+    input logic data_error,
+    input logic [31:0] data_read_data,
+    input logic writeback_failed, // D-cache loss report of dcache_if.vh
+    input logic [31:0] writeback_failed_line,
     datapath_report_if.producer report,
     input logic soft_irq,
     input logic timer_irq,
@@ -43,75 +64,52 @@ module serv_hart #(
     import riscv_pkg::*;
     import trap_causes_pkg::*;
     localparam int W = core_uarch_pkg::DATAPATH_BITS;
+    localparam int BEAT_W = $clog2(32 / W);
     localparam int RF_WIDTH = 2 * W; // SERV's register-file RAM serves two ports per word.
     localparam int RF_ADDRESS_W = $clog2((32 + 4) * 32 / RF_WIDTH); // 32 GPRs and 4 CSRs
 
-    localparam logic [31:0] NOP = 32'h00000013; // addi x0, x0, 0
     localparam logic [31:0] ECALL = 32'h00000073;
     localparam logic [31:0] EBREAK = 32'h00100073;
     localparam logic [31:0] MRET = 32'h30200073;
     localparam logic [31:0] WFI = 32'h10500073;
     localparam logic [6:0] MISC_MEM = 7'b0001111; // FENCE and FENCE.I
 
-    // Register-file indices of the CSRs that SERV keeps above the GPRs.
-    localparam logic [5:0] RF_MTVEC = 6'd33;
-    localparam logic [5:0] RF_MEPC = 6'd34;
-    localparam logic [5:0] RF_MTVAL = 6'd35;
-
-    // EXECUTE: SERV runs an instruction until it requests the next one.
-    // FETCH: choose between a trap, maintenance, sleep and the requested fetch.
-    // ANSWER: decode the held instruction and acknowledge SERV's request.
-    // CLEAN, INVALIDATE, RELEASE: finish a retired FENCE or FENCE.I before
-    // the next fetch. RELEASE drops both requests for an edge.
-    typedef enum logic [2:0] {EXECUTE, FETCH, ANSWER, CLEAN, INVALIDATE, RELEASE} state_t;
-    state_t state;
-
     logic cpu_reset; // SERV's synchronous reset; its last edge follows n_rst release.
-    logic in_flight; // SERV holds an instruction or trap from an ANSWER.
-    logic finish; // That instruction or trap ends on this edge.
-    logic retire; // The end is a retirement.
+    logic cpu_request; // SERV has finished an instruction or trap and waits for the next one.
+    logic cpu_ack; // SERV receives cpu_instruction on this edge.
+    logic [31:0] cpu_instruction;
+    logic request_seen; // cpu_request on the last edge
+    logic boundary; // First cycle of cpu_request. After reset it has none, since nothing ended.
 
-    logic [31:0] instruction; // zero for an interrupt or a failed fetch
-    logic [31:0] pc; // address of instruction; a trap writes it to mepc
-    logic trap; // The held instruction traps instead of executing.
-    logic [31:0] trap_cause; // meaningful with trap
-    logic misaligned; // SERV itself trapped on a jump target or data address.
-    logic [31:0] misaligned_cause;
-
-    logic data_failed; // The held load or store completed with a fault.
-    logic fence_pending;
-    logic fence_i_pending;
-    logic sleeping;
-    logic fetching; // A lookup is waiting, so later interrupts take the next boundary.
-    logic fetch_allowed;
-    logic wfi_stop;
+    // The instruction register follows the fetch channel while it waits. It holds
+    // the fetched instruction from there to the next boundary.
+    logic [31:0] instruction;
+    logic fetch_failed; // instruction is meaningless
+    logic held; // SERV has not received the instruction yet.
+    logic sleeping; // A WFI has executed and no enabled interrupt has been pending since.
+    logic data_failed; // The load or store completed with an error. Set in reset, when SERV's request is unknown.
+    logic data_request; // SERV waits for its load, store or fence.
+    logic data_active;
 
     logic illegal;
+    logic privileged; // ECALL, EBREAK, MRET or WFI, when legal
     logic csr_operation;
     logic csr_emulated; // serv_csr_file.sv holds the addressed CSR.
     logic csr_writes;
-    logic csr_updating; // from the read in ANSWER to the end of an instruction that writes the CSR
-    logic [31:0] csr_read_data;
     logic csr_exists;
     logic csr_native;
-    logic wakeup;
+    logic csr_aligned;
+    logic [W-1:0] csr_read_bits;
     logic interrupt;
-    logic [31:0] interrupt_cause;
+    logic wakeup;
     logic any_enabled;
-
-    logic [31:0] ibus_address;
-    logic ibus_request;
-    logic ibus_ack;
-    logic [31:0] ibus_instruction;
-    logic [31:0] dbus_address;
-    logic [31:0] dbus_write_data;
-    logic [3:0] dbus_select;
-    logic dbus_write;
-    logic dbus_request;
-    logic dbus_ack;
-    logic dbus_fault;
-    logic [31:0] dbus_read_data;
-    logic [31:0] data_byte_address;
+    logic replaced; // SERV receives an EBREAK or ECALL in place of the instruction.
+    logic trapped; // SERV is in a trap, or has ended one at a boundary.
+    logic [3:0] exception;
+    logic [31:0] cause;
+    logic [W-1:0] trap_value; // mtval bits that SERV does not supply
+    logic trap_value_selected;
+    logic wfi_stop;
 
     logic rf_read_request;
     logic rf_write_request;
@@ -122,12 +120,12 @@ module serv_hart #(
     logic write_enable1;
     logic [W-1:0] write_stream0; // from SERV
     logic [W-1:0] write_stream1;
-    logic rf_write_enable0;
+    logic rf_write_enable1;
     logic [W-1:0] rf_write_stream0; // to the register file
     logic [W-1:0] rf_write_stream1;
     logic [5:0] read_index0;
     logic [5:0] read_index1;
-    logic [W-1:0] read_stream0;
+    logic [W-1:0] read_stream0; // from the register file
     logic [W-1:0] read_stream1;
     logic [RF_ADDRESS_W-1:0] rf_write_address;
     logic [RF_WIDTH-1:0] rf_write_data;
@@ -136,14 +134,9 @@ module serv_hart #(
     logic rf_read;
     logic [RF_WIDTH-1:0] rf_read_data;
 
-    // Shift register for one replaced stream. A CSR instruction shifts the old
-    // value out while its new value enters, so it ends holding the new value.
-    // A trap shifts out mtval. A failed access loads its address for that trap.
-    logic [31:0] serial;
-    logic [W-1:0] csr_new_bits;
-    logic trap_write; // SERV is writing mtval and mepc.
-    logic [4:0] csr_beat; // clocks of the current port 1 stream already written
-    logic alignment_bits; // The port 1 stream is at bits 1:0.
+    logic [BEAT_W-1:0] beat; // of a CSR or trap pass
+    logic [2:0] pass_delay;
+    logic [31:0] address_bits; // byte address of the last load or store
 
     if (RESET_PC[1:0] != 0) begin : misaligned_reset_pc
         $error("RESET_PC must be word-aligned");
@@ -160,21 +153,22 @@ module serv_hart #(
 
     serv_csr_file #(.HART_ID(HART_ID)) csr (
         .clk(clk), .n_rst(n_rst), .soft_irq(soft_irq), .timer_irq(timer_irq), .external_irq(external_irq),
-        .writeback_failed(data.writeback_failed), .writeback_failed_line(data.writeback_failed_line),
-        .address(instruction[31:20]), .read_data(csr_read_data), .exists(csr_exists), .native(csr_native),
-        .updating(csr_updating), .modifies(instruction[13]),
-        .write(retire && csr_emulated && csr_writes), .write_data(serial),
-        .retired(retire), .mret(retire && instruction == MRET),
-        .trap_enter(finish && (trap || misaligned)), .trap_cause(trap ? trap_cause : misaligned_cause),
-        .wakeup(wakeup), .interrupt(interrupt), .interrupt_cause(interrupt_cause), .any_enabled(any_enabled)
+        .writeback_failed(writeback_failed), .writeback_failed_line(writeback_failed_line),
+        .address(instruction[31:20]), .exists(csr_exists), .native(csr_native),
+        .selected(csr_emulated), .writes(csr_writes), .aligned(csr_aligned),
+        .beat(beat), .access(write_enable1 && !trapped && csr_emulated), .trap_access(write_enable1 && trapped),
+        .read_bits(csr_read_bits), .write_bits(write_stream1),
+        .boundary(boundary), .trapped(trapped), .mret(privileged && instruction[29]), .sleeping(sleeping),
+        .exception(exception), .cause(cause),
+        .wakeup(wakeup), .interrupt(interrupt), .any_enabled(any_enabled)
     );
 
     // Decode of the held instruction.
-    assign csr_operation = instruction[6:0] == SYSTEM && instruction[14:12] != PRIV;
-    assign csr_emulated = !trap && csr_operation && !csr_native;
+    assign privileged = instruction[6] && instruction[4] && instruction[14:12] == PRIV;
+    assign csr_operation = instruction[6] && instruction[4] && instruction[14:12] != PRIV;
+    assign csr_emulated = csr_operation && !csr_native;
     // CSRRS and CSRRC write only with a nonzero rs1 or zimm field.
     assign csr_writes = instruction[13:12] == 2'b01 || instruction[19:15] != 0;
-    assign csr_updating = csr_emulated && csr_writes && (state == ANSWER || in_flight);
 
     always_comb begin : legality
         case (instruction[6:0])
@@ -213,7 +207,7 @@ module serv_hart #(
             end
 
             SYSTEM: begin
-                if (csr_operation) begin
+                if (instruction[14:12] != PRIV) begin
                     // Addresses with [11:10] = 2'b11 are read-only.
                     illegal = instruction[14:12] == 3'b100 || !csr_exists ||
                         (csr_writes && instruction[31:30] == 2'b11);
@@ -229,37 +223,45 @@ module serv_hart #(
         endcase
     end
 
-    // The instruction that SERV receives.
+    assign replaced = interrupt || fetch_failed || illegal || data_failed;
+
+    // The instruction that SERV receives. It ignores bits 1:0.
     always_comb begin : replacement
-        ibus_instruction = instruction;
-        if (trap || illegal || instruction == ECALL) begin
-            ibus_instruction = EBREAK;
+        cpu_instruction = instruction;
+        if (replaced) begin
+            // SERV traps on SYSTEM with funct3 and bit 21 zero, whatever the other
+            // bits hold. With bit 20 set, as in EBREAK, it writes its PC to mtval. With
+            // bits 20 and 3 clear, as in ECALL, it writes zero.
+            cpu_instruction[6] = 1'b1;
+            cpu_instruction[4] = 1'b1;
+            cpu_instruction[14:12] = PRIV;
+            cpu_instruction[21] = 1'b0;
+            cpu_instruction[20] = !interrupt;
+            cpu_instruction[3] = instruction[3] && !interrupt;
         end
         else if (csr_emulated) begin
-            // addi rd, rs1, 0 or addi rd, x0, zimm streams the CSR source operand
-            // on port 0. SERV streams nothing for x0, so x1 stands in for it.
-            ibus_instruction = {instruction[14] ? {7'b0, instruction[19:15]} : 12'b0,
-                instruction[14] ? 5'd0 : instruction[19:15], ADDI,
-                instruction[11:7] == 0 ? 5'd1 : instruction[11:7], ITYPE};
+            // Bit 20 turns every CSR address into that of mtvec, mepc or mtval.
+            cpu_instruction[20] = 1'b1;
         end
-        else if (instruction[6:0] == MISC_MEM || instruction == WFI) begin
-            ibus_instruction = NOP;
+        else if (privileged && instruction[22]) begin
+            cpu_instruction[6] = 1'b0; // WFI becomes add x0, x0, x5.
+        end
+        else if (data_fence_i) begin
+            // SERV executes FENCE and FENCE.I as loads without rd. FENCE.I would
+            // be a halfword load, which traps on an odd address.
+            cpu_instruction[12] = 1'b0;
         end
     end
 
-    assign ibus_ack = state == ANSWER;
-    assign finish = state == EXECUTE && ibus_request && in_flight;
-    assign retire = finish && !trap && !misaligned && !data_failed;
+    assign cpu_ack = (held && csr_aligned) || (data_failed && data_request);
+    assign boundary = cpu_request && !request_seen;
+    assign instruction_read = cpu_request && !held && !sleeping;
 
-    // Conditions that precede the requested fetch at an instruction boundary.
-    assign fetch_allowed = state == FETCH && (fetching ||
-        !(halted || data_failed || fence_pending || sleeping || interrupt));
-    assign fetch.read_enable = fetch_allowed;
-    assign fetch.address = ibus_address;
-    assign fetch.defer_ready = 1'b0;
-    assign fetch.invalidate = state == INVALIDATE;
-    assign data.clean = state == CLEAN;
-    assign data.halt = halted;
+    assign data_active = data_request && !data_failed;
+    assign data_fence_i = instruction[12] && !instruction[6] && !instruction[4] && instruction[2];
+    assign data_fence = data_active && instruction[2]; // Bit 2 separates MISC-MEM from LOAD and STORE.
+    assign data_read = data_active && !instruction[2] && !instruction[5];
+    assign data_write = data_active && instruction[5];
 
 `ifndef SYNTHESIS
     bit finish_on_wfi;
@@ -272,234 +274,90 @@ module serv_hart #(
 
     always_ff @(posedge clk or negedge n_rst) begin : instruction_sequence
         if (!n_rst) begin
-            state <= EXECUTE;
-            in_flight <= 1'b0;
+            request_seen <= 1'b1;
             instruction <= '0;
-            pc <= '0;
-            trap <= 1'b0;
-            trap_cause <= '0;
-            misaligned <= 1'b0;
-            data_failed <= 1'b0;
-            fence_pending <= 1'b0;
-            fence_i_pending <= 1'b0;
+            fetch_failed <= 1'b0;
+            held <= 1'b0;
             sleeping <= 1'b0;
-            fetching <= 1'b0;
+            data_failed <= 1'b1;
             halted <= 1'b0;
         end
         else begin
-            if (wakeup) begin
-                sleeping <= 1'b0;
+            request_seen <= cpu_request || cpu_reset;
+            if (instruction_read) begin
+                instruction <= instruction_data;
+                fetch_failed <= instruction_error;
             end
 
-            if (trap_write) begin
-                pc <= {pc[W-1:0], pc[31:W]}; // One full rotation per trap restores pc.
-                misaligned <= !trap;
+            held <= (instruction_read && instruction_ready) || (held && !csr_aligned);
+            sleeping <= cpu_ack ? privileged && instruction[22] && !replaced : sleeping && !wakeup;
+            // The first request after reset or after the trap clears data_failed.
+            data_failed <= !cpu_request &&
+                (data_failed || (data_active && !data_fence && data_ready && data_error));
+            if (boundary && wfi_stop && !trapped) begin
+                halted <= 1'b1;
             end
-
-            if (dbus_ack && dbus_fault) begin
-                data_failed <= 1'b1;
-            end
-
-            case (state)
-                EXECUTE: begin
-                    if (ibus_request) begin
-                        state <= FETCH;
-                        in_flight <= 1'b0;
-                        misaligned <= 1'b0;
-                        trap <= 1'b0;
-                    end
-
-                    if (retire) begin
-                        fence_pending <= instruction[6:0] == MISC_MEM;
-                        fence_i_pending <= instruction[6:0] == MISC_MEM && instruction[12];
-                        sleeping <= instruction == WFI;
-                        halted <= wfi_stop;
-                    end
-                end
-
-                FETCH: begin
-                    if (fetch_allowed) begin
-                        fetching <= 1'b1;
-                        if (fetch.hit) begin
-                            instruction <= fetch.read_data;
-                            pc <= ibus_address;
-                            fetching <= 1'b0;
-                            state <= ANSWER;
-                        end
-                        else if (fetch.access_fault) begin
-                            instruction <= '0;
-                            pc <= ibus_address;
-                            trap <= 1'b1;
-                            trap_cause <= 32'(INSTRUCTION_ACCESS_FAULT);
-                            fetching <= 1'b0;
-                            state <= ANSWER;
-                        end
-                    end
-                    else if (data_failed) begin
-                        // instruction and pc still describe the failed access.
-                        trap <= 1'b1;
-                        trap_cause <= instruction[6:0] == STYPE ? 32'(STORE_ACCESS_FAULT) : 32'(LOAD_ACCESS_FAULT);
-                        state <= ANSWER;
-                    end
-                    else if (!halted && fence_pending) begin
-                        fence_pending <= 1'b0;
-                        state <= CLEAN;
-                    end
-                    else if (!halted && !sleeping && interrupt) begin
-                        instruction <= '0;
-                        pc <= ibus_address;
-                        trap <= 1'b1;
-                        trap_cause <= interrupt_cause;
-                        state <= ANSWER;
-                    end
-                end
-
-                ANSWER: begin
-                    state <= EXECUTE;
-                    in_flight <= 1'b1;
-                    data_failed <= 1'b0;
-                    if (!trap) begin
-                        if (illegal) begin
-                            trap <= 1'b1;
-                            trap_cause <= 32'(ILLEGAL_INSTRUCTION);
-                        end
-                        else if (instruction == ECALL) begin
-                            trap <= 1'b1;
-                            trap_cause <= 32'(ENVIRONMENT_CALL);
-                        end
-                        else if (instruction == EBREAK) begin
-                            trap <= 1'b1;
-                            trap_cause <= 32'(BREAKPOINT);
-                        end
-                    end
-                end
-
-                CLEAN: begin
-                    if (data.clean_done) begin
-                        state <= fence_i_pending ? INVALIDATE : RELEASE;
-                    end
-                end
-
-                INVALIDATE: begin
-                    if (fetch.invalidate_done) begin
-                        state <= RELEASE;
-                    end
-                end
-
-                default: begin // RELEASE
-                    state <= FETCH;
-                end
-            endcase
         end
     end
 
-    // SERV checks alignment only for jumps, taken branches, loads and stores.
-    always_comb begin
-        case (instruction[6:0])
-            LOAD: begin
-                misaligned_cause = 32'(LOAD_MISALIGNED);
-            end
-
-            STYPE: begin
-                misaligned_cause = 32'(STORE_MISALIGNED);
-            end
-
-            default: begin
-                misaligned_cause = 32'(INSTRUCTION_MISALIGNED);
-            end
-        endcase
+    // mcause code of a trap that is not an interrupt. SERV itself traps on a
+    // misaligned jump target or data address, with the instruction unreplaced.
+    always_comb begin : exception_code
+        if (fetch_failed) begin
+            exception = INSTRUCTION_ACCESS_FAULT[3:0];
+        end
+        else if (illegal) begin
+            exception = ILLEGAL_INSTRUCTION[3:0];
+        end
+        else if (privileged) begin
+            exception = instruction[20] ? BREAKPOINT[3:0] : ENVIRONMENT_CALL[3:0];
+        end
+        else if (instruction[6]) begin
+            exception = INSTRUCTION_MISALIGNED[3:0];
+        end
+        else if (instruction[5]) begin
+            exception = data_failed ? STORE_ACCESS_FAULT[3:0] : STORE_MISALIGNED[3:0];
+        end
+        else begin
+            exception = data_failed ? LOAD_ACCESS_FAULT[3:0] : LOAD_MISALIGNED[3:0];
+        end
     end
 
-    // Register-file streams.
-    assign trap_write = write_enable0 && write_index0 == RF_MTVAL;
-    assign alignment_bits = 32'(csr_beat) * W < 2;
+    // Register-file streams. SERV addresses port 0 to mtval exactly while it traps.
+    assign trapped = write_index0[5];
+    // register_streams starts a pass two clocks before SERV's first bit and reads the
+    // two ports in turn. Only port 1 has a CSR index in a CSR or trap pass, so the
+    // index bit tells the turns apart.
+    assign beat = {rf_read_address[BEAT_W-2:0], rf_read_address[RF_ADDRESS_W-1]} - BEAT_W'(2);
+    assign rf_write_enable1 = write_enable1 && (trapped || !csr_emulated);
+
+    // The address enters bufreg at the top during a load's or store's first pass,
+    // so o_dbus_adr repeats it one clock later. The pass shifts one bit more than
+    // address_bits holds. The trap's pass shifts the address out again.
+    assign trap_value_selected = trapped && !interrupt && !fetch_failed && (data_failed || illegal);
+    assign trap_value = data_failed ? address_bits[W-1:0] : instruction[32'(beat) * W +: W];
 
     always_comb begin : stream_replacement
-        rf_write_enable0 = write_enable0;
-        rf_write_stream0 = write_stream0;
+        rf_write_stream0 = trap_value_selected ? trap_value : write_stream0;
         rf_write_stream1 = write_stream1;
-        if (trap_write) begin
-            rf_write_stream1 = pc[W-1:0];
-            if (trap) begin
-                rf_write_stream0 = serial[W-1:0];
-            end
+        // Bits 1:0 of mtvec and mepc read zero.
+        if (32'(beat) * W < 2 && (write_index1[1] ^ write_index1[0])) begin
+            rf_write_stream1 = W == 1 ? '0 : write_stream1 & ~W'(3);
         end
-        else begin
-            if (data_failed || (csr_emulated && instruction[11:7] == 0)) begin
-                rf_write_enable0 = 1'b0;
-            end
-
-            if (csr_emulated) begin
-                rf_write_stream0 = serial[W-1:0];
-            end
-
-            // Bits 1:0 of mtvec and mepc read zero.
-            if (alignment_bits && write_index1 inside {RF_MTVEC, RF_MEPC}) begin
-                rf_write_stream1 = W == 1 ? '0 : write_stream1 & ~W'(3);
-            end
-        end
-
-        // CSRRW replaces, CSRRS sets and CSRRC clears with the source operand.
-        case (instruction[13:12])
-            2'b10: begin
-                csr_new_bits = serial[W-1:0] | write_stream0;
-            end
-
-            2'b11: begin
-                csr_new_bits = serial[W-1:0] & ~write_stream0;
-            end
-
-            default: begin
-                csr_new_bits = write_stream0;
-            end
-        endcase
     end
 
-    always_ff @(posedge clk or negedge n_rst) begin : serial_value
+    always_ff @(posedge clk or negedge n_rst) begin : pass_timing
         if (!n_rst) begin
-            serial <= '0;
-            csr_beat <= '0;
+            pass_delay <= '0;
         end
         else begin
-            if (state == ANSWER) begin
-                csr_beat <= '0;
-            end
-            else if (write_enable1) begin
-                csr_beat <= csr_beat + 5'd1;
-            end
+            pass_delay <= {pass_delay[1:0], rf_read};
+        end
+    end
 
-            if (state == ANSWER) begin
-                if (trap) begin
-                    case (trap_cause)
-                        32'(INSTRUCTION_ACCESS_FAULT): begin
-                            serial <= pc;
-                        end
-
-                        32'(LOAD_ACCESS_FAULT), 32'(STORE_ACCESS_FAULT): begin
-                            serial <= serial; // loaded by the failed access
-                        end
-
-                        default: begin // interrupts
-                            serial <= '0;
-                        end
-                    endcase
-                end
-                else if (illegal) begin
-                    serial <= instruction;
-                end
-                else if (instruction == EBREAK) begin
-                    serial <= pc;
-                end
-                else begin // The old CSR value, or zero for ECALL.
-                    serial <= csr_operation ? csr_read_data : '0;
-                end
-            end
-            else if (dbus_ack && dbus_fault) begin
-                serial <= data_byte_address;
-            end
-            else if (write_enable0 && (trap || csr_emulated)) begin
-                serial <= {csr_new_bits, serial[31:W]};
-            end
+    always_ff @(posedge clk) begin : address_capture
+        if (pass_delay[1] || pass_delay[2]) begin
+            address_bits <= {data_address[31 -: W], address_bits[31:W]};
         end
     end
 
@@ -529,18 +387,18 @@ module serv_hart #(
         .o_rreg0(read_index0),
         .o_rreg1(read_index1),
         .i_rdata0(read_stream0),
-        .i_rdata1(read_stream1),
-        .o_ibus_adr(ibus_address),
-        .o_ibus_cyc(ibus_request),
-        .i_ibus_rdt(ibus_instruction),
-        .i_ibus_ack(ibus_ack),
-        .o_dbus_adr(dbus_address),
-        .o_dbus_dat(dbus_write_data),
-        .o_dbus_sel(dbus_select),
-        .o_dbus_we(dbus_write),
-        .o_dbus_cyc(dbus_request),
-        .i_dbus_rdt(dbus_read_data),
-        .i_dbus_ack(dbus_ack),
+        .i_rdata1(csr_emulated && !trapped ? csr_read_bits : read_stream1),
+        .o_ibus_adr(instruction_address),
+        .o_ibus_cyc(cpu_request),
+        .i_ibus_rdt(cpu_instruction),
+        .i_ibus_ack(cpu_ack),
+        .o_dbus_adr(data_address),
+        .o_dbus_dat(data_write_data),
+        .o_dbus_sel(data_select),
+        .o_dbus_we(), // instruction[5]
+        .o_dbus_cyc(data_request),
+        .i_dbus_rdt(data_read_data),
+        .i_dbus_ack(data_active && data_ready && (data_fence || !data_error)),
         .o_ext_funct3(),
         .i_ext_ready(1'b0),
         .i_ext_rd(32'b0),
@@ -557,8 +415,8 @@ module serv_hart #(
         .o_ready(rf_ready),
         .i_wreg0(write_index0),
         .i_wreg1(write_index1),
-        .i_wen0(rf_write_enable0),
-        .i_wen1(write_enable1),
+        .i_wen0(write_enable0),
+        .i_wen1(rf_write_enable1),
         .i_wdata0(rf_write_stream0),
         .i_wdata1(rf_write_stream1),
         .i_rreg0(read_index0),
@@ -583,36 +441,21 @@ module serv_hart #(
         .o_rdata(rf_read_data)
     );
 
-    serv_data_port data_port (
-        .clk(clk),
-        .n_rst(n_rst),
-        .cyc(dbus_request),
-        .we(dbus_write),
-        .address(dbus_address),
-        .select(dbus_select),
-        .write_data(dbus_write_data),
-        .ack(dbus_ack),
-        .fault(dbus_fault),
-        .read_data(dbus_read_data),
-        .byte_address(data_byte_address),
-        .data(data)
-    );
-
 `ifdef PRISM_RETIREMENT_RECORDS
     // Retirement records (datapath_report_if.vh). Effects are collected while an
-    // instruction runs; the record is published on the edge that ends it.
+    // instruction runs; the record is published at the boundary that ends it.
     datapath_report_pkg::retirement_t retired;
     logic [63:0] order;
+    logic [31:0] pc; // SERV's PC when it received the instruction
     logic rd_written;
     logic [31:0] rd_value;
     logic memory_completed;
-    logic [31:0] memory_address;
-    logic [3:0] read_mask;
-    logic [3:0] write_mask;
     logic [31:0] memory_value;
     logic [31:0] lane_mask;
+    logic [31:0] memory_address;
+    logic [3:0] memory_mask;
 
-    assign lane_mask = {{8{dbus_select[3]}}, {8{dbus_select[2]}}, {8{dbus_select[1]}}, {8{dbus_select[0]}}};
+    assign lane_mask = {{8{data_select[3]}}, {8{data_select[2]}}, {8{data_select[1]}}, {8{data_select[0]}}};
 
     // Operands as SERV streams them from the register file in the first pass of
     // an instruction. A second pass writes, or reads mtvec for a trap. The
@@ -628,7 +471,7 @@ module serv_hart #(
             rs2_value <= '0;
         end
         else begin
-            if (ibus_ack && !trap) begin
+            if (cpu_ack && !data_failed) begin
                 operand_pass <= 1'b1;
             end
             else if (cpu.cnt_done) begin
@@ -646,64 +489,69 @@ module serv_hart #(
         if (!n_rst) begin
             retired <= '0;
             order <= '0;
+            pc <= '0;
             rd_written <= 1'b0;
             rd_value <= '0;
             memory_completed <= 1'b0;
             memory_address <= '0;
-            read_mask <= '0;
-            write_mask <= '0;
+            memory_mask <= '0;
             memory_value <= '0;
         end
         else begin
             retired <= '0;
             retired.rs1_value <= rs1_value;
             retired.rs2_value <= rs2_value;
-            if (state == ANSWER) begin
+            if (cpu_ack) begin
+                pc <= instruction_address;
                 rd_written <= 1'b0;
                 memory_completed <= 1'b0;
             end
 
-            if (rf_write_enable0 && !trap_write) begin
+            if (write_enable0 && !trapped) begin
                 rd_written <= 1'b1;
-                rd_value <= {rf_write_stream0, rd_value[31:W]};
+                rd_value <= {write_stream0, rd_value[31:W]};
             end
 
-            if (dbus_ack && !dbus_fault) begin
+            if ((data_read || data_write) && data_ready && !data_error) begin
                 memory_completed <= 1'b1;
-                memory_address <= data_byte_address;
-                read_mask <= dbus_write ? '0 : dbus_select;
-                write_mask <= dbus_write ? dbus_select : '0;
-                memory_value <= (dbus_write ? dbus_write_data : dbus_read_data) & lane_mask;
+                memory_address <= data_address;
+                for (int lane = 3; lane >= 0; lane--) begin
+                    if (data_select[lane]) begin
+                        memory_address[1:0] <= 2'(lane);
+                    end
+                end
+                memory_mask <= data_select;
+                memory_value <= (data_write ? data_write_data : data_read_data) & lane_mask;
             end
 
-            if (finish && (trap || misaligned)) begin
+            if (boundary) begin
                 order <= order + 64'd1;
                 retired.valid <= 1'b1;
                 retired.order <= order;
                 retired.pc <= pc;
-                retired.instruction <= instruction;
-                retired.pc_after <= ibus_address;
-                retired.trap <= 1'b1;
-                retired.cause <= trap ? trap_cause : misaligned_cause;
-            end
-            else if (retire) begin
-                order <= order + 64'd1;
-                retired.valid <= 1'b1;
-                retired.order <= order;
-                retired.pc <= pc;
-                retired.instruction <= instruction;
-                retired.pc_after <= ibus_address;
-                retired.rd_write <= rd_written;
-                retired.rd <= rd_written ? instruction[11:7] : '0;
-                retired.rd_value <= rd_written ? rd_value : '0;
-                retired.halt <= wfi_stop;
-                if (memory_completed) begin
-                    retired.memory_completed <= 1'b1;
-                    retired.memory_address <= memory_address;
-                    retired.read_mask <= read_mask;
-                    retired.write_mask <= write_mask;
-                    retired.read_value <= read_mask != 0 ? memory_value : '0;
-                    retired.write_value <= write_mask != 0 ? memory_value : '0;
+                retired.instruction <= trapped && (interrupt || fetch_failed) ? '0 : instruction;
+                retired.pc_after <= instruction_address;
+                retired.trap <= trapped;
+                if (trapped) begin
+                    retired.cause <= cause;
+                end
+                else begin
+                    retired.rd_write <= rd_written;
+                    retired.rd <= rd_written ? instruction[11:7] : '0;
+                    retired.rd_value <= rd_written ? rd_value : '0;
+                    retired.halt <= wfi_stop;
+                    if (memory_completed) begin
+                        retired.memory_completed <= 1'b1;
+                        retired.memory_address <= memory_address;
+                        if (instruction[5]) begin
+                            retired.write_mask <= memory_mask;
+                            retired.write_value <= memory_value;
+                        end
+                        else begin
+                            retired.read_mask <= memory_mask;
+                            retired.read_value <= memory_value;
+                        end
+                    end
                 end
             end
         end

@@ -18,10 +18,10 @@
         logic [31:0] lost_line = '0;
         logic fetched; // the instruction under test arrives on the next edge
 
-        assign fetched = dut.fetch.hit && dut.fetch.address == BASE + 32'h10;
+        assign fetched = dut.instruction_read && dut.instruction_ready && dut.instruction_address == BASE + 32'h10;
         always @(losing or lost_line) begin
-            force dut.data.writeback_failed = losing;
-            force dut.data.writeback_failed_line = lost_line;
+            force dut.writeback_failed = losing;
+            force dut.writeback_failed_line = lost_line;
         end
 
         // Lose a line on one rising edge.
