@@ -6,6 +6,8 @@ This page lists work in progress, planned work and known issues. The
 
 ## Status
 
+This table lists each core whose manifest sets `status = "partial"`.
+
 | Area | Status | Evidence |
 | --- | --- | --- |
 | Base | Partial | [Base's core manifest](../source/core_tiles/base/core.toml) lists one limitation: a failed queued-store refill reports through MWBERR and interrupt 16 instead of a precise store access fault |
@@ -18,7 +20,7 @@ This table lists commands and manifest keys that work only in part.
 | Interface | Status | Code behavior or required work |
 | --- | --- | --- |
 | `TOOLCHAIN=placebo`, `TOOLCHAIN=vivado-placebo` | Partial | [Placebo builds](build-system.md#fpga-toolchains) cover system `synth`, `route` and `bitstream`, and `placebo` also SoC `synth`. SoC `route` and `gls` use Vivado. Placebo builds reject boards with a platform adapter, such as `board.adc`, or an external RAM controller bound through `board.memory`, and offer `GOAL=fmax` only; `TOOLCHAIN=placebo` times board clock crossings without Vivado's synthesis exceptions |
-| `TOOLCHAIN=openxc7` | Partial | [OpenXC7 builds](build-system.md#fpga-toolchains) cover system `synth`, `route` and `bitstream` for 7-series parts. Synthesis stops in yosys-slang, which rejects the SoC's `tri0` and `tri1` input nets and the boot ROM's initial image. Their timing check estimates setup slack within each clock; hold timing and paths between clocks stay unchecked. They reject platform adapters, external RAM controllers and `[board.spi]` return timing, and offer `GOAL=fmax` only |
+| `TOOLCHAIN=openxc7` | Partial | [OpenXC7 builds](build-system.md#fpga-toolchains) of a system for 7-series parts stop in synthesis: yosys-slang rejects the SoC's `tri0` and `tri1` input nets and the boot ROM's initial image, so `route` and `bitstream` are not reached. Their timing check estimates setup slack within each clock; hold timing and paths between clocks stay unchecked. They reject platform adapters, external RAM controllers and `[board.spi]` return timing, and offer `GOAL=fmax` only |
 | `TOOLCHAIN=quartus` | Partial | [Quartus builds](build-system.md#fpga-toolchains) cover SoC `synth`, `route`, `gls` (`NETLIST=functional` and `NETLIST=routed` in Questa, Agilex families only), system `synth`, `route`, `bitstream` (`.sof`), and `PROGRAMMER=quartus` for Altera platforms such as `axc3000`. Board builds reject `board.memory` external memory controllers and cross-domain `tile_clocks` and `device_clocks` |
 
 ## Planned development
@@ -27,8 +29,8 @@ This table lists commands and manifest keys that work only in part.
 | --- | --- | --- |
 | Multi-tile SoC | Per-[hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts) reset and timer/external interrupt targeting | Tiles share one reset and timer/external interrupt levels. Define independent hart lifecycle and interrupt targeting while preserving outstanding transactions and dirty cache lines. |
 | Hazard3 AHB5 crossbar | Hazard3's AHB5 ports connected through an AHB5 crossbar | Each of Hazard3's two AHB5 ports reaches the fabric through an adapter and that channel's selected cache or uncached transport. Define the crossbar's managers, subordinates, arbitration, error responses and exclusive transfers, and how caches and fences connect to it. |
-| Additional coherent cache participants | More coherent cache implementations and broader memory-ordering coverage | Extend the coherent sidebands beyond the probed data cache and uncached transport. Extend two- to four-hart RVWMO tests with additional participants, configurations and programs. |
-| Non-blocking FENCE | Selective ordering of younger RAM accesses | [Base overlaps a clean with independent computation](cores.md#non-blocking-fence). Implement [`fence_allows_access`](../source/core_tiles/base/rtl/packages/datapath_packets_pkg.vh) for one ordinary RAM access before the clean. Check predecessor and successor masks, fault ordering and visibility to non-coherent agents. |
+| Additional coherent cache participants | More coherent cache implementations and broader memory-ordering coverage | Extend the coherent sidebands beyond the probed and nonblocking data caches and the uncached transport. Extend two- to four-hart RVWMO tests with additional participants, configurations and programs. |
+| Selective FENCE ordering | Selective ordering of younger RAM accesses | [Base overlaps a clean with independent computation](cores.md#non-blocking-fence). Implement [`fence_allows_access`](../source/core_tiles/base/rtl/packages/datapath_packets_pkg.vh) for one ordinary RAM access before the clean. Check predecessor and successor masks, fault ordering and visibility to non-coherent agents. |
 | Split-transaction coherent bus | Multiple outstanding snooping transactions | The atomic fabric completes each transaction before granting another. Define tags, response ordering, concurrent requests for one line, snoop-response collection and compatibility with the cache interfaces. |
 | Directory-based coherence | Point-to-point coherence requests and invalidations guided by a sharer directory | Define directory location and sharer representation, ownership, messages, acknowledgments and transient states for compatible caches and fabrics. |
 | Peripheral bus | An alternative peripheral interconnect, with AHB or APB under consideration | Select a protocol and peripheral adapters to supplement the MMIO interconnect. Hazard3's CPU-side AHB adapter serves a separate connection. |
@@ -88,7 +90,7 @@ and its register contract remain design work.
 ## Data-cache coherence
 
 [Caches and visibility](memory.md#caches-and-visibility) describes the coherence
-protocol that `probed_data` and `atomic_snoop` implement.
+protocol that `probed_data`, `nonblocking_data` and `atomic_snoop` implement.
 The [planned development](#planned-development) table covers changes to FENCE,
 hart lifecycle, additional cache participants and memory-ordering checks.
 The [RVWMO litmus suite](verification.md#rvwmo-litmus-suite) exercises two to

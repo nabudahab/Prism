@@ -275,7 +275,7 @@ takes the family directory (`artix7`, `kintex7`, `spartan7` or `zynq7`) from
 the part number. `THREADS` sets the nextpnr-xilinx thread count, and each
 strategy of a higher `EFFORT` tries another placer seed.
 
-The yosys-slang plugin of OSS CAD Suite 2026-12-09 cannot yet read Prism's SoC
+The yosys-slang plugin of OSS CAD Suite cannot yet read Prism's SoC
 RTL: it rejects the `tri0` and `tri1` SoC input nets and cannot evaluate the
 boot ROM's initial image. Until it can, a system `synth` with
 `TOOLCHAIN=openxc7` stops in `read_slang`.

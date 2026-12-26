@@ -92,7 +92,7 @@ Run:
 make sim configs/duo.toml CASE=coherent_atomics
 ```
 
-Expect `PASS system_tb CASE=coherent_program CHECK_FIXTURE=0`.
+Expect `PASS system_tb case=coherent_atomics`.
 [Change the tile count or fabric](configuration.md#3-change-the-tile-count-or-fabric)
 mixes Hazard3 with Base and Singlecycle tiles.
 
@@ -207,7 +207,9 @@ The supplied [core manifest](../source/core_tiles/hazard3/core.toml) enables
 RV32IMACB with Zbkb, Zcb, Zcmp and Zifencei, U mode and the optional XH3
 extensions. B comprises Zba, Zbb and Zbs. The
 [`core_uarch_pkg.vh`](../source/core_tiles/hazard3/rtl/packages/core_uarch_pkg.vh)
-sets machine CSRs, counters, eight PMP entries and the other CPU parameters.
+sets machine CSRs, counters, eight PMP entries and the other CPU parameters. Each
+PMP entry matches a naturally aligned power-of-two (NAPOT) region of at least
+32 bytes; writing the top-of-range (TOR) mode turns the entry off.
 [Change the ISA](configuration.md#configure-hazard3) describes the configurable
 extensions and privilege mode. The
 [Hazard3 documentation](https://github.com/Wren6991/Hazard3/tree/8af992930f71a69b0e06c38734c1094f41a05ca0/doc)
