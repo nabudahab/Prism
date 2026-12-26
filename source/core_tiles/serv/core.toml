@@ -61,9 +61,9 @@ top = "core_tile"
 files = ["rtl/serv_data_port.sv", "rtl/serv_csr_file.sv", "rtl/serv_hart.sv", "rtl/core_tile.sv"]
 
 # make prove: every check covers this many cycles after reset. Two instructions
-# fit when neither is a load, store, branch, jump, shift or compare: those pass
-# through the core twice, so each is checked alone. A right shift by n places
-# first retires in cycle 72 + n, so shifts by more than 8 stay unchecked. The
+# fit when neither is a load, store, branch, jump, shift, compare or fence: those
+# pass through the core twice, so each is checked alone. A right shift by n places
+# first retires in cycle 71 + n, so shifts by more than 9 stay unchecked. The
 # reg check takes more than twice as long for every 8 cycles more.
 [proof]
 cycles = 80

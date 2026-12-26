@@ -458,7 +458,7 @@ The next `make prove` for the same core deletes it, so copy a waveform that you 
 
 ### What a proof leaves to simulation
 
-- Whatever needs more cycles than the proof covers. A check passes when its case cannot happen in time. On Base, a trap handler starts in time and an interrupt handler does not. On SERV, a load, store, branch, jump, shift or compare fills the time alone, so no check reads a register that one of them wrote or the memory that a store changed. A right shift by more than 8 places does not finish in time.
+- Whatever needs more cycles than the proof covers. A check passes when its case cannot happen in time. On Base, a trap handler starts in time and an interrupt handler does not. On SERV, a load, store, branch, jump, shift, compare or fence fills the time alone, so no check reads a register that one of them wrote or the memory that a store changed. A right shift by more than 9 places does not finish in time.
 - The results of instructions without a model: the A extension, CSR instructions, FENCE, FENCE.I, ECALL, EBREAK, MRET, WFI and illegal encodings other than zero. The programs contain them, so every other instruction is checked before and after them.
 - Whether and when the core takes an interrupt, what a trap or interrupt writes to CSRs, such as its cause and return address, and the addresses that traps, interrupts and MRET jump to.
 - The address of the first instruction after reset.
@@ -484,7 +484,7 @@ cycles = 10
 - the slowest operands of your slowest instruction.
 
 The smallest value at which `CASE=insn_add` does not print `ERROR` is the cycle in which your core can first retire an instruction. Add the cycles of what should fit around it.
-A larger value takes the solver longer. Base first retires in cycle 7 and uses 14. SERV, which works on one bit per cycle, first retires in cycle 40 and uses 80.
+A larger value takes the solver longer. Base first retires in cycle 7 and uses 14. SERV, which works on one bit per cycle, first retires in cycle 39 and uses 80.
 
 Two more keys keep the proof small enough to finish:
 
