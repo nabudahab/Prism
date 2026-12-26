@@ -250,7 +250,7 @@ support for those crossings, and at most four harts.
 | `store_queue_fault` | Store and load faults against Spike | One hart with I, Zifencei and retirement records; data cache with `allocates_lines = false`; at most 128 KiB of RAM |
 | `trap_<program>_lat1`, `_lat7` | [Base trap programs](../verification/programs/base/traps/README.md) at RAM latencies 1 and 7 | One hart with `trap_state_probe`, I and retirement records; `instruction_misaligned` needs no C; `c_handler` also needs the boot service |
 | `trap_stream/<program>`, `trap_stream_no_compressed` | Raw RAM-start trap programs against Spike | One hart with `validated_trap_programs`, I, Zicsr and retirement records; `trap_stream_no_compressed` needs no C |
-| `program_no_multiply` | The `store_queue` program against Spike | One hart with I, Zifencei and retirement records, without M |
+| `program_no_multiply/<program>` | Loads and stores of every size against Spike | One hart with retirement records, without M; at least 4120 bytes of RAM |
 | `instruction_access_fault` | Fault CSRs for a peripheral PC and the first address past RAM | One hart with `validated_instruction_fault_isolation`; fabric without coherence |
 | `integration` | Each UART, GPIO, timer and controller through the production clock crossing, eight clock trials | Always |
 | `gpio_routes` | GPIO pins and interrupt claims for one or two banks | GPIO A with its interrupt, controller |
