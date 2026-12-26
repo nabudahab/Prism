@@ -44,7 +44,7 @@ socs = ["../verification/configs/hazard3_base.toml", "../verification/configs/ha
 [upstream.serv]
 jobs = 2
 paths = ["source/core_tiles/serv", "source/caches/uncached", "source/contracts", "verification/configs/qerv", "verification/configs/qerv.toml"]
-suites = ["source/core_tiles/serv/core.toml"]
+suites = ["source/core_tiles/serv/core.toml", "verification/configs/qerv/core.toml"]
 socs = ["../verification/configs/qerv.toml"]
 
 [upstream.rayflex]

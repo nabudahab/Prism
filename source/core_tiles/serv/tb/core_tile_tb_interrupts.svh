@@ -244,6 +244,19 @@
                 end
             end
 
+            // The level rises in the last clock of a CSR instruction's pass.
+            for (int target = 0; target < 2; target++) begin
+                start(12'h008, 1'b1);
+                memory[6] = target == 0 ? 32'h30046073 : 32'h34401073; // csrrsi x0, mstatus, 8 or csrrw x0, mip, x0
+                n_rst = 1'b1;
+                do begin
+                    @(negedge clk);
+                end
+                while (!(records.size() == 6 && dut.core.csr_access && dut.core.slot == 1));
+                soft_irq = 1'b1;
+                expect_interrupt("software interrupt at the end of a CSR instruction", 32'h80000003);
+            end
+
             // The levels change after the interrupt is taken, and mcause still names it.
             for (int delay = 1; delay < 41; delay++) begin
                 start(12'h888, 1'b1);

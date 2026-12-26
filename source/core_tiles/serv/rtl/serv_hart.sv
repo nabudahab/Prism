@@ -263,7 +263,7 @@ module serv_hart #(
     // clock later, like a fetched instruction: in the first clock of cpu_request,
     // register_streams still writes the last bits of a CSR.
     assign boundary = cpu_request && !request_seen;
-    assign interrupt = interrupt_ready && !held && (boundary || (cpu_request && sleeping));
+    assign interrupt = interrupt_ready && (boundary || (cpu_request && sleeping));
     assign cpu_ack = (held && (csr_aligned || interrupted)) || (data_failed && data_request);
     assign instruction_read = cpu_request && !held && !sleeping && !interrupt;
 

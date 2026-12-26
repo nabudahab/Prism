@@ -41,7 +41,8 @@ class TraceComparisonTests(unittest.TestCase):
                 with self.subTest(lines=lines):
                     rtl = write_trace(directory, 'rtl', lines)
                     netlist = write_trace(directory, 'netlist', lines)
-                    self.assertTrue(gate_level.compare_traces(rtl, netlist, 10))
+                    with self.assertRaisesRegex(ValueError, 'initial sample'):
+                        gate_level.compare_traces(rtl, netlist, 10)
 
     def test_trace_cycles_and_width_must_be_consistent(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -50,7 +51,8 @@ class TraceComparisonTests(unittest.TestCase):
                           [(1, '00'), (2, '1')], [(1, 'zz'), (2, 'gg')]):
                 with self.subTest(lines=lines):
                     invalid = write_trace(directory, 'invalid', lines)
-                    self.assertTrue(gate_level.compare_traces(rtl, invalid, 10))
+                    with self.assertRaisesRegex(ValueError, 'trace'):
+                        gate_level.compare_traces(rtl, invalid, 10)
 
     def test_constant_trace_covers_the_entire_window(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -860,7 +862,7 @@ class GateLevelModelTests(unittest.TestCase):
                     self.assertIn(line, (root / 'REPORT.md').read_text())
                     # A run that stops before the comparison claims nothing about the records.
                     gate_level.write_report(root, {**report, 'status': 'failed'})
-                    self.assertNotIn('Retirement records', (root / 'REPORT.md').read_text())
+                    self.assertNotRegex((root / 'REPORT.md').read_text(), 'Compared|Retirement')
 
     def test_snapshot_is_reused_between_cases_with_distinct_images(self):
         with tempfile.TemporaryDirectory() as directory:
