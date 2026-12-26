@@ -7,8 +7,8 @@
 // native reports their addresses.
 //
 // SERV reads and writes a CSR in one pass, W bits per clock and least
-// significant bits first. access marks the clocks of that pass and beat numbers
-// them. read_bits is the old value at beat, combinationally, and SERV returns
+// significant bits first. access marks the clocks of that pass. slot counts them
+// from 2 and wraps. read_bits is the old value, combinationally, and SERV returns
 // write_bits in the same clock: the new value, or the old one when the
 // instruction does not write. A trap has such a pass too, marked by trap_access,
 // which writes mcause.
@@ -17,6 +17,11 @@
 // which one ended; mret, writes and address describe an ended instruction. The
 // interrupt inputs are sampled at a boundary, and on every edge while sleeping,
 // so pending interrupts and cause hold still between boundaries.
+//
+// mstatus and mie are rings of the bits they implement. The clock of such a bit
+// moves the ring by one place, so the bit leaves, its new value enters and a pass
+// restores the order. mie_ring is out of order during the pass, when nothing uses
+// the interrupt outputs.
 //
 // mcycle and minstret circulate through W-bit shift registers, one rotation per
 // 64/W clocks. Each rotation adds the clocks and retirements of one rotation.
@@ -46,7 +51,7 @@ module serv_csr_file #(
     input logic selected, // the instruction accesses a CSR of this module
     input logic writes, // it can change the CSR
     output logic aligned,
-    input logic [BEAT_W-1:0] beat,
+    input logic [BEAT_W-1:0] slot,
     input logic access,
     input logic trap_access,
     output logic [W-1:0] read_bits, // meaningful with selected
@@ -66,14 +71,12 @@ module serv_csr_file #(
 
     localparam int PHASES = 64 / W; // clocks in one rotation of the counters
     localparam int PHASE_W = $clog2(PHASES);
-    localparam int ACCESS_DELAY = 3; // clocks from SERV's acknowledge to beat 0
+    // SERV's acknowledge precedes the first clock of a pass by 3, and the adder
+    // precedes the shift register's output by 1.
+    localparam int ACCESS_LEAD = 2;
 
-    logic global_enable; // mstatus.MIE
-    logic previous_enable; // mstatus.MPIE
-    logic software_enable;
-    logic timer_enable;
-    logic external_enable;
-    logic writeback_enable;
+    logic [1:0] mstatus_ring; // MPIE, MIE
+    logic [3:0] mie_ring; // write-back error, external, timer, software
     logic software_sample; // interrupt levels at the last boundary
     logic timer_sample;
     logic external_sample;
@@ -86,15 +89,28 @@ module serv_csr_file #(
     logic instret_inhibit; // mcountinhibit.IR
     logic instret_inhibited; // IR before the instruction in progress
 
-    logic [31:0] fixed; // the addressed CSR, except mcause and the counters
+    logic [W-1:0] fixed_bits; // of the CSRs without a shift register
     logic [31:0] mcause;
     logic mcause_valid; // mcause has been written since reset
-    logic mcause_selected;
+    logic mstatus_shift;
+    logic mie_shift;
+    logic mie_input;
 
-    logic [PHASE_W-1:0] phase; // rotation clock; bits phase*W and up leave the shift registers
-    logic counters_valid; // one rotation since reset has zeroed the shift registers
+    // The addressed CSR. Only an address that exists and is not native is decoded,
+    // so a few bits tell the CSRs apart.
+    logic mstatus_selected;
+    logic misa_selected;
+    logic mie_selected;
+    logic mip_selected;
+    logic mcause_selected;
+    logic inhibit_selected; // mcountinhibit
+    logic mwberr_selected;
     logic counter_selected;
     logic instret_selected;
+    logic hartid_selected;
+
+    logic [PHASE_W-1:0] phase; // rotation clock; the adders work on bits phase*W and up
+    logic counters_valid; // one rotation since reset has zeroed the shift registers
     logic [63:0] mcycle;
     logic [W-1:0] mcycle_sum;
     logic mcycle_carry;
@@ -116,18 +132,23 @@ module serv_csr_file #(
     logic record_overflow;
     logic [31:2] record_line;
 
-    // The pass writes CSR bit number index in this clock.
+    // CSR bit number index is in read_bits and write_bits in this clock of the pass.
     function automatic logic at(input int index);
-        return beat == BEAT_W'(index / W);
+        return slot == BEAT_W'(index / W + 2);
     endfunction
 
-    assign software_pending = software_sample && software_enable;
-    assign timer_pending = timer_sample && timer_enable;
-    assign external_pending = external_sample && external_enable;
-    assign writeback_pending = writeback_sample && writeback_enable;
+    // value at bit number index of a CSR, as its part of read_bits.
+    function automatic logic [W-1:0] place(input int index, input logic value);
+        return at(index) ? W'(value) << (index % W) : '0;
+    endfunction
+
+    assign software_pending = software_sample && mie_ring[0];
+    assign timer_pending = timer_sample && mie_ring[1];
+    assign external_pending = external_sample && mie_ring[2];
+    assign writeback_pending = writeback_sample && mie_ring[3];
     assign wakeup = software_pending || timer_pending || external_pending || writeback_pending;
-    assign interrupt = wakeup && global_enable;
-    assign any_enabled = software_enable || timer_enable || external_enable || writeback_enable;
+    assign interrupt = wakeup && mstatus_ring[0];
+    assign any_enabled = mie_ring != 0;
 
     // Among pending enabled interrupts: write-back error, external, software, then timer.
     always_comb begin
@@ -148,51 +169,23 @@ module serv_csr_file #(
         end
     end
 
-    always_comb begin : read_mux
-        exists = 1'b1;
-        native = 1'b0;
-        fixed = '0;
-        case (address)
-            CSR_MSTATUS: begin // MPP (bits 12:11) is always M.
-                fixed = {19'b0, 2'b11, 3'b0, previous_enable, 3'b0, global_enable, 3'b0};
+    // Every address that this tile implements; the others are illegal.
+    always_comb begin : address_decode
+        case (address[11:6])
+            6'h0c: begin // mstatus, misa, mie, mtvec, mcounteren, menvcfg, mstatush, menvcfgh, mcountinhibit
+                exists = address[5:0] inside {6'h00, 6'h01, 6'h04, 6'h05, 6'h06, 6'h0a, 6'h10, 6'h1a, 6'h20};
             end
 
-            CSR_MISA: begin // MXL is 1, for XLEN 32.
-                fixed = {2'b01, 4'b0, core_uarch_pkg::ISA_EXTENSIONS};
+            6'h0d: begin // mscratch, mepc, mcause, mtval, mip
+                exists = address[5:0] inside {6'h00, 6'h01, 6'h02, 6'h03, 6'h04};
             end
 
-            CSR_MIE: begin
-                fixed = {15'b0, writeback_enable, 4'b0, external_enable, 3'b0, timer_enable, 3'b0, software_enable, 3'b0};
+            6'h1f, 6'h2c, 6'h2e, 6'h30, 6'h32: begin // MWBERR; mcycle, minstret, cycle, instret and their high halves
+                exists = address[5:0] == 6'h00 || (address[5:0] == 6'h02 && address[11]);
             end
 
-            CSR_MIP: begin
-                fixed = {15'b0, writeback_sample, 4'b0, external_sample, 3'b0, timer_sample, 3'b0, software_sample, 3'b0};
-            end
-
-            CSR_MTVEC, CSR_MSCRATCH, CSR_MEPC, CSR_MTVAL: begin
-                native = 1'b1;
-            end
-
-            // mcounteren, mstatush, menvcfg, menvcfgh, mvendorid, marchid, mimpid, mconfigptr
-            12'h306, CSR_MSTATUSH, 12'h30a, 12'h31a, 12'hf11, 12'hf12, 12'hf13, 12'hf15: begin
-                fixed = '0;
-            end
-
-            12'h320: begin // mcountinhibit
-                fixed = {29'b0, instret_inhibit, 1'b0, cycle_inhibit};
-            end
-
-            CSR_MWBERR: begin
-                fixed = mwberr;
-            end
-
-            // mcycle, cycle, minstret and instret with their high halves
-            CSR_MCAUSE, CSR_MCYCLE, 12'hc00, CSR_MCYCLEH, 12'hc80, CSR_MINSTRET, 12'hc02, CSR_MINSTRETH, 12'hc82: begin
-                fixed = '0;
-            end
-
-            CSR_MHARTID: begin
-                fixed = HART_ID;
+            6'h3c: begin // mvendorid, marchid, mimpid, mhartid, mconfigptr
+                exists = address[5:0] inside {6'h11, 6'h12, 6'h13, 6'h14, 6'h15};
             end
 
             default: begin
@@ -201,32 +194,77 @@ module serv_csr_file #(
         endcase
     end
 
-    // Decode for addresses that exist: 0xb.. and 0xc.. are the counters, with
-    // bit 1 set for minstret and bit 7 for the high half.
-    assign counter_selected = selected && address[11] && !(address[10] && address[8]);
-    assign instret_selected = counter_selected && address[1];
-    assign mcause_selected = selected && address == CSR_MCAUSE;
-    assign aligned = !counter_selected ||
-        phase == PHASE_W'((address[7] ? PHASES / 2 : PHASES) - ACCESS_DELAY);
+    // Among the addresses that exist: mtvec (0x305), mscratch (0x340), mepc (0x341) and mtval (0x343).
+    assign native = address[11:10] == 2'b00 &&
+        (address[0] ? address[6] || address[2] : address[6] && address[2:1] == 2'b00);
 
-    always_comb begin : read_beat
-        read_bits = fixed[32'(beat) * W +: W];
-        if (mcause_selected) begin
-            read_bits = mcause[W-1:0] & {W{mcause_valid}};
+    assign mstatus_selected = !address[11] && !address[6:4] && address[2:0] == 0;
+    assign misa_selected = !address[11] && address[0];
+    assign mie_selected = !address[11] && !address[6] && address[2:1] == 2'b10;
+    assign mip_selected = address[6] && address[2];
+    assign mcause_selected = address[6] && address[1];
+    assign inhibit_selected = address[5];
+    assign mwberr_selected = !address[11] && address[10];
+    assign counter_selected = address[11] && !(address[10] && address[8]);
+    assign instret_selected = counter_selected && address[1];
+    assign hartid_selected = address[11] && address[2] && !address[0];
+
+    // The CSRs that match none of these terms read zero.
+    always_comb begin : fixed_read
+        fixed_bits = '0;
+        if (mstatus_selected) begin // MPP (bits 12:11) is always M.
+            fixed_bits |= place(3, mstatus_ring[0]) | place(7, mstatus_ring[0]) | place(11, 1'b1) | place(12, 1'b1);
         end
-        else if (counter_selected) begin
-            read_bits = instret_selected ? minstret_sum : mcycle_sum;
+
+        if (mie_selected) begin
+            fixed_bits |= place(3, mie_ring[0]) | place(7, mie_ring[0]) | place(11, mie_ring[0]) | place(16, mie_ring[0]);
+        end
+
+        if (mip_selected) begin
+            fixed_bits |= place(3, software_sample) | place(7, timer_sample) | place(11, external_sample) |
+                place(16, writeback_sample);
+        end
+
+        if (inhibit_selected) begin
+            fixed_bits |= place(0, cycle_inhibit) | place(2, instret_inhibit);
+        end
+
+        for (int index = 0; index < 32; index++) begin
+            if (misa_selected) begin // MXL is 1, for XLEN 32.
+                fixed_bits |= place(index, index == 30 || (index < 26 && core_uarch_pkg::ISA_EXTENSIONS[index % 26]));
+            end
+
+            if (hartid_selected) begin
+                fixed_bits |= place(index, HART_ID[index]);
+            end
+
+            if (mwberr_selected) begin
+                fixed_bits |= place(index, mwberr[index]);
+            end
         end
     end
 
+    always_comb begin : read_select
+        read_bits = fixed_bits;
+        if (counter_selected) begin
+            read_bits = instret_selected ? minstret[W-1:0] : mcycle[W-1:0];
+        end
+        else if (mcause_selected) begin
+            read_bits = mcause[W-1:0] & {W{mcause_valid}};
+        end
+    end
+
+    assign aligned = !(selected && counter_selected) ||
+        phase == PHASE_W'((address[7] ? PHASES / 2 : PHASES) - ACCESS_LEAD);
+
     // mcycle gains PHASES on each rotation, which is a one at bit log2(PHASES).
     // minstret gains its retirements at bit 0.
-    assign {mcycle_carry_out, mcycle_sum} = (W + 1)'(mcycle[W-1:0] & {W{counters_valid}}) + (W + 1)'(mcycle_carry);
-    assign {minstret_carry_out, minstret_sum} = (W + 1)'(minstret[W-1:0] & {W{counters_valid}}) +
+    assign {mcycle_carry_out, mcycle_sum} = (W + 1)'(mcycle[2*W-1:W] & {W{counters_valid}}) + (W + 1)'(mcycle_carry);
+    assign {minstret_carry_out, minstret_sum} = (W + 1)'(minstret[2*W-1:W] & {W{counters_valid}}) +
         (W + 1)'(minstret_carry) + (W + 1)'(retired_twice && phase == '0);
 
     // A write of minstret replaces that instruction's own increment.
-    assign retired = boundary && !trapped && !instret_inhibited && !(instret_selected && writes);
+    assign retired = boundary && !trapped && !instret_inhibited && !(selected && instret_selected && writes);
 
     always_ff @(posedge clk or negedge n_rst) begin : counter_control
         if (!n_rst) begin
@@ -253,19 +291,20 @@ module serv_csr_file #(
         end
     end
 
-    // Shift registers without reset, so an FPGA can build them from LUT memory.
+    // Shift registers without reset, so an FPGA can build them from LUT memory. The
+    // sum enters the output bits, and what leaves them or replaces them goes around.
     always_ff @(posedge clk) begin : counter_rotation
-        mcycle <= {access && counter_selected && !instret_selected ? write_bits : mcycle_sum, mcycle[63:W]};
-        minstret <= {access && instret_selected ? write_bits : minstret_sum, minstret[63:W]};
+        mcycle <= {access && counter_selected && !address[1] ? write_bits : mcycle[W-1:0], mcycle[63:2*W], mcycle_sum};
+        minstret <= {access && instret_selected ? write_bits : minstret[W-1:0], minstret[63:2*W], minstret_sum};
     end
 
     always_ff @(posedge clk) begin : cause_rotation
         if (trap_access || (access && mcause_selected)) begin
-            mcause <= {trap_access ? cause[32'(beat) * W +: W] : write_bits, mcause[31:W]};
+            mcause <= {trap_access ? cause[32'(BEAT_W'(slot - 2)) * W +: W] : write_bits, mcause[31:W]};
         end
     end
 
-    assign mwberr_hold = access && address == CSR_MWBERR;
+    assign mwberr_hold = access && mwberr_selected;
     assign record_valid = !mwberr_hold && (deferred_valid || writeback_failed);
     assign record_overflow = deferred_valid && (deferred_overflow || writeback_failed);
     assign record_line = deferred_valid ? deferred_line : writeback_failed_line[31:2];
@@ -309,14 +348,14 @@ module serv_csr_file #(
         end
     end
 
+    assign mstatus_shift = access && mstatus_selected && (at(3) || at(7));
+    assign mie_shift = access && mie_selected && (at(3) || at(7) || at(11) || at(16));
+    assign mie_input = at(16) ? write_bits[16 % W] : write_bits[3 % W];
+
     always_ff @(posedge clk or negedge n_rst) begin : machine_state
         if (!n_rst) begin
-            global_enable <= 1'b0;
-            previous_enable <= 1'b0;
-            software_enable <= 1'b0;
-            timer_enable <= 1'b0;
-            external_enable <= 1'b0;
-            writeback_enable <= 1'b0;
+            mstatus_ring <= '0;
+            mie_ring <= '0;
             software_sample <= 1'b0;
             timer_sample <= 1'b0;
             external_sample <= 1'b0;
@@ -336,64 +375,33 @@ module serv_csr_file #(
 
             if (boundary) begin
                 instret_inhibited <= instret_inhibit;
-                if (trapped) begin
-                    previous_enable <= global_enable;
-                    global_enable <= 1'b0;
-                end
-                else if (mret) begin
-                    global_enable <= previous_enable;
-                    previous_enable <= 1'b1;
-                end
-
-                if (trapped || mcause_selected) begin
+                if (trapped || (selected && mcause_selected)) begin
                     mcause_valid <= 1'b1;
                 end
             end
 
-            if (access) begin
-                case (address)
-                    CSR_MSTATUS: begin
-                        if (at(3)) begin
-                            global_enable <= write_bits[3 % W];
-                        end
+            if (boundary && trapped) begin
+                mstatus_ring <= {mstatus_ring[0], 1'b0};
+            end
+            else if (boundary && mret) begin
+                mstatus_ring <= {1'b1, mstatus_ring[1]};
+            end
+            else if (mstatus_shift) begin
+                mstatus_ring <= {write_bits[3 % W], mstatus_ring[1]};
+            end
 
-                        if (at(7)) begin
-                            previous_enable <= write_bits[7 % W];
-                        end
-                    end
+            if (mie_shift) begin
+                mie_ring <= {mie_input, mie_ring[3:1]};
+            end
 
-                    CSR_MIE: begin
-                        if (at(3)) begin
-                            software_enable <= write_bits[3 % W];
-                        end
+            if (access && inhibit_selected) begin
+                if (at(0)) begin
+                    cycle_inhibit <= write_bits[0];
+                end
 
-                        if (at(7)) begin
-                            timer_enable <= write_bits[7 % W];
-                        end
-
-                        if (at(11)) begin
-                            external_enable <= write_bits[11 % W];
-                        end
-
-                        if (at(16)) begin
-                            writeback_enable <= write_bits[16 % W];
-                        end
-                    end
-
-                    12'h320: begin // mcountinhibit
-                        if (at(0)) begin
-                            cycle_inhibit <= write_bits[0];
-                        end
-
-                        if (at(2)) begin
-                            instret_inhibit <= write_bits[2 % W];
-                        end
-                    end
-
-                    default: begin
-                        ; // The other CSRs are constant or written above.
-                    end
-                endcase
+                if (at(2)) begin
+                    instret_inhibit <= write_bits[2 % W];
+                end
             end
         end
     end

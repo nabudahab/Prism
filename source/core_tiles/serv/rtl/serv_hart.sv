@@ -93,7 +93,11 @@ module serv_hart #(
 
     logic illegal;
     logic privileged; // ECALL, EBREAK, MRET or WFI, when legal
-    logic csr_operation;
+    logic system_operation; // SYSTEM, when legal
+    logic rs1_zero;
+    logic alu_legal;
+    logic privileged_legal;
+    logic csr_legal;
     logic csr_emulated; // serv_csr_file.sv holds the addressed CSR.
     logic csr_writes;
     logic csr_exists;
@@ -134,7 +138,7 @@ module serv_hart #(
     logic rf_read;
     logic [RF_WIDTH-1:0] rf_read_data;
 
-    logic [BEAT_W-1:0] beat; // of a CSR or trap pass
+    logic [BEAT_W-1:0] slot; // clock of a CSR or trap pass, counted from 2
     logic [2:0] pass_delay;
     logic [31:0] address_bits; // byte address of the last load or store
 
@@ -156,7 +160,7 @@ module serv_hart #(
         .writeback_failed(writeback_failed), .writeback_failed_line(writeback_failed_line),
         .address(instruction[31:20]), .exists(csr_exists), .native(csr_native),
         .selected(csr_emulated), .writes(csr_writes), .aligned(csr_aligned),
-        .beat(beat), .access(write_enable1 && !trapped && csr_emulated), .trap_access(write_enable1 && trapped),
+        .slot(slot), .access(write_enable1 && !trapped && csr_emulated), .trap_access(write_enable1 && trapped),
         .read_bits(csr_read_bits), .write_bits(write_stream1),
         .boundary(boundary), .trapped(trapped), .mret(privileged && instruction[29]), .sleeping(sleeping),
         .exception(exception), .cause(cause),
@@ -164,11 +168,22 @@ module serv_hart #(
     );
 
     // Decode of the held instruction.
-    assign privileged = instruction[6] && instruction[4] && instruction[14:12] == PRIV;
-    assign csr_operation = instruction[6] && instruction[4] && instruction[14:12] != PRIV;
-    assign csr_emulated = csr_operation && !csr_native;
+    assign system_operation = instruction[6] && instruction[4];
+    assign privileged = system_operation && instruction[14:12] == PRIV;
+    assign csr_emulated = system_operation && instruction[14:12] != PRIV && !csr_native;
+    assign rs1_zero = instruction[19:15] == 0;
     // CSRRS and CSRRC write only with a nonzero rs1 or zimm field.
-    assign csr_writes = instruction[13:12] == 2'b01 || instruction[19:15] != 0;
+    assign csr_writes = instruction[13:12] == 2'b01 || !rs1_zero;
+
+    // Bits 31:25 of a register or shift instruction are zero, except bit 30 of
+    // SUB, SRA and SRAI.
+    assign alu_legal = !(instruction[5] || instruction[13:12] == 2'b01) ||
+        ({instruction[31], instruction[29:25]} == 0 &&
+        (!instruction[30] || instruction[14:12] == SRL_SRA || (instruction[5] && instruction[14:12] == ADD_SUB)));
+    assign privileged_legal = rs1_zero && instruction[11:7] == 0 &&
+        instruction[31:20] inside {ECALL[31:20], EBREAK[31:20], MRET[31:20], WFI[31:20]};
+    // Addresses with [11:10] = 2'b11 are read-only.
+    assign csr_legal = instruction[14:12] != 3'b100 && csr_exists && !(csr_writes && instruction[31:30] == 2'b11);
 
     always_comb begin : legality
         case (instruction[6:0])
@@ -192,14 +207,8 @@ module serv_hart #(
                 illegal = !(instruction[14:12] inside {SB, SH, SW});
             end
 
-            ITYPE: begin
-                illegal = (instruction[14:12] == SLLI && instruction[31:25] != ADD) ||
-                    (instruction[14:12] == SRLI_SRAI && !(instruction[31:25] inside {ADD, SRA}));
-            end
-
-            RTYPE: begin
-                illegal = instruction[31:25] != ADD &&
-                    !(instruction[31:25] == SRA && instruction[14:12] inside {ADD_SUB, SRL_SRA});
+            ITYPE, RTYPE: begin
+                illegal = !alu_legal;
             end
 
             MISC_MEM: begin
@@ -207,14 +216,7 @@ module serv_hart #(
             end
 
             SYSTEM: begin
-                if (instruction[14:12] != PRIV) begin
-                    // Addresses with [11:10] = 2'b11 are read-only.
-                    illegal = instruction[14:12] == 3'b100 || !csr_exists ||
-                        (csr_writes && instruction[31:30] == 2'b11);
-                end
-                else begin
-                    illegal = !(instruction inside {ECALL, EBREAK, MRET, WFI});
-                end
+                illegal = instruction[14:12] == PRIV ? !privileged_legal : !csr_legal;
             end
 
             default: begin
@@ -328,20 +330,20 @@ module serv_hart #(
     // register_streams starts a pass two clocks before SERV's first bit and reads the
     // two ports in turn. Only port 1 has a CSR index in a CSR or trap pass, so the
     // index bit tells the turns apart.
-    assign beat = {rf_read_address[BEAT_W-2:0], rf_read_address[RF_ADDRESS_W-1]} - BEAT_W'(2);
+    assign slot = {rf_read_address[BEAT_W-2:0], rf_read_address[RF_ADDRESS_W-1]};
     assign rf_write_enable1 = write_enable1 && (trapped || !csr_emulated);
 
     // The address enters bufreg at the top during a load's or store's first pass,
     // so o_dbus_adr repeats it one clock later. The pass shifts one bit more than
     // address_bits holds. The trap's pass shifts the address out again.
     assign trap_value_selected = trapped && !interrupt && !fetch_failed && (data_failed || illegal);
-    assign trap_value = data_failed ? address_bits[W-1:0] : instruction[32'(beat) * W +: W];
+    assign trap_value = data_failed ? address_bits[W-1:0] : instruction[32'(BEAT_W'(slot - 2)) * W +: W];
 
     always_comb begin : stream_replacement
         rf_write_stream0 = trap_value_selected ? trap_value : write_stream0;
         rf_write_stream1 = write_stream1;
         // Bits 1:0 of mtvec and mepc read zero.
-        if (32'(beat) * W < 2 && (write_index1[1] ^ write_index1[0])) begin
+        if (slot >= BEAT_W'(2) && slot < BEAT_W'(2 + (2 + W - 1) / W) && (write_index1[1] ^ write_index1[0])) begin
             rf_write_stream1 = W == 1 ? '0 : write_stream1 & ~W'(3);
         end
     end
