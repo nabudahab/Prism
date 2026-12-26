@@ -5,6 +5,9 @@
 `include "icache_if.vh"
 `include "dcache_if.vh"
 
+// Name of the module that a macro of tile_selection.vh expands to, as a string.
+`define SERV_MODULE_NAME(module_name) `"module_name`"
+
 // SERV hart with the tile manifest's caches or transports. State uses clk and
 // asynchronous active-low n_rst. RESET_PC supplies the initial PC.
 // coherent follows coherent_bus_if.vh alongside the data channel of cache_bus.
@@ -67,7 +70,7 @@ module core_tile #(
     assign flushed = halted && data_flushed && !cache_bus.instruction_read &&
         !cache_bus.data_read && !cache_bus.data_write;
 
-    if (`"`PRISM_ICACHE_MODULE`" == "uncached_instruction") begin : direct_fetch
+    if (`SERV_MODULE_NAME(`PRISM_ICACHE_MODULE) == "uncached_instruction") begin : direct_fetch
         assign cache_bus.instruction_read = instruction_read;
         assign cache_bus.instruction_address = {instruction_address[31:3], 3'b0};
         assign instruction_ready = !cache_bus.instruction_wait;
@@ -89,7 +92,7 @@ module core_tile #(
         `PRISM_ICACHE_MODULE instruction_cache(clk, n_rst, fetch, cache_bus);
     end
 
-    if (`"`PRISM_DCACHE_MODULE`" == "uncached_data") begin : direct_data
+    if (`SERV_MODULE_NAME(`PRISM_DCACHE_MODULE) == "uncached_data") begin : direct_data
         assign cache_bus.data_read = data_read;
         assign cache_bus.data_write = data_write;
         assign cache_bus.data_address = {data_address[31:3], 3'b0};
@@ -122,3 +125,4 @@ module core_tile #(
         `PRISM_DCACHE_MODULE data_cache(clk, n_rst, data, cache_bus, coherent);
     end
 endmodule
+`undef SERV_MODULE_NAME
