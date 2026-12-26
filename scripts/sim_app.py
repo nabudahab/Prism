@@ -1,7 +1,7 @@
 """Simulate an application ELF through the selected SoC's boot service.
 
 Run: make sim SOC.toml APP=FILE [EXPECT=TEXT] [TIMEOUT_MS=N] (workflow.py calls simulate()).
-The CPU runs at the SoC's target_clock_mhz and peripherals at 100 MHz.
+The CPU runs at the SoC's target_clock_mhz and peripherals at Layout.peripheral_hz.
 Validates the upload image and restart contract, preloads the image into RAM,
 builds the boot service and a Verilator model of testbench/soc/system_tb.sv, and
 writes simulate.log (UART transcript) and simulation.json to the output
@@ -98,6 +98,7 @@ def prepare_instance(layout, output, *, loopbacks=None, pin_expectations=None):
         if port['direction'] == 'output':
             declarations.append(f"wire [{port['width'] - 1}:0] pin_{name};")
     declarations.append(f"assign pin_{uart['tx']} = uart_tx;")
+    declarations.append(f"localparam logic [31:0] BOOT_UART_BASE = 32'h{service['uart_base']:08x};")
     declarations.append('assign application_gpio_out = ' +
                         ('pin_gpio_out' if 'gpio_out' in ports else "8'b0") + ';')
     outputs = [f'pin_{name}' for name, port in ports.items() if port['direction'] == 'output']

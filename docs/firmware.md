@@ -103,8 +103,9 @@ make sim configs/duo.toml APP=local/blink/.pio/build/prism/firmware.elf EXPECT='
 
 Expect `PASS: application UART EXPECT matched`.
 `APP` preloads RAM and starts the application through the boot service's restart
-entry, so the run checks execution rather than UART transfer. The simulated UART
-starts with its 115200-baud reset configuration.
+entry, so the run checks execution rather than UART transfer. The application
+finds the UART at 115200 baud, as after an upload. After a [watchdog reset](watchdog.md#what-a-watchdog-reset-keeps),
+the UART follows the [retained restart rules](#runtime-requirements).
 `TIMEOUT_MS` sets the simulated limit; the default is 100 ms. The simulator
 process also stops after 300 seconds of host time, so a long simulated timeout
 can end on the host deadline first.
