@@ -96,13 +96,18 @@ class CIPlanTests(unittest.TestCase):
                 with self.subTest(part=name, path=path):
                     self.assertTrue((ci_plan.ROOT / path).exists())
 
-    def test_every_core_with_a_proof_is_proved(self):
+    def test_the_workflow_lists_every_shard_and_every_core_with_a_proof(self):
         workflow = (ci_plan.ROOT / '.github/workflows/verification.yml').read_text()
-        listed = set(re.findall(r'(\w+)-\d+/\d+', re.search(r'PROOFS: (.*)', workflow)[1]))
+        for name in ('GROUPS_CODE', 'PROOFS'):
+            listed = re.findall(r'(\S+)-(\d+)/(\d+)', re.search(rf'{name}: (.*)', workflow)[1])
+            with self.subTest(name):
+                self.assertEqual(set(listed), {(part, str(shard), count) for part, _, count in listed
+                                               for shard in range(1, int(count) + 1)})
+        proved = {part for part, _, _ in listed}
         upstream = tomllib.loads(ci_plan.CI.read_text())['upstream']
         cores = {path.parent.name for path in (ci_plan.ROOT / 'source/core_tiles').glob('*/core.toml')
                  if 'proof' in tomllib.loads(path.read_text())}
-        self.assertEqual(listed, cores - set(upstream))
+        self.assertEqual(proved, cores - set(upstream))
 
     def test_proof_shards_reach_the_proof_runner(self):
         core = 'source/core_tiles/some_core/core.toml'

@@ -36,7 +36,7 @@ systems = [
 # to this file.
 [upstream.hazard3]
 jobs = 3
-paths = ["source/core_tiles/hazard3", "source/contracts", "verification/configs/hazard3", "verification/configs/hazard3.toml", "verification/configs/hazard3_base.toml", "verification/configs/hazard3_pair.toml", "verification/programs/hazard3_native.c"]
+paths = ["source/core_tiles/hazard3", "source/contracts", "verification/configs/hazard3", "verification/configs/hazard3.toml", "verification/configs/hazard3_base.toml", "verification/configs/hazard3_pair.toml", "verification/programs/hazard3_native.c", "verification/programs/application_interrupts.c"]
 suites = ["source/core_tiles/hazard3/core.toml"]
 socs = ["../verification/configs/hazard3_base.toml", "../verification/configs/hazard3_pair.toml", "../verification/configs/hazard3.toml"]
 
