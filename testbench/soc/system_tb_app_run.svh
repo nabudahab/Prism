@@ -1,6 +1,9 @@
 // Application case: decode UART 8N1, match EXPECT and optional GPIO output,
 // send one triggered RX byte, or finish on terminal masked WFI after cleanup.
 // TIMEOUT_MS bounds simulated time; independent clocks follow loader timing.
+// The ROM starts the preloaded image as a retained restart, which leaves the
+// UART as reset. The bench writes DIVIDER first, so the application finds the
+// BAUD rate that the boot service sets before an upload.
 // Run: make sim configs/base.toml BENCH=system_tb CASE=application_interrupts
         string transcript = "";
         string expected = "";
@@ -25,6 +28,24 @@
             end
 
             n_rst = 1;
+            // The hart leaves reset on this edge. The bus serves this write in
+            // order, before any application access.
+            wait (system_tb.app.dut.cpu_n_rst);
+            @(negedge clk);
+            debug_bus.operation = memory_bus_pkg::MEMORY_WRITE;
+            debug_bus.address = BOOT_UART_BASE + 32'd8;
+            debug_bus.write_data = {32'(BIT_CLOCKS), 32'b0}; // DIVIDER is the upper word, offset 0x0c.
+            debug_bus.byte_enable = 8'hf0;
+            debug_bus.valid = 1'b1;
+            do begin
+                @(posedge clk);
+            end while (!debug_bus.complete);
+            assert (!debug_bus.error)
+                else begin
+                    $fatal(1, "UART DIVIDER write at %h", BOOT_UART_BASE + 32'd12);
+                end
+            @(negedge clk);
+            debug_bus.valid = 1'b0;
         end
 
         initial forever begin
