@@ -86,15 +86,15 @@ module serv_hart #(
     // the fetched instruction from there to the next boundary.
     logic [31:0] instruction;
     logic fetch_failed; // instruction is meaningless
-    logic held; // SERV has not received the instruction yet.
+    logic held; // SERV has not received the instruction or interrupt yet.
     logic sleeping; // A WFI has executed and no enabled interrupt has been pending since.
     logic data_failed; // The load or store completed with an error. Set in reset, when SERV's request is unknown.
     logic data_request; // SERV waits for its load, store or fence.
     logic data_active;
 
     logic illegal;
-    logic privileged; // ECALL, EBREAK, MRET or WFI, when legal
-    logic system_operation; // SYSTEM, when legal
+    logic privileged; // SYSTEM with funct3 0: ECALL, EBREAK, MRET and WFI are its legal encodings.
+    logic system_operation; // SYSTEM, legal or not
     logic rs1_zero;
     logic alu_legal;
     logic privileged_legal;
@@ -107,8 +107,8 @@ module serv_hart #(
     logic [W-1:0] csr_read_bits;
     logic wakeup;
     logic interrupt_ready; // An interrupt is due if SERV has ended an instruction.
-    logic interrupt; // SERV receives an interrupt on this edge instead of a fetch.
-    logic interrupted; // The last instruction that SERV received was an interrupt.
+    logic interrupt; // An interrupt takes the place of the next fetch from this edge on.
+    logic interrupted; // The instruction that SERV receives next, or received last, is that interrupt.
     logic any_enabled;
     logic replaced; // SERV receives an EBREAK or ECALL in place of the instruction.
     logic trapped; // SERV is in a trap, or has ended one at a boundary.
@@ -228,7 +228,7 @@ module serv_hart #(
         endcase
     end
 
-    assign replaced = interrupt || fetch_failed || illegal || data_failed;
+    assign replaced = interrupted || fetch_failed || illegal || data_failed;
 
     // The instruction that SERV receives. It ignores bits 1:0.
     always_comb begin : replacement
@@ -241,8 +241,8 @@ module serv_hart #(
             cpu_instruction[4] = 1'b1;
             cpu_instruction[14:12] = PRIV;
             cpu_instruction[21] = 1'b0;
-            cpu_instruction[20] = !interrupt;
-            cpu_instruction[3] = instruction[3] && !interrupt;
+            cpu_instruction[20] = !interrupted;
+            cpu_instruction[3] = instruction[3] && !interrupted;
         end
         else if (csr_emulated) begin
             // Bit 20 turns every CSR address into that of mtvec, mepc or mtval.
@@ -259,10 +259,12 @@ module serv_hart #(
     end
 
     // An interrupt is due only where no lookup has started for this request, so a
-    // lookup that waits is held until it completes.
+    // lookup that waits is held until it completes. SERV receives the interrupt one
+    // clock later, like a fetched instruction: in the first clock of cpu_request,
+    // register_streams still writes the last bits of a CSR.
     assign boundary = cpu_request && !request_seen;
-    assign interrupt = interrupt_ready && (boundary || (cpu_request && sleeping));
-    assign cpu_ack = interrupt || (held && csr_aligned) || (data_failed && data_request);
+    assign interrupt = interrupt_ready && !held && (boundary || (cpu_request && sleeping));
+    assign cpu_ack = (held && (csr_aligned || interrupted)) || (data_failed && data_request);
     assign instruction_read = cpu_request && !held && !sleeping && !interrupt;
 
     assign data_active = data_request && !data_failed;
@@ -298,8 +300,8 @@ module serv_hart #(
                 fetch_failed <= instruction_error;
             end
 
-            held <= (instruction_read && instruction_ready) || (held && !csr_aligned);
-            if (cpu_ack) begin
+            held <= (instruction_read && instruction_ready) || interrupt || (held && !cpu_ack);
+            if (instruction_read || interrupt) begin
                 interrupted <= interrupt;
             end
 

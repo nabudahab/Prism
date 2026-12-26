@@ -733,7 +733,7 @@ def write_report(work, report):
         lines.append(f"- Routed slack: setup {slack_values['setup']} ns, hold {slack_values['hold']} ns{note}")
     if "window_cycles" in report:
         lines.append(f"- Compared cycles: {report['window_cycles']}")
-    if isinstance(report.get("rtl"), dict):
+    if "mismatches" in report:
         lines.append("- Retirement records: " + ("compared" if report["rtl"].get("retired") else
                      "none compared; a wrong register value shows only when it reaches a compared signal or RAM"))
     if report["mode"] == "timing" and isinstance(report.get("netlist"), dict):

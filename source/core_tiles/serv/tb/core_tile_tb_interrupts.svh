@@ -2,8 +2,10 @@
 // in progress completes once, that the handler returns to the following one, that an
 // interrupt pending at the end of an instruction, a CSR write that enables it, an MRET
 // or a WFI is taken without a fetch of the next instruction, that a fetch in progress
-// is held to its end, the external, software, timer priority, WFI wakeup with global
-// MIE clear, mip, and CSRRW, CSRRS and CSRRC on mie.
+// is held to its end, that a CSR write completes before the interrupt after it, the
+// external, software, timer priority, WFI wakeup with global MIE clear, that mcause names
+// the interrupt that was taken, that mip reads as one sample, and CSRRW, CSRRS and CSRRC
+// on mie.
 // Run: make sim source/core_tiles/serv/core.toml BENCH=core_tile_tb CASE=directed
 
         localparam logic [31:0] HANDLER = BASE + 32'h200;
@@ -216,6 +218,71 @@
                     records[9].rd_value, records[10].rd_value,
                     records[11].rd_value, records[12].rd_value,
                     records[14].rd_value, records[15].rd_value);
+            end
+
+            // The instruction that the interrupt follows writes a CSR in SERV's register file,
+            // whose last bits arrive after the instruction ends.
+            for (int target = 0; target < 2; target++) begin
+                start(12'h008, 1'b1);
+                memory[6] = target == 0 ? 32'h34001073 : 32'h30501073; // csrrw x0, mscratch or mtvec, x0
+                memory[7] = target == 0 ? 32'h34011073 : 32'h30511073; // csrrw x0, mscratch or mtvec, x2
+                memory[128] = 32'h340025f3; // csrrs x11, mscratch, x0
+                n_rst = 1'b1;
+                wait_record(7, entry);
+                soft_irq = 1'b1;
+                wait_record(9, entry);
+                assert (entry.trap && entry.cause == 32'h80000003 && entry.pc == BASE + 32'h20 &&
+                    entry.pc_after == HANDLER)
+                else begin
+                    $fatal(1, "Interrupt after a CSR write: trap=%b pc=%08x after=%08x", entry.trap, entry.pc,
+                        entry.pc_after);
+                end
+                wait_record(10, entry);
+                assert (target == 1 || entry.rd_value == HANDLER)
+                else begin
+                    $fatal(1, "mscratch=%08x after an interrupted write", entry.rd_value);
+                end
+            end
+
+            // The levels change after the interrupt is taken, and mcause still names it.
+            for (int delay = 1; delay < 41; delay++) begin
+                start(12'h888, 1'b1);
+                memory[6] = 32'h4000a203; // lw x4, 0x400(x1)
+                n_rst = 1'b1;
+                wait (dut.data.read_enable);
+                @(negedge clk);
+                soft_irq = 1'b1;
+                wait_record(7, entry);
+                repeat (delay) begin
+                    @(negedge clk);
+                end
+                soft_irq = 1'b0;
+                external_irq = 1'b1;
+                wait_record(9, entry);
+                assert (records[7].trap && records[7].cause == 32'h80000003 && entry.rd_value == 32'h80000003)
+                else begin
+                    $fatal(1, "The levels changed %0d clocks into a trap: cause=%08x mcause=%08x", delay,
+                        records[7].cause, entry.rd_value);
+                end
+            end
+
+            // The level moves from software to timer at every clock around a read of mip.
+            for (int delay = 0; delay < 80; delay++) begin
+                start(12'h000, 1'b0);
+                memory[6] = 32'h34402273; // csrrs x4, mip, x0
+                n_rst = 1'b1;
+                soft_irq = 1'b1;
+                wait_record(6, entry);
+                repeat (delay) begin
+                    @(negedge clk);
+                end
+                soft_irq = 1'b0;
+                timer_irq = 1'b1;
+                wait_record(7, entry);
+                assert (entry.rd_value == 32'h008 || entry.rd_value == 32'h080)
+                else begin
+                    $fatal(1, "mip read %03x across a change of level at clock %0d", entry.rd_value, delay);
+                end
             end
             $display("CASE core_tile interrupts");
             done = 1'b1;

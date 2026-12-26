@@ -854,9 +854,13 @@ class GateLevelModelTests(unittest.TestCase):
                         patch.object(gate_level, 'run_logged', return_value=(0, 'GATE_LEVEL_WINDOW cycles=10\n' + marker)):
                     rtl = gate_level.simulate(layout, {'top': 'top'}, args, root / 'rtl', view='rtl',
                                               image=root / 'image.hex', cycles=10)
-                    gate_level.write_report(root, {'soc': 'unit', 'scope': 'core', 'status': 'passed', 'mode': 'functional',
-                                                   'cpu_mhz': 50, 'part': 'test', 'window_cycles': 10, 'rtl': rtl})
+                    report = {'soc': 'unit', 'scope': 'core', 'status': 'passed', 'mode': 'functional',
+                              'cpu_mhz': 50, 'part': 'test', 'window_cycles': 10, 'rtl': rtl}
+                    gate_level.write_report(root, {**report, 'mismatches': []})
                     self.assertIn(line, (root / 'REPORT.md').read_text())
+                    # A run that stops before the comparison claims nothing about the records.
+                    gate_level.write_report(root, {**report, 'status': 'failed'})
+                    self.assertNotIn('Retirement records', (root / 'REPORT.md').read_text())
 
     def test_snapshot_is_reused_between_cases_with_distinct_images(self):
         with tempfile.TemporaryDirectory() as directory:

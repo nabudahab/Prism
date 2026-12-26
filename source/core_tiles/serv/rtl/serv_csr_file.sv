@@ -17,7 +17,8 @@
 // cycle. trapped tells whether a trap or an instruction ended; mret, writes and
 // address describe an ended instruction. The interrupt inputs are sampled while an
 // instruction executes and while sleeping, until one is due. They hold from the
-// request to the end of a trap, so that cause names the interrupt that SERV took.
+// request to the end of a trap, so that cause names the interrupt that SERV took, and
+// from the start of a CSR pass past bit 16, so that mip reads as one sample.
 //
 // mstatus and mie are rings of the bits they implement. The clock of such a bit
 // moves the ring by one place, so the bit leaves, its new value enters and a pass
@@ -384,7 +385,8 @@ module serv_csr_file #(
             mcause_valid <= 1'b0;
         end
         else begin
-            if (sleeping ? !wakeup : !requesting && !trapped) begin
+            // The two top slot bits are set only after mip's last bit has left.
+            if (sleeping ? !wakeup : !requesting && !trapped && (!access || slot[BEAT_W-1 -: 2] == 2'b11)) begin
                 software_sample <= soft_irq;
                 timer_sample <= timer_irq;
                 external_sample <= external_irq;

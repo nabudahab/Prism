@@ -116,6 +116,8 @@ instruction first and supplies the rest of the machine-mode behavior,
 - Software, timer and external interrupts each have their own `mie` and `mip` bits.
   Interrupt priority is lost write-back, external, software, then timer.
 - `mtvec` is direct: its MODE field reads zero, and every trap enters at BASE.
+- An interrupt is taken between two instructions, before the next one is fetched. A fetch that
+  has started completes first, and so does its instruction.
 - WFI waits for a locally enabled interrupt, independently of global MIE.
 - FENCE waits for the data cache to clean. FENCE.I also invalidates the instruction cache.
 - An ordinary instruction takes one clock more than on SERV alone with the same memory,
