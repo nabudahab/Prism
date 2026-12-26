@@ -3,17 +3,22 @@
 
 // One rayflex with its generated UnifiedDatapath, a register host and an 8 KiB
 // memory device on the master port with programmable waits and beat errors. The
-// memory aliases every address into 8 KiB. The device checks each beat's address,
-// direction and byte enables and that a stalled request stays stable. Results are
-// compared with a model in real arithmetic. Coordinates are small integers and
-// directions are zero or a power of two, so every intermediate value is exact in
-// binary32 and the comparison needs no tolerance.
+// memory aliases every address into 8 KiB. The device checks each beat's address
+// and byte enables, that a record is read before its result is written, that no
+// read follows a failure and no write follows a failed write, and that a stalled
+// request stays stable. Results are compared with a model in real arithmetic.
+// Coordinates are small integers and directions are zero or a power of two, so
+// every intermediate value is exact in binary32 and the comparison needs no
+// tolerance.
 // Cases run in order, each from reset:
 // registers: reset values, byte merging, byte-0 effects, illegal accesses.
 // boxes: random box records with and without memory waits, checked for hit, distance and order.
 // triangles: random triangles from both sides, checked for hit and distance fraction.
+// throughput: the port has a request in every cycle from a run's first read to its last.
 // control: refused and empty starts, busy-write protection, stop and restart, irq.
+// stop_timing: a stop in any cycle finishes exactly the records whose first read was on the port.
 // errors: read and write failures on the first and last beat keep the failed record's registers.
+// interrupted_runs: random stops and failures leave the state of a one-record-at-a-time engine.
 // reset_run: asynchronous reset during a read, a computation and a write.
 // Case files beside this bench use rayflex_tb_<case>.svh.
 // Run: make sim source/soc/peripherals/rayflex/component.toml BENCH=rayflex_tb
@@ -48,8 +53,15 @@ module rayflex_tb;
     int wait_cycles = 0;
     bit random_waits = 0;
     int age = 0;
-    int beats = 0; // beats completed since the last start
-    int fail_beat = -1;
+    int reads = 0; // read beats completed since the last start
+    int writes = 0; // write beats completed since the last start
+    int fail_read = -1; // read beat that completes with error
+    int fail_write = -1; // write beat that completes with error
+    int begun_at_stop = -1; // records whose first read was on the port by the first stop, or -1
+    bit reserved_at_stop = 0; // that stop met a write with a record left to read
+    bit boundary_at_stop = 0; // that stop met the last read beat of a record
+    int last_read_waits = 0; // extra wait cycles on each record's last read beat
+    int idle_cycles = 0; // cycles without a request between a run's first and last read
     bit stalled = 0;
     logic [31:0] held_address;
     logic [63:0] held_data;
@@ -58,6 +70,7 @@ module rayflex_tb;
     // Expected run
     logic [31:0] run_source = 0;
     logic [31:0] run_destination = 0;
+    int run_count = 0;
     int read_beats = 12;
     int write_beats = 3;
 
@@ -110,34 +123,48 @@ module rayflex_tb;
 
     task automatic check(input bit condition, input string message);
         if (!condition) begin
-            $fatal(1, "rayflex_tb trial=%s t=%0t beats=%0d: %s", trial, $time, beats, message);
+            $fatal(1, "rayflex_tb trial=%s t=%0t reads=%0d writes=%0d: %s", trial, $time, reads, writes, message);
         end
     endtask
 
     always_comb begin
-        memory.ready = age >= wait_cycles;
-        memory.error = beats == fail_beat;
+        memory.ready = age >= wait_cycles + (!memory.write && reads % read_beats == read_beats - 1 ? last_read_waits : 0);
+        memory.error = memory.write ? writes == fail_write : reads == fail_read;
         memory.read_data = {storage[(memory.address % MEMORY_BYTES) / 4 + 1], storage[(memory.address % MEMORY_BYTES) / 4]};
     end
 
+    // CONTROL is at offset 0, so byte 0 of its beat holds ENABLE.
+    always @(posedge clk) begin : stop_monitor
+        if (n_rst && begun_at_stop < 0 && bus.valid && bus.write && bus.address[6:0] == 7'(CONTROL) &&
+            bus.byte_enable[0] && !bus.write_data[0]) begin
+            begun_at_stop = (reads + read_beats - 1) / read_beats;
+            if (memory.valid && !memory.write && reads % read_beats == 0) begin
+                begun_at_stop++;
+            end
+            reserved_at_stop = memory.valid && memory.write && reads % read_beats == 0 && reads < run_count * read_beats;
+            boundary_at_stop = memory.valid && !memory.write && memory.ready && reads % read_beats == read_beats - 1 &&
+                reads < run_count * read_beats - 1;
+        end
+    end
+
     always @(posedge clk) begin : memory_device
-        int position; // beat number within its record
-        int number; // record number within the run
         logic [31:0] expected;
         if (!n_rst) begin
             age = 0;
             stalled = 0;
         end
         else if (memory.valid) begin
-            position = beats % (read_beats + write_beats);
-            number = beats / (read_beats + write_beats);
-            if (position < read_beats) begin
-                expected = run_source + 32'(8 * (number * read_beats + position));
+            if (memory.write) begin
+                expected = run_destination + 32'(8 * writes);
+                check(writes / write_beats < reads / read_beats, "a result is written before its record is read");
+                check(fail_write < 0 || writes <= fail_write, "a write follows a failed write");
             end
             else begin
-                expected = run_destination + 32'(8 * (number * write_beats + position - read_beats));
+                expected = run_source + 32'(8 * reads);
+                check(reads < run_count * read_beats, "a read passes the last record");
+                check(fail_read < 0 || reads <= fail_read, "a read follows a failed read");
+                check(fail_write < 0 || writes <= fail_write, "a read follows a failed write");
             end
-            check(memory.write == (position >= read_beats), "beat direction");
             check(memory.address == expected, $sformatf("beat address got=%h expected=%h", memory.address, expected));
             check(memory.byte_enable == 8'hff, "beat byte enables");
             if (stalled) begin
@@ -155,7 +182,12 @@ module rayflex_tb;
                 end
                 // Target responses change after every participant samples this edge.
                 #1;
-                beats++;
+                if (held_write) begin
+                    writes++;
+                end
+                else begin
+                    reads++;
+                end
                 age = 0;
                 if (random_waits) begin
                     wait_cycles = random_range(0, 5);
@@ -168,6 +200,9 @@ module rayflex_tb;
         end
         else begin
             check(!stalled, "valid withdrawn before completion");
+            if (reads > 0 && reads < run_count * read_beats) begin
+                idle_cycles++;
+            end
         end
     end
 
@@ -215,9 +250,12 @@ module rayflex_tb;
         repeat (2) begin
             @(negedge clk);
         end
-        beats = 0;
-        fail_beat = -1;
+        reads = 0;
+        writes = 0;
+        fail_read = -1;
+        fail_write = -1;
         wait_cycles = 0;
+        last_read_waits = 0;
         random_waits = 0;
         n_rst = 1;
     endtask
@@ -310,7 +348,11 @@ module rayflex_tb;
         run_destination = destination;
         read_beats = triangle ? 5 : 12;
         write_beats = triangle ? 2 : 3;
-        beats = 0;
+        run_count = count;
+        reads = 0;
+        writes = 0;
+        idle_cycles = 0;
+        begun_at_stop = -1;
         write_word(SOURCE, source);
         write_word(DESTINATION, destination);
         write_word(COUNT, 32'(count));
@@ -325,6 +367,7 @@ module rayflex_tb;
             read_word(STATUS, value);
             polls++;
             check(polls < 5000, "engine stop timeout");
+            check(!value[0] || value[4:1] == 0, "a flag sets before BUSY clears");
         end while (value[0]);
         check(value == status, $sformatf("final STATUS got=%h expected=%h", value, status));
         expect_word(SOURCE, run_source + 32'(8 * read_beats * records_done));
@@ -433,6 +476,7 @@ module rayflex_tb;
         logic [63:0] result;
         logic [31:0] value;
         logic [31:0] merged;
+        int outcomes[8]; // interrupted runs by STATUS[3:1]
         bus.valid = 0;
         bus.write = 0;
         bus.address = 0;
@@ -444,8 +488,11 @@ module rayflex_tb;
         `include "rayflex_tb_registers.svh"
         `include "rayflex_tb_boxes.svh"
         `include "rayflex_tb_triangles.svh"
+        `include "rayflex_tb_throughput.svh"
         `include "rayflex_tb_control.svh"
+        `include "rayflex_tb_stop_timing.svh"
         `include "rayflex_tb_errors.svh"
+        `include "rayflex_tb_interrupted_runs.svh"
         `include "rayflex_tb_reset_run.svh"
         $display("PASS rayflex_tb");
         $finish;

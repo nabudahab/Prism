@@ -19,12 +19,20 @@ is an open-source datapath from Purdue University that performs both tests in
 [binary32](https://en.wikipedia.org/wiki/Single-precision_floating-point_format)
 floating point. Prism connects it to the register bus and gives it a bus master port.
 
-Firmware writes one ray into registers and points the accelerator at an array in
-RAM. Each array record holds four boxes or one triangle. The accelerator reads a
-record, tests it, writes a result record to a second array and continues until
-COUNT records are done. Like [DMA](dma.md), it reads and writes RAM coherently with
-the data caches; follow the [buffer handoff
+Firmware writes one ray into registers and points the accelerator at an array in RAM.
+Each array record holds four boxes or one triangle. The accelerator reads a record,
+tests it, writes a result record to a second array and continues until COUNT records are
+done. Results are written in record order. Like [DMA](dma.md), it reads and writes RAM
+coherently with the data caches; follow the [buffer handoff
 rules](memory.md#bus-masters-and-cache-coherence) when sharing the arrays.
+
+The accelerator reads the next records while it tests and writes earlier ones. Reads and
+writes share one bus master port, which carries one beat of 8 bytes at a time, so a run
+needs at least 15 beats for each box record and 7 for each triangle. Each beat waits for
+the fabric and, in the simulation and the FPGA build below, for a clock crossing. In a
+SoC, that wait sets the speed of a run, not the box or triangle test. The first record
+must be read and tested before its result is written, which adds most to the time per
+record in a short run.
 
 RayFlex is written in [Chisel](https://www.chisel-lang.org), a hardware language that
 compiles to Verilog. The build does this for you. The first command that uses a SoC
@@ -92,20 +100,25 @@ Offsets are relative to `PRISM_RAYFLEX_BASE`. The software interface is
 | --- | --- | --- | --- |
 | `0x00` | CONTROL | RW | ENABLE[0]; TRIANGLE[1]: records hold triangles instead of boxes |
 | `0x04` | STATUS | RO/W1C | BUSY[0] RO; DONE[1], READ_ERROR[2], WRITE_ERROR[3], CONFIGURATION_ERROR[4] W1C |
-| `0x08` | SOURCE | RW | Address of the next record |
-| `0x0c` | DESTINATION | RW | Address of the next result |
-| `0x10` | COUNT | RW | Records left |
+| `0x08` | SOURCE | RW | Address of the first unfinished record |
+| `0x0c` | DESTINATION | RW | Address of that record's result |
+| `0x10` | COUNT | RW | Unfinished records |
 | `0x14` | IRQ_ENABLE | RW | COMPLETION[0]: enable the interrupt |
 | `0x18` | IRQ_PENDING | RO | COMPLETION[0]: STATUS holds DONE or an error |
 | `0x40`–`0x48` | ORIGIN_X, ORIGIN_Y, ORIGIN_Z | RW | Point where the ray starts |
 | `0x4c`–`0x54` | DIRECTION_X, DIRECTION_Y, DIRECTION_Z | RW | Direction of the ray, of any length |
-| `0x58`–`0x60` | INVERSE_X, INVERSE_Y, INVERSE_Z | RW | 1 / direction for each component |
+| `0x58`–`0x60` | INVERSE_X, INVERSE_Y, INVERSE_Z | RW | 1 / direction for each component; +infinity for a zero component |
 | `0x64` | EXTENT | RW | Largest distance at which a box counts as hit |
 | `0x68`–`0x70` | SHEAR_X, SHEAR_Y, SHEAR_Z | RW | Direction ratios for the triangle test |
 | `0x74` | AXES | RW | X[1:0], Y[3:2], Z[5:4]: axis numbers, 0 for x to 2 for z |
 
 The registers from ORIGIN_X to SHEAR_Z hold binary32 values. Distances count in
 lengths of the direction vector.
+
+Write +infinity to INVERSE for a direction component of either 0 or -0. With
+-infinity, which 1 / -0 gives, the ray misses every box. When a direction component is
+zero, also keep the origin off the planes of the box faces on that axis: the box test
+multiplies zero by infinity there, and can report a miss or too small a distance.
 
 The triangle test looks along the ray, so it needs the axes reordered. AXES.Z is
 the axis where the direction has its largest absolute value, and AXES.X and
@@ -118,7 +131,13 @@ INVERSE and EXTENT.
 
 ### Records and results
 
-Align both arrays to 8 bytes. Every field is one 32-bit word.
+Align both arrays to 8 bytes. Every field is one 32-bit word. Records are read before
+earlier results are written, so keep the result array apart from the record array. Each
+array must fit in RAM without passing address `0xffffffff`.
+
+Every coordinate of the origin, the direction, the boxes and the triangles must be
+finite, and at least one direction component must be nonzero. An infinity or a NaN can
+report a hit on a box or triangle that the ray misses.
 
 | Array | Bytes | Words in address order |
 | --- | --- | --- |
@@ -147,12 +166,18 @@ DONE at once.
 Each finished record advances SOURCE and DESTINATION and decrements COUNT. When
 COUNT reaches zero, ENABLE clears and DONE sets, with every result in RAM. A failed
 RAM access sets READ_ERROR or WRITE_ERROR and clears ENABLE; SOURCE, DESTINATION
-and COUNT then name the failed record.
+and COUNT then name the failed record. Every result before it is in RAM and none
+after it is written. After WRITE_ERROR, the failed record's own result can be partly
+written. BUSY clears as a flag sets, so an interrupt handler can start the
+next run at once.
 
 While BUSY is set, writes to every register from SOURCE to COUNT and from ORIGIN_X
 to AXES are ignored, and a CONTROL write can only clear ENABLE. To stop, write
-CONTROL with ENABLE clear and wait for BUSY to clear. The record in progress
-finishes first, and setting ENABLE again continues with the next one.
+CONTROL with ENABLE clear and wait for BUSY to clear. A record whose first beat is
+already on the bus finishes first, as do the records before it. Poll BUSY for the end
+of a stopped run: a stop sets no flag and raises no interrupt, unless those records
+include the last one or one of them fails. Setting ENABLE again continues with the
+next record.
 
 The interrupt output is high while IRQ_ENABLE and IRQ_PENDING are both set. In
 `rayflex_irq_handler`, clear the flags through STATUS before returning
@@ -223,8 +248,9 @@ static uint32_t bits(float value)
     return word.bits;
 }
 
-// Load the ray and the values that RayFlex derives from its direction. Division
-// by a zero component gives the infinity that the box test expects.
+// Load the ray and the values that RayFlex needs from its direction. INVERSE is
+// +infinity for a component of either 0 or -0: both equal 0 in the comparison, which
+// selects +0 for the division.
 static void set_ray(const float origin[3], const float direction[3], float extent)
 {
     volatile uint32_t *origin_words = &PRISM_RAYFLEX->origin_x;
@@ -236,9 +262,11 @@ static void set_ray(const float origin[3], const float direction[3], float exten
     uint32_t z = 0;
 
     for (uint32_t i = 0; i < 3u; i++) {
+        float component = direction[i] == 0 ? 0 : direction[i];
+
         origin_words[i] = bits(origin[i]);
-        direction_words[i] = bits(direction[i]);
-        inverse_words[i] = bits(1.0f / direction[i]);
+        direction_words[i] = bits(component);
+        inverse_words[i] = bits(1.0f / component);
         size[i] = direction[i] < 0 ? -direction[i] : direction[i];
         if (size[i] > size[z]) {
             z = i;
@@ -353,6 +381,7 @@ make sim source/soc/peripherals/rayflex/component.toml
 ```
 
 Expect `PASS rayflex_tb`, followed by a `PASS sim` line. The bench compares random boxes and triangles
-with a reference model and checks the registers, errors, stop, restart and reset.
+with a reference model and checks the registers, errors, stop, restart and reset. It also
+checks that the bus master port has a request in every cycle from the first read to the last.
 With [`GENERATE=0`](build-system.md#environment) and no earlier build of RayFlex, the command prints
 `SKIP rayflex_tb` instead.

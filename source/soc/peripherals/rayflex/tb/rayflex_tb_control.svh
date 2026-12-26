@@ -10,7 +10,7 @@
         for (int misaligned = 0; misaligned < 2; misaligned++) begin
             start(32'h8000_0100 + (misaligned == 0 ? 4 : 0), 32'h8000_1000 + (misaligned == 1 ? 4 : 0), 1, 0);
             await_stop(32'h10, 0, 1);
-            check(irq && beats == 0, "a refused start raises irq and issues no beat");
+            check(irq && reads == 0, "a refused start raises irq and issues no beat");
             write_word(STATUS, 32'h10);
             check(!irq, "W1C clears irq");
         end
@@ -18,7 +18,7 @@
         trial = "empty start";
         start(32'h8000_0100, 32'h8000_1000, 0, 0);
         await_stop(2, 0, 0);
-        check(irq && beats == 0, "an empty start raises irq and issues no beat");
+        check(irq && reads == 0, "an empty start raises irq and issues no beat");
         write_word(IRQ_ENABLE, 0);
         check(!irq, "IRQ_ENABLE masks irq");
         expect_word(IRQ_PENDING, 1);
@@ -29,7 +29,7 @@
         fill(32'h8000_0100, 4, 0, 32);
         wait_cycles = 20;
         start(32'h8000_0100, 32'h8000_1000, 4, 0);
-        wait (beats == 17);
+        wait (reads == 14);
         for (int offset = SOURCE; offset <= AXES; offset += 4) begin
             if (offset <= COUNT || offset >= RAY) begin
                 read_word(offset, value);
@@ -45,7 +45,7 @@
         expect_word(CONTROL, 0);
         expect_word(STATUS, 1);
         await_stop(0, 2, 2);
-        check(beats == 30, "a stop finishes the record in flight");
+        check(reads == 24 && writes == 6, "a stop finishes the record being read and starts no other");
         write_word(CONTROL, 1);
         await_stop(2, 4, 0);
         check_boxes(32'h8000_0100, 32'h8000_1000, 4);

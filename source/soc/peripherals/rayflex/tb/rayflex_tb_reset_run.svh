@@ -7,14 +7,14 @@
             write_random_ray(1000.0);
             fill(32'h8000_0100, 2, 0, 32);
             wait_cycles = 20;
-            start(32'h8000_0100, 32'h8000_1000, 2, 0);
+            start(32'h8000_0100, 32'h8000_1000, place == 1 ? 1 : 2, 0);
             case (place)
                 0: begin
-                    wait (beats == 3);
+                    wait (reads == 3);
                 end
 
                 1: begin
-                    wait (beats == 12);
+                    wait (reads == 12);
                     repeat (5) begin
                         @(negedge clk);
                     end
