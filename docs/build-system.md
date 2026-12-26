@@ -106,7 +106,8 @@ whose manifest omits `integration.tile_array`, such as `direct` in
 
 `check` checks whether the parts in your configuration can be connected. For
 example, it rejects a core and fabric with different bus interfaces, a peripheral
-outside its region, or a system route with the wrong width or clock domain. It
+outside its region, a core that cannot run the selected boot service, or a system
+route with the wrong width or clock domain. It
 checks source paths and prepares the generated RTL and software headers used by
 builds. Expect `PASS check:` and the generated-input directory. Build actions
 perform these checks automatically; `check` stops after this preparation. Use
