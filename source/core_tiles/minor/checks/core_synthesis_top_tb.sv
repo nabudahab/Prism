@@ -9,8 +9,9 @@
 `include "coherent_bus_if.vh"
 
 // Core-scope gate-level bench for Minor: core_synthesis_top (RTL, or the
-// netlist that replaces it) wired to this tile's RTL icache and dcache as in
-// core_tile, with gate_level_memory behind the caches and interrupts held low.
+// netlist that replaces it) wired to this tile's RTL icache and dcache, which
+// answer it with blocking responses, with gate_level_memory behind the caches and
+// interrupts held low.
 // The cache coherence inputs tie to zero for this private memory fixture.
 // +IMAGE supplies the program at RAM_BASE; inactive request payloads trace as zero.
 // Compares enabled requests, controls and final backing RAM with the netlist.

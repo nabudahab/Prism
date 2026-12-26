@@ -344,6 +344,7 @@ module branch_predictor #(
     assign younger_exist = own_id != next_id_m1;
     assign btb_write = squash && squash_taken && !outcome.is_return;
 
+    // always_comb for the reason given at held_records.
     always_comb begin : younger_distance
         younger_from = from_head(own_id + 1'b1);
     end
