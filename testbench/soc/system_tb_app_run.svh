@@ -28,10 +28,8 @@
             end
 
             n_rst = 1;
-            // The hart leaves reset on this edge. The bus serves this write in
-            // order, before any application access.
-            wait (system_tb.app.dut.cpu_n_rst);
-            @(negedge clk);
+            // Hold the write from reset release. The system bus grants test_port
+            // before the harts, and the ROM runs before the application.
             debug_bus.operation = memory_bus_pkg::MEMORY_WRITE;
             debug_bus.address = BOOT_UART_BASE + 32'd8;
             debug_bus.write_data = {32'(BIT_CLOCKS), 32'b0}; // DIVIDER is the upper word, offset 0x0c.
@@ -42,7 +40,7 @@
             end while (!debug_bus.complete);
             assert (!debug_bus.error)
                 else begin
-                    $fatal(1, "UART DIVIDER write at %h", BOOT_UART_BASE + 32'd12);
+                    $fatal(1, "UART DIVIDER write rejected at %h", BOOT_UART_BASE + 32'd12);
                 end
             @(negedge clk);
             debug_bus.valid = 1'b0;
