@@ -455,9 +455,10 @@ The waveform also holds the wait cycles and interrupts that the solver chose, an
 
 ### What a proof leaves to simulation
 
-- Whatever needs more cycles than the proof covers. A check passes when its case cannot happen in time. On Base, a trap handler starts in time and an interrupt handler does not. On SERV, a right shift by more than 8 places does not finish in time.
+- Whatever needs more cycles than the proof covers. A check passes when its case cannot happen in time. On Base, a trap handler starts in time and an interrupt handler does not. On SERV, a load, store, branch, jump, shift or compare fills the time alone, so no check reads a register that one of them wrote or the memory that a store changed. A right shift by more than 8 places does not finish in time.
 - The results of instructions without a model: the A extension, CSR instructions, FENCE, FENCE.I, ECALL, EBREAK, MRET, WFI and illegal encodings other than zero. The programs contain them, so every other instruction is checked before and after them.
-- What a trap or interrupt writes to CSRs, such as its cause and return address, and the addresses that traps, interrupts and MRET jump to.
+- Whether and when the core takes an interrupt, what a trap or interrupt writes to CSRs, such as its cause and return address, and the addresses that traps, interrupts and MRET jump to.
+- The address of the first instruction after reset.
 - Bus errors: every fabric beat succeeds.
 - Caches, coherence and memory ordering between harts: the supplied proofs use tiles without caches.
 - Multiplier and divider arithmetic. The proof replaces both units with [stand-ins](../source/core_tiles/base/checks/stand_ins) that keep their handshakes and compute simpler functions; `multiplier_tb` and `divider_tb` check the arithmetic.
