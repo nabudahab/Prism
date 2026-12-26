@@ -19,7 +19,7 @@ from scripts.build import cache_analysis, performance
 from scripts.build.software import boot_service, runtime_profile
 from scripts.firmware import build, word_image
 from scripts.uart_upload import load_image
-from scripts.build.artifacts import compile_model, compiler_flags, execute as run_command, session, verilator_jobs
+from scripts.build.artifacts import MODEL_WARNINGS, compile_model, compiler_flags, execute as run_command, session, verilator_jobs
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -189,7 +189,7 @@ def simulate(layout, app, output, *, expect=None, timeout_ms=100, record=None,
                         'rx_trigger': rx_trigger, 'rx_byte': rx_byte}
         probe_flags, probe_inputs = cache_analysis.probe(layout, output, cache_opt)
         command = [os.environ.get('VERILATOR', 'verilator'), '--binary', '--timing', '--assert',
-                   '-Wno-fatal', '-Wno-WIDTH', '--build-jobs', str(verilator_jobs()), *compiler_flags(),
+                   *MODEL_WARNINGS, '-Wno-WIDTH', '--build-jobs', str(verilator_jobs()), *compiler_flags(),
                    *layout.verilator_flags(), *probe_flags,
                    '-I' + str(output),
                    '-I' + str(ROOT / 'verification'), '-I' + str(ROOT / 'testbench/soc'),

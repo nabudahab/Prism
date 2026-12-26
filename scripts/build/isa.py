@@ -308,7 +308,11 @@ def resolve(core, component_root, include_dirs):
     requested = core.get('isa', march)
     capabilities.update(native_extensions=native, custom_extensions=custom,
                         compiler_march=requested, native_march=march, retirement_lanes=lanes)
-    compiler = validate_compiler(capabilities, requested, capabilities.get('compiler_abi'))
+    try:
+        compiler = validate_compiler(capabilities, requested, capabilities.get('compiler_abi'))
+    except ValueError as error:
+        raise ValueError(f'{core["name"]}: isa = "{requested}": {error}. '
+                         f'See the extension parameters in {package}') from error
     capabilities['compiler_abi'] = compiler['abi']
     if reservation is not None:
         capabilities['reservation_bytes'] = reservation

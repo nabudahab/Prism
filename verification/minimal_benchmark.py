@@ -24,7 +24,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.build import cache_analysis, isa, performance
-from scripts.build.artifacts import compiler_flags, execute, store, verilator_environment, verilator_jobs
+from scripts.build.artifacts import MODEL_WARNINGS, compiler_flags, execute, store, verilator_environment, verilator_jobs
 from program_io import build_fingerprint, benchmark_programs
 
 # A local header imports the shared workload ABI and replaces its marker
@@ -156,7 +156,7 @@ def build_model(layout, out, ram_latency=1, *, profile=False, cache_opt=False):
                 '--binary',
                 '--timing',
                 '--assert',
-                '-Wno-fatal',
+                *MODEL_WARNINGS,
                 '-Wno-WIDTH',
                 '--timescale-override',  # 1 ns units and 1 ps precision
                 '1ns/1ps',
