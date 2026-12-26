@@ -20,7 +20,7 @@
 //
 // mstatus and mie are rings of the bits they implement. The clock of such a bit
 // moves the ring by one place, so the bit leaves, its new value enters and a pass
-// restores the order. mie_ring is out of order during the pass, when nothing uses
+// restores the order. During the pass the ring is out of order, and nothing uses
 // the interrupt outputs.
 //
 // mcycle and minstret circulate through W-bit shift registers, one rotation per
@@ -122,7 +122,9 @@ module serv_csr_file #(
     logic minstret_carry;
     logic minstret_carry_out;
     logic retired; // an instruction that minstret counts has ended
-    logic retired_once; // retirements since the last rotation began, at most two
+    // Retirements since the last rotation began. They are at most two, because an
+    // instruction takes more than 32/W clocks, half a rotation.
+    logic retired_once;
     logic retired_twice;
 
     logic [31:0] mwberr;
