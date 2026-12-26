@@ -170,7 +170,7 @@ module core_synthesis_top_tb;
             bus.data_wait, bus.data_error, bus.data_read_data})
     );
 
-    gate_level_harness #(.WIDTH(OBSERVED_W)) harness (
+    gate_level_harness #(.WIDTH(OBSERVED_W), .RETIRED_W(RETIRED_W)) harness (
         .clk(clk),
         .peripheral_clk(peripheral_clk),
         .n_rst(n_rst),

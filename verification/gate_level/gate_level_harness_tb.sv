@@ -4,6 +4,7 @@
 // and delayed-reset counters. A 50-ns transport delay models reset routing
 // longer than either tested clock period. Checks that the loader can clock
 // RAM during reset and both clocks wait for reset distribution on release.
+// The low observed bit stands for the retirement records; +RECORD sets it.
 // Run: PYTHONPATH=.:verification python3 -m unittest tests.test_gate_level.ResetTests
 module gate_level_harness_tb;
     logic clk;
@@ -15,12 +16,15 @@ module gate_level_harness_tb;
     bit load_done;
     logic [3:0] reference_count;
     logic [3:0] delayed_count;
+    bit record;
 
-    gate_level_harness #(.LOAD_IMAGE(1)) harness (
+    initial record = $test$plusargs("RECORD");
+
+    gate_level_harness #(.WIDTH(2), .RETIRED_W(1), .LOAD_IMAGE(1)) harness (
         .clk(clk),
         .peripheral_clk(peripheral_clk),
         .n_rst(n_rst),
-        .observed(1'b0),
+        .observed({1'b1, record}),
         .halted(1'b0),
         .load_done(load_done),
         .load_ready(load_ready),

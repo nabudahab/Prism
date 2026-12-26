@@ -339,7 +339,7 @@ make gls configs/base.toml BENCH=system_tb CASE=unchecked_memory NETLIST=functio
 
 Expect `PASS system_tb CASE=unchecked_memory` when the traces and every word of final RAM agree, as [What GLS compares](#what-gls-compares) describes, then `Gate-level summary: 1 passed, 0 failed, 0 skipped`.
 The bench loads the program and reads final RAM through the [RAM debug port](interfaces.md#physical-ram-debug-port), so a program change reuses the SoC netlist.
-`system_tb/unchecked_memory/REPORT.md` in the printed output directory gives the compared cycles and any failure.
+`system_tb/unchecked_memory/REPORT.md` in the printed output directory gives the compared cycles, whether retirement records were compared and any failure.
 GLS keeps the exported netlist and timing data compressed. If those files go missing
 or change, GLS exports them again from the matching checkpoint.
 
@@ -358,6 +358,7 @@ Each gate-level bench records a trace of the signals below on every CPU cycle. P
 | Core, `core_synthesis_top_tb` | The core's memory requests and controls while enabled, and any retirement records that the core keeps in synthesis |
 
 The supplied cores leave retirement records out of synthesis, so GLS compares their netlists without them.
+GLS then misses a wrong register value that the program overwrites before it reaches a traced signal or RAM. To check a result, have your program store it to RAM.
 
 Prism compares the traces and RAM images one hexadecimal digit at a time. A digit that is `x` or `z` in the RTL run matches any netlist value; an unknown netlist digit where the RTL value is known is a mismatch.
 Peripheral outputs run on the peripheral clock, so they are compared as a sequence of values: the same initial value, the same values in the same order and the same number of changes. The first change can come at any cycle offset, and each later change can shift from the previous offset by up to four CPU cycles. Every other traced signal must match on every cycle.
