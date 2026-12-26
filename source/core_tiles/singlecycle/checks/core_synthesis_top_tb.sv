@@ -137,6 +137,17 @@ module core_synthesis_top_tb #(
     assign data.write_data = data_write_data;
     assign data.size = core_uarch_pkg::access_size_t'(data_size);
 
+    // Singlecycle waits for each fetch and each access, so the caches answer
+    // one request at a time.
+    assign fetch.defer_ready = 1'b0;
+    assign data.defer_ready = 1'b0;
+    assign data.access_id = '0;
+    assign data.next_enable = 1'b0;
+    assign data.next_write = 1'b0;
+    assign data.next_address = '0;
+    assign data.next_size = core_uarch_pkg::access_size_t'('0);
+    assign data.next_write_data = '0;
+
     `PRISM_ICACHE_MODULE instruction_cache(clk, n_rst, fetch, bus);
     `PRISM_DCACHE_MODULE data_cache(clk, n_rst, data, bus, coherent);
 
