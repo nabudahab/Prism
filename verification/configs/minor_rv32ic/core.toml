@@ -1,0 +1,3 @@
+# Minor without M, so its unit pool has no multiplier or divider.
+extends = "../../../source/core_tiles/minor/core.toml"
+isa = "rv32ic_zicsr_zifencei"

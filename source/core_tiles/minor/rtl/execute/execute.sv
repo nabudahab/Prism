@@ -2336,9 +2336,9 @@ module execute
     } issue_plan_t;
 
     localparam bit FAST_STORED_RESERVE = DECOUPLED_RESERVE && (ISSUE_LIMIT == 2) &&
-        (INT_UNITS == 2) && (MUL_UNITS == 1) && (FU_MEM_INDEX - FU_FIRST_DIV == 1);
+        (INT_UNITS == 2) && (MUL_UNIT_COUNT == 1) && (FU_MEM_INDEX - FU_FIRST_DIV == 1);
     localparam bit FAST_UNIT_MAP = (ISSUE_LIMIT == 2) && (INT_UNITS == 2) &&
-        (MUL_UNITS == 1) && (FU_MEM_INDEX - FU_FIRST_DIV == 1);
+        (MUL_UNIT_COUNT == 1) && (FU_MEM_INDEX - FU_FIRST_DIV == 1);
     logic issue_enabled_normal; // issue_enabled without interrupt_take (severed from memory_idle)
     logic issue_enabled; // whatever commit does
     issue_facts_t [ISSUE_LIMIT-1:0] facts;
@@ -2963,7 +2963,7 @@ module execute
                 end
 
                 FU_MUL: begin
-                    if (MUL_UNITS > 0) begin
+                    if (MUL_UNIT_COUNT > 0) begin
                         cand0_unit = fu_index_t'(FU_FIRST_DIV - 1);
                         for (int unit = FU_FIRST_DIV - 1; unit >= FU_FIRST_MUL; unit--) begin
                             if (unit == FU_FIRST_DIV - 1 || unit_free_now[unit]) begin
@@ -3251,7 +3251,7 @@ module execute
             else if (unit == 1 && INT_UNITS == 2) begin
                 operands_from = int1_bank;
             end
-            else if (unit == FU_FIRST_MUL && MUL_UNITS == 1) begin
+            else if (unit == FU_FIRST_MUL && MUL_UNIT_COUNT == 1) begin
                 operands_from = mul_bank;
             end
             else if (unit == FU_FIRST_DIV && (FU_MEM_INDEX - FU_FIRST_DIV == 1)) begin

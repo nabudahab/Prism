@@ -1,0 +1,4 @@
+# Key reference: docs/manifests.md.
+extends = "../../configs/minor.toml"
+name = "minor_rv32ic"
+tile = "minor_rv32ic/tile.toml"

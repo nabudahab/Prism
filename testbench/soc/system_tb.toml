@@ -926,6 +926,22 @@ name = "app"
 source = "../../verification/programs/base/traps/instruction_misaligned.asm"
 defines = ["PRISM_TRAP_RAW=1"]
 
+# A compiled program on a core that builds no multiplier or divider.
+[[cases]]
+name = "program_no_multiply"
+covers = ["tile"]
+case = "program"
+max_cycles = 2000000
+[cases.when]
+max_harts = 1
+retirement_stream = true
+extensions = ["i", "zifencei"]
+absent_extensions = ["m"]
+[[cases.programs]]
+name = "app"
+kind = "ram"
+source = "../../verification/programs/store_queue.c"
+
 [[cases]]
 name = "multihart_memory"
 covers = ["tile", "fabric", "ram"]

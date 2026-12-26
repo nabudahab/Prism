@@ -1,0 +1,4 @@
+name = "minor_rv32ic"
+core = "core.toml"
+instruction_cache = "../../../source/caches/instruction/component.toml"
+data_cache = "../../../source/caches/probed_data/component.toml"
