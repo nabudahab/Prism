@@ -13,10 +13,11 @@
 // instruction does not write. A trap has such a pass too, marked by trap_access,
 // which writes mcause.
 //
-// boundary is high for one cycle after each instruction or trap. trapped tells
-// which one ended; mret, writes and address describe an ended instruction. The
-// interrupt inputs are sampled at a boundary, and on every edge while sleeping,
-// so pending interrupts and cause hold still between boundaries.
+// requesting is high while SERV waits for an instruction, and boundary in its first
+// cycle. trapped tells whether a trap or an instruction ended; mret, writes and
+// address describe an ended instruction. The interrupt inputs are sampled while an
+// instruction executes and while sleeping, until one is due. They hold from the
+// request to the end of a trap, so that cause names the interrupt that SERV took.
 //
 // mstatus and mie are rings of the bits they implement. The clock of such a bit
 // moves the ring by one place, so the bit leaves, its new value enters and a pass
@@ -26,7 +27,8 @@
 // mcycle and minstret circulate through W-bit shift registers, one rotation per
 // 64/W clocks. Each rotation adds the clocks and retirements of one rotation.
 // aligned is low until an instruction that SERV receives in this cycle reads its
-// counter from the first bit of a rotation, so the value is exact.
+// counter from the first bit of a rotation, so the value is exact. An access to
+// mcountinhibit waits for the same clock, so mcycle counts or skips whole rotations.
 //
 // MWBERR (0x7c0) records D-cache write-back failures: [31:2] LINE, the first
 // lost line's address; [1] OVERFLOW, another line was lost while VALID was
@@ -56,14 +58,16 @@ module serv_csr_file #(
     input logic trap_access,
     output logic [W-1:0] read_bits, // meaningful with selected
     input logic [W-1:0] write_bits,
+    input logic requesting,
     input logic boundary,
     input logic trapped,
     input logic mret,
     input logic sleeping,
+    input logic interrupted, // the trap in progress is an interrupt
     input logic [3:0] exception, // mcause code of a trap that is not an interrupt
     output logic [31:0] cause, // mcause of the trap in progress
     output logic wakeup, // a locally enabled interrupt is pending, whatever MIE holds
-    output logic interrupt, // wakeup with global MIE set
+    output logic interrupt_ready, // wakeup with global MIE set; meaningful at a boundary and while sleeping
     output logic any_enabled // mie is nonzero
 );
     import riscv_pkg::*;
@@ -77,7 +81,7 @@ module serv_csr_file #(
 
     logic [1:0] mstatus_ring; // MPIE, MIE
     logic [3:0] mie_ring; // write-back error, external, timer, software
-    logic software_sample; // interrupt levels at the last boundary
+    logic software_sample; // sampled interrupt levels
     logic timer_sample;
     logic external_sample;
     logic writeback_sample;
@@ -87,6 +91,7 @@ module serv_csr_file #(
     logic writeback_pending;
     logic [4:0] code; // exception code of cause
     logic cycle_inhibit; // mcountinhibit.CY
+    logic cycle_counting; // The rotation in progress adds its clocks to mcycle.
     logic instret_inhibit; // mcountinhibit.IR
     logic instret_inhibited; // IR before the instruction in progress
 
@@ -151,12 +156,13 @@ module serv_csr_file #(
     assign external_pending = external_sample && mie_ring[2];
     assign writeback_pending = writeback_sample && mie_ring[3];
     assign wakeup = software_pending || timer_pending || external_pending || writeback_pending;
-    assign interrupt = wakeup && mstatus_ring[0];
+    // The ring still holds the state before a trap or MRET at the boundary that ends it.
+    assign interrupt_ready = wakeup && !trapped && mstatus_ring[mret];
     assign any_enabled = mie_ring != 0;
 
     // Among pending enabled interrupts: write-back error, external, software, then timer.
     always_comb begin
-        if (!interrupt) begin
+        if (!interrupted) begin
             code = 5'(exception);
         end
         else if (writeback_pending) begin
@@ -172,7 +178,7 @@ module serv_csr_file #(
             code = 5'(IRQ_TIMER);
         end
     end
-    assign cause = {interrupt, 26'b0, code};
+    assign cause = {interrupted, 26'b0, code};
 
     // Every address that this tile implements; the others are illegal.
     always_comb begin : address_decode
@@ -261,7 +267,7 @@ module serv_csr_file #(
 
     // The high half of a counter also waits for the rotation that adds the last
     // retirement, because that one can carry into it.
-    assign aligned = !(selected && counter_selected) || (address[7] ?
+    assign aligned = !(selected && (counter_selected || inhibit_selected)) || (address[7] ?
         phase == PHASE_W'(PHASES / 2 - ACCESS_LEAD) && !retired_once : phase == PHASE_W'(PHASES - ACCESS_LEAD));
 
     // mcycle gains PHASES on each rotation, which is a one at bit log2(PHASES).
@@ -277,6 +283,7 @@ module serv_csr_file #(
         if (!n_rst) begin
             phase <= '0;
             counters_valid <= 1'b0;
+            cycle_counting <= 1'b1;
             mcycle_carry <= 1'b0;
             minstret_carry <= 1'b0;
             retired_once <= 1'b0;
@@ -284,12 +291,13 @@ module serv_csr_file #(
         end
         else begin
             phase <= phase + PHASE_W'(1);
-            mcycle_carry <= mcycle_carry_out || (phase == PHASE_W'(PHASE_W / W - 1) && !cycle_inhibit);
+            mcycle_carry <= mcycle_carry_out || (phase == PHASE_W'(PHASE_W / W - 1) && cycle_counting);
             minstret_carry <= minstret_carry_out;
             retired_once <= retired_once || retired;
             retired_twice <= (retired_twice && phase != '0) || (retired_once && retired);
             if (phase == '1) begin
                 counters_valid <= 1'b1;
+                cycle_counting <= !cycle_inhibit;
                 mcycle_carry <= 1'b0;
                 minstret_carry <= retired_once;
                 retired_once <= retired;
@@ -306,7 +314,7 @@ module serv_csr_file #(
     end
 
     assign cause_bits = place(0, code[0]) | place(1, code[1]) | place(2, code[2]) | place(3, code[3]) |
-        place(4, code[4]) | place(31, interrupt);
+        place(4, code[4]) | place(31, interrupted);
 
     always_ff @(posedge clk) begin : cause_rotation
         if (trap_access || (access && mcause_selected)) begin
@@ -376,7 +384,7 @@ module serv_csr_file #(
             mcause_valid <= 1'b0;
         end
         else begin
-            if (boundary || sleeping) begin
+            if (sleeping ? !wakeup : !requesting && !trapped) begin
                 software_sample <= soft_irq;
                 timer_sample <= timer_irq;
                 external_sample <= external_irq;

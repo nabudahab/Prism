@@ -46,7 +46,8 @@
 
             wait_record(9, entry);
             assert (entry.trap && entry.cause == cause && entry.pc == BASE + 32'h20 && entry.pc_after == HANDLER &&
-                entry.instruction == recorded && !entry.rd_write && !entry.memory_completed)
+                entry.instruction == recorded && !entry.rd_write && !entry.memory_completed &&
+                (recorded != 0 || (entry.rs1_value == 0 && entry.rs2_value == 0)))
             else begin
                 $fatal(1, "%s: record trap=%b cause=%0d pc=%08x after=%08x instruction=%08x", name, entry.trap,
                     entry.cause, entry.pc, entry.pc_after, entry.instruction);

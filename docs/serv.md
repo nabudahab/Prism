@@ -35,7 +35,8 @@ tile = "../source/core_tiles/serv/tile.toml"
 ```
 
 The supplied SERV tile uses [uncached transports](glossary.md) for both channels. SERV holds
-each request until it completes, so its tile runs them without storage for a waiting request. Run:
+each request until it completes, so its tile uses their
+[direct connection](interfaces.md#direct-connection), which stores no waiting request. Run:
 
 ```sh
 make check configs/base.toml
@@ -117,15 +118,20 @@ instruction first and supplies the rest of the machine-mode behavior,
 - `mtvec` is direct: its MODE field reads zero, and every trap enters at BASE.
 - WFI waits for a locally enabled interrupt, independently of global MIE.
 - FENCE waits for the data cache to clean. FENCE.I also invalidates the instruction cache.
-- Every instruction takes one clock more than on SERV alone with the same memory, because
-  a register holds the fetched instruction while Prism decodes it. With a data cache, a
-  load or store takes one more, for the cache's lookup. FENCE makes two passes, as a load does.
-- `mcycle` advances in steps of 64 / `DATAPATH_BITS` clocks. An instruction that reads or
-  writes a counter waits for the next step, so the difference between two reads is exact.
-  Setting or clearing CY in `mcountinhibit` takes effect at a step.
-  `minstret` counts each instruction as on Singlecycle.
+- An ordinary instruction takes one clock more than on SERV alone with the same memory,
+  because a register holds the fetched instruction while Prism decodes it. With a data
+  cache, a load or store takes one more, for the [probe](../source/contracts/interfaces/dcache_if.vh)
+  that precedes each access. An instruction that accesses a counter or `mcountinhibit` also
+  waits for the counter's next step. FENCE and FENCE.I make two passes, as a load does, and
+  wait for the caches.
+- `mcycle` advances in steps of 64 / `DATAPATH_BITS` clocks. Because every access to it or
+  to `mcountinhibit` falls on a step, a difference between two reads is the exact number of
+  clocks between them with CY clear. `minstret` counts each instruction as on Singlecycle.
 - `MWBERR` records [lost write-backs](memory.md#memory-errors).
 - The integer registers, `mtvec`, `mscratch`, `mepc` and `mtval` share one RAM
   and keep their values across reset.
+- For a 100 MHz tile clock on the Nexys Video, keep the default
+  [`GOAL=fmax`](build-system.md#synthesis-goal-and-effort). `GOAL=area` makes the tile
+  smaller and misses that clock.
 - With `DATAPATH_BITS = 1`, clock hart 0's tile at 16 MHz or more. The boot service on a
   slower one falls behind the [serial upload](uart_upload.md#serial-settings).

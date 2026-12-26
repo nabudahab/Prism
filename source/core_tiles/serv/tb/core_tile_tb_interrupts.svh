@@ -1,7 +1,9 @@
 // Interrupt entry around delayed fetches and data accesses. Checks that the instruction
-// in progress completes once, that the handler returns to the following one, the
-// external, software, timer priority, WFI wakeup with global MIE clear, mip,
-// and CSRRW, CSRRS and CSRRC on mie.
+// in progress completes once, that the handler returns to the following one, that an
+// interrupt pending at the end of an instruction, a CSR write that enables it, an MRET
+// or a WFI is taken without a fetch of the next instruction, that a fetch in progress
+// is held to its end, the external, software, timer priority, WFI wakeup with global
+// MIE clear, mip, and CSRRW, CSRRS and CSRRC on mie.
 // Run: make sim source/core_tiles/serv/core.toml BENCH=core_tile_tb CASE=directed
 
         localparam logic [31:0] HANDLER = BASE + 32'h200;
@@ -9,6 +11,14 @@
         localparam logic [31:0] HART_ID = 7;
         `include "core_tile_tb_environment.svh"
         datapath_report_pkg::retirement_t entry;
+        logic [31:0] unfetched = '0; // No fetch may ask for this word; zero turns the check off.
+
+        always @(posedge clk) begin
+            assert (!(n_rst && unfetched != 0 && dut.fetch.read_enable && dut.fetch.address == unfetched))
+            else begin
+                $fatal(1, "An interrupt waited for the fetch at %08x", unfetched);
+            end
+        end
 
         // Six instructions set mtvec, mie to enables and mstatus.MIE to global.
         task automatic start(input logic [11:0] enables, input bit global_enable);
@@ -31,11 +41,12 @@
         task automatic expect_interrupt(input string name, input logic [31:0] cause);
             wait_record(8, entry);
             assert (entry.trap && entry.cause == cause && entry.pc == BASE + 32'h1c && entry.pc_after == HANDLER &&
-                entry.instruction == 0)
+                entry.instruction == 0 && entry.rs1_value == 0 && entry.rs2_value == 0)
             else begin
-                $fatal(1, "%s: trap=%b cause=%08x pc=%08x after=%08x", name, entry.trap, entry.cause, entry.pc,
-                    entry.pc_after);
+                $fatal(1, "%s: trap=%b cause=%08x pc=%08x after=%08x operands=%08x,%08x", name, entry.trap, entry.cause,
+                    entry.pc, entry.pc_after, entry.rs1_value, entry.rs2_value);
             end
+            unfetched = '0;
             soft_irq = 1'b0;
             timer_irq = 1'b0;
             external_irq = 1'b0;
@@ -62,6 +73,7 @@
                 @(negedge clk);
             end
             soft_irq = 1'b1;
+            unfetched = BASE + 32'h1c;
             expect_interrupt("software interrupt during a load", 32'h80000003);
             assert (records[6].rd_value == 32'hdeadbeef)
             else begin
@@ -117,7 +129,53 @@
             soft_irq = 1'b1;
             timer_irq = 1'b1;
             external_irq = 1'b1;
+            unfetched = BASE + 32'h1c;
             expect_interrupt("external interrupt first, from WFI", 32'h8000000b);
+
+            // The instruction at word index 6 enables the pending interrupt.
+            start(12'h008, 1'b0);
+            memory[6] = 32'h30046073; // csrrsi x0, mstatus, 8
+            soft_irq = 1'b1;
+            unfetched = BASE + 32'h1c;
+            n_rst = 1'b1;
+            expect_interrupt("software interrupt after mstatus.MIE", 32'h80000003);
+
+            start(12'h000, 1'b1);
+            memory[6] = 32'h30446073; // csrrsi x0, mie, 8
+            soft_irq = 1'b1;
+            unfetched = BASE + 32'h1c;
+            n_rst = 1'b1;
+            expect_interrupt("software interrupt after mie.MSIE", 32'h80000003);
+
+            start(12'h008, 1'b0);
+            memory[4] = 32'h30419073; // csrrw x0, mie, x3
+            memory[5] = 32'h30045073; // csrrwi x0, mstatus, 8 leaves MPIE clear.
+            memory[6] = 32'h00000013; // addi x0, x0, 0
+            n_rst = 1'b1;
+            wait_record(7, entry);
+            soft_irq = 1'b1;
+            // The fetch at word index 7 has started, so that instruction completes first.
+            wait_record(9, entry);
+            assert (!records[7].trap && records[7].pc == BASE + 32'h1c && entry.trap && entry.pc == BASE + 32'h20)
+            else begin
+                $fatal(1, "An interrupt during a fetch: trap=%b pc=%08x", entry.trap, entry.pc);
+            end
+
+            // The handler leaves the interrupt pending, so MRET takes it again at once.
+            start(12'h008, 1'b1);
+            memory[6] = 32'h4000a203; // lw x4, 0x400(x1)
+            n_rst = 1'b1;
+            wait (dut.data.read_enable);
+            @(negedge clk);
+            soft_irq = 1'b1;
+            unfetched = BASE + 32'h1c;
+            wait_record(11, entry);
+            assert (records[9].pc == BASE + 32'h204 && entry.trap && entry.cause == 32'h80000003 &&
+                entry.pc == BASE + 32'h1c)
+            else begin
+                $fatal(1, "A pending interrupt after MRET: trap=%b pc=%08x", entry.trap, entry.pc);
+            end
+            unfetched = '0;
 
             // With global MIE clear, WFI wakes and execution continues without a trap.
             start(12'h080, 1'b0);

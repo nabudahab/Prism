@@ -17,8 +17,9 @@
 // interrupt and no access faults. This module supplies the rest at SERV's own
 // ports; only the retirement records read its internal signals:
 // - Instructions: each one is held in a register, decoded here and passed to SERV
-//   with at most a few bits changed. An interrupt, a failed fetch or an illegal
-//   encoding becomes an EBREAK or ECALL, which SERV traps on without executing.
+//   with at most a few bits changed. A failed fetch or an illegal encoding becomes
+//   an EBREAK, which SERV traps on without executing. An interrupt is an ECALL that
+//   takes the place of the next fetch.
 //   A CSR that serv_csr_file.sv holds is renamed to one that SERV keeps in its
 //   register file, so SERV does the read, the update and the write.
 // - Register file: SERV reads and writes each register as a stream, W bits per
@@ -104,8 +105,10 @@ module serv_hart #(
     logic csr_native;
     logic csr_aligned;
     logic [W-1:0] csr_read_bits;
-    logic interrupt;
     logic wakeup;
+    logic interrupt_ready; // An interrupt is due if SERV has ended an instruction.
+    logic interrupt; // SERV receives an interrupt on this edge instead of a fetch.
+    logic interrupted; // The last instruction that SERV received was an interrupt.
     logic any_enabled;
     logic replaced; // SERV receives an EBREAK or ECALL in place of the instruction.
     logic trapped; // SERV is in a trap, or has ended one at a boundary.
@@ -162,9 +165,9 @@ module serv_hart #(
         .selected(csr_emulated), .writes(csr_writes), .aligned(csr_aligned),
         .slot(slot), .access(csr_access), .trap_access(write_enable1 && trapped),
         .read_bits(csr_read_bits), .write_bits(write_stream1),
-        .boundary(boundary), .trapped(trapped), .mret(privileged && instruction[29]), .sleeping(sleeping),
-        .exception(exception), .cause(cause),
-        .wakeup(wakeup), .interrupt(interrupt), .any_enabled(any_enabled)
+        .requesting(cpu_request), .boundary(boundary), .trapped(trapped), .mret(privileged && instruction[29]),
+        .sleeping(sleeping), .interrupted(interrupted), .exception(exception), .cause(cause),
+        .wakeup(wakeup), .interrupt_ready(interrupt_ready), .any_enabled(any_enabled)
     );
 
     // Decode of the held instruction.
@@ -255,9 +258,12 @@ module serv_hart #(
         end
     end
 
-    assign cpu_ack = (held && csr_aligned) || (data_failed && data_request);
+    // An interrupt is due only where no lookup has started for this request, so a
+    // lookup that waits is held until it completes.
     assign boundary = cpu_request && !request_seen;
-    assign instruction_read = cpu_request && !held && !sleeping;
+    assign interrupt = interrupt_ready && (boundary || (cpu_request && sleeping));
+    assign cpu_ack = interrupt || (held && csr_aligned) || (data_failed && data_request);
+    assign instruction_read = cpu_request && !held && !sleeping && !interrupt;
 
     assign data_active = data_request && !data_failed;
     assign data_fence_i = instruction[12] && !instruction[6] && !instruction[4] && instruction[2];
@@ -281,6 +287,7 @@ module serv_hart #(
             fetch_failed <= 1'b0;
             held <= 1'b0;
             sleeping <= 1'b0;
+            interrupted <= 1'b0;
             data_failed <= 1'b1;
             halted <= 1'b0;
         end
@@ -292,7 +299,12 @@ module serv_hart #(
             end
 
             held <= (instruction_read && instruction_ready) || (held && !csr_aligned);
-            // An illegal encoding or failed fetch that looks like WFI traps, which clears sleeping.
+            if (cpu_ack) begin
+                interrupted <= interrupt;
+            end
+
+            // An illegal encoding or failed fetch that looks like WFI traps, which clears
+            // sleeping. So does an interrupt, which leaves the last instruction in place.
             sleeping <= cpu_ack ? privileged && instruction[22] : sleeping && !wakeup && !trapped;
             // The first request after reset or after the trap clears data_failed.
             data_failed <= !cpu_request &&
@@ -337,7 +349,7 @@ module serv_hart #(
     // The address enters bufreg at the top during a load's or store's first pass,
     // so o_dbus_adr repeats it one clock later. The pass shifts one bit more than
     // address_bits holds. The trap's pass shifts the address out again.
-    assign trap_value_selected = trapped && !interrupt && !fetch_failed && (data_failed || illegal);
+    assign trap_value_selected = trapped && !interrupted && !fetch_failed && (data_failed || illegal);
     assign trap_value = data_failed ? address_bits[W-1:0] : instruction[32'(BEAT_W'(slot - 2)) * W +: W];
 
     always_comb begin : stream_replacement
@@ -502,8 +514,6 @@ module serv_hart #(
         end
         else begin
             retired <= '0;
-            retired.rs1_value <= rs1_value;
-            retired.rs2_value <= rs2_value;
             if (cpu_ack) begin
                 pc <= instruction_address;
                 rd_written <= 1'b0;
@@ -532,7 +542,12 @@ module serv_hart #(
                 retired.valid <= 1'b1;
                 retired.order <= order;
                 retired.pc <= pc;
-                retired.instruction <= trapped && (interrupt || fetch_failed) ? '0 : instruction;
+                if (!(trapped && (interrupted || fetch_failed))) begin
+                    retired.instruction <= instruction;
+                    retired.rs1_value <= rs1_value;
+                    retired.rs2_value <= rs2_value;
+                end
+
                 retired.pc_after <= instruction_address;
                 retired.trap <= trapped;
                 if (trapped) begin

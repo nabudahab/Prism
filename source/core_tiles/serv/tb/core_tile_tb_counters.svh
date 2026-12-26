@@ -2,8 +2,9 @@
 // differences between mcycle reads equal the clocks between those instructions, that
 // minstret counts each retirement once, that a write replaces the writer's own increment,
 // that a retirement carries into minstreth for the next read, that the unprivileged
-// addresses read the same counters, and that each inhibit bit stops its counter. mcause
-// keeps all 32 written bits and reads zero after a second reset.
+// addresses read the same counters, that each inhibit bit stops its counter and that
+// mcycle counts exactly the clocks between two changes of CY. mcause keeps all 32
+// written bits and reads zero after a second reset.
 // Run: make sim source/core_tiles/serv/core.toml BENCH=core_tile_tb CASE=directed
 
         localparam int WORDS = 1024;
@@ -101,6 +102,45 @@
                 assert (values[2] - values[1] == 32'(clocks[2] - clocks[1]))
                 else begin
                     $fatal(1, "mcycle did not resume: %08x, then %08x", values[1], values[2]);
+                end
+
+                // CY is clear for gap instructions, which end at any point of a counter step.
+                for (int gap = 0; gap < 4; gap++) begin
+                    start();
+                    add(csr(RWI, 5'd0, 12'h320, 5'd1)); // csrwi mcountinhibit, 1 (CY)
+                    add(csr(RS, 5'd5, 12'hb00, 5'd0)); // csrr x5, mcycle
+                    add(csr(RWI, 5'd0, 12'h320, 5'd0)); // csrwi mcountinhibit, 0
+                    repeat (gap) begin
+                        add(NOP);
+                    end
+                    add(csr(RWI, 5'd0, 12'h320, 5'd1)); // csrwi mcountinhibit, 1
+                    add(csr(RS, 5'd5, 12'hb00, 5'd0)); // csrr x5, mcycle
+                    add(csr(RWI, 5'd0, 12'h320, 5'd0)); // csrwi mcountinhibit, 0
+                    add(NOP);
+                    add(csr(RS, 5'd5, 12'hb00, 5'd0)); // csrr x5, mcycle
+                    add(NOP);
+                    add(csr(RWI, 5'd0, 12'h320, 5'd1)); // csrwi mcountinhibit, 1
+                    add(csr(RS, 5'd5, 12'hb00, 5'd0)); // csrr x5, mcycle
+                    n_rst = 1'b1;
+                    timestamp(1, clocks[0], values[0]);
+                    timestamp(2, clocks[0], values[3]); // CY clears.
+                    timestamp(3 + gap, clocks[1], values[3]); // CY sets.
+                    timestamp(4 + gap, clocks[2], values[1]);
+                    assert (values[1] - values[0] == 32'(clocks[1] - clocks[0]))
+                    else begin
+                        $fatal(1, "mcycle counted %0d of %0d clocks with CY clear", values[1] - values[0],
+                            clocks[1] - clocks[0]);
+                    end
+                    timestamp(5 + gap, clocks[0], values[3]); // CY clears.
+                    timestamp(7 + gap, clocks[1], values[2]);
+                    timestamp(9 + gap, clocks[2], values[3]); // CY sets.
+                    timestamp(10 + gap, clocks[3], values[3]);
+                    assert (values[2] - values[1] == 32'(clocks[1] - clocks[0]) &&
+                        values[3] - values[2] == 32'(clocks[2] - clocks[1]))
+                    else begin
+                        $fatal(1, "mcycle counted %0d of %0d clocks before a read and %0d of %0d after it",
+                            values[2] - values[1], clocks[1] - clocks[0], values[3] - values[2], clocks[2] - clocks[1]);
+                    end
                 end
 
                 start();
