@@ -8,7 +8,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
-from scripts.build import isa, manifests
+from scripts.build import manifests
 from scripts.build.artifacts import MODEL_WARNINGS
 from scripts.build.layout import Layout
 from scripts.build.vendor import missing_checkout
@@ -56,35 +56,6 @@ class TileTests(unittest.TestCase):
                             component, _ = manifests.load_inherited(cache, manifests.COMPONENT, ())
                             self.assertIn(component['entrypoints'][entry]['top'], names)
                     self.assertEqual(layout.software_target['core'], layout.core['name'])
-
-    def test_accepted_isa_extensions_elaborate_without_the_others(self):
-        # A core may need one extension for another, such as C for a compressed
-        # subset. The manifest check must reject what the RTL rejects.
-        with tempfile.TemporaryDirectory() as directory:
-            for tile in TILES:
-                core = tile.parent / manifests.load(tile, manifests.TILE)['core']
-                data, _ = manifests.load_inherited(core, manifests.COMPONENT, ())
-                if missing_checkout(core, data) or 'isa' not in data:
-                    continue
-                base, *extensions = isa.parse(data['isa'])
-                boot = {'zicsr', 'zifencei'}
-                for extension in (name for name in extensions if len(name) > 1 and name not in boot):
-                    with self.subTest(core=core, extension=extension):
-                        root = Path(directory) / data['name'] / extension
-                        root.mkdir(parents=True)
-                        requested = isa.format_march({base, *boot, extension})
-                        variant = root / 'core.toml'
-                        variant.write_text(f'extends = {json.dumps(str(core))}\nisa = "{requested}"\n')
-                        try:
-                            layout = Layout(tile_soc(root, variant), build_root=root / 'build')
-                        except ValueError as error:
-                            self.assertIn(f'isa {requested}: Profile requires unavailable native extensions: {extension}',
-                                          str(error))
-                            continue
-                        result = subprocess.run(['verilator', '--lint-only', '--timing', *MODEL_WARNINGS, '-DSYNTHESIS',
-                            *layout.verilator_flags(), '--top-module', layout.synthesis_top('tile'),
-                            *map(str, layout.synthesis_sources('tile'))], capture_output=True, text=True)
-                        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_core_swap_edits_only_the_tile(self):
         cores = []

@@ -5,9 +5,9 @@
 // Parameters passed to the pinned Hazard3 CPU and the derived software ISA.
 package core_uarch_pkg;
     // The core manifest supplies one-bit ISA flags. Use signed integer
-    // values for the upstream CPU's untyped parameters. An extension whose
-    // decoder needs another one stays off without it, so ISA_MARCH leaves it out
-    // and make check rejects the request.
+    // values for the upstream CPU's untyped parameters. An extension that
+    // needs another one stays off without it. ISA_MARCH then leaves it out, and
+    // make check rejects a core manifest whose isa requests it.
     parameter int EXTENSION_E = (`PRISM_ISA_E) ? 1 : 0; // 16 integer registers
     parameter int EXTENSION_A = (`PRISM_ISA_A) ? 1 : 0; // atomic memory instructions
     parameter int EXTENSION_C = (`PRISM_ISA_C) ? 1 : 0; // 16-bit instruction encodings
@@ -71,7 +71,7 @@ package core_uarch_pkg;
     parameter int MULH_FAST = 1;
     parameter int FAST_BRANCHCMP = 1;
     parameter int RESET_REGFILE = 1;
-    parameter int BRANCH_PREDICTOR = 1;
+    parameter int BRANCH_PREDICTOR = EXTENSION_ZIFENCEI; // FENCE.I clears its entry
     // mtvec bit 1 reads zero, so MODE is direct (0) or vectored (1).
     parameter logic [31:0] MTVEC_WMASK = 32'hfffffffd;
 

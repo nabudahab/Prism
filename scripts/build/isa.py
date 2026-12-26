@@ -311,7 +311,8 @@ def resolve(core, component_root, include_dirs):
     try:
         compiler = validate_compiler(capabilities, requested, capabilities.get('compiler_abi'))
     except ValueError as error:
-        raise ValueError(f'{package}: isa {requested}: {error}') from error
+        raise ValueError(f'{core["name"]}: isa = "{requested}": {error}. '
+                         f'See the extension parameters in {package}') from error
     capabilities['compiler_abi'] = compiler['abi']
     if reservation is not None:
         capabilities['reservation_bytes'] = reservation
