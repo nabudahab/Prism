@@ -354,8 +354,10 @@ Each gate-level bench records a trace of the signals below on every CPU cycle. P
 | Bench | Traced signals |
 | --- | --- |
 | SoC, `synthesis_top_tb` | `halted`, the RAM word that the debug port reads as it steps through RAM one word per cycle, and every peripheral output port declared by your SoC manifest |
-| Tile, `tile_synthesis_top_tb` | Instruction and data requests with their addresses, write data and masks while enabled, halt and flush, and retirement records |
-| Core, `core_synthesis_top_tb` | The core's memory requests and controls while enabled, and retirement records when the core publishes them |
+| Tile, `tile_synthesis_top_tb` | Instruction and data requests with their addresses, write data and masks while enabled, halt and flush, and any retirement records that the core keeps in synthesis |
+| Core, `core_synthesis_top_tb` | The core's memory requests and controls while enabled, and any retirement records that the core keeps in synthesis |
+
+The supplied cores leave retirement records out of synthesis, so GLS compares their netlists without them.
 
 Prism compares the traces and RAM images one hexadecimal digit at a time. A digit that is `x` or `z` in the RTL run matches any netlist value; an unknown netlist digit where the RTL value is known is a mismatch.
 Peripheral outputs run on the peripheral clock, so they are compared as a sequence of values: the same initial value, the same values in the same order and the same number of changes. The first change can come at any cycle offset, and each later change can shift from the previous offset by up to four CPU cycles. Every other traced signal must match on every cycle.

@@ -24,7 +24,8 @@
 // A failed load or store completes in SERV with its rd write suppressed. The next
 // boundary then traps with the failed instruction's PC.
 //
-// halted latches on a FINISH_ON_WFI simulation stop until reset.
+// halted latches on a FINISH_ON_WFI simulation stop until reset. A build without
+// PRISM_RETIREMENT_RECORDS (datapath_report_pkg.vh) ties report to zero.
 module serv_hart #(
     parameter logic [31:0] RESET_PC = 0,
     parameter logic [31:0] HART_ID = 0
@@ -597,6 +598,7 @@ module serv_hart #(
         .data(data)
     );
 
+`ifdef PRISM_RETIREMENT_RECORDS
     // Retirement records (datapath_report_if.vh). Effects are collected while an
     // instruction runs; the record is published on the edge that ends it.
     datapath_report_pkg::retirement_t retired;
@@ -617,7 +619,6 @@ module serv_hart #(
     // EBREAK of a failed access leaves the operands of the load or store.
     logic [31:0] rs1_value;
     logic [31:0] rs2_value;
-`ifdef PRISM_RETIREMENT_RECORDS
     logic operand_pass;
 
     always_ff @(posedge clk or negedge n_rst) begin : operand_observation
@@ -640,10 +641,6 @@ module serv_hart #(
             end
         end
     end
-`else
-    assign rs1_value = '0;
-    assign rs2_value = '0;
-`endif
 
     always_ff @(posedge clk or negedge n_rst) begin : retirement_observation
         if (!n_rst) begin
@@ -716,4 +713,7 @@ module serv_hart #(
         report.retired = '0;
         report.retired[0] = retired;
     end
+`else
+    assign report.retired = '0;
+`endif
 endmodule
