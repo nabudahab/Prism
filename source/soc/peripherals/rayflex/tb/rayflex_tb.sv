@@ -14,7 +14,7 @@
 // registers: reset values, byte merging, byte-0 effects, illegal accesses.
 // boxes: random box records with and without memory waits, checked for hit, distance and order.
 // triangles: random triangles from both sides, checked for hit and distance fraction.
-// throughput: immediate first read, continuous requests through the last read and consecutive queued results.
+// throughput: immediate first read, read progress during slow writes and consecutive results after the last read.
 // control: refused and empty starts, busy-write protection, stop and restart, irq.
 // stop_timing: a stop in any cycle finishes exactly the records whose first read was on the port.
 // errors: read and write failures on the first and last beat keep the failed record's registers.
@@ -51,6 +51,7 @@ module rayflex_tb;
     // Memory device
     logic [31:0] storage[MEMORY_BYTES / 4];
     int wait_cycles = 0;
+    int write_waits = 0; // extra wait cycles on each result beat
     bit random_waits = 0;
     int age = 0;
     int reads = 0; // read beats completed since the last start
@@ -128,7 +129,15 @@ module rayflex_tb;
     endtask
 
     always_comb begin
-        memory.ready = age >= wait_cycles + (!memory.write && reads % read_beats == read_beats - 1 ? last_read_waits : 0);
+        int waits;
+        waits = wait_cycles;
+        if (memory.write) begin
+            waits += write_waits;
+        end
+        else if (reads % read_beats == read_beats - 1) begin
+            waits += last_read_waits;
+        end
+        memory.ready = age >= waits;
         memory.error = memory.write ? writes == fail_write : reads == fail_read;
         memory.read_data = {storage[(memory.address % MEMORY_BYTES) / 4 + 1], storage[(memory.address % MEMORY_BYTES) / 4]};
     end
@@ -257,6 +266,7 @@ module rayflex_tb;
         fail_read = -1;
         fail_write = -1;
         wait_cycles = 0;
+        write_waits = 0;
         last_read_waits = 0;
         random_waits = 0;
         n_rst = 1;

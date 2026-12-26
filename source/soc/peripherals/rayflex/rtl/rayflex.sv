@@ -264,10 +264,11 @@ module rayflex (
     assign last_read = read_done && !memory.error && read_beat == (triangle ? 4'd4 : 4'd11);
     assign cancel_record = stop && reading && read_beat == 0 && !read_select;
 
-    // A successful final write frees the slot on the same edge that takes
-    // the next result. A failed write leaves later results in the datapath.
+    // Between results, use one beat to advance a pending read. Otherwise
+    // slow writes can delay the last input until all older results are in
+    // RAM. With no read left, refill the slot on the final successful write.
     assign last_write = write_done && !memory.error && result_beat == (triangle ? 2'd1 : 2'd2);
-    assign result_ready = !result_full || last_write;
+    assign result_ready = !result_full || (last_write && (!reading || cancel_record));
     assign issue = record_full && issue_ready;
     assign accept = result_valid && result_ready;
 

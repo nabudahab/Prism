@@ -1,6 +1,7 @@
 // Check the first read after START and continuous port use through the last read
 // at one to eight cycles per beat. Stall the first write to queue a second result,
-// then check that its first beat follows the previous result without a gap.
+// then check for consecutive writes after the last read. Slow writes must
+// also leave enough read bandwidth to overlap the final triangle test.
 // Run: make sim source/soc/peripherals/rayflex/component.toml BENCH=rayflex_tb
 
         reset_case("throughput");
@@ -44,3 +45,16 @@
                 check_boxes(32'h8000_0100, 32'h8000_1000, 2);
             end
         end
+
+        // Four triangles take 20 single-cycle reads and 8 eight-cycle writes.
+        // The earlier writes can cover the last test if its reads make progress.
+        trial = "triangles with slow writes";
+        write_waits = 7;
+        fill(32'h8000_0100, 4, 1, 5);
+        start(32'h8000_0100, 32'h8000_1000, 4, 1);
+        while (writes < run_count * write_beats) begin
+            check(memory.valid, "idle port with slow writes");
+            @(negedge clk);
+        end
+        await_stop(2, 4, 0);
+        check_triangles(32'h8000_0100, 32'h8000_1000, 4);

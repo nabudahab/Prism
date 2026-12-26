@@ -30,9 +30,9 @@ The accelerator reads the next records while it tests and writes earlier ones. R
 writes share one bus master port, which carries one beat of 8 bytes at a time, so a run
 needs at least 15 beats for each box record and 7 for each triangle. Each beat waits for
 the fabric and, in the simulation and the FPGA build below, for a clock crossing.
-That wait sets the sustained rate. When a write stalls long enough for the next
-result to be ready, the accelerator writes the two results back to back. Short runs
-also pay for the time between the last read and the last result becoming available.
+That wait sets the sustained rate. Between results, the accelerator reads another
+beat of input if one is pending. After the last read, it writes queued results
+back to back. A short run can leave the port idle while the last test finishes.
 
 RayFlex is written in [Chisel](https://www.chisel-lang.org), a hardware language that
 compiles to Verilog. The build does this for you. The first command that uses a SoC
@@ -385,6 +385,6 @@ make sim source/soc/peripherals/rayflex/component.toml
 Expect `PASS rayflex_tb`, followed by a `PASS sim` line. The bench compares random boxes and triangles
 with a reference model and checks the registers, errors, stop, restart and reset. It also
 checks that the first read follows the start without a gap, that requests continue
-through the last read and that queued results are written back to back.
+through slow writes and that queued results are written back to back after the last read.
 With [`GENERATE=0`](build-system.md#environment) and no earlier build of RayFlex, the command prints
 `SKIP rayflex_tb` instead.
