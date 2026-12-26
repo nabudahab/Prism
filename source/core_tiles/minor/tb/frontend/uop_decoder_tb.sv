@@ -2,9 +2,8 @@
 `include "pipeline_pkg.vh"
 `include "trap_causes_pkg.vh"
 
-// uop_decoder on its own, under the core's ISA (RV32IMC as supplied). Each
-// encoding is built by a field encoder; the comment beside each call gives its
-// assembly. M encodings are unsupported when the ISA omits M.
+// uop_decoder on its own, under the core's ISA (RV32IMC as supplied). M
+// encodings are unsupported when the ISA omits M.
 // Checks, per encoding class of RV32I, M, Zicsr, Zifencei, the privileged
 // instructions and every RV32C quadrant: kind, fu_class, no_cost, any_unit,
 // serialize_after, the call/return flags, operand reads and writes with the
