@@ -70,6 +70,22 @@ class SimulatorBackendTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'GUI requires'):
                 simulators.build_stages('verilator', gui=True, **job)
 
+    @unittest.skipUnless(shutil.which('verilator'), 'Verilator unavailable')
+    def test_an_elaboration_error_stops_the_model_and_a_lint_warning_does_not(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            source = out / 'tb.sv'
+            for body, status in (('logic a, b; always_comb if (a) b = 1;', 0), ('if (1) $error("unsupported WIDTH");', 1)):
+                with self.subTest(body=body):
+                    source.write_text(f'module tb #(parameter int WIDTH = 1); {body} endmodule\n')
+                    stages, _ = simulators.build_stages('xsim', sources=[source], include_dirs=[], search_dirs=[],
+                                                        defines=[], top='tb', parameters={'WIDTH': '8'}, plusargs=[], out=out,
+                                                        preflight_params=True)
+                    self.assertEqual(stages[0][0], 'preflight')
+                    result = subprocess.run(list(map(str, stages[0][1])), capture_output=True, text=True)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertIn('LATCH' if status == 0 else 'unsupported WIDTH', result.stderr)
+
     def test_error_seen_catches_questa_xsim_and_verilator_markers(self):
         for line in ('Error: boom', 'Fatal: stop', 'ERROR: fail', '** Error: bad', '# ** Fatal: halt'):
             with self.subTest(line=line):

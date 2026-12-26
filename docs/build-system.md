@@ -106,7 +106,8 @@ whose manifest omits `integration.tile_array`, such as `direct` in
 
 `check` checks whether the parts in your configuration can be connected. For
 example, it rejects a core and fabric with different bus interfaces, a peripheral
-outside its region, or a system route with the wrong width or clock domain. It
+outside its region, a core that cannot run the selected boot service, or a system
+route with the wrong width or clock domain. It
 checks source paths and prepares the generated RTL and software headers used by
 builds. Expect `PASS check:` and the generated-input directory. Build actions
 perform these checks automatically; `check` stops after this preparation. Use
@@ -275,10 +276,12 @@ takes the family directory (`artix7`, `kintex7`, `spartan7` or `zynq7`) from
 the part number. `THREADS` sets the nextpnr-xilinx thread count, and each
 strategy of a higher `EFFORT` tries another placer seed.
 
-The yosys-slang plugin of OSS CAD Suite 2026-12-09 cannot yet read Prism's SoC
-RTL: it rejects the `tri0` and `tri1` SoC input nets and cannot evaluate the
-boot ROM's initial image. Until it can, a system `synth` with
-`TOOLCHAIN=openxc7` stops in `read_slang`.
+The yosys-slang plugin in the OSS CAD Suite release that CI pins as
+`OSS_CAD_SUITE` in [its workflow](../.github/workflows/verification.yml) cannot
+read Prism's SoC RTL: it rejects the `tri0` and `tri1` SoC input nets and cannot
+evaluate the boot ROM's initial image. With that release, the `synth` of a system
+that passes the board checks below, such as `verification/configs/system_urbana.toml`,
+stops in `read_slang`.
 
 Prism gives nextpnr-xilinx the board's pad assignments and reference clock,
 and a clock constraint for each domain that the clock generator supplies.

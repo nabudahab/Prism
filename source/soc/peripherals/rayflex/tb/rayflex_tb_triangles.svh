@@ -12,7 +12,7 @@
             fill(32'h8000_0100, 32, 1, 5);
             start(32'h8000_0100, 32'h8000_1000, 32, 1);
             await_stop(2, 32, 0);
-            check(beats == 32 * 7, "triangle run beat count");
+            check(reads == 32 * 5 && writes == 32 * 2, "triangle run beat count");
             check_triangles(32'h8000_0100, 32'h8000_1000, 32);
         end
         check(hits > 100 && misses > 50, "triangle stimulus reaches both outcomes");

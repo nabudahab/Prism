@@ -162,7 +162,7 @@ components runs the same cases.
 | `source/soc/peripherals/watchdog/tb/watchdog_tb.sv` | Feed, expiry, reset request, EXEMPT words | `source/soc/peripherals/watchdog/component.toml` | [Watchdog](watchdog.md#test-it) |
 | `source/soc/peripherals/adc/tb/adc_tb.sv` | Sample slots, channel IDs, IRQ masking, DMA request level | `source/soc/peripherals/adc/component.toml` | [ADC](adc.md#test-it) |
 | `source/soc/peripherals/dma/tb/dma_tb.sv` | Registers, transfers, pacing, channels, errors, REPEAT passes and rings | `source/soc/peripherals/dma/component.toml` | [DMA](dma.md#test-it) |
-| `source/soc/peripherals/rayflex/tb/rayflex_tb.sv` | Registers, random boxes and triangles against a reference model, errors, stop and restart, reset | `source/soc/peripherals/rayflex/component.toml` | [RayFlex](rayflex.md#test-it) |
+| `source/soc/peripherals/rayflex/tb/rayflex_tb.sv` | Registers, random boxes and triangles against a reference model, port use, errors, stop and restart, reset | `source/soc/peripherals/rayflex/component.toml` | [RayFlex](rayflex.md#test-it) |
 | `source/platform/nexys_video/adc/tb/nexys_video_adc_tb.sv` | XADC adapter at dividers 2, 4 and 255 | `source/platform/nexys_video/adc/component.toml` | [ADC](adc.md#test-it) |
 | `source/platform/nexys_video/mig/tb/nexys_video_mig_tb.sv` | Native DDR bursts, byte masks, backpressure and warm reset | `source/platform/nexys_video/mig/component.toml` | [DDR3 on the Nexys Video](fpga.md#use-ddr3-on-the-nexys-video) |
 
@@ -225,7 +225,7 @@ support for those crossings, and at most four harts.
 | `peripheral_gpio_single` | One GPIO bank's registers and RAM routing | GPIO A |
 | `watchdog_exempt` | Retained devices across watchdog reset, 25- and 100-MHz CPU clocks | Watchdog and UART with their interrupts, GPIO A, timer, controller and a reset source; EXEMPT bits for GPIO A, UART and timer |
 | `watchdog_restart`, `_tile_clocks`, `_device_clock` | Three restarts of an uploaded application; `_tile_clocks` runs the tile at four times the fabric clock, `_device_clock` runs the DMA at 33 MHz | One hart, boot service, service controller, watchdog, GPIO A, reset source, UART with an EXEMPT bit |
-| `coherent_parallel` | Six parallel kernels in `benchmarks/parallel.c`, [booted in Spike](verification.md#several-harts) on tiles with retirement records | Coherent workload requirements below, 1–4 harts |
+| `coherent_parallel` | Six parallel kernels in `benchmarks/parallel.c`, [booted in Spike](verification.md#compare-several-harts-with-spike) on tiles with retirement records | Coherent workload requirements below, 1–4 harts |
 | `coherent_litmus`, `_tile_clocks` | [RVWMO litmus suite](verification.md#rvwmo-litmus-suite); `coherent_litmus` boots in Spike on tiles with retirement records | Coherent workload requirements, 1–4 harts. Tests needing more harts print `SKIP` |
 | `coherent_atomics`, `_ram1_async0`, `_tile_clocks` | [Atomics across harts](verification.md#atomics-across-harts); `_ram1_async0` at RAM latency 1 with the peripherals on the CPU clock; `coherent_atomics` and `_tile_clocks` boot in Spike on tiles with retirement records | Coherent workload requirements, A and `shared_memory_atomics`, 1–4 harts |
 | `coherent_handoff` | [Shared reads and partial writes](verification.md#uncached-tiles) | Coherent workload requirements, 2 harts |

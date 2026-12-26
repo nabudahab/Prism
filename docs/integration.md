@@ -583,9 +583,9 @@ int main(void)
 ```
 
 Each wrap raises the device's interrupt. The [boot service](glossary.md) reads
-CURRENT_IRQ, which returns claim ID 10, and passes it to the application's
+CURRENT_IRQ, which returns claim ID 11, and passes it to the application's
 generated dispatcher, which calls `pwm_lab_irq_handler`. After the handler
-returns, the boot service writes 10 back to CURRENT_IRQ to complete the claim
+returns, the boot service writes 11 back to CURRENT_IRQ to complete the claim
 ([interrupt callbacks](firmware.md#interrupt-callbacks)). The handler clears the
 device's event first, so the completed source does not interrupt again until the
 next wrap. The recurring wrap keeps the loop from waiting on one event that

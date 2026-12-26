@@ -9,6 +9,7 @@ import unittest
 import xml.etree.ElementTree as ET
 
 from scripts.build import manifests
+from scripts.build.artifacts import MODEL_WARNINGS
 from scripts.build.layout import Layout
 from scripts.build.vendor import missing_checkout
 from tests.tile_inputs import tile_soc, transport_for
@@ -45,7 +46,7 @@ class TileTests(unittest.TestCase):
                     layout = Layout(config, build_root=config.parent / 'build')
                     xml = config.parent / 'tile.xml'
                     result = subprocess.run(['verilator', '--xml-only', '--xml-output', str(xml),
-                        '--timing', '-Wno-fatal', '-Werror-USERERROR', '-DSYNTHESIS',
+                        '--timing', *MODEL_WARNINGS, '-DSYNTHESIS',
                         *layout.verilator_flags(), '--top-module', layout.synthesis_top('tile'),
                         *map(str, layout.synthesis_sources('tile'))], capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stderr)

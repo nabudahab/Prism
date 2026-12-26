@@ -56,6 +56,9 @@ module hazard3_tile #(
     if (((|MUL_FASTER) || (|MULH_FAST)) && !(|MUL_FAST)) begin : fast_mul_required
         $error("MUL_FASTER and MULH_FAST require MUL_FAST");
     end
+    if ((|BRANCH_PREDICTOR) && !(|EXTENSION_ZIFENCEI)) begin : predictor_requires_zifencei
+        $error("BRANCH_PREDICTOR requires Zifencei");
+    end
     if ((|EXTENSION_XH3PMPM) && PMP_REGIONS <= 0) begin : xh3pmpm_requires_pmp
         $error("XH3PMPM requires PMP_REGIONS > 0");
     end

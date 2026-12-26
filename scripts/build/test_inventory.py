@@ -211,7 +211,7 @@ def report(layout, output):
     output.mkdir(parents=True, exist_ok=True)
     xml = output / 'hierarchy.xml'
     command = [os.environ.get('VERILATOR', 'verilator'), '--xml-only', '--xml-output', str(xml),
-               '--timing', '-Wno-fatal', *layout.verilator_flags(), '--top-module', layout.synthesis_top('soc'),
+               '--timing', *artifacts.MODEL_WARNINGS, *layout.verilator_flags(), '--top-module', layout.synthesis_top('soc'),
                *map(str, layout.synthesis_sources('soc'))]
     try:
         artifacts.execute(command, output / 'elaborate.log', timeout=300)
@@ -235,7 +235,7 @@ def report_system(selected, output):
     output.mkdir(parents=True, exist_ok=True)
     xml = output / 'hierarchy.xml'
     command = [os.environ.get('VERILATOR', 'verilator'), '--xml-only', '--xml-output', str(xml),
-               '--timing', '-Wno-fatal', '--top-module', 'prism_system',
+               '--timing', *artifacts.MODEL_WARNINGS, '--top-module', 'prism_system',
                *selected.verilator_flags(), *map(str, selected.sources)]
     try:
         artifacts.execute(command, output / 'elaborate.log', timeout=300)

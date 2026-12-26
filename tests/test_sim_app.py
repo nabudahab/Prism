@@ -17,6 +17,7 @@ import unittest
 from unittest.mock import patch
 
 from scripts import sim_app, workflow
+from scripts.build import manifests
 from tests.soc_inputs import fixture_path
 from scripts.build.layout import Layout
 from tests.test_uart_upload import application, elf
@@ -166,10 +167,6 @@ class ApplicationSimulationTests(unittest.TestCase):
 
             source = insert_before(source, 'int main(void)', 'volatile unsigned bss;\nvolatile unsigned data = 123;\n')
             source = insert_before(source, '    const char *message', '    if (bss || data != 123) for (;;) {}\n')
-            # ROM restart keeps the UART's reset divider, so the application sets
-            # DIVIDER for the loader's 115200 baud on the 100 MHz peripheral
-            # clock, rounded to the nearest integer (868).
-            source = insert_before(source, '    const char *message', '    PRISM_UART->divider = (100000000u + 115200u / 2) / 115200u;\n')
             # Mask interrupts and execute WFI before the example's final idle loop.
             final_loop = re.search(r'\n    for \(;;\) \{\s*\}\n\}\s*$', source)
             self.assertIsNotNone(final_loop, 'examples/standalone/main.c no longer ends in an idle loop')
@@ -180,13 +177,24 @@ class ApplicationSimulationTests(unittest.TestCase):
             subprocess.run(['make', '-C', str(project), f'PRISM_ROOT={ROOT}',
                             'CROSS_COMPILE=' + gcc.removesuffix('gcc')], check=True, capture_output=True)
             simulation = output / 'simulation'
+            # One device limits the peripheral clock, so the UART's reset divider
+            # gives a wrong baud rate: the application relies on the rate it
+            # finds, as an uploaded application does.
+            supplied, _ = manifests.load_inherited(fixture_path('cacheless'), manifests.SOC, manifests.SOC_PATHS,
+                                                   ('peripherals',))
+            name, device = next(iter(supplied['peripherals'].items()))
+            limited = output / 'limited.toml'
+            limited.write_text(f'extends = {json.dumps(device["component"])}\n[peripheral_clock]\nmin_hz = 1\nmax_hz = 40000000\n')
+            soc = output / 'soc.toml'
+            soc.write_text(f'extends = {json.dumps(str(fixture_path("cacheless")))}\n'
+                           f'[peripherals.{name}]\ncomponent = {json.dumps(str(limited))}\n')
             # The child workflow invocation must not inherit an enclosing Make
             # invocation's assignments.
             env = {key: value for key, value in os.environ.items()
                    if key not in ('MAKEFLAGS', 'MAKELEVEL', 'MFLAGS')}
             env['PRISM_VERIFY_ROOT'] = str(output / 'verification-store')
             result = subprocess.run([sys.executable, str(ROOT / 'scripts/workflow.py'), 'sim',
-                                     str(fixture_path('cacheless')),
+                                     str(soc),
                                      f'APP={project / "build/program.elf"}',
                                      'EXPECT=Hello from an independent firmware project!',
                                      'TIMEOUT_MS=20', f'OUTPUT={simulation}'],
@@ -195,7 +203,7 @@ class ApplicationSimulationTests(unittest.TestCase):
             metadata = json.loads((simulation / 'simulation.json').read_text())
             # Singlecycle inherits the supplied SoC's 100-MHz target_clock_mhz.
             self.assertEqual((metadata['clock_hz'], metadata['peripheral_hz'], metadata['baud']),
-                             (100000000, 100000000, 115200))
+                             (100000000, 40000000, 115200))
             # Poison BSS before fresh model runs so only ROM initialization can
             # satisfy the application's zero-value check.
             loader = json.loads((simulation / 'loader/build.json').read_text())

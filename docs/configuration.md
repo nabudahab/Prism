@@ -246,7 +246,8 @@ RESERVATION_BYTES = 4
 ```
 
 `DIV_BITS`, from 1 to 32, sets the quotient bits Base's divider computes per
-iteration. Singlecycle and Hazard3 accept this setting without changing hardware.
+iteration. Minor has [its own `DIV_BITS`](minor.md#functional-units), and `make check`
+rejects the setting on the other supplied cores.
 `AMO_ALU_CYCLES`, 0 or 1, applies to Base with `a`. With `1`, a register holds the
 AMO ALU's result, so an AMO's write starts one cycle later and the ALU stays off
 the D-cache write path; with `0`, the ALU result reaches the cache directly.
@@ -368,7 +369,8 @@ the machine interrupt CSRs without programming the Hazard3 interrupt controller.
 The ISA can select `e` instead of `i`, `m`, `a`, `c`, `b`, and the named
 extensions Zba, Zbb, Zbs, Zbc, Zbkb, Zbkx, Zcb, Zcmp, Zilsd, Zclsd and Zifencei.
 B selects Zba, Zbb and Zbs as a group. Zbkb requires Zbb, Zcb and Zcmp require
-C, and Zclsd requires both Zilsd and C. Keep Zicsr for the machine CSRs.
+C, and Zclsd requires both Zilsd and C. Without Zifencei, the CPU is built without
+its branch predictor. Keep Zicsr for the machine CSRs.
 For firmware built with the [required GCC](getting-started.md#2-install-the-tools),
 leave Zilsd and Zclsd disabled. To enable U mode, set `U_MODE = true` and
 `privilege_modes = ["m", "u"]` together. See the
@@ -417,7 +419,7 @@ that can synchronize without atomic instructions. [Use Minor](minor.md) covers t
 one-tile `configs/minor.toml` and a shared-memory check for two harts.
 
 To use Hazard3, [install its source](hazard3.md#1-install-the-pinned-source),
-then set these three lines, because Hazard3 needs one tile on the direct fabric:
+then set these three lines for one Hazard3 tile on the direct fabric:
 
 ```toml
 tile = "../source/core_tiles/hazard3/tile.toml"
@@ -475,7 +477,11 @@ make lint configs/duo.toml
 make sim source/caches/nonblocking_data/component.toml
 ```
 
-Expect both checks and both cache benches to pass. Restore the tile manifest.
+Expect both checks to pass, then `PASS` lines for `nonblocking_cache_tb`,
+`nonblocking_data_tb` and the cases of Base's `core_tile_tb`. Cases that compare
+programs with Spike print `SKIP` until you [set up Spike](verification.md#set-up-spike).
+The suite also prints `SKIP nonblocking_cache_tb hit pair order`, because that check
+needs `REPLACEMENT_POLICY = "LRU"`. Restore the tile manifest.
 
 ```sh
 git restore source/core_tiles/base/tile.toml
@@ -714,7 +720,7 @@ make check configs/duo.toml
 make sim configs/duo.toml CASE=coherent_atomics
 ```
 
-Expect `PASS check:` and `PASS system_tb CASE=coherent_program CHECK_FIXTURE=0`.
+Expect `PASS check:` and `PASS system_tb case=coherent_atomics`.
 The `Generated inputs:` directory's `software-target.json` gives the profile every
 hart implements, `rv32iac_zicsr_zifencei` here, and `prism_harts.h` gives each
 hart's own profile for [code that runs on one hart](firmware.md#code-for-one-harts-isa).
