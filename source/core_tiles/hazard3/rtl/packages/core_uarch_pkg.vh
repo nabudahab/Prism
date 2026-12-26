@@ -5,7 +5,9 @@
 // Parameters passed to the pinned Hazard3 CPU and the derived software ISA.
 package core_uarch_pkg;
     // The core manifest supplies one-bit ISA flags. Use signed integer
-    // values for the upstream CPU's untyped parameters.
+    // values for the upstream CPU's untyped parameters. An extension whose
+    // decoder needs another one stays off without it, so ISA_MARCH leaves it out
+    // and make check rejects the request.
     parameter int EXTENSION_E = (`PRISM_ISA_E) ? 1 : 0; // 16 integer registers
     parameter int EXTENSION_A = (`PRISM_ISA_A) ? 1 : 0; // atomic memory instructions
     parameter int EXTENSION_C = (`PRISM_ISA_C) ? 1 : 0; // 16-bit instruction encodings
@@ -15,12 +17,12 @@ package core_uarch_pkg;
     parameter int EXTENSION_ZBB = (`PRISM_ISA_B | `PRISM_ISA_ZBB) ? 1 : 0; // basic bit manipulation
     parameter int EXTENSION_ZBS = (`PRISM_ISA_B | `PRISM_ISA_ZBS) ? 1 : 0; // single-bit manipulation
     parameter int EXTENSION_ZBC = (`PRISM_ISA_ZBC) ? 1 : 0; // carry-less multiply
-    parameter int EXTENSION_ZBKB = (`PRISM_ISA_ZBKB) ? 1 : 0; // cryptography bit manipulation
+    parameter int EXTENSION_ZBKB = (`PRISM_ISA_ZBKB && EXTENSION_ZBB != 0) ? 1 : 0; // cryptography bit manipulation; needs Zbb
     parameter int EXTENSION_ZBKX = (`PRISM_ISA_ZBKX) ? 1 : 0; // crossbar permutation
-    parameter int EXTENSION_ZCB = (`PRISM_ISA_ZCB) ? 1 : 0; // additional compressed instructions
-    parameter int EXTENSION_ZCMP = (`PRISM_ISA_ZCMP) ? 1 : 0; // compressed stack operations
+    parameter int EXTENSION_ZCB = (`PRISM_ISA_ZCB && EXTENSION_C != 0) ? 1 : 0; // additional compressed instructions; needs C
+    parameter int EXTENSION_ZCMP = (`PRISM_ISA_ZCMP && EXTENSION_C != 0) ? 1 : 0; // compressed stack operations; needs C
     parameter int EXTENSION_ZILSD = (`PRISM_ISA_ZILSD) ? 1 : 0; // load/store register pairs
-    parameter int EXTENSION_ZCLSD = (`PRISM_ISA_ZCLSD) ? 1 : 0; // compressed load/store pairs
+    parameter int EXTENSION_ZCLSD = (`PRISM_ISA_ZCLSD && EXTENSION_ZILSD != 0 && EXTENSION_C != 0) ? 1 : 0; // compressed load/store pairs; needs Zilsd and C
     parameter int EXTENSION_ZIFENCEI = (`PRISM_ISA_ZIFENCEI) ? 1 : 0; // instruction-fetch synchronization
 
     // Manifest microarchitecture settings select the native custom extensions

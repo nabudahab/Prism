@@ -184,8 +184,16 @@ package core_uarch_pkg;
                             capabilities = dict(core['capabilities'])
                             # Exercise the ISA request independently of a hard-float ABI override.
                             capabilities.pop('compiler_abi', None)
-                            _, _, variant = isa.resolve({**core, 'isa': reduced, 'capabilities': capabilities},
-                                                        path.parent, includes)
+                            try:
+                                _, _, variant = isa.resolve({**core, 'isa': reduced, 'capabilities': capabilities},
+                                                            path.parent, includes)
+                            except ValueError as error:
+                                # The rejection names the extensions that need the omitted one.
+                                dependent = set(re.search(r'unavailable native extensions: ([\w, ]+)', str(error))[1].split(', '))
+                                self.assertLessEqual(dependent, {name for name in remaining if len(name) > 1})
+                                reduced = isa.format_march(remaining - dependent)
+                                _, _, variant = isa.resolve({**core, 'isa': reduced, 'capabilities': capabilities},
+                                                            path.parent, includes)
                             self.assertEqual(variant['capabilities']['compiler_march'], reduced)
 
     def test_fixture_core_can_enable_f_and_override_the_default_abi(self):
