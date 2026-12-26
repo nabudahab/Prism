@@ -117,6 +117,9 @@ instruction first and supplies the rest of the machine-mode behavior,
 - `mtvec` is direct: its MODE field reads zero, and every trap enters at BASE.
 - WFI waits for a locally enabled interrupt, independently of global MIE.
 - FENCE waits for the data cache to clean. FENCE.I also invalidates the instruction cache.
+- Every instruction takes one clock more than on SERV alone with the same memory, because
+  a register holds the fetched instruction while Prism decodes it. With a data cache, a
+  load or store takes one more, for the cache's lookup. FENCE makes two passes, as a load does.
 - `mcycle` advances in steps of 64 / `DATAPATH_BITS` clocks. An instruction that reads or
   writes a counter waits for the next step, so the difference between two reads is exact.
   Setting or clearing CY in `mcountinhibit` takes effect at a step.
