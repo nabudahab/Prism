@@ -452,6 +452,7 @@ Each line is one retired instruction: its PC, its assembly, its operands and, af
 A memory effect gives the aligned word and a mask of the bytes that the instruction uses.
 Multiply and divide results come from the [stand-ins](#what-a-proof-leaves-to-simulation), so they differ from the products and quotients that the RTL computes.
 The waveform also holds the wait cycles and interrupts that the solver chose, and every signal of the core.
+The next `make prove` for the same core deletes it, so copy a waveform that you want to keep.
 
 `TIMEOUT` means that the solver found no answer within an hour. `ERROR` means that the check did not run to an answer, and the next line gives the cause or the log.
 
