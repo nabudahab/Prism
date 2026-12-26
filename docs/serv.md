@@ -34,7 +34,8 @@ Change the `tile` line of `configs/base.toml` to:
 tile = "../source/core_tiles/serv/tile.toml"
 ```
 
-The supplied SERV tile uses uncached transports for both channels. Run:
+The supplied SERV tile names the [uncached transport](glossary.md) for both channels.
+SERV holds each request until it completes, so such a channel connects straight to the fabric. Run:
 
 ```sh
 make check configs/base.toml
@@ -104,7 +105,8 @@ git restore configs/base.toml
 The tile implements RV32I with Zicsr and Zifencei in machine mode. SERV executes
 the RV32I instructions, jumps, traps and MRET. Prism's
 [`serv_hart.sv`](../source/core_tiles/serv/rtl/serv_hart.sv) decodes each fetched
-instruction first and supplies the rest of the machine-mode behavior:
+instruction first and supplies the rest of the machine-mode behavior,
+`DATAPATH_BITS` bits per clock where SERV works that way:
 
 - Unknown encodings, unknown CSR addresses and writes to read-only CSRs raise an
   illegal-instruction trap.
@@ -115,9 +117,11 @@ instruction first and supplies the rest of the machine-mode behavior:
 - `mtvec` is direct: its MODE field reads zero, and every trap enters at BASE.
 - WFI waits for a locally enabled interrupt, independently of global MIE.
 - FENCE waits for the data cache to clean. FENCE.I also invalidates the instruction cache.
-- `mcycle`, `minstret` and `mcountinhibit` work as on Singlecycle, except that `mcycle`
-  pauses during an instruction that sets or clears its bits. `MWBERR` records
-  [lost write-backs](memory.md#memory-errors).
+- `mcycle` advances in steps of 64 / `DATAPATH_BITS` clocks. An instruction that reads or
+  writes a counter waits for the next step, so the difference between two reads is exact.
+  Setting or clearing CY in `mcountinhibit` takes effect at a step.
+  `minstret` counts each instruction as on Singlecycle.
+- `MWBERR` records [lost write-backs](memory.md#memory-errors).
 - The integer registers, `mtvec`, `mscratch`, `mepc` and `mtval` share one RAM
   and keep their values across reset.
 - With `DATAPATH_BITS = 1`, clock hart 0's tile at 16 MHz or more. The boot service on a
