@@ -16,6 +16,7 @@ Run: PYTHONPATH=.:verification python3 tests/ci_plan.py list
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 import hashlib
 import os
 from pathlib import Path
@@ -151,11 +152,15 @@ def plan(upstream=None, shard=(1, 1)):
                          for case in available(bench, layout(soc), honor_description=False)}
                    for soc, suite in benches.items()}
 
+        @cache
+        def covered(soc, tag):
+            return implementations(layout(soc), tag)
+
         def soc_parts(soc, key):
             case = records[soc].get(key)
             if case is None:
                 return None
-            return {(tag, part) for tag in case.get('covers', []) for part in implementations(layout(soc), tag)}
+            return {(tag, part) for tag in case.get('covers', []) for part in covered(soc, tag)}
 
         selected = {}
         for system in systems:

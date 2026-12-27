@@ -129,6 +129,22 @@ class CIPlanTests(unittest.TestCase):
         for _, bench, case in planned:
             self.assertTrue(connected[(bench, case)], f'{bench} CASE={case}')
 
+    def test_coverage_lookup_is_shared_only_within_one_manifest_and_plan(self):
+        cases = [{'name': name, 'covers': ['device']} for name in ('one', 'two')]
+        bench = SimpleNamespace(top='bench', cases=cases)
+        with tempfile.TemporaryDirectory() as directory:
+            listing = Path(directory) / 'ci.toml'
+            names = [str(ci_plan.ROOT / name) for name in ('one.toml', 'two.toml')]
+            listing.write_text(f'socs = {json.dumps(names)}\nsystems = []\n')
+            with patch.object(ci_plan, 'CI', listing), patch.object(ci_plan.system_tests, 'CASES', ()), \
+                    patch.object(ci_plan, 'Layout', side_effect=lambda path, **kwargs: path), \
+                    patch.object(ci_plan, 'integration_benches', return_value=[bench]), \
+                    patch.object(ci_plan, 'available', return_value=cases), \
+                    patch.object(ci_plan, 'implementations', side_effect=lambda path, tag: {path}) as lookup:
+                for count in (2, 4):
+                    self.assertEqual(len(ci_plan.plan()), 4)
+                    self.assertEqual(lookup.call_count, count)
+
     def test_upstream_manifests_run_only_when_their_part_is_selected(self):
         listed = tomllib.loads(ci_plan.CI.read_text())
         pinned = {name: {(ci_plan.CI.parent / soc).resolve() for soc in part['socs']}
