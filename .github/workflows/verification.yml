@@ -472,8 +472,8 @@ jobs:
       # list their whole-core benches last; those take longest and start first.
       # A BENCH command leaves out runners and examples, so a manifest that
       # declares either runs as one suite, and so does one that inherits its
-      # benches. Commands for one manifest would share its default output
-      # directory, so each uses its slot's store.
+      # benches. Each bench has its own store so its compiler paths stay
+      # the same whichever slot becomes free first.
       - name: Run the core benches and upstream suites
         if: startsWith(matrix.group, 'core-tiles-') || startsWith(matrix.group, 'upstream-')
         shell: bash
@@ -488,7 +488,8 @@ jobs:
                   names = [""]
               for name in names:
                   print(path + (" BENCH=" + name if name else ""))'
-          run='make sim "$@" JOBS=2 OUTPUT="$PRISM_VERIFY_ROOT/outputs/$(dirname "$1")"'
+          run='export PRISM_VERIFY_ROOT="$GITHUB_WORKSPACE/build/ci-core/$1/${2#BENCH=}"
+          make sim "$@" JOBS=2 OUTPUT="$PRISM_VERIFY_ROOT/outputs/bench"'
           part=${GROUP#upstream-}
           shard=${GROUP##*-}
           case "$GROUP" in

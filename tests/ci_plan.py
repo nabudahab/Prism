@@ -16,6 +16,7 @@ Run: PYTHONPATH=.:verification python3 tests/ci_plan.py list
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import os
 from pathlib import Path
 import queue
@@ -177,7 +178,8 @@ def run_all(commands, jobs):
     """Run the commands, jobs at a time, and return the failed ones in plan order.
 
     Commands for one manifest share its build directory and models, so they
-    run one after another. Each worker thread has its own verification store."""
+    run one after another. Parallel runs use a store per worker, or per manifest
+    in CI so paths embedded in models stay independent of worker order."""
     queues = {}
     for command in commands:
         queues.setdefault(command[2], []).append(command)
@@ -188,8 +190,12 @@ def run_all(commands, jobs):
         stores.put(VERIFICATION.with_name(f'{VERIFICATION.name}-{index}') if jobs > 1 else None)
 
     def run_queue(selected):
-        store = stores.get()
+        slot = stores.get()
+        store = slot
         try:
+            if slot and os.environ.get('PRISM_CI_MODELS'):
+                key = hashlib.sha256(selected[0][2].encode()).hexdigest()[:16]
+                store = VERIFICATION.with_name(f'{VERIFICATION.name}-{key}')
             for command in selected:
                 output, passed = run(command, store)
                 with printing:
@@ -197,7 +203,7 @@ def run_all(commands, jobs):
                     if not passed:
                         failed.append(command)
         finally:
-            stores.put(store)
+            stores.put(slot)
 
     # The longest queue bounds the total time, so it starts first.
     with ThreadPoolExecutor(jobs) as pool:

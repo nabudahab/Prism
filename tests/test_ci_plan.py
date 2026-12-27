@@ -5,6 +5,7 @@ Run: PYTHONPATH=.:verification python3 -m unittest tests.test_ci_plan
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -159,6 +160,21 @@ class CIPlanTests(unittest.TestCase):
         # A workload the bench skips on this SoC leaves the planned case passing.
         self.assertEqual(result('SKIP peer_dirty_copy: requires 2 harts; SoC has 1\n'
                                 'PASS system_tb case=binary_search\n'), 0)
+
+    def test_cached_model_paths_follow_the_manifest_across_worker_changes(self):
+        commands = [['make', 'sim', manifest, 'BENCH=bench', 'CASE=one']
+                    for manifest in ('a/config.toml', 'b/config.toml', 'c/config.toml')]
+
+        def assignments(selected, jobs):
+            with patch.object(ci_plan, 'run', return_value=('', True)) as run, redirect_stdout(io.StringIO()):
+                self.assertEqual(ci_plan.run_all(selected, jobs), [])
+                self.assertCountEqual([call.args[0] for call in run.call_args_list], commands)
+                return {call.args[0][2]: call.args[1] for call in run.call_args_list}
+
+        with patch.dict(os.environ, PRISM_CI_MODELS='models'):
+            first = assignments(commands, 2)
+            self.assertEqual(first, assignments(commands[::-1], 3))
+            self.assertEqual(len(set(first.values())), len(commands))
 
     def test_parallel_runs_share_neither_a_manifest_nor_a_store(self):
         commands = [['make', 'sim', manifest, 'BENCH=system_tb', f'CASE={case}']
