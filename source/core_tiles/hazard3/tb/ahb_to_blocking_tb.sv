@@ -655,10 +655,14 @@ module ahb_to_blocking_tb;
             locks_mark=lock_rises;
             beat(0,'h800000d0,0,2,0,1,1); // LR
             if(trial==0) begin
-                repeat(HOLD_CYCLES+3) begin
+                // beat returns on the first falling edge after LR completion.
+                repeat(HOLD_CYCLES) begin
+                    assert(lock)
+                    else begin
+                        $fatal(1,"LR lock expired early");
+                    end
                     @(negedge clk);
                 end
-
             end
             else begin
                 assert(lock)

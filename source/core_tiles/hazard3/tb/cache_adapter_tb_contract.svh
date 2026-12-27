@@ -179,6 +179,14 @@
             @(negedge clk);
             contract.memory.data_wait = 1'b1;
             contract.memory.data_error = 1'b0;
+            // HOLD_CYCLES defaults to zero. The adapter drops the lock on
+            // the LR completion edge while keeping its reservation.
+            if (exclusive && !write && !fail) begin
+                assert (!contract.dut.access.lock)
+                else begin
+                    $fatal(1, "Zero-cycle hold kept the LR lock after completion");
+                end
+            end
             assert (!contract.memory.data_read && !contract.memory.data_write &&
                     completions == completed_before + 1 && probes == probed_before + 1)
             else begin

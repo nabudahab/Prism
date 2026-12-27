@@ -196,10 +196,11 @@ module ahb_to_blocking #(
         effective_size==request.hsize && effective_priv==request.hprot[1]));
     assign continues_lock=lock_ready && request.hexcl && request.hwrite &&
         request.haddr==command.haddr && eligible;
-    // The hold applies once the locked read has completed, so it ends on
-    // that completion edge too if another address is accepted there.
+    // A zero hold releases on the LR completion edge. Otherwise the edge
+    // with one cycle left is the last chance to accept the paired write.
     assign hold_ends=lock_ready && !command.hwrite && response.hready &&
-        !(accepting && continues_lock) && (accepting || release_lock || (state==IDLE && hold_left==0));
+        !(accepting && continues_lock) &&
+        (accepting || release_lock || HOLD_CYCLES==0 || (state==IDLE && hold_left==1));
 
     always_ff @(posedge clk or negedge n_rst) begin
         if(!n_rst) begin
