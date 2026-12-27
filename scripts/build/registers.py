@@ -219,7 +219,7 @@ def description(data):
 
 
 def _toml_key(key):
-    return key if re.fullmatch(r'[A-Za-z0-9_-]+', key) else json.dumps(key)
+    return key if re.fullmatch(r'[A-Za-z0-9_-]+', key) else _toml_value(key)
 
 
 def _toml_value(value):
@@ -228,7 +228,9 @@ def _toml_value(value):
     if isinstance(value, (int, float)):
         return repr(value)
     if isinstance(value, str):
-        return json.dumps(value)
+        # TOML escapes represent Unicode scalars. JSON's UTF-16 surrogate
+        # pairs are invalid here, and DEL must stay escaped.
+        return json.dumps(value, ensure_ascii=False).replace('\x7f', r'\u007f')
     if isinstance(value, list):
         return '[' + ', '.join(map(_toml_value, value)) + ']'
     if not value:
@@ -262,8 +264,18 @@ def copy_map(source, destination):
     from scripts.build.memory import exempt_words
     bindings = layouts(source, values['mmio'], array_counts={'exempt_words': exempt_words(values)})
     replacements = {}
+    templates = {}
     for region, (path, data) in bindings.items():
-        relative = f'registers/{data["name"]}.toml'
+        # Equal register types can come from distinct component templates.
+        # Only instances of the same source file share a bundled description.
+        reference = values['mmio']['regions'][region]['registers']
+        components = templates.setdefault(data['name'], {})
+        if path in components:
+            replacements[reference] = components[path]
+            continue
+        suffix = f'.{len(components)}' if components else ''
+        relative = f'registers/{data["name"]}{suffix}.toml'
+        components[path] = relative
         target = destination.parent / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         template, _ = manifests.load_inherited(path, manifests.COMPONENT, ())
@@ -275,7 +287,7 @@ def copy_map(source, destination):
             portable += '\n[exemptions]\n' + ''.join(
                 f'{key} = {json.dumps(value)}\n' for key, value in template['exemptions'].items())
         target.write_text(portable)
-        replacements[values['mmio']['regions'][region]['registers']] = relative
+        replacements[reference] = relative
     destination.parent.mkdir(parents=True, exist_ok=True)
     if len(files) > 1:
         # Inherited register paths are absolute after merging; every one names a bound layout.
@@ -284,9 +296,17 @@ def copy_map(source, destination):
                 reservation['registers'] = replacements[reservation['registers']]
         destination.write_text('\n'.join(_toml_tables(values)) + '\n')
         return
-    # Preserve project comments and formatting; TOML permits basic/literal path strings.
-    pattern = r"((?:\bregisters|\"registers\"|'registers')\s*=\s*)(\"(?:[^\"\\]|\\.)*\"|'[^']*')"
+    # Consume complete comments and strings so that examples inside them
+    # never become assignments. tomllib decodes the key and path escapes.
+    basic = r'"""(?:[^"\\]|\\.|"(?!""))*"{3,5}|"(?:[^"\\]|\\.)*"'
+    literal = r"'''(?:[^']|'(?!''))*'{3,5}|'[^']*'"
+    string = f'(?:{basic}|{literal})'
+    assignment = rf'(?P<prefix>(?:\bregisters|{string})[ \t]*=[ \t]*){string}'
+
     def replace(match):
-        value = tomllib.loads('path = ' + match[2])['path']
-        return match[1] + json.dumps(replacements[value]) if value in replacements else match[0]
-    destination.write_text(re.sub(pattern, replace, text))
+        if match['prefix'] is None:
+            return match[0]
+        value = tomllib.loads(match[0]).get('registers')
+        return match['prefix'] + _toml_value(replacements[value]) if value in replacements else match[0]
+
+    destination.write_text(re.sub(rf'#[^\n]*|{assignment}|{string}', replace, text, flags=re.DOTALL))

@@ -318,6 +318,57 @@ access = "ro"
         self.assertIn('"registers/gpio.toml"', copied.read_text())
         self.assertTrue((copied.parent / 'registers/gpio.toml').is_file())
 
+    def test_bundle_rewrites_only_register_paths_including_multiline_strings(self):
+        layout = next(region['registers'] for region in self.regions.values() if 'registers' in region)
+        (self.root / 'alias.toml').write_bytes((self.root / layout).read_bytes())
+        copied = self.root / 'external/map.toml'
+        comment = '# Example: registers = "alias.toml"'
+        description = 'Use registers = "alias.toml" in the source map.'
+        for path in ('registers = "alias.toml"', '"registe\\u0072s" = "alias.toml"',
+                     "registers = '''alias.toml'''", 'registers = """\nalias.toml"""'):
+            with self.subTest(path=path):
+                text = f'{comment}\n[mmio.regions.sensor]\nbase = 0\nbytes = 4096\n{path}\n'
+                self.map.write_text(text + f"description = '{description}'\n")
+                copy_map(self.map, copied)
+                region = tomllib.loads(copied.read_text())['mmio']['regions']['sensor']
+                self.assertEqual(region['registers'], layout)
+                self.assertEqual(region['description'], description)
+                self.assertIn(comment, copied.read_text())
+                self.assertTrue((copied.parent / region['registers']).is_file())
+
+    def test_bundle_keeps_distinct_templates_for_the_same_register_type(self):
+        component = ('name = "bank"\n[interfaces]\nsoftware = "bank"\n'
+                     '[[registers]]\nname = "data"\noffset = 0\naccess = "rw"\n')
+        (self.root / 'variable.toml').write_text(component + 'count = "exempt_words"\n')
+        (self.root / 'fixed.toml').write_text(component + 'count = 1\n')
+        self.map.write_text(
+            '[mmio.regions.a]\nbase = 0\nbytes = 16\nregisters = "variable.toml"\n'
+            '[mmio.regions.b]\nbase = 16\nbytes = 16\nregisters = "fixed.toml"\n'
+            '[mmio.regions.c]\nbase = 32\nbytes = 16\nregisters = "variable.toml"\n')
+        copied = self.root / 'external/map.toml'
+        copy_map(self.map, copied)
+        regions = tomllib.loads(copied.read_text())['mmio']['regions']
+        self.assertEqual(regions['a']['registers'], regions['c']['registers'])
+        for name, count in (('a', 'exempt_words'), ('b', 1)):
+            description = copied.parent / regions[name]['registers']
+            self.assertEqual(tomllib.loads(description.read_text())['registers'][0]['count'], count)
+
+    def test_bundle_ignores_comment_text_that_is_not_a_toml_string(self):
+        comment = r'# registers = "C:\not\valid\q"'
+        self.map.write_text(comment + '\n' + self.map.read_text())
+        copied = self.root / 'external/map.toml'
+        copy_map(self.map, copied)
+        self.assertIn(comment, copied.read_text())
+
+    def test_inherited_descriptions_round_trip_unicode_scalars(self):
+        child = self.root / 'child.toml'
+        child.write_text('extends = "memory.toml"\n[mmio.regions.sensor]\n'
+                         'base = 0x40200000\nbytes = 4096\ndescription = "Sensor \\U0001F4E1\\u007f"\n')
+        copied = self.root / 'external/map.toml'
+        copy_map(child, copied)
+        region = tomllib.loads(copied.read_text())['mmio']['regions']['sensor']
+        self.assertEqual(region['description'], 'Sensor \U0001F4E1\x7f')
+
     def test_missing_and_conflicting_descriptions_are_rejected(self):
         gpio = self.root / 'registers/gpio.toml'
         other = self.root / 'other.toml'
