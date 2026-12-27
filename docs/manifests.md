@@ -731,6 +731,7 @@ Their timing obligations are in [DMA request lines](interfaces.md#dma-request-li
 | `tile_clock_crossing.interfaces` | For tile clocks | Fabric interface IDs the [tile clock crossing](interfaces.md#tile-clock-crossing) carries |
 | `interfaces.fabric`, `.report` | Assembly | Fabric and report interfaces |
 | `interfaces.application_restart` | For restart | `prism_rv32_rom_restart_v2` |
+| `entrypoints.soc.top` | Assembly | Module instantiated for each SoC by a system build |
 | `entrypoints.cpu.components`, `.soc.components` | Assembly | `["tile", "fabric"]` |
 | `component_slots.<role>.entrypoint` | Per slot | Selected component's entry name |
 | `component_slots.<role>.interface_key`, `.interface` | Per slot | Required interface key and accepted ID or array of IDs |

@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from scripts import workflow
 from scripts.build import isa, layout, manifests, system
 from scripts.build.system import Clock, IO, Route, SoC, System, SystemLayout
 
@@ -86,6 +87,37 @@ class SystemCompositionTests(unittest.TestCase):
         self.assertEqual(system.software_map(left), system.software_map(right))
         record = json.loads((selected.generated / 'manifest.json').read_text())
         self.assertEqual([soc['config'] for soc in record['socs']], [soc.config for soc in spec.socs])
+
+    @unittest.skipUnless(HAS_VERILATOR, 'Verilator preprocessor unavailable')
+    def test_system_instantiates_the_selected_soc_entry_point(self):
+        config, _ = manifests.load_inherited(self.spec.socs[1].config, manifests.SOC, manifests.SOC_PATHS)
+        parent = Path(config['assembly'])
+        record = manifests.load(parent, manifests.COMPONENT)
+        entry = record['entrypoints']['soc']
+        top = entry['top']
+        anchor = f'module {top} #('
+        sources = [(parent.parent / file).resolve() for file in entry['files']]
+        source, = (path for path in sources if anchor in path.read_text())
+        renamed = self.root / 'renamed_soc.sv'
+        body = source.read_text()
+        self.assertEqual(body.count(anchor), 1)
+        renamed.write_text(body.replace(anchor, 'module renamed_soc #('))
+        sources[sources.index(source)] = renamed
+        assembly = self.root / 'assembly.toml'
+        assembly.write_text(f'extends = {json.dumps(str(parent))}\n'
+                            '[entrypoints.soc]\ntop = "renamed_soc"\n'
+                            f'files = {json.dumps(list(map(str, sources)))}\n')
+        spec = self.override_right('renamed-soc.toml', f'assembly = {json.dumps(str(assembly))}\n')
+        selected = self.build(spec)
+        isolated = (selected.generated / 'right' / 'isolated.sv').read_text()
+        self.assertIn('module soc_right_renamed_soc #(', isolated)
+        self.assertIn('soc_right_renamed_soc #(.MEM_INIT_FILE', isolated)
+        # This unit appears only in entrypoints.soc.files. Changing it must
+        # invalidate a bitstream even when all the generated copies still exist.
+        board_manifest = self.root / 'board.json'
+        board_manifest.write_text('{"inputs": {}}')
+        inputs = workflow.descriptor_inputs([], selected, {'manifest': board_manifest})
+        self.assertIn(str(renamed), inputs)
 
     def test_software_register_paths_do_not_change_hardware_map_identity(self):
         left = layout.Layout(soc_config('cacheless', root=layout.ROOT), build_root=self.root / 'left')

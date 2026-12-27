@@ -338,6 +338,7 @@ class SystemLayout:
                                    for name, item in self.uart_bridges.items()}}
         for index, (name, soc) in enumerate(self.instances.items()):
             layout = self.layouts[name]
+            soc_top = layout.components.entry(layout.assembly_path, 'soc')['top']
             rom_image = images['rom'].get(name) or self.boot_services.get(name, {}).get('image')
             ports = layout.assembly['peripheral_ports']
             ports = {**ports, **layout.memory_ports}
@@ -392,7 +393,7 @@ assign debug_bus.address = '0;
 assign debug_bus.write_data = '0;
 assign debug_bus.byte_enable = '0;
 assign external_bus.ready=1; assign external_bus.error=1; assign external_bus.read_data=0;
-system #(.MEM_INIT_FILE({json.dumps(str(Path(images['ram'][name]).resolve()) if name in images['ram'] else '')}),
+{soc_top} #(.MEM_INIT_FILE({json.dumps(str(Path(images['ram'][name]).resolve()) if name in images['ram'] else '')}),
 .BOOT_ROM_INIT_FILE({json.dumps(str(Path(rom_image).resolve()) if rom_image else '')}),
 .SEPARATE_BOARD_RESET(1),.ASYNC_PERIPHERALS({int(soc.clock != soc.peripheral_clock)}){tile_parameter}{restart_parameter}) system_i(
 {system_connections});
