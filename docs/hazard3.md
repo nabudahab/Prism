@@ -32,13 +32,16 @@ input, run `make clean` and build again.
 
 ## 2. Test the connection
 
-`configs/base.toml` has one tile on the direct fabric. Change its `tile` line to:
+`configs/base.toml` has one tile on the direct fabric. Replace its `[[tiles]]` block with:
 
 ```toml
-tile = "../source/core_tiles/hazard3/tile.toml"
+[[tiles]]
+core = "../source/core_tiles/hazard3/core.toml"
+instruction_cache = "../source/caches/uncached/component.toml"
+data_cache = "../source/caches/uncached/component.toml"
 ```
 
-The supplied Hazard3 tile uses uncached transports for both channels. Run:
+This tile uses uncached transports for both channels. Run:
 
 ```sh
 make check configs/base.toml
@@ -80,10 +83,14 @@ The benchmark still checks its result and measures cycles with `mcycle`.
 
 Hazard3 tiles also share coherent memory with other harts in a
 [tile array](glossary.md), beside Hazard3 or other cores. To run two Hazard3
-harts on `atomic_snoop`, change the `tile` line of `configs/duo.toml` to:
+harts on `atomic_snoop`, replace the `[[tiles]]` block of `configs/duo.toml` with:
 
 ```toml
-tile = "../source/core_tiles/hazard3/tile.toml"
+[[tiles]]
+count = 2
+core = "../source/core_tiles/hazard3/core.toml"
+instruction_cache = "../source/caches/uncached/component.toml"
+data_cache = "../source/caches/uncached/component.toml"
 ```
 
 Run:
@@ -108,7 +115,8 @@ make sdk configs/base.toml OUTPUT_DIR=local/hazard3-app
 Expect `SDK:`, the application path and
 `(hazard3, rv32imacb_zicsr_zifencei_zbkb_zcb_zcmp)`. The ABI is `ilp32`.
 The `isa` line in `source/core_tiles/hazard3/core.toml` sets the CPU
-extensions and compiler profile, including Zcb and Zcmp.
+extensions and compiler profile, including Zcb and Zcmp. An `isa` line in the
+SoC manifest's `[[tiles]]` block replaces it for that tile.
 
 To simulate an application on the complete CPU, replace
 `local/hazard3-app/main.c` with the greeting program from
@@ -135,12 +143,19 @@ git restore configs/base.toml
 
 `configs/system.toml` builds the SoC in `configs/duo.toml` and connects that SoC's
 PWM outputs to board pins. `configs/base.toml` has no PWM, so the board build
-needs Hazard3 selected in `configs/duo.toml`. Set these three lines there:
+needs Hazard3 selected in `configs/duo.toml`. Set the direct fabric there:
 
 ```toml
-tile = "../source/core_tiles/hazard3/tile.toml"
 fabric = "../source/memory_fabrics/direct/fabric.toml"
-num_tiles = 1
+```
+
+and replace the `[[tiles]]` block with:
+
+```toml
+[[tiles]]
+core = "../source/core_tiles/hazard3/core.toml"
+instruction_cache = "../source/caches/uncached/component.toml"
+data_cache = "../source/caches/uncached/component.toml"
 ```
 
 Start with a CPU clock slower than the supplied 100 MHz, to leave timing margin for

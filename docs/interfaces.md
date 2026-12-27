@@ -49,7 +49,7 @@ The [core tutorial](adding-a-core.md) shows all ports in a complete module.
 
 A core component's `tile` entry point, its core adapter, connects the CPU to
 `cache_bus` in one of two ways. The core manifest's `interfaces` decide which,
-and the tile manifest's cache keys must match:
+and the tile's cache keys must match:
 
 | Core manifest declares | Tile `instruction_cache` and `data_cache` | Fabrics |
 | --- | --- | --- |

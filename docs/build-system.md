@@ -36,9 +36,9 @@ platform manifest can inherit from another with `extends`.
 
 | Manifest | Supplied file | What it decides |
 | --- | --- | --- |
-| SoC | `configs/duo.toml`, your SoC manifest; `configs/base.toml` for one-tile commands | Tile, fabric, tile count, memory map, storage and bus components, peripherals, boot service and `target_clock_mhz` |
+| SoC | `configs/duo.toml`, your SoC manifest; `configs/base.toml` for one-tile commands | Tiles with their cores, ISAs, caches and settings, fabric, memory map, storage and bus components, peripherals, boot service and `target_clock_mhz` |
 | System | `configs/system.toml`, your system manifest | SoC instances, clocks, routes between SoCs, UART bridges and board pins |
-| Tile | `source/core_tiles/<core>/tile.toml` | The core and its instruction and data caches |
+| Tile | `source/core_tiles/<core>/tile.toml` | The core and caches that a component's benches run with |
 | Memory map | `source/soc/memory.toml` | Addresses, sizes, interrupt sources, DMA request numbers and watchdog EXEMPT bits |
 | Component | `core.toml`, `fabric.toml` or `component.toml` at the component's root, and storage and bus manifests such as `source/soc/memory/bram.toml` | Sources, entry points, interfaces, configurable values, capabilities and benches |
 | Platform | `source/platform/<board>/platform.toml` | FPGA part and its architecture, clock generator, pin resources and constraint files |
@@ -46,11 +46,11 @@ platform manifest can inherit from another with `extends`.
 | Boot service and runtime | `boot/service.toml`, `boot/runtime.toml` | Boot service program and application runtime |
 | Bench description and case table | Beside the bench | A bench's top, parameters and [cases](verification.md#change-a-case) |
 
-Each decision belongs to one of these files. A core's ISA and configurable
-microarchitecture values live in its `core.toml`, and its packages implement
-them. A cache's geometry, store-queue capacity and coherence protocol live in the
-`[microarchitecture]` table of its `component.toml`, and its RTL package derives
-its types from them. Variables choose workloads, limits, tools, effort and host
+Each decision belongs to one of these files. Your SoC manifest chooses
+each tile's ISA, core settings and cache settings. A core's `core.toml` lists the
+values it accepts and their defaults, and its packages implement
+them. A cache's `component.toml` does the same for its geometry, store-queue capacity
+and coherence protocol, and its RTL package derives its types from them. Variables choose workloads, limits, tools, effort and host
 devices, never hardware.
 
 ## Command format
@@ -99,7 +99,7 @@ table selects its platform, so system builds reject `PLATFORM`.
 One-tile rule: `BOUNDARY=core` and `BOUNDARY=tile` need one tile on a fabric
 whose manifest omits `integration.tile_array`, such as `direct` in
 `configs/base.toml`. A SoC on a tile-array fabric such as `atomic_snoop` is a
-[tile array](glossary.md) even with `num_tiles = 1`, so `BOUNDARY=core` and
+[tile array](glossary.md) even with one tile, so `BOUNDARY=core` and
 `BOUNDARY=tile` reject `configs/duo.toml`. Tile arrays support `check`, `lint`,
 `sim`, `benchmark` (with on-chip RAM), `synth` and `route` at `BOUNDARY=cpu` or
 `soc`, and `gls` at `BOUNDARY=soc` or on `system_tb` RAM cases.
@@ -516,7 +516,8 @@ SoC synthesis, GLS and `sim APP=...`. A system's `[clocks]` supplies board clock
 
 [Set CROSS_COMPILE](getting-started.md#3-set-cross_compile) shows the toolchain setup.
 Without the Spike headers and libraries, `sim` skips reference-backed cases and programs.
-When a build resolves a SoC, the core manifest's `isa` sets the compiler `-march`
+When a build resolves a SoC, the `isa` of the `[[tiles]]` block, or the core manifest's
+default, sets the compiler `-march`
 and the ISA that Prism's Spike adapter uses, and the elaborated core package must
 declare it in its native ISA. Verilator must be available when resolving a hardware manifest,
 including for SDK preparation. `SPIKE_ROOT` and `SPIKE_LIB` locate the Spike

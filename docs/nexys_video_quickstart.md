@@ -171,7 +171,7 @@ Your SoC manifest decides which hardware exists:
 
 | Key or table | What it decides |
 | --- | --- |
-| `tile`, `num_tiles` | The core and caches, and how many copies |
+| `[[tiles]]` | The core, its ISA, its caches and their settings, and how many copies |
 | `fabric` | How the tiles share memory |
 | `memory` | Addresses, RAM and ROM sizes and interrupt sources |
 | `[components]` | RAM, ROM and bus implementations |

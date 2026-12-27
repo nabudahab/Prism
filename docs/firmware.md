@@ -348,7 +348,7 @@ Upload and restart use this same initialization. Budget RAM for the initialized 
 load and writable copies, BSS, code, constants and each hart's stack reservation.
 A returning `main` parks in the boot service. Applications use freestanding C/C++ with
 `ilp32` for RV32I or `ilp32e` for RV32E. The SDK derives both ISA and ABI from
-the core manifest; in a SoC whose harts use different cores, it uses the ISA and
+the SoC's `[[tiles]]` blocks; in a SoC whose harts use different ISAs, it uses the ISA and
 ABI every hart implements ([Code for one hart's ISA](#code-for-one-harts-isa)). The boot service saves the selected ABI's caller-saved registers in a
 64-byte trap frame; the protected stack remains 16-byte aligned for either ABI.
 Builds link the toolchain's C library and compiler helpers for the selected ISA and ABI,

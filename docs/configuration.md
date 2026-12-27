@@ -84,13 +84,15 @@ Some choices work only together:
 
 ## 1. Choose ISA extensions
 
-A core's `core.toml` sets its ISA in one
+Each `[[tiles]]` block of your SoC manifest sets its core's ISA in one
 [ISA string](https://docs.riscv.org/reference/isa/v20260120/unpriv/naming.html#naming).
-Your SoC manifest uses Base, whose `source/core_tiles/base/core.toml` contains:
+The block in `configs/duo.toml` contains:
 
 ```toml
 isa = "rv32imac_zicsr_zifencei"
 ```
+
+A block without an `isa` line uses the default in the core's `core.toml`.
 
 | Letter | Adds | Cores |
 | --- | --- | --- |
@@ -108,13 +110,13 @@ checks that its MISA bits agree with that ISA; it does not execute instructions.
 The SoC suite and the [Spike comparison](verification.md#6-compare-programs-with-spike)
 test what the core executes. For Hazard3, see [Configure Hazard3](#configure-hazard3).
 
-Every SoC with a Base tile, including `configs/base.toml`, reads this file, so
-each recipe in this section ends by restoring it. Rebuild firmware after an ISA
+The line applies to this SoC only. `configs/base.toml` has its own, which the
+one-tile commands below use. Rebuild firmware after an ISA
 change, following [After a hardware change](#after-a-hardware-change).
 
 ### Multiply and divide
 
-Delete `m` to build Base without its multiplier and divider:
+In `configs/duo.toml`, delete `m` to build Base without its multiplier and divider:
 
 ```toml
 isa = "rv32iac_zicsr_zifencei"
@@ -123,11 +125,7 @@ isa = "rv32iac_zicsr_zifencei"
 Run the SoC checks. Expect them to pass. Without `m`, MUL, MULH, MULHSU, MULHU,
 DIV, DIVU, REM and REMU raise illegal-instruction traps, and the SDK compiles for
 `rv32iac_zicsr_zifencei`. [Multiply and divide](cores.md#multiply-and-divide)
-gives Base's latencies. Restore the core manifest:
-
-```sh
-git restore source/core_tiles/base/core.toml
-```
+gives Base's latencies. Set `isa` back to `rv32imac_zicsr_zifencei`.
 
 ### Atomic instructions
 
@@ -142,17 +140,18 @@ both harts of your SoC can use them.
 [How Singlecycle executes atomics](cores.md#how-singlecycle-executes-atomics)
 describe the reservation, DMA and trap rules.
 
-The same `core.toml` sets the reservation size in its `[microarchitecture]` table:
+The core's `RESERVATION_BYTES` setting is 4 by default. To change it, add this line
+to the `[[tiles]]` block of `configs/duo.toml` and of `configs/base.toml`:
 
 ```toml
-RESERVATION_BYTES = 4
+core_settings = { RESERVATION_BYTES = 64 }
 ```
 
 LR.W reserves the naturally aligned block of `RESERVATION_BYTES` bytes that holds
 its word, so a later SC.W to any word of that block can succeed. Use a power of two
 of at least 4. Prism's Spike comparison gives Spike the same size, up to 512 bytes;
 sizes above 4 need a Spike build that accepts the `za8rs` to `za512rs` extensions.
-Change the value, then run:
+Run:
 
 ```sh
 make check configs/duo.toml
@@ -162,20 +161,19 @@ make sim configs/base.toml PROGRAM=verification/programs/rv32a.S
 
 Expect `PASS check:`, then `PASS system_tb case=coherent_atomics` when both harts
 finish contending for the same atomic counters, then `PASS core_tile_tb case=rv32a`
-when the retirement records and final RAM match Spike.
+when the retirement records and final RAM match Spike. Delete the two
+`core_settings` lines.
 
-To build Base without atomic hardware, delete `a` instead:
+To build Base without atomic hardware, delete `a` from the `isa` line of
+`configs/duo.toml`:
 
 ```toml
 isa = "rv32imc_zicsr_zifencei"
 ```
 
 Run `make check` and `make lint` on your SoC manifest and expect both to pass.
-Without `a`, the atomic encodings raise illegal-instruction traps. Restore the core manifest:
-
-```sh
-git restore source/core_tiles/base/core.toml
-```
+Without `a`, the atomic encodings raise illegal-instruction traps. Set `isa` back to
+`rv32imac_zicsr_zifencei`.
 
 ### Compressed instructions
 
@@ -191,7 +189,8 @@ make sim configs/base.toml PROGRAM=verification/programs/rv32c.S
 ```
 
 Expect `PASS core_tile_tb case=rv32c` when the retirement records and final RAM
-match Spike. To build Base without 16-bit fetch and decode logic, delete `c`:
+match Spike. To build Base without 16-bit fetch and decode logic, delete `c` in
+`configs/duo.toml`:
 
 ```toml
 isa = "rv32ima_zicsr_zifencei"
@@ -199,15 +198,12 @@ isa = "rv32ima_zicsr_zifencei"
 
 Run the SoC checks. Expect them to pass; 16-bit encodings then raise
 illegal-instruction traps, and the SDK compiles 32-bit instructions only.
-Restore the core manifest:
-
-```sh
-git restore source/core_tiles/base/core.toml
-```
+Set `isa` back to `rv32imac_zicsr_zifencei`.
 
 ### Choose I or E
 
-Use `e` in place of `i` to build sixteen integer registers, x0–x15:
+Use `e` in place of `i` to build sixteen integer registers, x0–x15. Set the line in
+`configs/duo.toml` and `configs/base.toml`:
 
 ```toml
 isa = "rv32emac_zicsr_zifencei"
@@ -228,21 +224,16 @@ make sim configs/base.toml PROGRAM=verification/programs/rv32e.S
 
 Expect `PASS core_tile_tb case=rv32e` when the program handles its upper-register
 traps and its retirement records and final RAM match Spike.
-Restore the core manifest:
-
-```sh
-git restore source/core_tiles/base/core.toml
-```
+Set `isa` back to `rv32imac_zicsr_zifencei` in both files.
 
 ### Set divider iterations and AMO latency
 
-Base's `core.toml` includes these settings in its microarchitecture table:
+`core_settings` in a `[[tiles]]` block changes the core's settings for that tile.
+The `[microarchitecture]` table of the core's `core.toml` holds the defaults and names
+every setting. For example, add this line to the block in `configs/duo.toml`:
 
 ```toml
-[microarchitecture]
-DIV_BITS = 3
-AMO_ALU_CYCLES = 1
-RESERVATION_BYTES = 4
+core_settings = { DIV_BITS = 1, AMO_ALU_CYCLES = 0 }
 ```
 
 `DIV_BITS`, from 1 to 32, sets the quotient bits Base's divider computes per
@@ -255,45 +246,41 @@ AMOSWAP writes rs2 without the ALU in both cases. `RESERVATION_BYTES` sets the
 LR/SC reservation size described in [Atomic instructions](#atomic-instructions).
 Cache settings belong to their cache; see [Change caches](#change-caches).
 
-Change a value and run the SoC checks. Expect them to pass; the divider bench
-checks the results and latency for the new `DIV_BITS`. Restore the core manifest:
+Run the SoC checks. Expect them to pass; the divider bench
+checks the results and latency for the new `DIV_BITS`. To run that bench alone, use:
 
 ```sh
-git restore source/core_tiles/base/core.toml
+make sim configs/duo.toml BENCH=divider_tb
 ```
+
+Expect `PASS divider_tb: core contract`. `make sim source/core_tiles/base/core.toml`
+tests the core's defaults, so test your settings through your SoC manifest.
+Delete the `core_settings` line to return to the defaults.
 
 ### Enable Base event counters
 
-Set `EVENT_COUNTERS = true` under `[microarchitecture]` in
-`source/core_tiles/base/core.toml`. Rebuild the FPGA image to use the
+In `configs/duo.toml`, set `core_settings = { EVENT_COUNTERS = true }` in the
+`[[tiles]]` block. Rebuild the FPGA image to use the
 [read-only counters](cores.md#hardware-event-counters) on a board.
 The default is `false`. The simulation option `PROFILE=1` works independently.
 
 ```sh
 make check configs/duo.toml
-make sim source/core_tiles/base/core.toml BENCH=csr_file_tb
-make sim source/core_tiles/base/core.toml BENCH=datapath_tb CASE=directed
+make sim configs/duo.toml BENCH=csr_file_tb
+make sim configs/duo.toml BENCH=datapath_tb CASE=directed
 ```
 
 Expect the CSR checks to pass and the directed program to read one control
-transfer and one redirect. Restore the setting after the experiment.
-
-```sh
-git restore source/core_tiles/base/core.toml
-```
+transfer and one redirect.
+Delete the `core_settings` line to return to the default.
 
 ### Choose Base branch prediction
 
-Edit the following keys under `[microarchitecture]` in
-`source/core_tiles/base/core.toml`. This example selects static backward
-taken, forward not taken prediction with 16 PC-tagged targets.
+Add this line to the `[[tiles]]` block of `configs/base.toml`. This example selects
+static backward taken, forward not taken prediction with 16 PC-tagged targets.
 
 ```toml
-PREDICTOR = "btfnt"
-BHT_INDEX_W = 4
-BHT_COUNTER_BITS = 2
-BTB = "pc_tagged"
-BTB_INDEX_W = 4
+core_settings = { PREDICTOR = "btfnt", BTB = "pc_tagged", BTB_INDEX_W = 4 }
 ```
 
 Set `PREDICTOR = "none"` to fetch sequentially even for JAL.
@@ -312,23 +299,19 @@ for the cold and trained behavior.
 
 ```sh
 make check configs/base.toml
-make sim source/core_tiles/base/core.toml BENCH=branch_pred_tb
+make sim configs/base.toml BENCH=branch_pred_tb
 make benchmark configs/base.toml PROGRAM=benchmarks/binary_search.c PROFILE=1
 ```
 
 Expect the predictor checks to pass and the benchmark to print a profile
 path. Save the profile before changing the settings to
 [compare profiles](verification.md#profile-stalls-and-compare-runs).
-Restore the defaults after the experiment.
-
-```sh
-git restore source/core_tiles/base/core.toml
-```
+Delete the `core_settings` line to return to the defaults.
 
 ### Configure Hazard3
 
 In [step 2 of the Hazard3 guide](hazard3.md#2-test-the-connection), select the
-Hazard3 tile in `configs/base.toml`. Edit
+Hazard3 core in `configs/base.toml`. Edit
 `source/core_tiles/hazard3/core.toml` to change the CPU and firmware ISA.
 For example, use:
 
@@ -385,32 +368,44 @@ git restore source/core_tiles/hazard3/core.toml configs/base.toml
 
 ## 2. Change the core
 
-Your SoC manifest's `tile` line names a [tile](glossary.md) manifest, which chooses
-the core and its caches. Point it at another supplied tile:
+A `[[tiles]]` block in your SoC manifest describes a [tile](glossary.md): one core and
+its caches. `count` repeats it. These are the supplied cores and the caches that their
+benches run with:
 
-| Tile manifest | Core | Caches |
+| `core` | Core | Caches |
 | --- | --- | --- |
-| `../source/core_tiles/base/tile.toml` | Base | Instruction cache and `probed_data` |
-| `../source/core_tiles/singlecycle/tile.toml` | Singlecycle | Uncached transport on both channels |
-| `../source/core_tiles/minor/tile.toml` | Minor | Instruction cache and `probed_data` |
-| `../source/core_tiles/hazard3/tile.toml` | Hazard3 | Uncached transport on both channels |
-| `../source/core_tiles/serv/tile.toml` | SERV | Uncached transport on both channels |
+| `../source/core_tiles/base/core.toml` | Base | Instruction cache and `probed_data` |
+| `../source/core_tiles/singlecycle/core.toml` | Singlecycle | Uncached transport on both channels |
+| `../source/core_tiles/minor/core.toml` | Minor | Instruction cache and `probed_data` |
+| `../source/core_tiles/hazard3/core.toml` | Hazard3 | Uncached transport on both channels |
+| `../source/core_tiles/serv/core.toml` | SERV | Uncached transport on both channels |
 
-To use Singlecycle, set in `configs/duo.toml`:
+To use Singlecycle, replace the `[[tiles]]` block in `configs/duo.toml` with:
 
 ```toml
-tile = "../source/core_tiles/singlecycle/tile.toml"
+[[tiles]]
+count = 2
+core = "../source/core_tiles/singlecycle/core.toml"
+instruction_cache = "../source/caches/uncached/component.toml"
+data_cache = "../source/caches/uncached/component.toml"
 ```
+
+The block has no `isa` line because each core has its own default ISA and accepts
+different letters.
 
 Run the SoC checks. Expect them to pass with two Singlecycle harts and the same
 memories and peripherals. Singlecycle's supplied ISA is `rv32i_zicsr_zifencei`;
 [Choose ISA extensions](#1-choose-isa-extensions) lists the letters it accepts.
 
-To run two Minor harts, replace the `tile` line in `configs/duo.toml` and keep
-`num_tiles = 2` and the `atomic_snoop` fabric.
+To run two Minor harts, replace the block with this one and keep the `atomic_snoop`
+fabric.
 
 ```toml
-tile = "../source/core_tiles/minor/tile.toml"
+[[tiles]]
+count = 2
+core = "../source/core_tiles/minor/core.toml"
+instruction_cache = "../source/caches/instruction/component.toml"
+data_cache = "../source/caches/probed_data/component.toml"
 ```
 
 Run `make check configs/duo.toml` and `make lint configs/duo.toml`. Expect both to pass.
@@ -419,12 +414,19 @@ that can synchronize without atomic instructions. [Use Minor](minor.md) covers t
 one-tile `configs/minor.toml` and a shared-memory check for two harts.
 
 To use Hazard3, [install its source](hazard3.md#1-install-the-pinned-source),
-then set these three lines for one Hazard3 tile on the direct fabric:
+then set the direct fabric:
 
 ```toml
-tile = "../source/core_tiles/hazard3/tile.toml"
 fabric = "../source/memory_fabrics/direct/fabric.toml"
-num_tiles = 1
+```
+
+and replace the block with one Hazard3 tile:
+
+```toml
+[[tiles]]
+core = "../source/core_tiles/hazard3/core.toml"
+instruction_cache = "../source/caches/uncached/component.toml"
+data_cache = "../source/caches/uncached/component.toml"
 ```
 
 Run `make check` and `make lint` on your SoC manifest and expect both to pass.
@@ -432,43 +434,37 @@ The [Hazard3 guide](hazard3.md#2-test-the-connection) tests the adapters and
 simulates an application on `configs/base.toml`. It uses the edits above to
 [build for the board](hazard3.md#4-build-for-the-board).
 
-To use SERV, [install its source](serv.md#1-install-the-pinned-source), then set
-the `tile` line as for Singlecycle, with the SERV tile manifest. The
+To use SERV, [install its source](serv.md#1-install-the-pinned-source), then use
+the Singlecycle block with SERV's `core` path. The
 [SERV guide](serv.md) tests it and chooses its datapath width.
 
 ### Change caches
 
-A tile manifest names one component for each channel. Base's tile,
-`source/core_tiles/base/tile.toml`, contains:
+A `[[tiles]]` block names one component for each channel. The block in
+`configs/duo.toml` contains:
 
 ```toml
-name = "base"
-core = "core.toml"
-instruction_cache = "../../caches/instruction/component.toml"
-data_cache = "../../caches/probed_data/component.toml"
+instruction_cache = "../source/caches/instruction/component.toml"
+data_cache = "../source/caches/probed_data/component.toml"
 ```
 
-Paths in a tile manifest resolve relative to it. To remove a cache, select the
+Each tile gets its own copy of the caches. To remove a cache, select the
 [uncached transport](glossary.md) for that channel:
 
 ```toml
-instruction_cache = "../../caches/uncached/component.toml"
-data_cache = "../../caches/uncached/component.toml"
+instruction_cache = "../source/caches/uncached/component.toml"
+data_cache = "../source/caches/uncached/component.toml"
 ```
 
 Run the SoC checks. Expect them to pass. Instruction and data choices are
 independent, and `probed_data` and the uncached transport work with each supplied
-core. Every SoC with a Base tile reads this tile manifest, so restore it:
-
-```sh
-git restore source/core_tiles/base/tile.toml
-```
+core.
 
 To let a load or store hit during a [posted store refill](memory.md#nonblocking-data-cache),
-change `data_cache` in `source/core_tiles/base/tile.toml`.
+change `data_cache` in the block:
 
 ```toml
-data_cache = "../../caches/nonblocking_data/component.toml"
+data_cache = "../source/caches/nonblocking_data/component.toml"
 ```
 
 ```sh
@@ -481,35 +477,21 @@ Expect both checks to pass, then `PASS` lines for `nonblocking_cache_tb`,
 `nonblocking_data_tb` and the cases of Base's `core_tile_tb`. Cases that compare
 programs with Spike print `SKIP` until you [set up Spike](verification.md#set-up-spike).
 The suite also prints `SKIP nonblocking_cache_tb hit pair order`, because that check
-needs `REPLACEMENT_POLICY = "LRU"`. Restore the tile manifest.
-
-```sh
-git restore source/core_tiles/base/tile.toml
-```
+needs `REPLACEMENT_POLICY = "LRU"`.
 
 The `live_data` cache has no coherent bus port, so it needs
-one tile on the direct fabric. Set this line in the tile manifest:
+one tile on the direct fabric, which `configs/base.toml` has. Set this line in its block:
 
 ```toml
-data_cache = "../../caches/live_data/component.toml"
+data_cache = "../source/caches/live_data/component.toml"
 ```
 
-and these lines in `configs/duo.toml`:
+Run `make check` and `make lint` on `configs/base.toml` and expect them to pass. On
+`atomic_snoop`, `make check` rejects `live_data` with `requires interfaces.coherent`.
 
-```toml
-fabric = "../source/memory_fabrics/direct/fabric.toml"
-num_tiles = 1
-```
-
-Run the SoC checks and expect them to pass. On `atomic_snoop`, `make check`
-rejects `live_data` with `requires interfaces.coherent`. Restore the tile manifest:
-
-```sh
-git restore source/core_tiles/base/tile.toml
-```
-
-Cache geometry lives in the `[microarchitecture]` table of the cache's own
-`component.toml`. Capacity is sets × ways × line bytes:
+The `[microarchitecture]` table of the cache's own `component.toml` holds the default
+geometry. To change it for one tile, write the cache as a component with `settings`.
+Capacity is sets × ways × line bytes:
 
 | Setting | Meaning | Accepted values, supplied value |
 | --- | --- | --- |
@@ -521,8 +503,7 @@ Cache geometry lives in the `[microarchitecture]` table of the cache's own
 | `DLINE_BYTES` | Data cache line size in bytes | 8, 16, 32, 64; 16 |
 | `STORE_QUEUE_SIZE` | `probed_data` [store queue](memory.md#store-queue) entries; `0` removes the queue | 0–2147483647, 4 |
 
-The `I` settings belong to `source/caches/instruction/component.toml` and the `D`
-settings to the selected data cache's `component.toml` under `source/caches/`.
+The `I` settings belong to `instruction_cache` and the `D` settings to `data_cache`.
 A miss uses the lowest invalid way first.
 [Choose a replacement policy](#choose-a-replacement-policy) for full sets. A line moves as `LINE_BYTES / 8` fabric [beats](glossary.md).
 
@@ -567,34 +548,29 @@ The supplied benches derive their addresses from the selected geometry.
   the extra scan cycles above the eight-set baseline to their default cycle
   limits. An explicit `MAX_CYCLES` override uses the value you pass.
 
-To use eight-way data caches with 64-byte lines in duo, set these values under
-`[microarchitecture]` in `source/caches/probed_data/component.toml`:
+To use eight-way data caches with 64-byte lines in both tiles of duo, change
+`data_cache` in the block to:
 
 ```toml
-DWAYS = 8
-DLINE_BYTES = 64
+data_cache = { component = "../source/caches/probed_data/component.toml", settings = { DWAYS = 8, DLINE_BYTES = 64 } }
 ```
 
 ```sh
 make check configs/duo.toml
 make lint configs/duo.toml
-make sim source/caches/probed_data/component.toml BENCH=dcache_tb
+make sim configs/duo.toml BENCH=dcache_tb
 ```
 
 Expect `PASS check:`, lint without warnings and `PASS: dcache geometry` for both
-store-queue trials. Every SoC using that cache reads the file, so restore it:
-
-```sh
-git restore source/caches/probed_data/component.toml
-```
+store-queue trials. `make sim source/caches/probed_data/component.toml` tests the
+cache's defaults, so test your settings through your SoC manifest.
 
 Follow [the rebuild table](#after-a-hardware-change) after changing a cache.
 
 ### Choose a replacement policy
 
-Set `REPLACEMENT_POLICY` under `[microarchitecture]` in each cache component.
-The instruction and data caches can use different policies. Every tile that
-uses the same component file shares its settings.
+Set `REPLACEMENT_POLICY` in the `settings` of each cache.
+The instruction and data caches can use different policies, and so can the tiles.
 
 | Value | Victim in a full set | What changes the order |
 | --- | --- | --- |
@@ -606,14 +582,12 @@ uses the same component file shares its settings.
 A one-way set always uses way zero. For `RANDOM`, set `RANDOM_SEED` to an
 integer from 1 through 65535 to reproduce a sequence from reset.
 
-For an eight-way instruction cache with two groups of four ways, edit these
-settings in `source/caches/instruction/component.toml` under `[microarchitecture]`.
-Keep the other settings in the table.
+For an eight-way instruction cache with two groups of four ways, change
+`instruction_cache` in the block of `configs/duo.toml` to the following. The other
+settings keep the cache's defaults.
 
 ```toml
-IWAYS = 8
-REPLACEMENT_POLICY = "TREE_PLRU"
-PLRU_LEVELS = [2, 8]
+instruction_cache = { component = "../source/caches/instruction/component.toml", settings = { IWAYS = 8, REPLACEMENT_POLICY = "TREE_PLRU", PLRU_LEVELS = [2, 8] } }
 ```
 
 Each entry counts all children at one level, starting below the root.
@@ -625,31 +599,27 @@ tree or when using another policy.
 ```sh
 make check configs/duo.toml
 make lint configs/duo.toml
-make sim source/caches/instruction/component.toml BENCH=icache_tb
+make sim configs/duo.toml BENCH=icache_tb
 ```
 
 Expect `PASS check:`, lint without warnings and a passing instruction cache bench.
 The [replacement logic](memory.md#replacement-order) also serves both data caches.
-Restore the shared settings after the trial.
-
-```sh
-git restore source/caches/instruction/component.toml
-```
 
 ## 3. Change the tile count or fabric
 
-Your SoC manifest repeats one tile manifest on the `atomic_snoop` fabric, which
+Your SoC manifest repeats one tile on the `atomic_snoop` fabric, which
 keeps the tiles' data caches coherent:
 
 ```toml
-tile = "../source/core_tiles/base/tile.toml"
 fabric = "../source/memory_fabrics/atomic_snoop/fabric.toml"
-num_tiles = 2
+
+[[tiles]]
+count = 2
 ```
 
 Each tile sits in a numbered [slot](glossary.md); slot n runs hart n, whose
 [`mhartid`](https://docs.riscv.org/reference/isa/v20260120/priv/machine.html#2-1-1-5-hart-id-mhartid-register)
-reads n. To change the hart count, set `num_tiles`, for example to `4`, then run:
+reads n. To change the hart count, set `count`, for example to `4`, then run:
 
 ```sh
 make check configs/duo.toml
@@ -667,27 +637,26 @@ application runtime reserves 2 KiB of stack per hart. At 32 harts, the limit of
 the supplied interrupt controller, those stacks use all 64 KiB of the supplied RAM,
 so [increase RAM](#4-change-ram-or-rom-size) to leave room for the application.
 
-To give each slot its own tile manifest, replace the `tile` and `num_tiles` lines
-with a `tiles` list. A second tile manifest can change the caches, the core or both.
-Create `local/uncached_base.toml` with:
+To give the slots different tiles, write one `[[tiles]]` block for each. Blocks fill the
+slots in order, and each can choose its own core, ISA, settings and caches. In
+`configs/duo.toml`, replace the block with:
 
 ```toml
-name = "uncached_base" # Name used in software metadata.
-core = "../source/core_tiles/base/core.toml" # Base, as in slot 0.
-instruction_cache = "../source/caches/uncached/component.toml" # No instruction cache.
-data_cache = "../source/caches/uncached/component.toml" # No data cache.
+[[tiles]] # Hart 0: Base with an eight-way data cache.
+core = "../source/core_tiles/base/core.toml"
+instruction_cache = "../source/caches/instruction/component.toml"
+data_cache = { component = "../source/caches/probed_data/component.toml", settings = { DWAYS = 8 } }
+
+[[tiles]] # Hart 1: Base without multiply, branch prediction or caches.
+core = "../source/core_tiles/base/core.toml"
+isa = "rv32iac_zicsr_zifencei"
+core_settings = { PREDICTOR = "none" }
+instruction_cache = "../source/caches/uncached/component.toml"
+data_cache = "../source/caches/uncached/component.toml"
 ```
 
-In `configs/duo.toml`, replace the `tile` and `num_tiles` lines with:
-
-```toml
-tiles = [ # Slot n runs hart n.
-  "../source/core_tiles/base/tile.toml",
-  "../local/uncached_base.toml",
-]
-```
-
-Run the three commands above and expect the same results. A slot whose data
+Run the three commands above and expect the same results. `BENCH=<core bench>` runs that
+bench once for each Base tile, with the tile's settings. A slot whose data
 transport lacks the fabric's coherent interface fails `make check` with its slot
 number and component path. Uncached slots can read data that a cached slot holds
 dirty, because the [coherent bus](interfaces.md#coherent-bus) supplies it;
@@ -695,22 +664,26 @@ dirty, because the [coherent bus](interfaces.md#coherent-bus) supplies it;
 or a peer cache supplies clean lines.
 
 Slots can also use different cores. Singlecycle needs A to share atomics with
-the other harts, and C to run their compressed code. In
-`source/core_tiles/singlecycle/core.toml`, set:
-
-```toml
-isa = "rv32iac_zicsr_zifencei"
-```
-
+the other harts, and C to run their compressed code, so its block sets `isa`.
 Hazard3 needs its [pinned source](hazard3.md#1-install-the-pinned-source).
-In `configs/duo.toml`, set the `tiles` list to:
+In `configs/duo.toml`, set the blocks to:
 
 ```toml
-tiles = [ # Slot n runs hart n.
-  "../source/core_tiles/base/tile.toml",
-  "../source/core_tiles/singlecycle/tile.toml",
-  "../source/core_tiles/hazard3/tile.toml",
-]
+[[tiles]] # Hart 0
+core = "../source/core_tiles/base/core.toml"
+instruction_cache = "../source/caches/instruction/component.toml"
+data_cache = "../source/caches/probed_data/component.toml"
+
+[[tiles]] # Hart 1
+core = "../source/core_tiles/singlecycle/core.toml"
+isa = "rv32iac_zicsr_zifencei"
+instruction_cache = "../source/caches/uncached/component.toml"
+data_cache = "../source/caches/uncached/component.toml"
+
+[[tiles]] # Hart 2
+core = "../source/core_tiles/hazard3/core.toml"
+instruction_cache = "../source/caches/uncached/component.toml"
+data_cache = "../source/caches/uncached/component.toml"
 ```
 
 Run:
@@ -725,18 +698,13 @@ The `Generated inputs:` directory's `software-target.json` gives the profile eve
 hart implements, `rv32iac_zicsr_zifencei` here, and `prism_harts.h` gives each
 hart's own profile for [code that runs on one hart](firmware.md#code-for-one-harts-isa).
 Each slot compiles its own copy of its core's Prism sources; slots with the same
-[`[vendor]` sources](manifests.md#core-components) share one copy of them. Restore Singlecycle's ISA:
-
-```sh
-git restore source/core_tiles/singlecycle/core.toml
-```
+[`[vendor]` sources](manifests.md#core-components) share one copy of them.
 
 The direct fabric serves one tile of any supplied core and gives data priority
-over fetches. `configs/base.toml` uses it:
+over fetches. `configs/base.toml` uses it, with one `[[tiles]]` block and no `count`:
 
 ```toml
 fabric = "../source/memory_fabrics/direct/fabric.toml"
-num_tiles = 1
 ```
 
 A SoC on `atomic_snoop` is a [tile array](glossary.md) even with one tile.
@@ -1039,7 +1007,12 @@ To compare a different core in the second SoC, create `local/singlecycle.toml` w
 ```toml
 extends = "../configs/duo.toml" # Inherit every key from your SoC manifest.
 name = "singlecycle" # Output name for this SoC.
-tile = "../source/core_tiles/singlecycle/tile.toml" # Supplied Singlecycle tile, without caches.
+
+[[tiles]] # Replaces the inherited blocks.
+count = 2
+core = "../source/core_tiles/singlecycle/core.toml"
+instruction_cache = "../source/caches/uncached/component.toml" # No caches.
+data_cache = "../source/caches/uncached/component.toml"
 ```
 
 Set `manifest = "../local/singlecycle.toml"` in `[socs.second]` and repeat the
@@ -1053,7 +1026,7 @@ Use this table after every recipe. Every system that uses your SoC manifest gets
 
 | After you change | Redo |
 | --- | --- |
-| Core, microarchitecture, cache, hart count (`num_tiles`), [fabric](glossary.md), memory, devices or DMA request routes | Bitstream, programming, SDK export, firmware build and upload |
+| Core, microarchitecture, cache, hart count (`count`), [fabric](glossary.md), memory, devices or DMA request routes | Bitstream, programming, SDK export, firmware build and upload |
 | CPU, peripheral, tile or device clocks | Bitstream, programming, SDK export, firmware build and upload |
 | Board pins | Bitstream, programming and upload |
 | SoC instances or UART routing | Bitstream, programming and upload |

@@ -48,10 +48,12 @@ Each setting has one owning file. Edit it there, then follow the
 
 | Setting | Owning file |
 | --- | --- |
-| Configurable core microarchitecture and ISA | `core.toml`; package implementation |
-| Cache geometry and store-queue depth | Cache component manifest `[microarchitecture]` |
+| ISA and settings of one tile's core | Your SoC manifest's `[[tiles]]` block |
+| Default core ISA and settings | `core.toml`; package implementation |
+| Cache geometry and store-queue depth of one tile | Your SoC manifest's `[[tiles]]` block |
+| Default cache geometry and store-queue depth | Cache component manifest `[microarchitecture]` |
 | Fabric clean-line policy and register stages | Fabric manifest `[microarchitecture]` |
-| Core and cache connections | Tile manifest |
+| Core and cache connections | Your SoC manifest's `[[tiles]]` block |
 | Component sources, ports and capabilities | Component [manifest](glossary.md) |
 | Tile, fabric and installed devices | Your SoC manifest |
 | Storage addresses, sizes and [peripheral regions](glossary.md) | [Memory map](glossary.md) |

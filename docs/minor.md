@@ -85,11 +85,12 @@ streams and final RAM.
 
 ## 3. Change a pipeline setting
 
-Minor's `core.toml` sets the pipeline in its `[microarchitecture]` table. For example, give the
-data cache a shorter path into the functional units by changing this line:
+The `[microarchitecture]` table of Minor's `core.toml` holds the default pipeline. `core_settings` in a
+`[[tiles]]` block changes it for that tile. For example, give the data cache a shorter path into the functional
+units by adding this line to the block in `configs/minor.toml`:
 
 ```toml
-LOAD_USE_BYPASS = 0
+core_settings = { LOAD_USE_BYPASS = 0 }
 ```
 
 Run lint first, because it stops on a value that the RTL rejects and on settings above the [lint limit](#issue-and-retirement):
@@ -101,11 +102,7 @@ make sim configs/minor.toml PROGRAM=benchmarks/binary_search.c
 
 Expect lint output with no `%Warning` or `%Error` lines, then `PASS system_tb case=binary_search`.
 A changed setting moves the cycles in which instructions retire; the comparison with Spike still passes.
-Restore the core manifest:
-
-```sh
-git restore source/core_tiles/minor/core.toml
-```
+Delete the line to return to the default.
 
 ## Pipeline settings
 

@@ -55,15 +55,13 @@ the file path and key. A child has its own build directory even when it changes 
 | Key | Required | Meaning |
 | --- | --- | --- |
 | `name` | Yes | Output name; lowercase letters, digits, `_` or `-` |
-| `tile` | Unless `tiles` | Tile manifest connecting a core and caches |
-| `tiles` | No | Nonempty list of tile manifests, one per slot on a tile-array fabric |
+| `[[tiles]]` | Yes | One [tile block](#tile-blocks) per kind of tile; more than one tile needs a tile-array fabric |
 | `fabric` | Yes | Memory [fabric](glossary.md) manifest |
 | `memory` | Yes | [Memory map](glossary.md) manifest |
 | `assembly` | Yes | [SoC assembly](glossary.md) component |
 | `boot_service` | Yes | [Boot service](glossary.md) manifest, or `false` for a SoC without one |
 | `target_clock_mhz` | Yes | CPU clock for SoC synthesis, GLS and `sim APP=...`; positive MHz |
 | `extends` | No | Parent SoC manifest |
-| `num_tiles` | No | Copies of `tile`; above 1 needs a tile-array fabric |
 | `files`, `include_dirs`, `test_dirs` | No | Extra sources, includes and [bench](glossary.md) search paths |
 | `components.ram`, `.rom` | Yes | Storage components sized by the map |
 | `components.system_bus`, `.peripheral_bus` | Yes | Bus components matching assembly interfaces |
@@ -95,14 +93,34 @@ The boot service manifest names the UART region and port roles it requires.
 A SoC with `boot_service = false` has no boot service, so `make upload`,
 `make sim APP=...` and UART bridges reject it.
 A system's `[clocks]` sets the board clocks; `target_clock_mhz` does not change them.
-Each tile-array slot selects its own tile, so slots can use different cores and ISAs.
+Tile blocks fill the slots of a tile array in order, so slots can use different cores and ISAs.
 Slot order assigns [hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts) IDs.
-A manifest that sets `tiles` drops an inherited `tile` and `num_tiles`, and one that
-sets `tile` drops an inherited `tiles`. Do not set `tiles` together with `tile` or
-`num_tiles` in one manifest.
 Software for the SoC uses the ISA profile that every slot implements; see
 [Code for one hart's ISA](firmware.md#code-for-one-harts-isa).
 The [multi-tile recipe](configuration.md#3-change-the-tile-count-or-fabric) gives its hardware choices.
+
+#### Tile blocks
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `count` | No | Copies of this tile; default 1 |
+| `core` | Yes | Core component manifest |
+| `isa` | No | [ISA string](#core-components) for this tile's core; default the core manifest's |
+| `core_settings` | No | Values for the core's [`[microarchitecture]`](#core-components) settings; others keep the core manifest's |
+| `instruction_cache`, `data_cache` | Yes | Cache component manifest, `{ component = "<path>", settings = { ... } }`, or `false` for a direct fabric adapter |
+
+Every tile gets its own copy of the caches it names. `settings` replaces values of the
+cache's [settings](#cache-and-fabric-settings); others keep the cache manifest's.
+The [tile rules](#tile) apply to the core and caches of a block. A manifest that
+declares `[[tiles]]` replaces every inherited block.
+
+A SoC manifest can also name [tile manifests](#tile): `tile` with `num_tiles` copies
+(default 1), or a `tiles` list of paths with one entry per slot. Use one form in a
+manifest. Setting `tiles` or `[[tiles]]` drops an inherited `tile` and `num_tiles`, and
+setting `tile` drops inherited `tiles`. Over one inherited block, `num_tiles` replaces
+its `count`, and `tile` keeps that count. To change a tile manifest to a block, copy its
+`core` and cache lines into `[[tiles]]`, make their paths relative to the SoC manifest
+and replace `num_tiles` with `count`.
 
 DMA request bindings name outputs from the component's `[dma_requests.<name>]`
 tables. Each bound line needs a unique driver, a name in the memory map's
@@ -203,13 +221,16 @@ cover bridge targets.
 
 ### Tile
 
+A tile manifest describes one core and its caches for a component's benches
+([`test_tile`](#shared-component-keys)) and [`make prove`](verification.md#prove-your-own-core).
+
 | Key | Required | Meaning |
 | --- | --- | --- |
 | `name` | Yes | Tile name in software metadata |
 | `core` | Yes | Core component manifest |
 | `instruction_cache` | Yes | Instruction-cache component path or `false` for a direct fabric adapter |
 | `data_cache` | Yes | Data-cache component path or `false` for a direct fabric adapter |
-| `capabilities` | No | Tile values for the counter benchmark (read from slot 0 on a tile array): `benchmark_parameters` and `benchmark_profile_prefix` |
+| `capabilities` | No | `benchmark_parameters` and `benchmark_profile_prefix`, which replace the core's [`[benchmark]`](#core-components) values |
 
 If the core adapter declares both `interfaces.instruction` and `interfaces.data`,
 name a component for each channel. For an uncached channel, name a transport
@@ -223,13 +244,7 @@ A cache component declares the corresponding
 or `interfaces.data`, and `interfaces.fabric`. Its `[microarchitecture]` table sets
 configurable geometry and queue capacity; its SV package derives the types.
 The core and cache interface IDs must agree. A data cache that declares `interfaces.coherent`
-needs a core with the same `interfaces.coherent`. Tiles list all four component
-keys in full; [Change caches](configuration.md#change-caches) shows Base's tile manifest.
-
-`capabilities.benchmark_parameters` supplies elaboration overrides for the
-SoC counter benchmark (read from slot 0 on a tile array). Declare
-`capabilities.benchmark_profile_prefix` when those overrides enable a line of
-named counters whose cycle count matches the firmware measurement.
+needs a core with the same `interfaces.coherent`. [Change caches](configuration.md#change-caches) gives the recipe.
 
 ### Memory map
 
@@ -399,8 +414,8 @@ with the SHA-256 of the new file. Review that file's ports, store the new value 
 | Key | Required | Meaning |
 | --- | --- | --- |
 | `uarch` | Yes | The core's `rtl/packages/core_uarch_pkg.vh` |
-| `isa` | For generated ISA flags | Lowercase RV32 compiler profile. If omitted, the package supplies the profile. |
-| `[microarchitecture]` | No | Named integer, boolean or string settings |
+| `isa` | For generated ISA flags | Default lowercase RV32 compiler profile. If omitted, the package supplies the profile. |
+| `[microarchitecture]` | No | Defaults of the named integer, boolean or string settings |
 | `interfaces.cache`, `.report` | Yes | Fabric and retirement interface IDs |
 | `interfaces.instruction`, `.data` | For cache attachment | Core-facing cache interface IDs |
 | `interfaces.coherent` | For a coherent data cache | Coherent interface the tile connects to its data cache |
@@ -412,6 +427,8 @@ with the SHA-256 of the new file. Review that file's ports, store the new value 
 | `entrypoints.core_gate_level.boundary` | No | `registered` or `same_cycle`; default `registered` |
 | `integration.defines` | No | RTL defines for this component, such as the [benchmark probes](verification.md#measure-a-benchmark) |
 | `integration.data_cache_instance` | No | Dotted instance path of the data cache below the tile's entry module, such as `data_cache`; benches reach slot n's cache through `PRISM_SLOT<n>_DCACHE` |
+| `benchmark.parameters` | No | Elaboration overrides for the SoC counter benchmark, read from slot 0's core on a tile array |
+| `benchmark.profile_prefix` | No | Prefix of the line of named counters that those overrides enable; its cycle count matches the firmware measurement |
 | `retirement_stream` | Yes | Whether the tile publishes retirement records |
 | `unit_full_sources` | No | Use the complete SoC source set in place of the private unit list |
 | `[proof]` | For `make prove` | How to [prove the core's instructions](verification.md#prove-your-own-core); needs `retirement_stream = true` |
@@ -449,7 +466,7 @@ An upstream tree can compile beside another when its sources:
 - detect synthesis with `SYNTHESIS`, because macros that a synthesis tool
   predefines for itself have no effect in a renamed copy.
 
-A configurable core declares its requested ISA with `isa = "rv32imac_zicsr_zifencei"`.
+A configurable core declares its default ISA with `isa = "rv32imac_zicsr_zifencei"`.
 Start with `rv32i`, `rv32e` or `rv32g`, then put single-letter extensions in
 canonical order and separate named `z`, `s` and `x` extensions with underscores.
 Use each extension once and omit version suffixes. The `g` shorthand supplies

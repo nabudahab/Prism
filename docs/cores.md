@@ -26,17 +26,14 @@ Each tile runs one [hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/
 The interactive datapath pages show each core's structure:
 [Base](https://nabudahab.github.io/Prism-Docs/#/architecture/datapath/base), [Singlecycle](https://nabudahab.github.io/Prism-Docs/#/architecture/datapath/singlecycle) and [Hazard3](https://nabudahab.github.io/Prism-Docs/#/architecture/datapath/hazard3).
 
-To switch cores, point the `tile` line of your SoC manifest at a supplied tile
-manifest, such as `source/core_tiles/singlecycle/tile.toml`;
+To switch cores, change the `[[tiles]]` block of your SoC manifest;
 [Change the core](configuration.md#2-change-the-core) gives the recipe.
-The tile manifest connects the core to instruction and data caches or to uncached
+The block connects the core to instruction and data caches or to uncached
 transports, and every supplied combination runs the [boot service](glossary.md).
 
-The supplied Base core requests RV32IMAC (`isa = "rv32imac_zicsr_zifencei"` in
-`source/core_tiles/base/core.toml`), and `configs/duo.toml` runs two Base tiles on
-the `atomic_snoop` fabric. To change the ISA, edit that `isa` line in place, as
-[Choose ISA extensions](configuration.md#1-choose-isa-extensions) shows, and run
-`git restore source/core_tiles/base/core.toml` when you finish.
+`configs/duo.toml` runs two Base tiles with RV32IMAC (`isa = "rv32imac_zicsr_zifencei"`) on
+the `atomic_snoop` fabric. To change the ISA, edit that `isa` line, as
+[Choose ISA extensions](configuration.md#1-choose-isa-extensions) shows.
 
 Singlecycle is a compact single-cycle design for repeating a core across tiles.
 One instruction occupies the core at a time, and a stalled fetch or data access
@@ -460,7 +457,8 @@ define the line lock.
 | Decode | `source/core_tiles/base/rtl/pipeline/units/control.sv` |
 | Stage control | `source/core_tiles/base/rtl/pipeline/datapath.sv` |
 | Forwarding and stalls | `source/core_tiles/base/rtl/pipeline/units/{forwarding,hazard}.sv` |
-| ISA and microarchitecture settings | `source/core_tiles/base/core.toml` |
+| ISA and settings of one tile | `isa` and `core_settings` in your SoC manifest's `[[tiles]]` block |
+| Default ISA and settings | `source/core_tiles/base/core.toml` |
 | Encodings and package implementation | `source/core_tiles/base/rtl/packages/core_uarch_pkg.vh` |
-| Cache geometry | `[microarchitecture]` in the chosen cache's `source/caches/*/component.toml` |
+| Cache geometry of one tile | `settings` of the cache in your SoC manifest's `[[tiles]]` block |
 | Retirement output | `source/core_tiles/base/rtl/observation/datapath_reporter.sv` |

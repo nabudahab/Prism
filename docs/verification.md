@@ -144,7 +144,7 @@ Expect the cases that printed `SKIP ... needs spike` to run and print `PASS`.
 ### Compare one program
 
 C program comparisons run on any on-chip-RAM SoC whose tiles all publish retirement records, such as `configs/base.toml` (one hart) or `configs/duo.toml` (two harts checked under the [RVWMO memory model](#how-the-spike-comparison-works)). Assembly program comparisons run on `core_tile_tb` with one tile, so the examples below use `configs/base.toml`.
-They test the core that its `tile` line selects: Base, in the supplied file.
+They test the core that its `[[tiles]]` block selects: Base, in the supplied file.
 To compare your own core, first give it [what the comparison needs](adding-a-core.md#4-add-retirement-reporting), then select its tile.
 
 ```sh
@@ -161,7 +161,7 @@ Run RAM-linked assembly on the tile bench:
 make sim configs/base.toml PROGRAM=verification/programs/single_core/test_alu_fwd.asm
 ```
 
-Expect `PASS core_tile_tb case=test_alu_fwd`. Loads and stores go through the data cache that the tile manifest names; add `BENCH=datapath_tb` to run the core alone.
+Expect `PASS core_tile_tb case=test_alu_fwd`. Loads and stores go through the data cache that the `[[tiles]]` block names; add `BENCH=datapath_tb` to run the core alone.
 `PROGRAM` takes C (`.c`) for `system_tb` and assembly (`.S`, `.s` or `.asm`) for the core and tile benches.
 On `configs/duo.toml`, a C `PROGRAM` runs on both harts, and Prism [compares each hart with Spike](#compare-several-harts-with-spike).
 
@@ -228,10 +228,14 @@ To run the DMA controller alone on its own clock, add `DMA_HALF_PS = 15015`, its
 
 ### Uncached tiles
 
-Point the `tile` line of `configs/duo.toml` at Singlecycle's supplied tile, whose instruction and data paths use the uncached transport:
+Replace the `[[tiles]]` block of `configs/duo.toml` with two Singlecycle tiles, whose instruction and data paths use the uncached transport:
 
 ```toml
-tile = "../source/core_tiles/singlecycle/tile.toml" # Singlecycle without caches.
+[[tiles]]
+count = 2
+core = "../source/core_tiles/singlecycle/core.toml"
+instruction_cache = "../source/caches/uncached/component.toml"
+data_cache = "../source/caches/uncached/component.toml"
 ```
 
 Run:
@@ -245,10 +249,15 @@ Expect `PASS check:`, `BENCH uncached_read_line` and `BENCH uncached_patch_line`
 Each hart takes a turn writing a 16-byte line and setting a flag. Its peer reads the line or patches a byte and a halfword. Both harts check all 16 bytes.
 A tile whose core has cache-side ports, such as Base or Singlecycle, names a component in both cache keys. To remove a cache, name `source/caches/uncached/component.toml`; `false` is accepted only for a core without cache-side ports.
 
-The litmus suite below also runs on these tiles. Point the `tile` line back at Base before [Atomics across harts](#atomics-across-harts), because Singlecycle's supplied tile lacks the A extension:
+The litmus suite below also runs on these tiles. Return to the Base tiles before [Atomics across harts](#atomics-across-harts), because Singlecycle's default ISA lacks the A extension:
 
 ```toml
-tile = "../source/core_tiles/base/tile.toml" # Base core with instruction and data caches.
+[[tiles]]
+count = 2
+core = "../source/core_tiles/base/core.toml"
+isa = "rv32imac_zicsr_zifencei"
+instruction_cache = "../source/caches/instruction/component.toml"
+data_cache = "../source/caches/probed_data/component.toml"
 ```
 
 ### RVWMO litmus suite
@@ -281,7 +290,7 @@ make sim configs/duo.toml BENCH=local/bench.toml PROGRAM=verification/programs/c
 Expect the same histograms and `PASS system_tb case=coherent_litmus`. `MAX_CYCLES` raises the simulated-cycle limit from 5,000,000.
 
 Two harts run CoRR, CoWR, CoRW, CoWW, MP, SB, LB and fenced 2+2W; WRC needs three harts and IRIW four, and each has a fenced variant.
-A test that needs more harts prints `SKIP` with the count it requires; set `num_tiles = 4` to run every test.
+A test that needs more harts prints `SKIP` with the count it requires; set `count = 4` to run every test.
 In each histogram, `samples` must be 256 and `forbidden` must be zero.
 `relaxed` counts the weak outcome that RVWMO permits, and any count passes: MP `(1,0)`, SB `(0,0)`, LB `(1,1)`, WRC `(1,1,0)` and IRIW `(1,0,1,0)`. The fenced variants reject these outcomes.
 The `_line` variants place both words in one cache line.
@@ -311,7 +320,7 @@ Expect a `BENCH` row with `errors=0` for each workload, `PASS system_tb CASE=coh
 Every hart updates shared counters with AMOADD, LR/SC, an AMOSWAP spinlock, AMOMIN, AMOMAX and AMOOR; each checksum is a counter's final value.
 The `amoadd_vs_store` and `lr_sc_vs_store` rows race plain stores from hart 1 against hart 0's atomics and count unexpected values that hart 1 reads back, so their checksum must be zero.
 The `sc_after_peer_store` row orders a store from hart 1 between hart 0's LR and SC. Expect the SC to report failure and the word to retain hart 1's value.
-To contend on four harts, set `num_tiles = 4` ([tile count](configuration.md#3-change-the-tile-count-or-fabric)).
+To contend on four harts, set `count = 4` ([tile count](configuration.md#3-change-the-tile-count-or-fabric)).
 
 ### Compare several harts with Spike
 

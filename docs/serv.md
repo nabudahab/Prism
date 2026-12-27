@@ -28,13 +28,16 @@ for that path.
 
 ## 2. Test the connection
 
-Change the `tile` line of `configs/base.toml` to:
+Replace the `[[tiles]]` block of `configs/base.toml` with:
 
 ```toml
-tile = "../source/core_tiles/serv/tile.toml"
+[[tiles]]
+core = "../source/core_tiles/serv/core.toml"
+instruction_cache = "../source/caches/uncached/component.toml"
+data_cache = "../source/caches/uncached/component.toml"
 ```
 
-The supplied SERV tile uses [uncached transports](glossary.md) for both channels. SERV holds
+This tile uses [uncached transports](glossary.md) for both channels. SERV holds
 each request until it completes, so its tile uses their
 [direct connection](interfaces.md#direct-connection), which stores no waiting request. Run:
 
@@ -71,7 +74,8 @@ software. Run:
 make sim source/core_tiles/serv/core.toml
 ```
 
-Expect the same `PASS` lines as in step 2. Return to the supplied width when you finish:
+Expect the same `PASS` lines as in step 2. To choose the width for one SoC, set
+`core_settings = { DATAPATH_BITS = 4 }` in its `[[tiles]]` block instead. Return to the supplied width when you finish:
 
 ```sh
 git restore source/core_tiles/serv/core.toml

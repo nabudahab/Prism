@@ -101,12 +101,11 @@ git restore source/memory_fabrics/atomic_snoop/fabric.toml
 ## Choose the coherence protocol
 
 `probed_data` and `nonblocking_data` accept MSI or MESI and default to MESI. Both
-[harts](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts) of `configs/duo.toml` use `probed_data`. In
-`source/caches/probed_data/component.toml`, change the line under
-`[microarchitecture]` to:
+[harts](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts) of `configs/duo.toml` use `probed_data`. Change
+`data_cache` in its `[[tiles]]` block to:
 
 ```toml
-COHERENCE_PROTOCOL = "MSI"
+data_cache = { component = "../source/caches/probed_data/component.toml", settings = { COHERENCE_PROTOCOL = "MSI" } }
 ```
 
 Run:
@@ -119,16 +118,11 @@ make sim configs/duo.toml CASE=directed_array
 
 Expect `PASS system_tb case=directed_array` once both tiles fetch and retire.
 On a one-tile SoC with the direct fabric, such as `configs/base.toml`, run
-`BENCH=system_tb CASE=directed` instead. Every SoC with a Base tile uses this
-cache, so return it to the supplied version:
-
-```sh
-git restore source/caches/probed_data/component.toml
-```
+`BENCH=system_tb CASE=directed` instead.
 
 MSI and MESI caches share the same bus, and the fabric's clean-line source
-applies to both. A SoC's `tiles` array can name a different tile manifest, and
-so a different data cache, for each hart; see
+applies to both. A SoC can give each hart its own `[[tiles]]` block, and
+so a different data cache; see
 [Change the tile count or fabric](configuration.md#3-change-the-tile-count-or-fabric).
 
 ## Add a memory fabric

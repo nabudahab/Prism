@@ -247,11 +247,11 @@ module core_tile_tb;
 endmodule
 ```
 
-Create `source/core_tiles/tutorial/tile.toml` with:
+`configs/base.toml` has one tile on the direct fabric. Replace its `[[tiles]]` block with:
 
 ```toml
-name = "tutorial"
-core = "core.toml"
+[[tiles]]
+core = "../source/core_tiles/tutorial/core.toml"
 instruction_cache = false
 data_cache = false
 ```
@@ -260,11 +260,9 @@ Both cache keys are `false` because this core declares no `interfaces.instructio
 or `interfaces.data`: its tile drives the fabric directly.
 [Direct and cached cores](interfaces.md#direct-and-cached-cores) gives the rules,
 including why such a core runs as one tile on the direct fabric.
-`configs/base.toml` already has one tile on the direct fabric.
-Change its `tile` and `boot_service` lines to:
+Change the `boot_service` line of the same file to:
 
 ```toml
-tile = "../source/core_tiles/tutorial/tile.toml"
 boot_service = false
 ```
 
@@ -451,12 +449,14 @@ top = "core_synthesis_top"
 files = ["rtl/core_tile.sv", "checks/core_synthesis_top.sv"]
 ```
 
-Step 4 returns `configs/base.toml` to Base. Select the teaching core again by
-setting these two lines in that file:
+Step 4 returns `configs/base.toml` to Base. Select the teaching core again: set
+`boot_service = false` in that file and replace its `[[tiles]]` block with:
 
 ```toml
-tile = "../source/core_tiles/tutorial/tile.toml"
-boot_service = false
+[[tiles]]
+core = "../source/core_tiles/tutorial/core.toml"
+instruction_cache = false
+data_cache = false
 ```
 
 Then synthesize it. The `core` [hardware boundary](build-system.md#hardware-boundaries) needs a
@@ -644,11 +644,11 @@ completes once and that the CPU receives the matching result.
 
 ### 4. Select the tile
 
-Create `source/core_tiles/upstream_example/tile.toml` with:
+In `configs/base.toml`, replace the `[[tiles]]` block with:
 
 ```toml
-name = "upstream_example"
-core = "core.toml"
+[[tiles]]
+core = "../source/core_tiles/upstream_example/core.toml"
 instruction_cache = false
 data_cache = false
 ```
@@ -657,10 +657,9 @@ Both cache keys are `false` because the step 3 adapter connects to the fabric
 directly. A core without `interfaces.instruction` and `interfaces.data` cannot
 take cache components; `make check` rejects a tile that names one.
 
-In `configs/base.toml`, change the `tile` and `boot_service` lines to:
+Change the `boot_service` line of the same file to:
 
 ```toml
-tile = "../source/core_tiles/upstream_example/tile.toml"
 boot_service = false
 ```
 
