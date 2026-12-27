@@ -1,13 +1,15 @@
 // Inject a fetch fault at PC 8 or 16. Trial 1 also holds an older load. Check the fault
-// packet, the older MTVEC write and the edge that commits the trap redirect.
+// packet, older MTVEC write and trap redirect. Failed lookups return illegal, CSR
+// and jump encodings to check that none holds CSR updates or trains the predictor.
 // Run: make sim source/core_tiles/base/core.toml BENCH=datapath_tb CASE=directed
 
             bit done = 1'b0;
+            localparam int TRIALS = 5;
             int case_index = 0;
             bit stall;
             word_t fault_pc;
             always_comb begin
-                stall = case_index != 0;
+                stall = case_index == 1;
                 fault_pc = stall ? 32'd16 : 32'd8;
             end
             logic clk = 0;
@@ -53,9 +55,25 @@
                         fetch.read_data = 32'h13; // addi x0,x0,0
                     end
                 endcase
-                // Failed fetch data must have no decode effect, even if illegal.
+                // read_data is unspecified on an access fault.
                 if (fetch.access_fault) begin
-                    fetch.read_data = 32'h00000000; // illegal zero instruction
+                    case (case_index)
+                        2: begin
+                            fetch.read_data = 32'hb000e073; // csrrsi x0,mcycle,1
+                        end
+
+                        3: begin
+                            fetch.read_data = 32'h7c01f073; // csrrci x0,mwberr,3
+                        end
+
+                        4: begin
+                            fetch.read_data = 32'h0000006f; // jal x0,0
+                        end
+
+                        default: begin
+                            fetch.read_data = 32'h00000000; // illegal zero instruction
+                        end
+                    endcase
                 end
             end
             assign data.hit = data.read_enable && allow_data;
@@ -69,21 +87,33 @@
             assign data.flushed = data.halt;
             int captures = 0;
             int fault_packets = 0;
+            logic [63:0] elapsed;
             // A failed fetch enters the pipeline as an occupied packet that
-            // carries the access fault and cleared controls, so its
-            // deliberately illegal payload has no decode effect. The trap is
-            // taken from MEM, after the older mtvec producer has committed.
+            // carries the access fault and cleared controls. The trap is taken
+            // from MEM, after the older mtvec producer has committed.
             always @(posedge clk or negedge n_rst) begin
                 if (!n_rst) begin
                     fault_packets <= 0;
+                    elapsed <= '0;
                 end
                 else begin
+                    // No instruction in this program writes MCYCLE or MWBERR.
+                    assert (DUT.csrFile.state.mcycle == elapsed && !DUT.csrfif.writeback_error_hold)
+                    else begin
+                        $fatal(1, "Fault data held CSR updates in trial %0d at cycle %0d, mcycle=%0d",
+                            case_index, elapsed, DUT.csrFile.state.mcycle);
+                    end
+                    elapsed <= elapsed + 64'd1;
                     if (DUT.idex_r.valid && DUT.idex_r.instruction.pc == fault_pc) begin
                         fault_packets <= fault_packets + 1;
                         assert (DUT.idex_r.control == '0 && DUT.idex_r.exception.valid &&
                             DUT.idex_r.exception.cause == trap_causes_pkg::INSTRUCTION_ACCESS_FAULT[7:0])
                         else begin
                             $fatal(1, "Failed fetch kept decoded controls or lost its fault");
+                        end
+                        assert (!(DUT.bpif.feedback.enable && DUT.bpif.feedback.opcode inside {BTYPE, JAL}))
+                        else begin
+                            $fatal(1, "Failed fetch trained the branch predictor");
                         end
                     end
                     if (DUT.trap_accept) begin
@@ -113,7 +143,7 @@
                 end
             end
             initial begin
-                for (int trial = 0; trial < 2; trial++) begin
+                for (int trial = 0; trial < TRIALS; trial++) begin
                     n_rst = 0;
                     case_index = trial;
                     allow_data = 0;
@@ -160,12 +190,12 @@
                         $fatal(1, "Missing automatic fetch trap/handler observations");
                     end
 
-                    $display("CASE: fetch fault rides to MEM; older mtvec write commits before entry (stall=%0d)", stall);
+                    $display("CASE: fetch fault rides to MEM; older mtvec write commits before entry (trial=%0d stall=%0d)", trial, stall);
                 end
                 done = 1'b1;
             end
             initial begin
-                #(3000 * 2);
+                #(3000 * TRIALS);
                 if (!done) begin
                     $fatal(1, "Fetch fault timeout");
                 end

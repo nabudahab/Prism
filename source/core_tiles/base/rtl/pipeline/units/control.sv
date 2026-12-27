@@ -339,7 +339,7 @@ module control #(
                                 cif.exception_mtval = 32'b0;
                             end
 
-                            // mret; the datapath completes it from EX.
+                            // mret reads the return target in EX and commits in WB.
                             32'h30200073: begin
                                 illegal_instruction = 1'b0;
                                 cif.control.mret = 1'b1;

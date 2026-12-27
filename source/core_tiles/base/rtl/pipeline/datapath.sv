@@ -494,7 +494,7 @@ module datapath #(
     // JAL and BTYPE opcodes; a 16-bit jump or branch reports its expansion's.
     always_comb begin : predictor_feedback
         bpif.feedback = branch_feedback(idex_r, branch_target_ex, bctif.pcSRC,
-            ex_fire && idex_r.valid);
+            ex_fire && idex_r.valid && !idex_r.exception.valid);
         if (C_EXTENSION && idex_r.control.branch.kind != CMP_NONE) begin
             bpif.feedback.opcode = BTYPE;
         end
@@ -806,7 +806,11 @@ module datapath #(
     // hif.interlock inserts a bubble. This avoids a combinational feedback loop.
     // It reads the source-use flags and indices that IF registered, so the
     // hazard, advance and occupancy decisions start from registers.
-    assign hif.decode_request = decode_hazard(read_registers, ifid_r.control, ifid_r.valid);
+    // A failed lookup supplies a fault packet with unspecified instruction
+    // bits. It has no register dependencies or SYSTEM ordering requirement.
+    logic decode_has_instruction;
+    assign decode_has_instruction = ifid_r.valid && !ifid_r.exception.valid;
+    assign hif.decode_request = decode_hazard(read_registers, ifid_r.control, decode_has_instruction);
     assign hif.execute_request = load_hazard(idex_r);
 
     // Insert decode bubbles requested by dependency checks. NOP_INSTR names
@@ -1019,16 +1023,16 @@ module datapath #(
     // atomic. Include ID because its snapshot precedes same-edge CSR updates.
     // A pending fence keeps the younger writer from taking its snapshot.
     // Let the clean's errors reach MWBERR through the release edge.
-    // CSRRW/CSRRWI always write; the set/clear forms write when their rs1/zimm
-    // field is nonzero.
+    // A failed fetch or an illegal decode can resemble a CSR writer. Only
+    // decoded writers start a hold, and fault packets never extend it.
     function automatic logic accesses_mwberr(input pipeline_packet_t packet);
-        return packet.valid && packet.instruction.encoding.system.opcode == SYSTEM &&
-            packet.instruction.encoding.system.funct3 != PRIV &&
-            (packet.instruction.encoding.system.funct3[1:0] == 2'b01 ||
-            packet.instruction.encoding.system.rs1 != '0) &&
+        return packet.valid && packet.control.csr.write &&
             packet.instruction.encoding.system.csr == CSR_MWBERR;
     endfunction
-    assign csrfif.writeback_error_hold = (accesses_mwberr(ifid_r) && !fence_pending) ||
+    logic decode_csr_write;
+    assign decode_csr_write = decode_has_instruction && decode_control.csr.write;
+    assign csrfif.writeback_error_hold = (decode_csr_write && !fence_pending &&
+        ifid_r.instruction.encoding.system.csr == CSR_MWBERR) ||
         accesses_mwberr(idex_r) || accesses_mwberr(exmem_r) ||
         (accesses_mwberr(memwb_r) && wb_fresh);
 
@@ -1036,12 +1040,13 @@ module datapath #(
     // in the first cycle without older work, and writes in WB. A carry out of
     // the low half in between would pair the written half with a later other half.
     function automatic logic modifies_mcycle(input pipeline_packet_t packet);
-        return packet.valid && packet.instruction.encoding.system.opcode == SYSTEM &&
+        return packet.valid && packet.control.csr.write &&
             packet.instruction.encoding.system.funct3[1] &&
-            packet.instruction.encoding.system.rs1 != '0 &&
             packet.instruction.encoding.system.csr inside {CSR_MCYCLE, CSR_MCYCLEH};
     endfunction
-    assign csrfif.mcycle_hold = (modifies_mcycle(ifid_r) && !decode_csr_wait) ||
+    assign csrfif.mcycle_hold = (decode_csr_write && !decode_csr_wait &&
+        ifid_r.instruction.encoding.system.funct3[1] &&
+        ifid_r.instruction.encoding.system.csr inside {CSR_MCYCLE, CSR_MCYCLEH}) ||
         modifies_mcycle(idex_r) || modifies_mcycle(exmem_r) || (modifies_mcycle(memwb_r) && wb_fresh);
 
     // EX
@@ -1488,7 +1493,7 @@ module datapath #(
             packet.instruction.encoding.system.csr inside {CSR_MSTATUS, CSR_MIE, CSR_MWBERR};
     endfunction
     logic decode_system;
-    assign decode_system = ifid_r.valid && ifid_r.instruction.encoding.system.opcode == SYSTEM;
+    assign decode_system = decode_has_instruction && ifid_r.instruction.encoding.system.opcode == SYSTEM;
     // SYSTEM also waits for background write-back errors and the release edge.
     assign decode_csr_wait = (decode_system && (idex_r.valid || exmem_r.valid || memwb_r.valid || fence_pending)) ||
         writes_interrupt_control(idex_r) || writes_interrupt_control(exmem_r) ||

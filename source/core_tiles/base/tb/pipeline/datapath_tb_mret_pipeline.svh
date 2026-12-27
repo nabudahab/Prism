@@ -9,10 +9,12 @@
             bit counter_at_return;
             bit younger_ecall;
             word_t return_insn_pc;
+            word_t younger_instruction;
             always_comb begin
                 status_at_return = case_index / 2 == 1;
                 counter_at_return = case_index / 2 == 2;
                 younger_ecall = case_index % 2 != 0;
+                younger_instruction = younger_ecall ? 32'h00000073 : 32'h00002023; // ecall or sw x0,0(x0)
                 return_insn_pc = status_at_return ? 32'h114 : (counter_at_return ? 32'h110 : 32'h10c);
             end
             logic clk = 0;
@@ -80,15 +82,15 @@
 
                     'h110: begin
                         fetch.read_data = counter_at_return ? 32'h30200073 : (status_at_return ? 32'h30031073 : // mret; csrrw x0,mstatus,x6
-                            (younger_ecall ? 32'h00000073 : 32'h00002023)); // ecall; sw x0,0(x0)
+                            younger_instruction);
                     end
 
                     'h114: begin
-                        fetch.read_data = status_at_return ? 32'h30200073 : 32'h00002023; // mret; sw x0,0(x0)
+                        fetch.read_data = status_at_return ? 32'h30200073 : younger_instruction; // mret
                     end
 
                     'h118: begin
-                        fetch.read_data = 32'h00002023; // sw x0,0(x0)
+                        fetch.read_data = younger_instruction;
                     end
 
                     default: begin
