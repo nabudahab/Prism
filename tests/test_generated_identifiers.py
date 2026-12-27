@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from scripts.build.components import Components, rtl_identifier
-from scripts.build.isolation import namespace
+from scripts.build.isolation import namespace, upstream_units
 from scripts.build.layout import Layout
 from scripts.build.system import Clock, SoC, System, SystemLayout
 from tests.soc_inputs import fixture_path, parked_soc, soc_text
@@ -78,6 +78,24 @@ class GeneratedIdentifierTests(unittest.TestCase):
         translated, names = namespace(source, 'soc_', 'top', protected={'status'})
         self.assertEqual(names, {'control': 'soc_control'})
         self.assertIn('module soc_control;', translated)
+
+    def test_upstream_units_include_declarations_after_returning_from_a_header(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            outer = root / 'outer' / 'header.svh'
+            inner = root / 'inner' / 'header.svh'
+            marked = (f'`line 1 "{outer}" 1\npackage before_pkg; endpackage\n'
+                      f'`line 1 "{inner}" 1\npackage nested_pkg; endpackage\n'
+                      f'`line 3 "{outer}" 2\npackage after_pkg; endpackage\n')
+
+            def preprocess(sources, include_dirs, *flags):
+                return '' if flags else marked
+
+            roots = ((outer.parent, {'before_pkg', 'after_pkg'}), (inner.parent, {'nested_pkg'}))
+            for vendor_root, expected in roots:
+                with self.subTest(vendor_root=vendor_root):
+                    units = upstream_units(preprocess, 'fixture', [], [], vendor_root, [], [], '', [], ['-P'])
+                    self.assertEqual(units, expected)
 
     def test_lifetime_qualified_units_are_renamed_by_name(self):
         source = ('package automatic shared_pkg; localparam int WIDTH = 4; endpackage\n'

@@ -156,8 +156,9 @@ def upstream_units(preprocess, label, vendor_files, vendor_include_dirs, vendor_
     # Each `line marker names the file that supplies the text after it. Units that
     # an upstream header adds to Prism's text count as upstream units too.
     parts = re.split(r'`line \d+ "([^"]*)" \d', preprocess(prism_sources, include_dirs))
-    headers = ' '.join(text for path, text in zip(parts[1::2], parts[2::2])
-                       if Path(path).resolve().is_relative_to(vendor_root))
+    paths = parts[1::2]
+    upstream = {path for path in dict.fromkeys(paths) if Path(path).resolve().is_relative_to(vendor_root)}
+    headers = ' '.join(text for path, text in zip(paths, parts[2::2]) if path in upstream)
     found = {*units, *design_units(headers)}
     check_units(found, prism_text)
     texts = [preprocess(files, include_dirs, *flags) for files in (sources, prism_sources)]
