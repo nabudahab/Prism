@@ -76,11 +76,11 @@ module nexys_video_mig (
     (* ASYNC_REG = "TRUE" *) logic reset_active = 1'b1;
     wire capture = state == IDLE && !response_wanted && !reset_active && mem_valid && mem_ready;
     wire legal = mem_address[31:29] == 0 && mem_address[2:0] == 0;
-    wire confirmed = state == CONFIRM && response_wanted && !reset_active && mem_ready;
+    wire confirmed = state == CONFIRM && response_wanted && !reset_active;
     wire same_burst = burst_address == spare_address[25:1];
-    wire spare_hit = spare_valid && same_burst && upper_half == spare_address[0];
+    wire spare_hit = mem_ready && spare_valid && same_burst && upper_half == spare_address[0];
     wire same_ahead = burst_address == ahead_address;
-    wire matches_ahead = ahead_live && same_ahead;
+    wire matches_ahead = mem_ready && ahead_live && same_ahead;
     wire ahead_hit = matches_ahead && !ahead_inflight;
     wire wait_ahead = matches_ahead && ahead_inflight && !spare_hit;
     wire dispatch_read = confirmed && !rejected && !is_write && !wait_ahead;
@@ -96,13 +96,14 @@ module nexys_video_mig (
         (state == REPLY && response_wanted && !is_write && !rejected) || (dispatch_read && spare_hit);
     wire issue_ahead = !discard_reads && ascending && !next_burst[25] &&
         !ahead_inflight && !ahead_live && ahead_slot && command_ready;
-    wire demand_command = mem_ready && state == COMMAND && (is_write || !ahead_inflight);
+    // DATA and COMMAND hold their native strobes through acceptance or UI reset.
+    wire demand_command = state == COMMAND && (is_write || !ahead_inflight);
     wire [15:0] write_mask = upper_half ? {~lanes, 8'hff} : {8'hff, ~lanes};
     // MiG addresses count x16 memory words. BL8 selects a 16-byte boundary.
     wire [28:0] app_addr = {1'b0, (issue_ahead ? next_burst[24:0] : burst_address), 3'b000};
     wire [2:0] app_cmd = demand_command && is_write ? 3'b000 : 3'b001;
     wire app_en = demand_command || issue_ahead;
-    wire app_wdf_wren = mem_ready && state == DATA;
+    wire app_wdf_wren = state == DATA;
 
     assign mem_ready = calibrated && !ui_reset;
     assign mem_complete = state == REPLY && response_wanted && !reset_pending && !reset_active && mem_ready;

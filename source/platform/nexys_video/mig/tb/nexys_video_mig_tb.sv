@@ -6,7 +6,8 @@
 // Drive the board adapter through its blocking beat port. The native-port
 // model delays calibration, separates command and data acceptance, and delays
 // read returns. Check blocking beats and speculative reads through writes,
-// resets, calibration loss, address rejection and the end of RAM. Compare
+// resets, calibration loss, address rejection and the end of RAM. Check native
+// command and write-data stability across stalls. Compare
 // randomized beats against byte-wise reference storage under native stalls.
 // Run: make sim source/platform/nexys_video/mig/component.toml BENCH=nexys_video_mig_tb
 module nexys_video_mig_tb;
@@ -28,6 +29,13 @@ module nexys_video_mig_tb;
     int read_returns;
     int completions;
     logic [31:0] last_native_read;
+    bit command_stalled;
+    bit write_data_stalled;
+    logic [31:0] stalled_command;
+    logic [144:0] stalled_write_data;
+    wire [31:0] native_command = {dut.app_addr, dut.app_cmd};
+    wire [144:0] native_write_data = {dut.controller.app_wdf_data,
+        dut.controller.app_wdf_mask, dut.controller.app_wdf_end};
     string scenario = "blocking beats";
 
     always #5 ref_clk = !ref_clk;
@@ -41,8 +49,28 @@ module nexys_video_mig_tb;
     );
 
     always @(posedge mem_clk) begin
-        assert (mem_ready || !(dut.app_en || dut.app_wdf_wren || mem_complete))
-            else $fatal(1, "request reached MiG before calibration");
+        assert (mem_ready || !(dut.issue_ahead || mem_complete))
+        else begin
+            $fatal(1, "%s: speculative command or response while uncalibrated", scenario);
+        end
+        if (!dut.ui_reset) begin
+            if (command_stalled) begin
+                assert (dut.app_en && native_command === stalled_command)
+                else begin
+                    $fatal(1, "%s: native command changed before acceptance", scenario);
+                end
+            end
+            if (write_data_stalled) begin
+                assert (dut.app_wdf_wren && native_write_data === stalled_write_data)
+                else begin
+                    $fatal(1, "%s: native write data changed before acceptance", scenario);
+                end
+            end
+        end
+        command_stalled <= !dut.ui_reset && dut.app_en && !dut.command_ready;
+        write_data_stalled <= !dut.ui_reset && dut.app_wdf_wren && !dut.data_ready;
+        stalled_command <= native_command;
+        stalled_write_data <= native_write_data;
         if (dut.app_en && dut.command_ready) begin
             if (dut.app_cmd == 3'b001) begin
                 read_commands <= read_commands + 1;

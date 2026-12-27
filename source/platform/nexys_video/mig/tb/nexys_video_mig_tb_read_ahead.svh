@@ -33,6 +33,22 @@
         repeat (2) @(negedge mem_clk);
     endtask
 
+    task automatic stall_through_calibration_loss(input bit write_data);
+        do begin
+            @(posedge mem_clk);
+        end while (!(write_data ? dut.app_wdf_wren && !dut.data_ready : dut.app_en && !dut.command_ready));
+        @(negedge mem_clk);
+        dut.controller.calibration_lost = 1;
+        repeat (3) @(negedge mem_clk);
+        assert (!mem_ready && !dut.ui_reset)
+        else begin
+            $fatal(1, "%s: expected calibration loss with the native UI running", scenario);
+        end
+        dut.controller.calibration_lost = 0;
+        dut.controller.block_commands = 0;
+        dut.controller.block_write_data = 0;
+    endtask
+
     task automatic read_ahead;
         int before_reads;
         int before_returns;
@@ -43,6 +59,32 @@
         transfer(1, STREAM_BASE + 32, '1, AHEAD_LOWER);
         transfer(1, STREAM_BASE + 40, '1, AHEAD_UPPER);
         transfer(1, STREAM_BASE + 128, '1, 64'h9182_7364_5546_3728);
+
+        begin : calibration_strobes
+            scenario = "stalled demand command through calibration loss";
+            dut.controller.block_commands = 1;
+            fork
+                begin
+                    transfer(0, STREAM_BASE + 128, '1, 64'h9182_7364_5546_3728);
+                end
+                begin
+                    stall_through_calibration_loss(0);
+                end
+            join
+
+            scenario = "stalled write data through calibration loss";
+            dut.controller.block_write_data = 1;
+            fork
+                begin
+                    transfer(1, STREAM_BASE + 128, 8'h01, 64'h37);
+                end
+                begin
+                    stall_through_calibration_loss(1);
+                end
+            join
+            transfer(0, STREAM_BASE + 128, '1, 64'h9182_7364_5546_3737);
+            transfer(1, STREAM_BASE + 128, '1, 64'h9182_7364_5546_3728);
+        end
 
         scenario = "read-ahead promotion";
         start_stream(STREAM_BASE);
@@ -67,6 +109,28 @@
             $fatal(1, "%s: accepted speculation delayed the write", scenario);
         end
         read_beat(STREAM_BASE + 32, 64'h1122_3344_5566_ba98, 1);
+
+        begin : matching_write_on_return
+            scenario = "matching write confirms on the speculative return";
+            start_stream(STREAM_BASE);
+            // Capture, advance to CONFIRM, then confirm on the return edge.
+            wait (dut.controller.read_delay == 2);
+            @(negedge mem_clk);
+            fork
+                begin
+                    transfer(1, STREAM_BASE + 40, 8'h02, 64'haa00);
+                end
+                begin
+                    repeat (3) @(posedge mem_clk);
+                    assert (dut.confirmed && dut.is_write && dut.same_ahead &&
+                        dut.ahead_inflight && dut.read_valid)
+                    else begin
+                        $fatal(1, "%s: write confirmation missed the return edge", scenario);
+                    end
+                end
+            join
+            transfer(0, STREAM_BASE + 40, '1, 64'h0077_6655_4433_aaff);
+        end
 
         scenario = "demand behind wrong read-ahead";
         start_stream(STREAM_BASE);

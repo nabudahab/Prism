@@ -46,6 +46,7 @@ module mig_app_model (
     bit random_timing;
     bit no_stalls;
     bit block_commands;
+    bit block_write_data;
     bit calibration_lost;
     logic [4:0] fixed_read_delay = 5'd3;
     logic [1:0] timing;
@@ -56,7 +57,7 @@ module mig_app_model (
     assign init_calib_complete = calibrated && !calibration_lost;
     assign app_rdy = init_calib_complete && !block_commands &&
         (no_stalls || (random_timing ? timing[0] : phase[1:0] == 0));
-    assign app_wdf_rdy = init_calib_complete && !write_pending &&
+    assign app_wdf_rdy = init_calib_complete && !write_pending && !block_write_data &&
         (no_stalls || (random_timing ? timing[1] : phase[1:0] == 2));
 
     always_ff @(posedge ui_clk) begin
