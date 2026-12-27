@@ -32,7 +32,7 @@ needs at least 15 beats for each box record and 7 for each triangle. Each beat w
 the fabric and, in the simulation and the FPGA build below, for a clock crossing.
 That wait sets the sustained rate. Between results, the accelerator reads another
 beat of input if one is pending. After the last read, it writes queued results
-back to back. A short run can leave the port idle while the last test finishes.
+back to back. Even on a long run, the port can sit idle while the last test finishes.
 
 RayFlex is written in [Chisel](https://www.chisel-lang.org), a hardware language that
 compiles to Verilog. The build does this for you. The first command that uses a SoC
@@ -161,8 +161,9 @@ firmware compares it with its own limit. Both words are meaningful only with a h
 Write the ray, SOURCE, DESTINATION and COUNT, then write CONTROL with ENABLE set.
 A start clears DONE and the error flags. An address that is not a multiple of 8
 sets CONFIGURATION_ERROR and leaves ENABLE clear. A start with COUNT zero sets
-DONE at once. With aligned addresses and a nonzero COUNT, the first read reaches
-the bus in the cycle after the CONTROL write.
+DONE at once. With aligned addresses and a nonzero COUNT, RayFlex presents the
+first read on its bus master port one RayFlex clock cycle after it accepts the
+CONTROL write.
 
 Each finished record advances SOURCE and DESTINATION and decrements COUNT. When
 COUNT reaches zero, ENABLE clears and DONE sets, with every result in RAM. A failed
@@ -174,11 +175,13 @@ next run at once.
 
 While BUSY is set, writes to every register from SOURCE to COUNT and from ORIGIN_X
 to AXES are ignored, and a CONTROL write can only clear ENABLE. To stop, write
-CONTROL with ENABLE clear and wait for BUSY to clear. A record whose first beat is
-already on the bus finishes first, as do the records before it. Even a stop in the
-cycle after a successful start lets the first record finish. Poll BUSY for the end
-of a stopped run: a stop sets no flag and raises no interrupt, unless those records
-include the last one or one of them fails. Setting ENABLE again continues with the
+CONTROL with ENABLE clear. RayFlex finishes every record whose first read has
+reached its bus master port by the time it accepts the stop. Even if RayFlex
+accepts the stop one RayFlex clock cycle after the start, the first read is
+already on the port.
+
+Poll BUSY until it clears. A stop sets no flag and raises no interrupt unless
+the run completes or an access fails. Setting ENABLE again continues with the
 next record.
 
 The interrupt output is high while IRQ_ENABLE and IRQ_PENDING are both set. In
