@@ -1,5 +1,5 @@
 // MMIO access tasks shared by spi_trial's frames and segments cases. Each case includes
-// this file after declaring its own clk and device bus, with SPI_TRIAL_BUS defined
+// this file after declaring its device bus, with SPI_TRIAL_BUS defined
 // as that bus's name through the case block (frames.bus, segments.bus); Verilator 5.020
 // resolves an interface instance in a generate block from a task only by that path. The
 // tasks drive the case's bus at spi_trial's TEST_BASE.

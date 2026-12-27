@@ -9,9 +9,7 @@
         localparam int DUMMY = 2;
         localparam int LEGACY = 3; // DATA uses the separate MISO input
 
-        logic clk = 0;
         logic n_rst = 0;
-        always #5 clk = !clk;
         mmio_if bus();
         logic miso = 0;
         logic mosi;

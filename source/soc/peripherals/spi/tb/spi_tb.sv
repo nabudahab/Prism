@@ -4,8 +4,9 @@
 
 // Independent spi instances are driven directly.
 // Base trials: 0 = TEST_BASE (the map default); 1 = 0x400a0040 (relocated).
-// Both use 100-MHz clocks and pin models; stimulus checks completion, lanes,
-// clock timing, chip select, interrupt races and asynchronous reset.
+// All four fixtures share a 100-MHz clock and have independent pin models.
+// Stimulus checks completion, lanes, clock timing, chip select, interrupt races
+// and asynchronous reset.
 // frames: 8/9/10-bit DATA transfers at dividers 1, 2 and 5 with a MISO reply model.
 // After a blocked DATA write completes, fields that name a CONFIG write without
 // valid must change nothing.
@@ -18,10 +19,20 @@
 module spi_tb #(
     parameter logic [31:0] TEST_BASE = memory_map_pkg::SPI_BASE
 );
+    logic clk = 0;
     wire [1:0] done;
-    for (genvar base_index = 0; base_index < 2; base_index++) begin : bases
-        spi_trial #(.TEST_BASE(base_index == 0 ? TEST_BASE : 32'h400a0040)) trial(done[base_index]);
+
+    always #5 begin
+        clk = !clk;
     end
+
+    for (genvar base_index = 0; base_index < 2; base_index++) begin : bases
+        spi_trial #(.TEST_BASE(base_index == 0 ? TEST_BASE : 32'h400a0040)) trial (
+            .clk(clk),
+            .done(done[base_index])
+        );
+    end
+
     initial begin
         wait (&done);
         $display("PASS: SPI frames and QSPI segments at both bases");
@@ -35,6 +46,7 @@ endmodule
 module spi_trial #(
     parameter logic [31:0] TEST_BASE = memory_map_pkg::SPI_BASE
 ) (
+    input logic clk,
     output wire done
 );
     import memory_map_pkg::*;
