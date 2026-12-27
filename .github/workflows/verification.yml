@@ -268,10 +268,10 @@ jobs:
       - name: Validate and elaborate supplied configurations
         if: matrix.group == 'rtl'
         run: |
-          for manifest in configs/*.toml verification/configs/*.toml; do
-            make check "$manifest"
-            make lint "$manifest"
-          done
+          # Each manifest has its own build directory. Keep its two commands together.
+          printf '%s\0' configs/*.toml verification/configs/*.toml |
+            xargs -0 -P 4 -n 1 --process-slot-var=SLOT "$RUNNER_TEMP/in-slot" \
+              bash -c 'make check "$1" && make lint "$1"' _
 
       - name: Exercise mixed replacement policies and the optional cache probe
         if: matrix.group == 'rtl'
