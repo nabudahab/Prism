@@ -16,12 +16,14 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from tests.soc_inputs import fixture_input, fixture_path
 from scripts.build import isa
 from scripts.build.manifests import write_changed
+from scripts.build.software import runtime_profile
 from scripts.software_target import export, read_target
 from scripts.build.registers import copy_map
 from scripts import uart_upload
@@ -324,6 +326,51 @@ unsigned product(unsigned hart, unsigned a, unsigned b) {{
         with self.assertRaisesRegex(ValueError, 'Runtime requires ISA extensions: zmmul'):
             export(self.map, 'rv32i', self.output, runtime=runtime)
 
+    def runtime_with_files(self, sources, headers):
+        runtime = self.directory / 'runtime.toml'
+        (self.directory / 'app.ld').write_text('')
+        runtime.write_text('name = "fixture"\nstack_bytes = 512\nlinker = "app.ld"\n'
+                           'required_native_extensions = []\napplication_abi = "prism_ram_app_v4"\n'
+                           f'sources = {json.dumps(sources)}\nheaders = {json.dumps(headers)}\n')
+        return runtime
+
+    def test_runtime_files_cannot_replace_generated_target_inputs(self):
+        layout = SimpleNamespace(config={}, memory={'ram_bytes': 4096},
+                                 core={'capabilities': {'native_extensions': ['i']}})
+        for name in ('memory.ld', 'runtime.ld', 'compiler.mk', 'memory-map.json', 'software-target.json'):
+            with self.subTest(name=name):
+                (self.directory / name).write_text('custom runtime input')
+                runtime = self.runtime_with_files([], [name])
+                with self.assertRaisesRegex(ValueError, re.escape(name)):
+                    export(self.map, 'rv32i', self.output, runtime=runtime)
+                self.assertFalse(self.output.exists())
+                with self.assertRaisesRegex(ValueError, re.escape(name)):
+                    runtime_profile(layout, runtime)
+
+    def test_runtime_exports_declared_symlink_names(self):
+        source = self.directory / 'implementation.c'
+        source.write_text('int helper(void) { return 1; }\n')
+        (self.directory / 'public.c').symlink_to(source)
+        runtime = self.runtime_with_files(['public.c'], [])
+        target = export(self.map, 'rv32i', self.output, runtime=runtime)
+        self.assertIn(str(self.output / 'public.c'), target['runtime']['sources'])
+        self.assertEqual((self.output / 'public.c').read_bytes(), source.read_bytes())
+        self.assertFalse((self.output / source.name).exists())
+        (self.directory / 'compiler.mk').symlink_to(source)
+        runtime = self.runtime_with_files(['compiler.mk'], [])
+        with self.assertRaisesRegex(ValueError, 'compiler[.]mk'):
+            export(self.map, 'rv32i', self.output, runtime=runtime)
+
+    def test_runtime_requires_distinct_names_in_both_file_lists(self):
+        (self.directory / 'private').mkdir()
+        for name in ('public.h', 'private/public.h'):
+            (self.directory / name).write_text('')
+        for sources, headers in ((['public.h'], ['private/public.h']), ('public.h', []), ([], [123])):
+            with self.subTest(sources=sources, headers=headers):
+                runtime = self.runtime_with_files(sources, headers)
+                with self.assertRaisesRegex(ValueError, 'Runtime'):
+                    export(self.map, 'rv32i', self.output, runtime=runtime)
+
     def test_rejects_old_runtime_and_exported_abi(self):
         target = export(self.map, 'rv32i_zicsr', self.output)
         target['runtime']['application_abi'] = 'prism_ram_app_v3'
@@ -346,9 +393,28 @@ unsigned product(unsigned hart, unsigned a, unsigned b) {{
         with self.assertRaisesRegex(ValueError, 'RAM bounds'):
             read_target(descriptor)
 
+    def test_hart_counts_must_agree_and_reserve_space_for_every_stack(self):
+        target = export(self.map, 'rv32i_zicsr', self.output, hart_count=2)
+        descriptor = self.output / 'software-target.json'
+        for count in (1, True, 2.0):
+            with self.subTest(count=count):
+                target['memory_map']['hart_count'] = count
+                descriptor.write_text(json.dumps(target))
+                with self.assertRaisesRegex(ValueError, 'hart_count'):
+                    read_target(descriptor)
+        del target['hart_count']
+        for count in (0, False, '2', target['memory_map']['storage']['ram']['bytes']):
+            with self.subTest(map_only=count):
+                target['memory_map']['hart_count'] = count
+                descriptor.write_text(json.dumps(target))
+                with self.assertRaises(ValueError):
+                    read_target(descriptor)
+        target['memory_map']['hart_count'] = 2
+        descriptor.write_text(json.dumps(target))
+        self.assertEqual(read_target(descriptor)['memory_map']['hart_count'], 2)
+
     def test_uploader_reserves_every_harts_stack_before_opening_serial(self):
-        target = export(self.map, 'rv32i_zicsr', self.output)
-        target['hart_count'] = 2
+        target = export(self.map, 'rv32i_zicsr', self.output, hart_count=2)
         descriptor = self.output / 'software-target.json'
         descriptor.write_text(json.dumps(target))
         image = self.directory / 'single-hart.elf'

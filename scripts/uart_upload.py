@@ -311,6 +311,13 @@ def check_target_baud(requested, baud, path):
                          f'from {path}; remove --baud or pass --baud {baud}')
 
 
+def _target_image(path, target):
+    from scripts.software_target import target_hart_count
+    ram = target['memory_map']['storage']['ram']
+    reserved = target['runtime']['stack_bytes'] * target_hart_count(target)
+    return load_image(path, ram['base'], ram['bytes'] - reserved)
+
+
 def _run_bridge(args):
     from scripts.uart_bridge import BridgeSession
     selected = load_bridge_targets(args.target, args.instances)
@@ -318,9 +325,7 @@ def _run_bridge(args):
     image = None
     if not args.restart:
         for name, target in selected['selected'].items():
-            ram = target['memory_map']['storage']['ram']
-            candidate = load_image(args.image, ram['base'], ram['bytes'] -
-                                   target['runtime']['stack_bytes'] * target.get('hart_count', 1))
+            candidate = _target_image(args.image, target)
             if image is not None and candidate != image:
                 raise ValueError(f'{name}: selected targets do not accept the same image bytes')
             image = candidate
@@ -375,9 +380,6 @@ def main():
                                  f'Set upload_speed = {BOOT_SERVICE_BAUD} in platformio.ini, or drop --baud')
             from scripts.software_target import read_target
             target = read_target(a.software_target)
-            profile = target['runtime']
-            ram = target['memory_map']['storage']['ram']
-            memory = {'ram_base': ram['base'], 'ram_bytes': ram['bytes']}
             a.baud = BOOT_SERVICE_BAUD
         else:
             if not (ROOT / 'scripts/build/layout.py').is_file():
@@ -385,13 +387,9 @@ def main():
                                  'use --software-target with this packaged uploader')
             from scripts.build.system_boot import upload_target
             target = upload_target(a.target)
-            profile = target['runtime']
-            ram = target['memory_map']['storage']['ram']
-            memory = {'ram_base': ram['base'], 'ram_bytes': ram['bytes']}
             check_target_baud(a.baud, target['loader']['baud'], a.target)
             a.baud = target['loader']['baud']
-        image = load_image(a.image, memory['ram_base'], memory['ram_bytes'] -
-                           profile['stack_bytes'] * target.get('hart_count', target['memory_map'].get('hart_count', 1)))
+        image = _target_image(a.image, target)
         print("Press the board's reset button before upload to enter the boot service. FPGA configuration is unchanged.", flush=True)
         with contextlib.closing(SerialPort(a.port, a.baud)) as port:
             upload(port, image, a.timeout, baud=a.baud)

@@ -859,7 +859,7 @@ The `generate_ip` script runs in the board project before RTL synthesis;
 | Runtime `stack_bytes` | Yes | Per-hart bytes; multiple of 16, at least 512; all stacks together are smaller than installed RAM |
 | Runtime `required_native_extensions` | Yes | Required instruction behavior |
 | Runtime `emulated_extensions` | No | Empty list |
-| Runtime `sources`, `headers` | No | Runtime-relative software files |
+| Runtime `sources`, `headers` | No | Lists of runtime-relative paths. Each file needs a distinct name that the SDK leaves free |
 | Runtime `application_abi` | Yes | `prism_ram_app_v4` |
 | Boot service `name`, `transport` | Yes | Name; `prism_uart_loader_v3` transport |
 | Boot service `startup`, `source`, `linker`, `runtime` | Yes | Service-relative files |

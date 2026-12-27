@@ -203,7 +203,8 @@ All fields are little-endian 32-bit words.
 | `0x1c` | `software_irq_handler` address |
 | `0x20` | Address of the generated external-interrupt dispatcher, which takes the claim ID |
 
-Image/BSS bounds stay below reserved RAM. Image/BSS ends are word-aligned.
+Image/BSS bounds stay below the stacks reserved for every hart. The target and
+its memory map must agree on the hart count. Image/BSS ends are word-aligned.
 Code pointers are halfword-aligned and lie inside uploaded code after the header.
 ELF input is a little-endian RISC-V ELF32 executable with its entry matching the header.
 Load addresses locate uploaded bytes; virtual addresses locate execution and writable data.

@@ -204,6 +204,30 @@ def memory_map(path):
     return data, [Path(path)]
 
 
+def runtime_files(path, profile):
+    """Resolve the runtime files that share a directory with the exported target."""
+    names = {'ram_start.S', 'linker.ld', 'memory.ld', 'runtime.ld', 'compiler.mk',
+             'memory-map.json', 'software-target.json', 'riscv.h', 'unchecked.h',
+             'prism_memory_map.h', 'prism_irq_handlers.h', 'prism_irq_dispatch.c',
+             'prism_harts.h', 'prism_clocks.h'}
+    files = {}
+    for group in ('sources', 'headers'):
+        entries = profile.get(group, [])
+        if not isinstance(entries, list) or any(not isinstance(name, str) or not name for name in entries):
+            raise ValueError(f'{path}: Runtime {group} must be a list of file paths')
+        files[group] = []
+        for name in entries:
+            source = path.parent / name
+            if source.name in names:
+                raise ValueError(f'{path}: Runtime file name is reserved or duplicated: {source.name}')
+            if not source.is_file():
+                raise ValueError(f'{path}: Missing runtime source/header: {source}')
+            names.add(source.name)
+            # The descriptor and #include directives use the declared name of a symlink.
+            files[group].append(source.parent.resolve() / source.name)
+    return files
+
+
 def read(path):
     try:
         return tomllib.loads(Path(path).read_text())

@@ -388,6 +388,20 @@ class DescriptorAndCliTests(unittest.TestCase):
         serial.assert_not_called()
         self.assertIn('preserving loader stack', error.getvalue())
 
+    def test_bridge_reserves_stacks_from_the_memory_map_before_upload(self):
+        from scripts.build import system_boot
+        target = self.reader(self.paths['right'])
+        target['memory_map']['hart_count'] = 2
+        self.paths['right'].write_text(json.dumps(target))
+        command = ['uart_upload', '--port', 'unused', '--target', str(self.group), '--image', str(self.image)]
+        with patch('sys.argv', command), patch.object(system_boot, 'upload_target', side_effect=self.reader), \
+             patch.object(uart_upload, 'SerialPort', return_value=BridgePeer()) as serial, \
+             contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as result:
+                uart_upload.main()
+        self.assertEqual(result.exception.code, 1)
+        serial.assert_not_called()
+
     def test_malformed_metadata_is_rejected_before_port_open(self):
         from scripts.build import system_boot
         for mutation in ('index', 'targets', 'endpoint'):

@@ -127,15 +127,8 @@ def export(memory_map, march, output, *, abi=None, runtime=None, selected_layout
     if profile.get('application_abi') != 'prism_ram_app_v4' or 'startup' in profile:
         raise ValueError('Runtime must use prism_ram_app_v4 with ROM startup')
     sources = {'linker': (runtime.parent / profile['linker']).resolve()}
-    extras = [(runtime.parent / name).resolve()
-              for group in ('sources', 'headers') for name in profile.get(group, [])]
-    if len({p.name for p in extras}) != len(extras) or any(p.name in
-            ('ram_start.S', 'linker.ld', 'riscv.h', 'unchecked.h', 'prism_memory_map.h',
-             'prism_irq_handlers.h', 'prism_irq_dispatch.c', 'prism_harts.h', 'prism_clocks.h') for p in extras):
-        raise ValueError('Runtime source/header basenames must be unique and not reserved')
-    for path in extras:
-        if not path.is_file():
-            raise ValueError(f'Missing runtime source/header: {path}')
+    files = manifests.runtime_files(runtime, profile)
+    extras = [*files['sources'], *files['headers']]
     for key, path in sources.items():
         if not path.is_file():
             raise ValueError(f'Missing runtime {key}: {path}')
@@ -173,7 +166,7 @@ def export(memory_map, march, output, *, abi=None, runtime=None, selected_layout
         write_changed(destination, sources['linker'].read_bytes())
     for path in extras:
         write_changed(output / path.name, path.read_bytes())
-    runtime_sources = [str(output / Path(name).name) for name in profile.get('sources', [])]
+    runtime_sources = [str(output / source.name) for source in files['sources']]
     runtime_sources.append(dispatcher)
     descriptor = {
         'schema': 'prism_software_target_v1',
@@ -201,20 +194,30 @@ def export(memory_map, march, output, *, abi=None, runtime=None, selected_layout
     return descriptor
 
 
+def target_hart_count(target):
+    """Resolve a single stack count from the target and its embedded memory map."""
+    memory = target['memory_map']
+    count = target.get('hart_count', memory.get('hart_count', 1))
+    mapped = memory.get('hart_count', count)
+    if type(count) is not int or type(mapped) is not int or count < 1 or count != mapped:
+        raise ValueError('Target and memory map must agree on a positive integer hart_count')
+    return count
+
+
 def read_target(path):
     """Validate application RAM bounds without importing RTL/board configuration."""
     target = json.loads(Path(path).read_text())
-    if target.get('schema') != 'prism_software_target_v1':
+    if not isinstance(target, dict) or target.get('schema') != 'prism_software_target_v1':
         raise ValueError('Expected a standalone prism_software_target_v1 descriptor')
     try:
         ram = target['memory_map']['storage']['ram']
         base, size, stack = ram['base'], ram['bytes'], target['runtime']['stack_bytes']
-        count = target.get('hart_count', 1)
+        count = target_hart_count(target)
     except (KeyError, TypeError) as error:
         raise ValueError('Standalone target is missing RAM bounds or runtime stack metadata') from error
-    if (any(type(value) is not int for value in (base, size, stack, count)) or
+    if (any(type(value) is not int for value in (base, size, stack)) or
             not 0 <= base < 2**32 or size <= 0 or base + size > 2**32 or
-            count < 1 or not 512 <= stack or stack * count >= size or stack % 16):
+            not 512 <= stack or stack * count >= size or stack % 16):
         raise ValueError('Invalid standalone target RAM bounds or stack reservation')
     if target['runtime'].get('application_abi') != 'prism_ram_app_v4':
         raise ValueError('Target requires prism_ram_app_v4; regenerate the SDK or software target')

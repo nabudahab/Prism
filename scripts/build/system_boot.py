@@ -12,6 +12,7 @@ from scripts.build.software import boot_service, target_description
 from scripts.build.platforms import load_platform
 from scripts.build.system_platform import bind_board, clock_hz
 from scripts.firmware import build
+from scripts.software_target import target_hart_count
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -139,7 +140,7 @@ def upload_target(path):
     if metadata.get('transport', 'prism_uart_loader_v3') != loader['transport']:
         raise ValueError('System target does not match its immutable service transport')
     expected = {'ram_base': ram['base'], 'ram_bytes': ram['bytes'],
-                'hart_count': target['memory_map'].get('hart_count', 1),
+                'hart_count': target_hart_count(target),
                 'stack_bytes': target['runtime']['stack_bytes'],
                 'application_abi': target['runtime']['application_abi'], 'baud': loader['baud'],
                 'clock_hz': loader['clock_hz'], 'peripheral_hz': loader['peripheral_hz']}

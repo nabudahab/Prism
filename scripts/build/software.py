@@ -35,10 +35,8 @@ def runtime_profile(layout, path=None):
         if not source.is_file():
             raise ValueError(f'Missing runtime {key}: {source}')
         profile[key] = str(source)
-    for key in ('sources', 'headers'):
-        profile[key] = [str((path.parent / name).resolve()) for name in profile.get(key, [])]
-        if any(not Path(source).is_file() for source in profile[key]):
-            raise ValueError(f'Missing runtime {key}')
+    for key, files in manifests.runtime_files(path, profile).items():
+        profile[key] = [str(source) for source in files]
     return {**profile, 'profile': str(path)}
 
 
