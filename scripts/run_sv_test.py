@@ -210,7 +210,8 @@ def run(args, bench, top, name, overrides):
         parameters["PROGRAM"] = str(int(args.image is not None))
     system_case = parameters.get("CASE", '""').strip('"')
     workload_define = case_defines(top, parameters)
-    if top == "system_tb" and system_case == "coherent_program":
+    coherent_program = top == "system_tb" and system_case == "coherent_program"
+    if coherent_program:
         parameters['BOOT_ROM_INIT_FILE'] = '"' + str(boot_rom(layout) / 'boot_rom.mem') + '"'
     system_program = top == "system_tb" and args.image is not None and system_case in ("", "program")
     application = top == "system_tb" and system_case in ("application", "uart_loader", "boot_hart")
@@ -223,8 +224,11 @@ def run(args, bench, top, name, overrides):
     sources, helpers, verification_includes = design(layout, description, system_program=system_program)
     plusargs = ['+' + value.removeprefix('+') for value in getattr(args, 'plusarg', [])]
     if args.image:
-        options = [f"IMAGE={args.image.resolve()}", "TRACE=/dev/null", f"DUMP={out / 'rtl.hex'}",
-                   f"MAX_CYCLES={args.max_cycles}"]
+        options = [f"IMAGE={args.image.resolve()}"]
+        # The coherent workload checks retirements independently of its optional trace.
+        if not coherent_program:
+            options.append("TRACE=/dev/null")
+        options.extend([f"DUMP={out / 'rtl.hex'}", f"MAX_CYCLES={args.max_cycles}"])
         if runner.get('cache_dump'):
             options.append(f"CACHE_DUMP={out / 'caches.csv'}")
         if runner.get('accepts_latency'):

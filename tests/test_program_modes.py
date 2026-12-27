@@ -248,6 +248,19 @@ class ProgramModeTests(unittest.TestCase):
                 self.assertTrue(any('MAX_CYCLES=' in arg for arg in simulation))
                 self.assertTrue(any('FINISH_ON_WFI' in arg for arg in simulation))
 
+    def test_coherent_workload_writes_only_requested_traces(self):
+        for simulator in ('verilator', 'xsim', 'questa'):
+            for trace in (None, 'TRACE=retired.csv'):
+                with self.subTest(simulator=simulator, trace=trace):
+                    self.commands.clear()
+                    self.assertEqual(self.simulate('system_tb', image=True, simulator=simulator,
+                                                   parameters=('CASE="coherent_program"', 'CHECK_FIXTURE=0'),
+                                                   options=('--plusarg', trace) if trace else ()), 0)
+                    simulation = self.commands[-1]
+                    traces = [arg.removeprefix('+') for arg in simulation if 'TRACE=' in arg]
+                    self.assertEqual(traces, [trace] if trace else [])
+                    self.assertTrue(any('DUMP=' in arg for arg in simulation))
+
     def test_multihart_workloads_exclude_the_fixed_pair_hierarchy(self):
         for simulator in ('verilator', 'xsim'):
             for fixture in (0, 1):
