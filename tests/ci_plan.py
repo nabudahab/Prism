@@ -66,7 +66,40 @@ def schedule(names, keys, identity):
     return runs, [key for key in keys if key not in seen], [name for name in names if name not in used]
 
 
-def plan(upstream=None):
+def partition(runs, records, shard):
+    """Place likely users of one model together, preserving plan order within each shard.
+
+    Runtime arguments and program images can share a build. The simulator still
+    decides reuse from the complete command and dependencies after preparing inputs.
+    """
+    first, count = shard
+    if count == 1:
+        return runs
+    groups = {}
+    for index, (manifest, bench, name) in enumerate(runs):
+        case = records.get(manifest, {}).get((bench, name), {})
+        parameters = tuple(sorted(case.get('parameters', {}).items()))
+        key = manifest, bench, case.get('case', name), parameters
+        groups.setdefault(key, []).append(index)
+
+    # Distribute large groups first. Break ties by the number of builds, then
+    # spread one manifest's sequential work across the available workers.
+    loads = [0] * count
+    builds = [0] * count
+    manifests = {}
+    selected = set()
+    for key, indices in sorted(groups.items(), key=lambda item: -len(item[1])):
+        same = manifests.setdefault(key[0], [0] * count)
+        target = min(range(count), key=lambda i: (loads[i], builds[i], same[i]))
+        loads[target] += len(indices)
+        builds[target] += 1
+        same[target] += len(indices)
+        if target == first - 1:
+            selected.update(indices)
+    return [run for i, run in enumerate(runs) if i in selected]
+
+
+def plan(upstream=None, shard=(1, 1)):
     """Return (manifest, bench, case) runs, or raise ValueError naming every coverage gap.
 
     The runs are those of the upstream part's SoCs, or without a part those of
@@ -114,8 +147,10 @@ def plan(upstream=None):
         problems += [f'{name.relative_to(ROOT)} adds no run; remove it from {CI.name}' for name in unused]
     if problems:
         raise ValueError('\n'.join(problems))
-    return [(manifest.relative_to(ROOT), bench, case) for runs, _, _ in results for manifest, bench, case in runs
-            if (manifest in parts[upstream] if upstream else manifest not in pinned)]
+    runs = [run for scheduled, _, _ in results for run in scheduled
+            if (run[0] in parts[upstream] if upstream else run[0] not in pinned)]
+    return [(manifest.relative_to(ROOT), bench, case)
+            for manifest, bench, case in partition(runs, records, shard)]
 
 
 def run(command, store=None):
@@ -176,7 +211,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('action', choices=('list', 'run', 'prove'))
     parser.add_argument('core', nargs='?', type=Path, help='core manifest that prove checks')
-    parser.add_argument('--shard', default='1/1', help='N/M runs every M-th planned simulation, or check of a proof, starting at N')
+    parser.add_argument('--shard', default='1/1', help='N/M selects simulation group N of M, or every M-th proof check from N')
     parser.add_argument('--jobs', type=int, default=1, help='manifests to simulate at the same time')
     parser.add_argument('--upstream', choices=tomllib.loads(CI.read_text()).get('upstream', {}),
                         help='run the cases of this upstream part instead of the per-push plan')
@@ -192,9 +227,8 @@ def main():
         core = args.core.resolve()
         proof.run(core, ROOT / 'build/proofs' / core.parent.name, shard=(shard, count))
         return 0
-    # Slice the stable plan so CI shards own disjoint command positions.
     commands = [['make', 'sim', str(manifest), f'BENCH={bench}', f'CASE={case}']
-                for manifest, bench, case in plan(args.upstream)][shard - 1::count]
+                for manifest, bench, case in plan(args.upstream, (shard, count))]
     failed = []
     if args.action == 'list':
         for command in commands:

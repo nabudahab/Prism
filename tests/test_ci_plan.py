@@ -23,6 +23,27 @@ from tests.soc_inputs import fixture_path
 class CIPlanTests(unittest.TestCase):
     """Check case deduplication by implementation of the covered parts."""
 
+    def test_shards_keep_runtime_variants_together_and_run_each_case_once(self):
+        records = {}
+        runs = []
+        for manifest in ('a', 'b', 'c'):
+            records[manifest] = {}
+            for index in range(12):
+                name = f'trial{index}'
+                runs.append((manifest, 'bench', name))
+                records[manifest]['bench', name] = {
+                    'case': 'trial', 'parameters': {'LAT': index % 4}, 'plusargs': [f'SEED={index}']}
+        runs.append(('other', 'assembly', 'single'))
+        shards = [ci_plan.partition(runs, records, (i, 3)) for i in range(1, 4)]
+        self.assertCountEqual(sum(shards, []), runs)
+        for shard in shards:
+            self.assertEqual(shard, [run for run in runs if run in shard])
+            self.assertTrue(shard)
+        for manifest in records:
+            for latency in range(4):
+                cases = {(manifest, 'bench', f'trial{i}') for i in range(latency, 12, 4)}
+                self.assertEqual(sum(bool(cases.intersection(shard)) for shard in shards), 1)
+
     def test_each_case_reruns_only_for_a_part_it_has_not_run_with(self):
         parts = {('a', 'smoke'): set(), ('a', 'core'): {'tile one'}, ('a', 'serial'): {'uart'},
                  ('b', 'smoke'): set(), ('b', 'core'): {'tile one'}, ('b', 'serial'): set(),
