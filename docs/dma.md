@@ -21,7 +21,9 @@ incrementing and a peripheral register address constant.
 
 A request line is a wire from a peripheral saying it is ready to take or supply
 one unit. CONTROL.REQUEST selects that wire, and DMA waits for it before each
-unit. REQUEST zero moves units back to back.
+unit. REQUEST zero makes the channel eligible without a request signal.
+After each write, DMA spends one clock cycle choosing the next ready channel
+before it issues another read.
 Pace UART TX with its request line to leave the shared fabric available while
 the transmitter is busy. UART, SPI, I2C and the ADC supply request outputs;
 [request sources](#request-sources) lists them.

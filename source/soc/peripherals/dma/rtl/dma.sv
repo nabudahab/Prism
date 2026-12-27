@@ -3,8 +3,8 @@
 // DMA: two channels that copy units of 1, 2, 4 or 8 bytes from a source
 // address to a destination address through one bus master port. Firmware
 // writes both addresses, so a peripheral is an address that stays fixed and a
-// buffer is one that increments. A channel moves its units back to back, or
-// waits before each unit for the request level that CONTROL.REQUEST selects.
+// buffer is one that increments. The engine selects a ready channel in IDLE
+// between each completed write and the next read.
 // CONTROL.REPEAT restarts a finished pass from the addresses and count the
 // start captured, which makes a peripheral stream into a ring buffer.
 // bus (mmio_if.vh) carries the registers and supplies clk and the asynchronous
@@ -41,9 +41,9 @@
 //                                       sets DONE, reloads SOURCE, DESTINATION
 //                                       and COUNT with the start values and
 //                                       keeps ENABLE set.
-//                                       [12:8] REQUEST: 0 moves units back to
-//                                       back; n waits for requests[n] before
-//                                       each unit.
+//                                       [12:8] REQUEST: 0 is unpaced. For
+//                                       n > 0, requests[n] must be high when
+//                                       the channel is selected for each unit.
 // 0x10    CHANNEL0_STATUS       RO/W1C  [0] BUSY (RO): ENABLE is set or a unit
 //                                       is in flight.
 //                                       [1] DONE (W1C): a pass finished.
