@@ -2,7 +2,7 @@
 
   .org 0x0000
 
-  ori x1, x0, 10
+  ori x4, x0, 10
   ori x2, x0, 20
   ori x3, x0, 30
 

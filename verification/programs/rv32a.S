@@ -6,8 +6,8 @@
     li s0, PRISM_RAM_BASE + 0x1000
     li s1, PRISM_RAM_BASE + 0x1004
 
-// LR/SC: success, failure after the reservation is consumed, failure on
-// another word, and success after a store by this hart to the reserved word.
+// LR/SC with a consumed reservation, a second LR and a local store.
+// The adjacent word belongs to the same reservation when it spans at least 8 bytes.
     li t1, 5
     sw t1, 0(s0)
     lr.w a0, (s0)

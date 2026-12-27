@@ -9,8 +9,8 @@
 // INVALIDATE_BYTES region overlaps the reserved set regardless of the address
 // presented on that edge, that reserve wins over a matching invalidate on the
 // same edge and that n_rst clears asynchronously.
-// RESERVATION_BYTES=4, INVALIDATE_BYTES=4: word set, as Singlecycle uses.
-// RESERVATION_BYTES=4, INVALIDATE_BYTES=16: word set cleared by line lookups, as Base uses.
+// RESERVATION_BYTES=4, INVALIDATE_BYTES=4: word set cleared by word lookups.
+// RESERVATION_BYTES=4, INVALIDATE_BYTES=16: word set cleared by line lookups, as Base and Singlecycle use.
 // RESERVATION_BYTES=16, INVALIDATE_BYTES=4: the size of a coherent cache line, with word lookups.
 // RESERVATION_BYTES=2**30, INVALIDATE_BYTES=2**30: the largest power of two
 // an int holds; four sets cover the address space.

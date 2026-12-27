@@ -1,4 +1,4 @@
-# CSR reads observe the last write and its architectural mask. This fixture assumes C is disabled.
+# CSR reads observe the last write and its architectural mask.
 #include "csr_checks.inc"
     li s0, PRISM_RAM_BASE + 0x4000
     .balign 8
@@ -26,16 +26,23 @@
     csrrs t0, mscratch, x0
     check_value t0, 23, 20
 
-    # With C disabled, MEPC reads back with its low two bits clear.
+    # MEPC retains bit 1 only when misa.C permits halfword alignment.
+    csrr a4, misa
+    andi a4, a4, 4
+    srli a4, a4, 1
+    ori a4, a4, 0x200
     li t0, 0x203
     .balign 8
     csrrw x0, mepc, t0
     csrrs t1, mepc, x0
     csrrsi t2, mepc, 3
     csrrs a3, mepc, x0
-    check_value t1, 0x200, 24
-    check_value t2, 0x200, 28
-    check_value a3, 0x200, 32
+    sw t1, 24(s0)
+    sw t2, 28(s0)
+    sw a3, 32(s0)
+    bne t1, a4, csr_fail
+    bne t2, a4, csr_fail
+    bne a3, a4, csr_fail
 
     # M-only standard source enables are limited to bits 3, 7, and 11. Bit 16,
     # Prism's write-back error enable, is outside Spike's model, so leave it clear.

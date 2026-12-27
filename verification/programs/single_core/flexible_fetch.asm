@@ -5,8 +5,8 @@ jal x1, odd_start
 csrwi mie, 0
 wfi
 odd_start:
-addi x5, x0, 1
-addi x6, x5, 2
+addi x8, x0, 0
+addi x6, x8, 3
 beq x6, x6, odd_loop
 csrwi mie, 0
 wfi
