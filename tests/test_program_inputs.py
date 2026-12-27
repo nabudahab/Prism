@@ -74,6 +74,20 @@ class ProgramInputTests(unittest.TestCase):
             manifest.write_text('name = "changed"\n')
             self.assertNotEqual(first, build_fingerprint(inputs))
 
+    def test_fingerprints_use_relative_names_only_inside_the_checkout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            trees = [Path(directory) / name for name in ('project', 'project-copy')]
+            fingerprints = []
+            for tree in trees:
+                tree.mkdir()
+                source = tree / 'design.sv'
+                source.write_text('module design; endmodule\n')
+                with patch.object(program_io, 'ROOT', tree):
+                    fingerprints.append(build_fingerprint([source]))
+            self.assertEqual(*fingerprints)
+            with patch.object(program_io, 'ROOT', trees[0]):
+                self.assertNotEqual(fingerprints[0], build_fingerprint([trees[1] / 'design.sv']))
+
     def test_spike_adapter_identity_tracks_headers_libraries_and_compiler(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -54,8 +54,9 @@ def build_fingerprint(sources):
     """Identify model inputs by content, including edits made during a build."""
     digest = hashlib.sha256()
     digest.update(tool_identity())
+    prefix = str(ROOT) + os.sep
     for path in sorted(set(Path(p).resolve() for p in sources)):
-        digest.update(str(path.relative_to(ROOT) if path.is_relative_to(ROOT) else path).encode())
+        digest.update(str(path).removeprefix(prefix).encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()
 
