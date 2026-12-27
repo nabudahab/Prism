@@ -38,7 +38,7 @@ interface = "prism_mmio64_v1"
 port = "memory"
 
 [capabilities]
-operations = ["ray_box_4", "ray_triangle"]
+operations = ["ray_box_4", "ray_triangle", "batch_hit_masks"]
 number_format = "ieee754_binary32"
 address_bits = 32
 count_bits = 32
@@ -109,6 +109,7 @@ access = "rw"
 [registers.fields]
 enable = { lsb = 0, width = 1 }
 triangle = { lsb = 1, width = 1 }
+batch = { lsb = 2, width = 1 }
 
 [[registers]]
 name = "status"
@@ -156,6 +157,20 @@ offset = 24
 access = "ro"
 [registers.fields]
 completion = { lsb = 0, width = 1 }
+
+[[registers]]
+name = "geometry"
+offset = 28
+access = "rw"
+[registers.fields]
+address = { lsb = 0, width = 32 }
+
+[[registers]]
+name = "records"
+offset = 32
+access = "rw"
+[registers.fields]
+count = { lsb = 0, width = 32 }
 
 [[registers]]
 name = "origin_x"

@@ -1,6 +1,6 @@
 # Test rays against boxes and triangles with RayFlex
 
-Add the RayFlex accelerator to your [SoC](glossary.md) and test a ray against four boxes and a triangle from C.
+Add the RayFlex accelerator to your [SoC](glossary.md) and test rays against boxes and triangles from C.
 
 ## Before you start
 
@@ -19,20 +19,28 @@ is an open-source datapath from Purdue University that performs both tests in
 [binary32](https://en.wikipedia.org/wiki/Single-precision_floating-point_format)
 floating point. Prism connects it to the register bus and gives it a bus master port.
 
-Firmware writes one ray into registers and points the accelerator at an array in RAM.
+For full results, firmware writes one ray into registers and points RayFlex at an array in RAM.
 Each array record holds four boxes or one triangle. The accelerator reads a record,
 tests it, writes a result record to a second array and continues until COUNT records are
 done. Results are written in record order. Like [DMA](dma.md), it reads and writes RAM
 coherently with the data caches; follow the [buffer handoff
 rules](memory.md#bus-masters-and-cache-coherence) when sharing the arrays.
 
-The accelerator reads the next records while it tests and writes earlier ones. Reads and
+In this mode, RayFlex reads the next records while it tests and writes earlier ones. Reads and
 writes share one bus master port, which carries one beat of 8 bytes at a time, so a run
 needs at least 15 beats for each box record and 7 for each triangle. Each beat waits for
 the fabric and, in the simulation and the FPGA build below, for a clock crossing.
 That wait sets the sustained rate. Between results, the accelerator reads another
 beat of input if one is pending. After the last read, it writes queued results
 back to back. Even on a long run, the port can sit idle while the last test finishes.
+
+For many rays over the same geometry, set CONTROL.BATCH if you only need to know
+which boxes or triangles each ray hits. RayFlex loads up to 256 records once,
+reads a list of rays from RAM and writes one [hit mask](#batch-hit-masks) per ray.
+It can start one record per RayFlex clock across successive rays if the port
+keeps up with ray reads and mask writes. Loading the geometry still takes
+12 beats per box record or 5 per triangle. For one ray over fresh records,
+the port limits both modes.
 
 RayFlex is written in [Chisel](https://www.chisel-lang.org), a hardware language that
 compiles to Verilog. The build does this for you. The first command that uses a SoC
@@ -98,13 +106,15 @@ Offsets are relative to `PRISM_RAYFLEX_BASE`. The software interface is
 
 | Offset | Name | Access | Meaning |
 | --- | --- | --- | --- |
-| `0x00` | CONTROL | RW | ENABLE[0]; TRIANGLE[1]: records hold triangles instead of boxes |
+| `0x00` | CONTROL | RW | ENABLE[0], TRIANGLE[1] selects triangles, BATCH[2] selects hit masks |
 | `0x04` | STATUS | RO/W1C | BUSY[0] RO; DONE[1], READ_ERROR[2], WRITE_ERROR[3], CONFIGURATION_ERROR[4] W1C |
-| `0x08` | SOURCE | RW | Address of the first unfinished record |
-| `0x0c` | DESTINATION | RW | Address of that record's result |
-| `0x10` | COUNT | RW | Unfinished records |
+| `0x08` | SOURCE | RW | Address of the first unfinished record or batch ray |
+| `0x0c` | DESTINATION | RW | Address of the first unfinished result |
+| `0x10` | COUNT | RW | Unfinished records, or unfinished rays in a batch |
 | `0x14` | IRQ_ENABLE | RW | COMPLETION[0]: enable the interrupt |
 | `0x18` | IRQ_PENDING | RO | COMPLETION[0]: STATUS holds DONE or an error |
+| `0x1c` | GEOMETRY | RW | Address of the shared records in a batch |
+| `0x20` | RECORDS | RW | Number of shared records, 1 to 256 |
 | `0x40`–`0x48` | ORIGIN_X, ORIGIN_Y, ORIGIN_Z | RW | Point where the ray starts |
 | `0x4c`–`0x54` | DIRECTION_X, DIRECTION_Y, DIRECTION_Z | RW | Direction of the ray, of any length |
 | `0x58`–`0x60` | INVERSE_X, INVERSE_Y, INVERSE_Z | RW | 1 / direction for each component; +infinity for a zero component |
@@ -131,7 +141,7 @@ INVERSE and EXTENT.
 
 ### Records and results
 
-Align both arrays to 8 bytes. Every field is one 32-bit word. Records are read before
+Align each array to 8 bytes. Every field is one 32-bit word. Records are read before
 earlier results are written, so keep the result array apart from the record array. Each
 array must fit in RAM without passing address `0xffffffff`.
 
@@ -156,33 +166,62 @@ the side from which vertices A, B and C run counterclockwise in right-handed
 coordinates. The distance is the numerator divided by the denominator, and
 firmware compares it with its own limit. Both words are meaningful only with a hit.
 
+### Batch hit masks
+
+Set GEOMETRY and RECORDS to the address and length of the box or triangle array.
+Set SOURCE to an array of rays, COUNT to the number of rays and DESTINATION to
+the output array. Keep the three arrays separate. Each ray holds 14 words
+(56 bytes) in the same order and format as ORIGIN_X through AXES. RayFlex uses
+these words in place of the ray registers. Set BATCH and ENABLE in the same
+CONTROL write, adding TRIANGLE for triangles.
+
+Each ray produces a mask in array order, with bit 0 in the low bit of the
+first word. A set bit means a hit. For boxes, bit `4 * i + j` names box `j`
+of record `i`, before distance sorting. For triangles, bit `i` names triangle
+`i`. RayFlex pads each mask with zero bits to a multiple of 8 bytes. Reserve
+`(RECORDS + 15) / 16` 64-bit words per ray for boxes or `(RECORDS + 63) / 64`
+for triangles, using integer division. Clear BATCH for distances and sorted
+box results.
+
+With 256 records, each ray takes 7 read beats and 16 box mask writes or
+4 triangle mask writes. These transfers overlap the 256 tests. With fewer
+records or longer memory waits, the datapath can run out of rays or wait
+for room to write masks.
+
 ### Start, stop and errors
 
-Write the ray, SOURCE, DESTINATION and COUNT, then write CONTROL with ENABLE set.
-A start clears DONE and the error flags. An address that is not a multiple of 8
-sets CONFIGURATION_ERROR and leaves ENABLE clear. A start with COUNT zero sets
-DONE at once. With aligned addresses and a nonzero COUNT, RayFlex presents the
+For full results, write the ray, SOURCE, DESTINATION and COUNT, then write
+CONTROL with ENABLE set and BATCH clear.
+In either mode, a start clears DONE and the error flags. An unaligned SOURCE
+or DESTINATION sets CONFIGURATION_ERROR and leaves ENABLE clear. A batch also
+requires an aligned GEOMETRY and, when COUNT is nonzero, RECORDS from 1 to 256.
+A valid start with COUNT zero sets DONE at once. Otherwise RayFlex presents the
 first read on its bus master port one RayFlex clock cycle after it accepts the
 CONTROL write.
 
-Each finished record advances SOURCE and DESTINATION and decrements COUNT. When
-COUNT reaches zero, ENABLE clears and DONE sets, with every result in RAM. A failed
+A record in full-result mode or a ray in batch mode finishes when its last
+result beat reaches RAM. Each completion advances SOURCE and DESTINATION by
+one input and one output and decrements COUNT. When COUNT reaches zero,
+ENABLE clears and DONE sets, with every result in RAM. A failed
 RAM access sets READ_ERROR or WRITE_ERROR and clears ENABLE; SOURCE, DESTINATION
-and COUNT then name the failed record. Every result before it is in RAM and none
-after it is written. After WRITE_ERROR, the failed record's own result can be partly
+and COUNT then name the failed record or ray. An error loading GEOMETRY leaves
+all rays pending. Every result before a failed record or ray is in RAM and none
+after it is written. After WRITE_ERROR, its own result can be partly
 written. BUSY clears as a flag sets, so an interrupt handler can start the
 next run at once.
 
-While BUSY is set, writes to every register from SOURCE to COUNT and from ORIGIN_X
-to AXES are ignored, and a CONTROL write can only clear ENABLE. To stop, write
-CONTROL with ENABLE clear. RayFlex finishes every record whose first read has
-reached its bus master port by the time it accepts the stop. Even if RayFlex
-accepts the stop one RayFlex clock cycle after the start, the first read is
-already on the port.
+While BUSY is set, writes to SOURCE, DESTINATION, COUNT, GEOMETRY, RECORDS and
+the ray registers are ignored. A CONTROL write can only clear ENABLE. To stop,
+write CONTROL with ENABLE clear. RayFlex finishes each record or ray whose first read has
+reached its bus master port by the time it accepts the stop. In full-result
+mode, even a stop one RayFlex clock cycle after the start lets the first
+record finish. A stop during the geometry load finishes the outstanding beat
+and leaves all rays pending.
 
 Poll BUSY until it clears. A stop sets no flag and raises no interrupt unless
-the run completes or an access fails. Setting ENABLE again continues with the
-next record.
+the run completes or an access fails. Write ENABLE with the same TRIANGLE
+and BATCH settings to continue at the first unfinished record or ray.
+Restarting a batch reloads GEOMETRY.
 
 The interrupt output is high while IRQ_ENABLE and IRQ_PENDING are both set. In
 `rayflex_irq_handler`, clear the flags through STATUS before returning
@@ -219,6 +258,15 @@ struct triangle {
     float unused; // pads the record to 40 bytes
 };
 
+struct ray {
+    float origin[3];
+    float direction[3];
+    float inverse[3];
+    float extent;
+    float shear[3];
+    uint32_t axes;
+};
+
 struct box_result {
     float distance[4]; // nearest first
     uint32_t flags; // hit bits 3:0, box numbers 15:8
@@ -244,6 +292,9 @@ static struct triangle triangles[1] __attribute__((aligned(8))) = {
 static volatile struct box_result box_results[1] __attribute__((aligned(8)));
 static volatile struct triangle_result triangle_results[1] __attribute__((aligned(8)));
 
+static struct ray rays[2] __attribute__((aligned(8)));
+static volatile uint64_t masks[2];
+
 static uint32_t bits(float value)
 {
     union {
@@ -253,14 +304,11 @@ static uint32_t bits(float value)
     return word.bits;
 }
 
-// Load the ray and the values that RayFlex needs from its direction. INVERSE is
+// Compute the values that RayFlex needs from the direction. INVERSE is
 // +infinity for a component of either 0 or -0: both equal 0 in the comparison, which
 // selects +0 for the division.
-static void set_ray(const float origin[3], const float direction[3], float extent)
+static void set_ray(struct ray *ray, const float origin[3], const float direction[3], float extent)
 {
-    volatile uint32_t *origin_words = &PRISM_RAYFLEX->origin_x;
-    volatile uint32_t *direction_words = &PRISM_RAYFLEX->direction_x;
-    volatile uint32_t *inverse_words = &PRISM_RAYFLEX->inverse_x;
     float size[3];
     uint32_t x;
     uint32_t y;
@@ -269,9 +317,9 @@ static void set_ray(const float origin[3], const float direction[3], float exten
     for (uint32_t i = 0; i < 3u; i++) {
         float component = direction[i] == 0 ? 0 : direction[i];
 
-        origin_words[i] = bits(origin[i]);
-        direction_words[i] = bits(component);
-        inverse_words[i] = bits(1.0f / component);
+        ray->origin[i] = origin[i];
+        ray->direction[i] = component;
+        ray->inverse[i] = 1.0f / component;
         size[i] = direction[i] < 0 ? -direction[i] : direction[i];
         if (size[i] > size[z]) {
             z = i;
@@ -284,15 +332,33 @@ static void set_ray(const float origin[3], const float direction[3], float exten
         x = y;
         y = swap;
     }
-    PRISM_RAYFLEX->extent = bits(extent);
-    PRISM_RAYFLEX->shear_x = bits(direction[x] / direction[z]);
-    PRISM_RAYFLEX->shear_y = bits(direction[y] / direction[z]);
-    PRISM_RAYFLEX->shear_z = bits(1.0f / direction[z]);
-    PRISM_RAYFLEX->axes = (x << PRISM_RAYFLEX_AXES_X_SHIFT) | (y << PRISM_RAYFLEX_AXES_Y_SHIFT) |
+    ray->extent = extent;
+    ray->shear[0] = direction[x] / direction[z];
+    ray->shear[1] = direction[y] / direction[z];
+    ray->shear[2] = 1.0f / direction[z];
+    ray->axes = (x << PRISM_RAYFLEX_AXES_X_SHIFT) | (y << PRISM_RAYFLEX_AXES_Y_SHIFT) |
         (z << PRISM_RAYFLEX_AXES_Z_SHIFT);
 }
 
-// Test count records and return nonzero when every result is in RAM.
+static void load_ray(const struct ray *ray)
+{
+    PRISM_RAYFLEX->origin_x = bits(ray->origin[0]);
+    PRISM_RAYFLEX->origin_y = bits(ray->origin[1]);
+    PRISM_RAYFLEX->origin_z = bits(ray->origin[2]);
+    PRISM_RAYFLEX->direction_x = bits(ray->direction[0]);
+    PRISM_RAYFLEX->direction_y = bits(ray->direction[1]);
+    PRISM_RAYFLEX->direction_z = bits(ray->direction[2]);
+    PRISM_RAYFLEX->inverse_x = bits(ray->inverse[0]);
+    PRISM_RAYFLEX->inverse_y = bits(ray->inverse[1]);
+    PRISM_RAYFLEX->inverse_z = bits(ray->inverse[2]);
+    PRISM_RAYFLEX->extent = bits(ray->extent);
+    PRISM_RAYFLEX->shear_x = bits(ray->shear[0]);
+    PRISM_RAYFLEX->shear_y = bits(ray->shear[1]);
+    PRISM_RAYFLEX->shear_z = bits(ray->shear[2]);
+    PRISM_RAYFLEX->axes = ray->axes;
+}
+
+// Test count records or rays and return nonzero when every result is in RAM.
 static int trace(const void *source, volatile void *destination, uint32_t count, uint32_t operation)
 {
     uint32_t status;
@@ -311,11 +377,14 @@ static int trace(const void *source, volatile void *destination, uint32_t count,
 int main(void)
 {
     static const float origin[3] = {0, 0, 0};
+    static const float second_origin[3] = {5.5f, 5.5f, 0};
     static const float direction[3] = {0, 0, 1};
     const char *message = "RAYFLEX_PASS\n";
     int passed;
 
-    set_ray(origin, direction, 100);
+    set_ray(&rays[0], origin, direction, 100);
+    set_ray(&rays[1], second_origin, direction, 100);
+    load_ray(&rays[0]);
     passed = trace(boxes, box_results, 1, 0);
     // Box 1 is nearest, then boxes 0 and 3. The missed box 2 comes last.
     passed = passed && box_results[0].flags == (0x7u | (1u << 8) | (0u << 10) | (3u << 12) | (2u << 14));
@@ -325,6 +394,16 @@ int main(void)
     passed = passed && trace(triangles, triangle_results, 1, PRISM_RAYFLEX_CONTROL_TRIANGLE_MASK);
     passed = passed && triangle_results[0].hit &&
         triangle_results[0].numerator / triangle_results[0].denominator == 5;
+
+    PRISM_RAYFLEX->geometry = (uint32_t)(uintptr_t)boxes;
+    PRISM_RAYFLEX->records = 1;
+    passed = passed && trace(rays, masks, 2, PRISM_RAYFLEX_CONTROL_BATCH_MASK);
+    passed = passed && masks[0] == 0xbu && masks[1] == 0x4u;
+
+    PRISM_RAYFLEX->geometry = (uint32_t)(uintptr_t)triangles;
+    passed = passed && trace(rays, masks, 2,
+        PRISM_RAYFLEX_CONTROL_BATCH_MASK | PRISM_RAYFLEX_CONTROL_TRIANGLE_MASK);
+    passed = passed && masks[0] == 1 && masks[1] == 0;
 
     if (!passed) {
         message = "RAYFLEX_FAIL\n";
@@ -340,8 +419,11 @@ int main(void)
 }
 ```
 
-The ray starts at the origin and points along z. It enters box 1 at distance 1,
+The first ray starts at the origin and points along z. It enters box 1 at distance 1,
 box 0 at 4 and box 3 at 8, passes beside box 2 and meets the triangle at 5.
+In the batch, its box mask has bits 0, 1 and 3 set. The second ray starts
+at (5.5, 5.5, 0), hits only box 2 and misses the triangle.
+
 Supplied cores calculate `float` values in software, so `set_ray` costs more CPU time
 than starting a run; test many records with each ray.
 
@@ -389,5 +471,11 @@ Expect `PASS rayflex_tb`, followed by a `PASS sim` line. The bench compares rand
 with a reference model and checks the registers, errors, stop, restart and reset. It also
 checks that the first read follows the start without a gap, that requests continue
 through slow writes and that queued results are written back to back after the last read.
+The batch case compares every mask bit with the full results and checks for
+one issue per RayFlex clock across eight rays over 256 records with one
+or ten clocks per beat. In `rayflex_tb.log` under the printed output directory,
+`busy_clocks` includes geometry loading and the last write. Divide `tests` by
+`busy_clocks` for the whole-run rate, or by `issue_clocks` for the rate from
+the first through the last issue.
 With [`GENERATE=0`](build-system.md#environment) and no earlier build of RayFlex, the command prints
 `SKIP rayflex_tb` instead.

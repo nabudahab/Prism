@@ -3,7 +3,7 @@
 
         reset_case("registers");
         for (int offset = 0; offset < 'h80; offset += 4) begin
-            if (offset <= IRQ_PENDING || (offset >= RAY && offset <= AXES)) begin
+            if (offset <= RECORDS || (offset >= RAY && offset <= AXES)) begin
                 expect_word(offset, 0);
             end
             else begin
@@ -13,7 +13,7 @@
         end
 
         for (int offset = SOURCE; offset < AXES; offset += 4) begin
-            if (offset <= COUNT || offset >= RAY) begin
+            if (offset <= COUNT || offset == GEOMETRY || offset == RECORDS || offset >= RAY) begin
                 merged = 0;
                 for (int lanes = 1; lanes < 16; lanes++) begin
                     value = random_word();

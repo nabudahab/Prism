@@ -1,9 +1,9 @@
 `timescale 1ns/1ps
 `include "mmio_if.vh"
 
-// One rayflex with its generated UnifiedDatapath, a register host and an 8 KiB
+// One rayflex with its generated UnifiedDatapath, a register host and a 64 KiB
 // memory device on the master port with programmable waits and beat errors. The
-// memory aliases every address into 8 KiB. The device checks each beat's address
+// memory aliases every address into 64 KiB. The device checks each beat's address
 // and byte enables, that a record is read before its result is written, that no
 // read follows a failure and no write follows a failed write, and that a stalled
 // request stays stable. Results are compared with a model in real arithmetic.
@@ -20,10 +20,11 @@
 // errors: read and write failures on the first and last beat keep the failed record's registers.
 // interrupted_runs: random stops and failures leave the state of a one-record-at-a-time engine.
 // reset_run: asynchronous reset during a read, a computation and a write.
+// batch: compare masks to full results, check issue rate, stalls, faults, stop, restart and reset.
 // Case files beside this bench use rayflex_tb_<case>.svh.
 // Run: make sim source/soc/peripherals/rayflex/component.toml BENCH=rayflex_tb
 module rayflex_tb;
-    localparam int MEMORY_BYTES = 8192;
+    localparam int MEMORY_BYTES = 65536;
     localparam int CONTROL = 'h00;
     localparam int STATUS = 'h04;
     localparam int SOURCE = 'h08;
@@ -31,6 +32,12 @@ module rayflex_tb;
     localparam int COUNT = 'h10;
     localparam int IRQ_ENABLE = 'h14;
     localparam int IRQ_PENDING = 'h18;
+    localparam int GEOMETRY = 'h1c;
+    localparam int RECORDS = 'h20;
+    localparam logic [31:0] SCENE = 32'h8000_0000;
+    localparam logic [31:0] RAYS = 32'h8000_7000;
+    localparam logic [31:0] MASKS = 32'h8000_8000;
+    localparam logic [31:0] FULL = 32'h8000_b000;
     localparam int RAY = 'h40; // ORIGIN_X; 13 ray words follow
     localparam int AXES = 'h74;
     localparam logic [31:0] INFINITY = 32'h7f80_0000;
@@ -74,6 +81,31 @@ module rayflex_tb;
     int run_count = 0;
     int read_beats = 12;
     int write_beats = 3;
+    int scene_beats = 0; // geometry prefix before the ray reads of a batch
+    int cycles;
+    int issues;
+    int first_issue;
+    int last_issue;
+
+    // Measure accepted jobs at the generated datapath, including ray boundaries.
+    always @(posedge clk) begin
+        if (!n_rst || dut.start) begin
+            cycles = 0;
+            issues = 0;
+            first_issue = 0;
+            last_issue = 0;
+        end
+        else if (dut.busy) begin
+            cycles++;
+            if (dut.datapath.in_valid && dut.datapath.in_ready) begin
+                if (issues == 0) begin
+                    first_issue = cycles;
+                end
+                issues++;
+                last_issue = cycles;
+            end
+        end
+    end
 
     // Ray in the model's arithmetic
     real origin[3];
@@ -146,8 +178,10 @@ module rayflex_tb;
     always @(posedge clk) begin : stop_monitor
         if (n_rst && begun_at_stop < 0 && bus.valid && bus.write && bus.address[6:0] == 7'(CONTROL) &&
             bus.byte_enable[0] && !bus.write_data[0]) begin
-            begun_at_stop = (reads + read_beats - 1) / read_beats;
-            if (memory.valid && !memory.write && reads % read_beats == 0) begin
+            int inputs;
+            inputs = reads - scene_beats;
+            begun_at_stop = inputs <= 0 ? 0 : (inputs + read_beats - 1) / read_beats;
+            if (inputs >= 0 && memory.valid && !memory.write && inputs % read_beats == 0) begin
                 begun_at_stop++;
             end
             reserved_at_stop = memory.valid && memory.write && reads % read_beats == 0 && reads < run_count * read_beats;
@@ -165,12 +199,17 @@ module rayflex_tb;
         else if (memory.valid) begin
             if (memory.write) begin
                 expected = run_destination + 32'(8 * writes);
-                check(writes / write_beats < reads / read_beats, "a result is written before its record is read");
+                check(writes / write_beats < (reads - scene_beats) / read_beats, "a result is written before its record is read");
                 check(fail_write < 0 || writes <= fail_write, "a write follows a failed write");
             end
             else begin
-                expected = run_source + 32'(8 * reads);
-                check(reads < run_count * read_beats, "a read passes the last record");
+                if (reads < scene_beats) begin
+                    expected = SCENE + 32'(8 * reads);
+                end
+                else begin
+                    expected = run_source + 32'(8 * (reads - scene_beats));
+                end
+                check(reads < scene_beats + run_count * read_beats, "a read passes the last record");
                 check(fail_read < 0 || reads <= fail_read, "a read follows a failed read");
                 check(fail_write < 0 || writes <= fail_write, "a read follows a failed write");
             end
@@ -263,6 +302,7 @@ module rayflex_tb;
         end
         reads = 0;
         writes = 0;
+        scene_beats = 0;
         fail_read = -1;
         fail_write = -1;
         wait_cycles = 0;
@@ -356,6 +396,7 @@ module rayflex_tb;
     endtask
 
     task automatic start(input logic [31:0] source, input logic [31:0] destination, input int count, input bit triangle);
+        scene_beats = 0;
         run_source = source;
         run_destination = destination;
         read_beats = triangle ? 5 : 12;
@@ -378,7 +419,8 @@ module rayflex_tb;
         do begin
             read_word(STATUS, value);
             polls++;
-            check(polls < 5000, "engine stop timeout");
+            // A full scene takes up to 3,072 reads before the first mask.
+            check(polls < (scene_beats == 0 && run_count <= 32 ? 5000 : 50000), "engine stop timeout");
             check(!value[0] || value[4:1] == 0, "a flag sets before BUSY clears");
         end while (value[0]);
         check(value == status, $sformatf("final STATUS got=%h expected=%h", value, status));
@@ -484,6 +526,29 @@ module rayflex_tb;
         end
     endtask
 
+    // A restart uses the current SOURCE, DESTINATION and COUNT. Only the
+    // memory model restarts its beat counters for the geometry reload.
+    task automatic batch_start(input bit triangle, input int records, input int rays, input int completed = 0,
+        input bit restart = 0);
+        read_beats = 7;
+        write_beats = triangle ? (records + 63) / 64 : (records + 15) / 16;
+        scene_beats = records * (triangle ? 5 : 12);
+        run_source = RAYS + 56 * completed;
+        run_destination = MASKS + 8 * write_beats * completed;
+        run_count = rays - completed;
+        reads = 0;
+        writes = 0;
+        begun_at_stop = -1;
+        if (!restart) begin
+            write_word(GEOMETRY, SCENE);
+            write_word(RECORDS, records);
+            write_word(SOURCE, RAYS);
+            write_word(DESTINATION, MASKS);
+            write_word(COUNT, rays);
+        end
+        write_word(CONTROL, {29'b0, 1'b1, triangle, 1'b1});
+    endtask
+
     initial begin : stimulus
         logic [63:0] result;
         logic [31:0] value;
@@ -506,12 +571,13 @@ module rayflex_tb;
         `include "rayflex_tb_errors.svh"
         `include "rayflex_tb_interrupted_runs.svh"
         `include "rayflex_tb_reset_run.svh"
+        `include "rayflex_tb_batch.svh"
         $display("PASS rayflex_tb");
         $finish;
     end
 
     initial begin
-        #20000000;
+        #30000000;
         check(0, "bench timeout");
     end
 endmodule
