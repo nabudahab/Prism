@@ -426,6 +426,13 @@ jobs:
           key: ${{ steps.models.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ${{ steps.models.outputs.prefix }}
 
+      # Restoring a model touches its archive. Compare contents to distinguish a rebuild.
+      - name: Record restored model contents
+        if: steps.models.outputs.prefix
+        run: |
+          mkdir -p "$PRISM_CI_MODELS"
+          find "$PRISM_CI_MODELS" -name '*.zip' -exec sha256sum {} + | sort > "$RUNNER_TEMP/restored-models"
+
       # tests/ci.toml lists the simulated manifests. The plan runs each SoC
       # case once per covered part it has not run with, and each system case once.
       - name: Run planned SoC and system integration
@@ -557,14 +564,17 @@ jobs:
       # Successful restores touch the corresponding archive. Keep only models
       # built or used by this group, excluding test results and simulation logs.
       - name: Drop unused simulation models
+        id: retained
         if: steps.models.outputs.prefix
         run: |
-          if test -d "$PRISM_CI_MODELS"; then
-            find "$PRISM_CI_MODELS" -name '*.zip' ! -newer "$RUNNER_TEMP/model-inputs" -delete
+          find "$PRISM_CI_MODELS" -name '*.zip' ! -newer "$RUNNER_TEMP/model-inputs" -delete
+          find "$PRISM_CI_MODELS" -name '*.zip' -exec sha256sum {} + | sort > "$RUNNER_TEMP/used-models"
+          if ! cmp -s "$RUNNER_TEMP/restored-models" "$RUNNER_TEMP/used-models"; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Save compiled simulation models
-        if: steps.models.outputs.prefix
+        if: steps.retained.outputs.changed
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ci-models
@@ -579,14 +589,21 @@ jobs:
           ccache --evict-older-than "$(($(date +%s) - started))s"
 
       - name: Show the compiler cache's hit rate and remaining disk space
+        id: objects
         if: always()
         run: |
           ccache --show-stats
           df -B1 --output=avail,target "$GITHUB_WORKSPACE"
+          if test -n "${PRISM_CI_MODELS:-}" && test -d "$CCACHE_DIR"; then
+            changed=$(find "$CCACHE_DIR" -type f -newer "$RUNNER_TEMP/in-slot" -print -quit)
+            if test -z "$changed"; then
+              echo "unchanged=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
 
       # The next run restores the most recent entry, so a cancelled run saves nothing.
       - name: Save compiled simulation objects
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !steps.objects.outputs.unchanged }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/ccache
