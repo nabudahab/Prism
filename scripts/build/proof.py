@@ -283,6 +283,8 @@ def run(manifest, output, case=None, jobs=None, shard=(1, 1)):
     names = names[first - 1::step]
     if not names:
         raise ValueError(f'prove: shard {first}/{step} holds none of the {total} checks')
+    # Start cross-instruction checks early so short instruction checks can fill the other workers.
+    names.sort(key=lambda name: name.startswith('insn_'))
     failed = 0
     pool = ThreadPoolExecutor(jobs or len(os.sched_getaffinity(0)))
     try:

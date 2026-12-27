@@ -145,6 +145,23 @@ class ProofTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     proof.run(Path('/core/core.toml'), '/output')
 
+    def test_long_checks_start_first_within_their_assigned_shard(self):
+        core = {'retirement_stream': True, 'test_tile': 'tile.toml', 'proof': {'cycles': 9}}
+        layout = SimpleNamespace(core={'capabilities': {'retirement_lanes': 1}})
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(proof, 'Components') as components, \
+                mock.patch.multiple(proof, tools=lambda: (None, None, None), configuration=mock.DEFAULT,
+                                    tile_component_layout=lambda *arguments: (layout, []),
+                                    generate=lambda *arguments: Path(directory)), \
+                mock.patch.object(proof, 'prove', return_value=('PASS', 0, [])) as check, mock.patch('builtins.print'):
+            components.return_value.load.return_value = core
+            for name in ('insn_add', 'insn_or', 'insn_sub', 'liveness', 'reg'):
+                (Path(directory) / f'{name}_ch0.sby').touch()
+            shards = (['reg_ch0', 'insn_add_ch0', 'insn_sub_ch0'], ['liveness_ch0', 'insn_or_ch0'])
+            for first, expected in enumerate(shards, 1):
+                check.reset_mock()
+                proof.run(Path('/core/core.toml'), directory, jobs=1, shard=(first, 2))
+                self.assertEqual([call.args[1] for call in check.call_args_list], expected)
+
     def test_a_shard_without_checks_does_not_pass(self):
         core = {'retirement_stream': True, 'test_tile': 'tile.toml', 'proof': {'cycles': 9}}
         with tempfile.TemporaryDirectory() as directory, mock.patch.object(proof, 'Components') as components, \
