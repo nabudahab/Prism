@@ -28,11 +28,11 @@
         localparam bit RISCV_PROFILE = trial < 4 || (trial >= 11 && trial <= 15);
         localparam constants_t VALUES = RISCV_PROFILE ? '0 :
             constants_t'({data_t'(19), data_t'(13), FIRST_CONSTANT});
-        logic clk = 1'b0;
         logic n_rst = 1'b1;
         data_t expected[N];
-
-        always #5 clk = ~clk;
+        bit step_active;
+        int steps;
+        int checked_steps;
 
         register_file_if #(
             .REGISTER_COUNT(N), .DATA_WIDTH(WIDTH), .READ_PORTS(READS),
@@ -111,9 +111,15 @@
         endtask
 
         task automatic step();
+            step_active = 1'b1;
+            steps++;
+            @(negedge clk);
+            step_active = 1'b0;
+        endtask
+
+        task automatic check_step();
             bit writes_allowed;
             writes_allowed = !CLEAR_ON_RESET || n_rst;
-            #1;
             check_reads(FORWARD && writes_allowed);
             for (int writer = 0; writer < WRITES; writer++) begin
                 if (write_invalid[writer] !==
@@ -143,8 +149,17 @@
             if (write_invalid !== '0) begin
                 $fatal(1, "Trial %0d: disabled write reported invalid", trial);
             end
-            @(negedge clk);
+            checked_steps++;
         endtask
+
+        // The driver starts each step on a falling edge. Sample after its
+        // assignments settle, leaving the between-edge reset pulse to the driver.
+        always @(negedge clk) begin
+            #1;
+            if (step_active) begin
+                check_step();
+            end
+        end
 
         // Read every encoded address on every port without writing.
         task automatic read_all();
@@ -272,5 +287,9 @@
             end
             n_rst = 1'b1;
             read_all();
+            // A step that starts off the falling edge escapes check_step.
+            if (checked_steps != steps) begin
+                $fatal(1, "Trial %0d: checked %0d of %0d steps", trial, checked_steps, steps);
+            end
             done[trial] = 1'b1;
         end

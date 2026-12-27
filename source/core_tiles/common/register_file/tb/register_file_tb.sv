@@ -49,6 +49,9 @@ module register_file_tb;
     localparam bit [31:0] MASKS[TRIALS] = '{1, 1, 1, 1, 32'h0a, 32'h0a, 0, 32'h07, 1, 1, 32'h09, 1, 1,
         1, 1, 1, 32'h0a, 32'h0a, 1, 32'h09};
     bit [TRIALS-1:0] done;
+    bit clk;
+
+    always #5 clk = ~clk;
 
     for (genvar trial = 0; trial < TRIALS; trial++) begin : trials
         `include "register_file_tb_accesses.svh"
