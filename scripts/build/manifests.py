@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import re
+from threading import get_ident
 import tomllib
 
 
@@ -20,7 +21,7 @@ def write_changed(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
     data = content.encode() if isinstance(content, str) else content
     if not path.exists() or path.read_bytes() != data:
-        temporary = path.with_name(f'.{path.name}.{os.getpid()}.tmp')
+        temporary = path.with_name(f'.{path.name}.{os.getpid()}.{get_ident()}.tmp')
         try:
             temporary.write_bytes(data)
             temporary.replace(path)

@@ -4,6 +4,7 @@ A SoC whose harts implement different ISAs exports each hart's profile, and a
 function compiled for one hart's profile uses instructions the common profile lacks.
 
 Run: PYTHONPATH=.:verification python3 -m unittest tests.test_software_target"""
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import io
 import json
@@ -15,6 +16,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import tomllib
 from types import SimpleNamespace
 import unittest
@@ -54,6 +56,23 @@ class SoftwareTargetTests(unittest.TestCase):
         self.assertEqual(path.stat().st_ino, published.st_ino)
         self.assertEqual(path.stat().st_mtime_ns, published.st_mtime_ns)
         self.assertEqual(path.read_bytes(), b'second')
+
+    def test_concurrent_writers_publish_independent_files(self):
+        path = self.output / 'header.h'
+        ready = threading.Barrier(2, timeout=5)
+        replace = Path.replace
+
+        def publish(source, destination):
+            ready.wait()
+            return replace(source, destination)
+
+        with patch.object(Path, 'replace', publish), ThreadPoolExecutor(2) as pool:
+            first = pool.submit(write_changed, path, 'first')
+            second = pool.submit(write_changed, path, 'second')
+            self.assertEqual(first.result(), path)
+            self.assertEqual(second.result(), path)
+        self.assertIn(path.read_text(), ('first', 'second'))
+        self.assertEqual(list(self.output.iterdir()), [path])
 
     def test_inherited_map_parent_is_a_target_input(self):
         child = self.directory / 'child/memory.toml'

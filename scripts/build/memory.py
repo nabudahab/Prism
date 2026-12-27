@@ -293,7 +293,5 @@ def generate(root, config, output, *, rtl=True, devices=None, components=()):
     if rtl:
         artifacts.insert(0, ('memory_layout.vh', sv))
     for filename, content in artifacts:
-        target = output / filename
-        if not target.exists() or target.read_text() != content:
-            target.write_text(content)
+        manifests.write_changed(output / filename, content)
     return path, values

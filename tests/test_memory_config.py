@@ -152,6 +152,15 @@ access = "ro"
                 self.values['ram_base'] = address
                 self.generate_layout()
 
+    def test_refresh_preserves_an_open_view_of_the_previous_map(self):
+        before = self.generate_layout()
+        path = self.root / 'memory-map.json'
+        with path.open() as previous:
+            self.values['rom_base'] = 0x3000
+            after = self.generate_layout()
+            self.assertEqual(previous.read(), before[path.name])
+        self.assertNotEqual(after[path.name], before[path.name])
+
     def test_addresses_relocate_in_rtl_software_linker_and_description(self):
         self.values['rom_base'] = 0x3000
         self.values['mmio']['base'] = 0x9100
