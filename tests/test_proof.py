@@ -145,6 +145,19 @@ class ProofTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     proof.run(Path('/core/core.toml'), '/output')
 
+    def test_a_shard_without_checks_does_not_pass(self):
+        core = {'retirement_stream': True, 'test_tile': 'tile.toml', 'proof': {'cycles': 9}}
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(proof, 'Components') as components, \
+                mock.patch.multiple(proof, tools=lambda: (None, None, None), configuration=mock.DEFAULT,
+                                    tile_component_layout=lambda *arguments: (None, []),
+                                    generate=lambda *arguments: Path(directory)):
+            components.return_value.load.return_value = core
+            with self.assertRaisesRegex(ValueError, 'shard 1/1 holds none of the 0 checks'):
+                proof.run(Path('/core/core.toml'), directory)
+            (Path(directory) / 'reg_ch0.sby').touch()
+            with self.assertRaisesRegex(ValueError, 'shard 2/2 holds none of the 1 checks'):
+                proof.run(Path('/core/core.toml'), directory, shard=(2, 2))
+
 
 if __name__ == '__main__':
     unittest.main()

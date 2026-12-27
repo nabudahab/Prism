@@ -22,7 +22,8 @@
 // fabric. A granted lock dropped with no write, after a locked read or at
 // once, must end the bus line lock and leave a later lock grantable. The
 // other bus inputs are tied to zero, and the transport must
-// report no request and no resident line.
+// report no request and no resident line. uncached_data_tb_direct.svh checks a
+// second instance with DIRECT = 1.
 // Run: make sim verification/configs/singlecycle.toml BENCH=uncached_data_tb.sv
 module uncached_data_tb;
     import core_memory_pkg::*;
@@ -98,6 +99,8 @@ module uncached_data_tb;
         check(coherent.lock_address[31:coherence_pkg::LINE_OFFSET_W] ==
             address[31:coherence_pkg::LINE_OFFSET_W], "lock_address outside the hart's locked line");
     endtask
+
+    `include "uncached_data_tb_direct.svh"
 
     initial begin
         data.probe_accept = 0;
@@ -439,7 +442,8 @@ module uncached_data_tb;
         data.halt = 1;
         #1;
         check(!data.flushed, "reset acknowledged halt");
-        $display("PASS uncached_data: direct completion, lanes, waits, faults, maintenance, snoops, locks, reset");
+        wait (direct_done);
+        $display("PASS uncached_data: direct completion, lanes, waits, faults, maintenance, snoops, locks, reset, DIRECT");
         $finish;
     end
 

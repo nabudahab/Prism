@@ -194,6 +194,18 @@ The interface supplies no fairness, timeout, snoop or external reservation inval
 A successful fabric write acknowledges the target operation; a cached CPU store can retire before that write occurs.
 Asserting shared reset discards pending responses even if a target operation already occurred.
 
+### Direct connection
+
+A transport can offer a second mode that joins the hart to the fabric without storing a
+waiting request. Its module has a parameter `DIRECT`, 0 by default, and its manifest entry
+point lists `PRISM_ICACHE_DIRECT` or `PRISM_DCACHE_DIRECT` in `integration.defines`.
+A core adapter sets `DIRECT = 1` only where that name is defined and only for a hart that
+keeps the terms in [icache_if.vh](../source/contracts/interfaces/icache_if.vh) and
+[dcache_if.vh](../source/contracts/interfaces/dcache_if.vh): it holds each request until the
+request completes, starts maintenance only between requests and places data in byte lanes.
+Every other pairing uses the ordinary connection. The `uncached` component offers both
+names, and the SERV tile uses them.
+
 ## Coherent bus
 
 Contracts: [coherent_bus_if.vh](../source/contracts/interfaces/coherent_bus_if.vh) and
@@ -656,8 +668,10 @@ address in `pc_after`. Use the faulting instruction's encoding, or zero for
 interrupts and fetch faults without an instruction. Zero all other effects.
 The faulting instruction does not retire.
 `rs1_value` and `rs2_value` hold the operands the instruction used, also on the
-trap entry of a faulting instruction. `make prove` reads them and the Spike
-comparison ignores them, so a producer without them leaves them zero.
+trap entry of a faulting instruction. A 16-bit instruction has the operands of the
+32-bit instruction it expands to, so C.MV reports its source as `rs2_value`.
+`make prove` reads the operands and the Spike comparison ignores them, so a producer
+without them leaves them zero.
 Memory lanes belong to the 32-bit word at `memory_address & ~3`; the address itself is the original byte address.
 This differs from the fabric's 64-bit lane placement.
 Hazard3 drives all report lanes to zero and declares `retirement_stream = false`.

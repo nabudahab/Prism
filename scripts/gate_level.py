@@ -509,7 +509,8 @@ def simulate(layout, plan, args, directory, *, view, image, cycles=None):
     window_cycles = int(windows[0])
     if window_cycles < 1 or (cycles is not None and window_cycles != cycles):
         raise RuntimeError(f"{view} simulation ended at cycle {window_cycles}, expected {cycles}")
-    result = {"log": str(directory / "simulate.log"), "window_cycles": window_cycles}
+    result = {"log": str(directory / "simulate.log"), "window_cycles": window_cycles,
+              "retired": "GATE_LEVEL_RETIRED" in log}
     halt = re.search(r"GATE_LEVEL_HALT cycle=(\d+)", log)
     if halt:
         result["halt_cycle"] = int(halt.group(1))
@@ -555,7 +556,7 @@ def nibble_mismatch(reference, actual):
 
 
 def compare_traces(reference_path, actual_path, cycles, peripheral_nibbles=0):
-    """First differences between two change-only traces over cycles 1..cycles.
+    """First differences between two valid change-only traces over cycles 1..cycles.
 
     The low peripheral_nibbles hex digits hold outputs of another clock domain:
     they must take the same sequence of values, and the cycle offset between
@@ -563,14 +564,11 @@ def compare_traces(reference_path, actual_path, cycles, peripheral_nibbles=0):
     the next. The rest is compared every cycle.
     """
     if cycles < 1:
-        return ['Trace comparison window must be positive']
-    try:
-        reference = read_trace(reference_path)
-        actual = read_trace(actual_path)
-    except ValueError as error:
-        return [str(error)]
+        raise ValueError('Trace comparison window must be positive')
+    reference = read_trace(reference_path)
+    actual = read_trace(actual_path)
     if peripheral_nibbles < 0 or peripheral_nibbles > min(len(reference[0][1]), len(actual[0][1])):
-        return ['Peripheral trace width exceeds the observed word']
+        raise ValueError('Peripheral trace width exceeds the observed word')
     errors = []
     if peripheral_nibbles:
         errors = compare_crossing(reference, actual, cycles, peripheral_nibbles)
@@ -730,8 +728,11 @@ def write_report(work, report):
     if slack_values:
         note = "" if report["mode"] == "timing" else " (informational; this mode simulates without delays)"
         lines.append(f"- Routed slack: setup {slack_values['setup']} ns, hold {slack_values['hold']} ns{note}")
-    if "window_cycles" in report:
+    # A comparison that finds mismatches can stop before the end of the window.
+    if report.get("mismatches") == []:
         lines.append(f"- Compared cycles: {report['window_cycles']}")
+        lines.append("- Retirement records: " + ("compared" if report["rtl"].get("retired") else
+                     "none compared; a wrong register value shows only when it reaches a compared signal or RAM"))
     if report["mode"] == "timing" and isinstance(report.get("netlist"), dict):
         lines.append(f"- Timing-check violations: {report['netlist'].get('timing_violations', 'n/a')}")
     if report.get("error"):

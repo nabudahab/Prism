@@ -18,7 +18,8 @@
 // invalidate_instruction is high for the cycle in which FENCE.I retires.
 // With A_EXTENSION, LR/SC track cache snoops and SC checks its reservation under
 // a line lock. An AMO holds that lock across its read and write.
-// report publishes the committed retirement or trap on the rising edge.
+// report publishes the committed retirement or trap on the rising edge. A build
+// without PRISM_RETIREMENT_RECORDS (datapath_report_pkg.vh) ties it to zero.
 module datapath #(
     parameter logic [31:0] PC_INIT = 0,
     parameter logic [31:0] HART_ID = 0
@@ -136,9 +137,6 @@ module datapath #(
         FENCE_RELEASE
     } fence_state_t;
     fence_state_t fence_state;
-    logic [3:0] memory_mask;
-    word_t memory_value_mask;
-    logic [63:0] order;
     logic verification_wfi_stop;
 `ifndef SYNTHESIS
 
@@ -150,7 +148,6 @@ module datapath #(
 `else
     assign verification_wfi_stop = 1'b0;
 `endif
-    datapath_report_pkg::retirement_t retired;
     if (PC_INIT[PC_ZERO_BITS-1:0] != 0) begin : misaligned_reset_pc
         $error("PC_INIT=%0h must be %0d-byte aligned", PC_INIT, 1 << PC_ZERO_BITS);
     end
@@ -759,7 +756,12 @@ module datapath #(
         end
     end
 
-    // Byte-lane masks for the retirement record only.
+`ifdef PRISM_RETIREMENT_RECORDS
+    datapath_report_pkg::retirement_t retired;
+    logic [63:0] order;
+    logic [3:0] memory_mask; // bytes the instruction accesses within its word
+    word_t memory_value_mask;
+
     always_comb begin
         case (ctif.control.size)
             ACCESS_BYTE: begin
@@ -788,10 +790,8 @@ module datapath #(
         end
         else begin
             retired <= '0;
-`ifdef PRISM_RETIREMENT_RECORDS
             retired.rs1_value <= rfif.read_data[0];
             retired.rs2_value <= rfif.read_data[1];
-`endif
             if (csrfif.trap_enter) begin
                 order <= order + 64'd1;
                 retired.valid <= 1'b1;
@@ -829,4 +829,7 @@ module datapath #(
         report.retired = '0;
         report.retired[0] = retired;
     end
+`else
+    assign report.retired = '0;
+`endif
 endmodule

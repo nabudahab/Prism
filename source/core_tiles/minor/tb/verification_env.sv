@@ -225,6 +225,21 @@ module verification_env #(
         assign data.snooped_address = '0;
         assign data.writeback_failed = 1'b0;
         assign data.writeback_failed_line = '0;
+
+        // Blocking responses: no miss is deferred and no paired access is answered.
+        assign fetch.deferred = 1'b0;
+        assign fetch.completion = 1'b0;
+        assign fetch.completion_fault = 1'b0;
+        assign fetch.completion_beat = '0;
+        assign data.deferred = 1'b0;
+        assign data.completion = 1'b0;
+        assign data.completion_id = '0;
+        assign data.completion_fault = 1'b0;
+        assign data.completion_data = '0;
+        assign data.next_hit = 1'b0;
+        assign data.next_deferred = 1'b0;
+        assign data.next_read_data = '0;
+
         assign halted = data.halt;
         assign flushed = data_flushed && !fetch.read_enable;
 

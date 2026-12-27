@@ -2,8 +2,9 @@
 // model of WORDS words at RAM_BASE, where the core also starts. The including case
 // defines WORDS and HART_ID and owns memory, latency, the interrupt levels, the failing
 // beat and n_rst. records collects every retirement and trap entry since reset. Checks
-// that a waiting request holds its fields, that no request leaves the model and that
-// record order is contiguous. done ends the clock.
+// that a waiting request holds its fields, that maintenance never meets a request, as the
+// direct connection of icache_if.vh and dcache_if.vh requires, that no request leaves the
+// model and that record order is contiguous. done ends the clock.
 
         localparam logic [31:0] BASE = memory_map_pkg::RAM_BASE;
         bit done = 1'b0;
@@ -65,7 +66,7 @@
         assign instruction_request = '{read: bus.instruction_read, write: 1'b0,
             address: bus.instruction_address, write_data: '0, mask: '0};
         assign data_request = '{read: bus.data_read, write: bus.data_write, address: bus.data_address,
-            write_data: bus.data_write ? bus.data_write_data : '0, mask: bus.data_write ? bus.data_mask : '0};
+            write_data: bus.data_write ? bus.data_write_data : '0, mask: bus.data_mask};
         assign bus.instruction_wait = instruction_age < latency;
         assign bus.data_wait = data_age < latency;
         assign bus.instruction_error = fail && bus.instruction_address == fail_address;
@@ -95,6 +96,11 @@
                 assert (data_age == 0 || data_request == data_held)
                 else begin
                     $fatal(1, "Data access changed while waiting");
+                end
+                assert (!(dut.fetch.invalidate && dut.fetch.read_enable) &&
+                    !(dut.data.clean && (dut.data.read_enable || dut.data.write_enable)))
+                else begin
+                    $fatal(1, "Maintenance during a request");
                 end
                 assert (!(bus.instruction_read && !bus.instruction_wait && !bus.instruction_error) ||
                     word_index(bus.instruction_address) < WORDS)

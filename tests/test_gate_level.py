@@ -41,7 +41,8 @@ class TraceComparisonTests(unittest.TestCase):
                 with self.subTest(lines=lines):
                     rtl = write_trace(directory, 'rtl', lines)
                     netlist = write_trace(directory, 'netlist', lines)
-                    self.assertTrue(gate_level.compare_traces(rtl, netlist, 10))
+                    with self.assertRaisesRegex(ValueError, 'initial sample'):
+                        gate_level.compare_traces(rtl, netlist, 10)
 
     def test_trace_cycles_and_width_must_be_consistent(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -50,7 +51,8 @@ class TraceComparisonTests(unittest.TestCase):
                           [(1, '00'), (2, '1')], [(1, 'zz'), (2, 'gg')]):
                 with self.subTest(lines=lines):
                     invalid = write_trace(directory, 'invalid', lines)
-                    self.assertTrue(gate_level.compare_traces(rtl, invalid, 10))
+                    with self.assertRaisesRegex(ValueError, 'trace'):
+                        gate_level.compare_traces(rtl, invalid, 10)
 
     def test_constant_trace_covers_the_entire_window(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -422,14 +424,15 @@ class ResetTests(unittest.TestCase):
                 capture_output=True, text=True, timeout=180)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             # 10 ns and 20 ns CPU periods both share the 10 ns peripheral clock.
-            for period in (10000, 20000):
-                with self.subTest(clock_period_ps=period):
+            for period, record in ((10000, False), (20000, True)):
+                with self.subTest(clock_period_ps=period, record=record):
                     result = subprocess.run(
                         [str(root / 'model/simulate'), f'+CLOCK_PERIOD_PS={period}',
-                         f'+TRACE={root / "trace.txt"}', '+CYCLES=4'],
+                         f'+TRACE={root / "trace.txt"}', '+CYCLES=4', *(['+RECORD'] if record else [])],
                         capture_output=True, text=True, timeout=30)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertIn('PASS: routed reset settles', result.stdout)
+                    self.assertEqual('GATE_LEVEL_RETIRED' in result.stdout, record)
 
 
 # Probe bench for the timing elaboration settings, written beside its SDF.
@@ -841,6 +844,26 @@ class GateLevelModelTests(unittest.TestCase):
             with patch.object(gate_level, 'run_logged', return_value=(1, 'GATE_LEVEL_WINDOW cycles=10\n')):
                 with self.assertRaisesRegex(RuntimeError, 'simulation failed: exit 1'):
                     gate_level.simulate(layout, plan, args, root / 'failed', view='rtl', image=source, cycles=10)
+
+    def test_the_report_says_whether_records_were_compared(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            layout = SimpleNamespace(peripheral_hz=50_000_000)
+            args = SimpleNamespace(mode='functional', cpu_mhz=50, latency=2, max_cycles=100)
+            for marker, line in (('GATE_LEVEL_RETIRED\n', '- Retirement records: compared\n'),
+                                 ('', '- Retirement records: none compared; ')):
+                with self.subTest(line=line), patch.object(gate_level, 'compile_view'), \
+                        patch.object(gate_level, 'run_logged', return_value=(0, 'GATE_LEVEL_WINDOW cycles=10\n' + marker)):
+                    rtl = gate_level.simulate(layout, {'top': 'top'}, args, root / 'rtl', view='rtl',
+                                              image=root / 'image.hex', cycles=10)
+                    report = {'soc': 'unit', 'scope': 'core', 'status': 'passed', 'mode': 'functional',
+                              'cpu_mhz': 50, 'part': 'test', 'window_cycles': 10, 'rtl': rtl}
+                    gate_level.write_report(root, {**report, 'mismatches': []})
+                    self.assertIn(line, (root / 'REPORT.md').read_text())
+                    # A run without a complete comparison claims nothing about the window or the records.
+                    for result in ({}, {'mismatches': ['cycle 1: RTL 0 netlist 1']}):
+                        gate_level.write_report(root, {**report, 'status': 'failed', **result})
+                        self.assertNotRegex((root / 'REPORT.md').read_text(), 'Compared|Retirement')
 
     def test_snapshot_is_reused_between_cases_with_distinct_images(self):
         with tempfile.TemporaryDirectory() as directory:

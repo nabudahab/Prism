@@ -408,14 +408,19 @@ module fetch2 #(
     assign shift = decode_can_reserve && pop;
     assign shift_if_exec = decode_can_reserve_if_exec && pop;
     assign shift_if_held = decode_can_reserve_if_held && pop;
-    assign used_if_exec = next_used_for(decode_can_reserve_if_exec, fetch1_reserve_if_exec,
-        used_after_none, used_after_one, used_after_all);
-    assign used_if_held = next_used_for(decode_can_reserve_if_held, fetch1_reserve_if_held,
-        used_after_none, used_after_one, used_after_all);
     assign count_if_run = run_ends ? '0 : (pop ? list_count - 1'b1 : list_count);
     assign count_if_hold = flush ? '0 : list_count;
     assign count_if_exec = decode_can_reserve_if_exec ? count_if_run : count_if_hold;
     assign count_if_held = decode_can_reserve_if_held ? count_if_run : count_if_hold;
+
+    // next_used_for reads run_ends, pop and flush directly. always_comb is
+    // sensitive to them; an assign is sensitive only to the call's arguments.
+    always_comb begin : occupancy
+        used_if_exec = next_used_for(decode_can_reserve_if_exec, fetch1_reserve_if_exec,
+            used_after_none, used_after_one, used_after_all);
+        used_if_held = next_used_for(decode_can_reserve_if_held, fetch1_reserve_if_held,
+            used_after_none, used_after_one, used_after_all);
+    end
 
     always_ff @(posedge clk, negedge n_rst) begin : buffer_state
         if (!n_rst) begin

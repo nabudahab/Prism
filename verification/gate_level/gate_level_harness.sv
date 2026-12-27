@@ -8,10 +8,14 @@
 // RESET_SETTLE_NS budgets routed asynchronous-reset propagation with both
 // clocks stopped; every register receives reset release before execution starts.
 // Set it above the longest reset path delay plus register recovery time.
+// RETIRED_W is the number of low observed bits that carry retirement records
+// (datapath_report_pkg.vh). GATE_LEVEL_RETIRED is printed when the window sees
+// one of them set, so the report can say whether records were compared.
 // With LOAD_IMAGE, load_ready permits the bench to drive its loader after
 // global reset. The harness keeps both clocks running in reset until load_done.
 module gate_level_harness #(
     parameter int WIDTH = 1,
+    parameter int RETIRED_W = 0,
     parameter int RESET_CYCLES = 16,
     parameter real RESET_SETTLE_NS = 200.0,
     parameter bit LOAD_IMAGE = 0
@@ -27,6 +31,8 @@ module gate_level_harness #(
     output logic load_ready,
     output logic window_done
 );
+    localparam logic [WIDTH-1:0] RETIRED_BITS = ~({WIDTH{1'b1}} << RETIRED_W);
+
     int clock_period_ps;
     int peripheral_period_ps = 10000;
     int window_cycles = 0;
@@ -36,6 +42,7 @@ module gate_level_harness #(
     int trace;
     string trace_path;
     logic [WIDTH-1:0] previous;
+    bit retired_seen;
     logic released = 1'b0;
     logic clocks_running = 1'b1;
 
@@ -135,6 +142,10 @@ module gate_level_harness #(
                 $fdisplay(trace, "%0d %h", cycle, observed);
             end
             previous = observed;
+            if ((|(observed & RETIRED_BITS)) === 1'b1) begin
+                retired_seen = 1'b1;
+            end
+
             // The window ends at the first sampled halt (+RUN_TO_HALT) or at
             // cycle +CYCLES; reaching +MAX_CYCLES first is fatal.
             if (run_to_halt && halted === 1'b1) begin
@@ -150,6 +161,9 @@ module gate_level_harness #(
             if (window_done) begin
                 $fclose(trace);
                 $display("GATE_LEVEL_WINDOW cycles=%0d", cycle);
+                if (retired_seen) begin
+                    $display("GATE_LEVEL_RETIRED");
+                end
             end
         end
     end

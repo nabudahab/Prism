@@ -1,83 +1,45 @@
 `include "memory_map_pkg.vh"
-`include "core_uarch_pkg.vh"
-`include "icache_if.vh"
-`include "dcache_if.vh"
 `include "datapath_report_if.vh"
 
-// Flat serv_hart boundary for make synth BOUNDARY=core.
-// Memory, line-lock, snoop and maintenance handshakes pass through without
-// added latency; see icache_if.vh and dcache_if.vh.
+// Flat serv_hart boundary for make synth BOUNDARY=core. The instruction and data
+// channels, described in serv_hart.sv, pass through without added latency.
 module core_synthesis_top (
     input logic clk,
     input logic n_rst,
     output logic instruction_read,
-    output logic instruction_invalidate,
-    input logic instruction_invalidate_done,
     output logic [31:0] instruction_address,
-    input logic instruction_hit,
-    input logic instruction_fault,
+    input logic instruction_ready,
+    input logic instruction_error,
     input logic [31:0] instruction_data,
     output logic data_read,
     output logic data_write,
-    output logic data_lock,
-    input logic data_lock_wait,
-    input logic data_snooped,
-    input logic [31:0] data_snooped_address,
-    output logic data_halt,
-    output logic data_clean,
-    input logic data_clean_done,
-    output logic data_probe_accept,
-    output logic [31:0] data_probe_address,
-    output logic [$bits(core_memory_pkg::access_size_t)-1:0] data_probe_size,
+    output logic data_fence,
+    output logic data_fence_i,
     output logic [31:0] data_address,
+    output logic [3:0] data_select,
     output logic [31:0] data_write_data,
-    output logic [$bits(core_memory_pkg::access_size_t)-1:0] data_size,
-    input logic data_hit,
+    input logic data_ready,
+    input logic data_error,
     input logic [31:0] data_read_data,
-    input logic data_fault,
-    input logic data_flushed,
-    input logic data_writeback_failed,
-    input logic [31:0] data_writeback_failed_line,
+    input logic writeback_failed,
+    input logic [31:0] writeback_failed_line,
     input logic soft_irq,
     input logic timer_irq,
     input logic external_irq,
     output logic halted,
     output logic [$bits(datapath_report_pkg::retirement_t)-1:0] retired
 );
-    icache_if fetch();
-    dcache_if data();
     datapath_report_if #(.LANES(1)) report();
     serv_hart #(.RESET_PC(memory_map_pkg::RAM_BASE)) core (
-        .clk(clk), .n_rst(n_rst), .fetch(fetch), .data(data), .report(report),
+        .clk(clk), .n_rst(n_rst),
+        .instruction_read(instruction_read), .instruction_address(instruction_address),
+        .instruction_ready(instruction_ready), .instruction_error(instruction_error),
+        .instruction_data(instruction_data),
+        .data_read(data_read), .data_write(data_write), .data_fence(data_fence), .data_fence_i(data_fence_i),
+        .data_address(data_address), .data_select(data_select), .data_write_data(data_write_data),
+        .data_ready(data_ready), .data_error(data_error), .data_read_data(data_read_data),
+        .writeback_failed(writeback_failed), .writeback_failed_line(writeback_failed_line), .report(report),
         .soft_irq(soft_irq), .timer_irq(timer_irq), .external_irq(external_irq), .halted(halted)
     );
     assign retired = report.retired;
-    assign instruction_read = fetch.read_enable;
-    assign instruction_invalidate = fetch.invalidate;
-    assign fetch.invalidate_done = instruction_invalidate_done;
-    assign instruction_address = fetch.address;
-    assign fetch.hit = instruction_hit;
-    assign fetch.access_fault = instruction_fault;
-    assign fetch.read_data = instruction_data;
-    assign data_read = data.read_enable;
-    assign data_write = data.write_enable;
-    assign data_lock = data.lock;
-    assign data.lock_wait = data_lock_wait;
-    assign data.snooped = data_snooped;
-    assign data.snooped_address = data_snooped_address;
-    assign data_halt = data.halt;
-    assign data_clean = data.clean;
-    assign data.clean_done = data_clean_done;
-    assign data_probe_accept = data.probe_accept;
-    assign data_probe_address = data.probe_address;
-    assign data_probe_size = data.probe_size;
-    assign data_address = data.address;
-    assign data_write_data = data.write_data;
-    assign data_size = data.size;
-    assign data.hit = data_hit;
-    assign data.read_data = data_read_data;
-    assign data.access_fault = data_fault;
-    assign data.flushed = data_flushed;
-    assign data.writeback_failed = data_writeback_failed;
-    assign data.writeback_failed_line = data_writeback_failed_line;
 endmodule

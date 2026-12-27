@@ -9,7 +9,7 @@
             logic window_done;
             string dump_path;
 
-            gate_level_harness #(.WIDTH(OBSERVED_W)) harness (
+            gate_level_harness #(.WIDTH(OBSERVED_W), .RETIRED_W(RETIRED_W)) harness (
                 .clk(clk),
                 .peripheral_clk(peripheral_clk),
                 .n_rst(n_rst),

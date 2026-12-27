@@ -30,7 +30,9 @@ package datapath_report_pkg;
         logic trap;
         logic [31:0] cause;
         // Operand values that the instruction at pc used from the registers its
-        // rs1 and rs2 fields name, also on a trap entry with an instruction.
+        // rs1 and rs2 fields name, also on a trap entry with an instruction. A
+        // 16-bit instruction has the operands of the 32-bit one it expands to:
+        // C.MV reads its source as rs2, and C.BEQZ compares rs1.
         // Unspecified for an operand the instruction does not read; zero from a
         // producer that does not report operands.
         logic [31:0] rs1_value;

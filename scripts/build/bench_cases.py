@@ -778,7 +778,7 @@ def program_model(bench, layout, parameters):
     sources, helpers, includes = run_sv_test.design(layout, bench, system_program=True)
     defines = run_sv_test.case_defines(bench.top, parameters)
     command = [os.environ.get('VERILATOR', 'verilator'), '--binary', '--timing', '--assert',
-               '-Wno-fatal', '-Wno-WIDTH', '--timescale-override', '1ns/1ps',
+               *artifacts.MODEL_WARNINGS, '-Wno-WIDTH', '--timescale-override', '1ns/1ps',
                '--build-jobs', str(artifacts.verilator_jobs()), '--output-split-cfuncs', '2000',
                *artifacts.compiler_flags(),
                *run_sv_test.verilator_design(layout, bench.source, bench.top, parameters, includes,

@@ -34,7 +34,9 @@ Change the `tile` line of `configs/base.toml` to:
 tile = "../source/core_tiles/serv/tile.toml"
 ```
 
-The supplied SERV tile uses uncached transports for both channels. Run:
+The supplied SERV tile uses [uncached transports](glossary.md) for both channels. SERV holds
+each request until it completes, so its tile uses their
+[direct connection](interfaces.md#direct-connection), which stores no waiting request. Run:
 
 ```sh
 make check configs/base.toml
@@ -49,7 +51,7 @@ compared with Spike and a final `PASS sim` line with the path of
 `source/core_tiles/serv/core.toml`.
 
 SERV tiles also share memory with other harts in a [tile array](glossary.md),
-beside SERV, Base, Singlecycle or Hazard3.
+beside SERV or other supplied cores.
 [Change the tile count or fabric](configuration.md#3-change-the-tile-count-or-fabric)
 mixes cores.
 
@@ -104,7 +106,8 @@ git restore configs/base.toml
 The tile implements RV32I with Zicsr and Zifencei in machine mode. SERV executes
 the RV32I instructions, jumps, traps and MRET. Prism's
 [`serv_hart.sv`](../source/core_tiles/serv/rtl/serv_hart.sv) decodes each fetched
-instruction first and supplies the rest of the machine-mode behavior:
+instruction first and supplies the rest of the machine-mode behavior,
+`DATAPATH_BITS` bits per clock where SERV works that way:
 
 - Unknown encodings, unknown CSR addresses and writes to read-only CSRs raise an
   illegal-instruction trap.
@@ -113,12 +116,25 @@ instruction first and supplies the rest of the machine-mode behavior:
 - Software, timer and external interrupts each have their own `mie` and `mip` bits.
   Interrupt priority is lost write-back, external, software, then timer.
 - `mtvec` is direct: its MODE field reads zero, and every trap enters at BASE.
+- An interrupt is taken between two instructions, before the next one is fetched. A fetch that
+  has started completes first, and so does its instruction.
 - WFI waits for a locally enabled interrupt, independently of global MIE.
 - FENCE waits for the data cache to clean. FENCE.I also invalidates the instruction cache.
-- `mcycle`, `minstret` and `mcountinhibit` work as on Singlecycle, except that `mcycle`
-  pauses during an instruction that sets or clears its bits. `MWBERR` records
-  [lost write-backs](memory.md#memory-errors).
+- An ordinary instruction takes one clock more than on SERV alone with the same memory,
+  because a register holds the fetched instruction while Prism decodes it. With a data
+  cache, a load or store takes one more, for the [probe](../source/contracts/interfaces/dcache_if.vh)
+  that precedes each access. An instruction that accesses a counter or `mcountinhibit` also
+  waits for the counter's next step. FENCE and FENCE.I make two passes, as a load does, and
+  wait for the caches.
+- `mcycle` advances in steps of 64 / `DATAPATH_BITS` clocks. Because every access to it or
+  to `mcountinhibit` falls on a step, a difference between two reads is the exact number of
+  clocks between them with CY clear. With IR clear, `minstret` counts each retired
+  instruction except one that writes `minstret` or `minstreth`.
+- `MWBERR` records [lost write-backs](memory.md#memory-errors).
 - The integer registers, `mtvec`, `mscratch`, `mepc` and `mtval` share one RAM
   and keep their values across reset.
+- For a 100 MHz tile clock on the Nexys Video, keep the default
+  [`GOAL=fmax`](build-system.md#synthesis-goal-and-effort). `GOAL=area` makes the tile
+  smaller and misses that clock.
 - With `DATAPATH_BITS = 1`, clock hart 0's tile at 16 MHz or more. The boot service on a
   slower one falls behind the [serial upload](uart_upload.md#serial-settings).

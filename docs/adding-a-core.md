@@ -506,6 +506,8 @@ The bench connects the `core_synthesis` top to two modules that Prism compiles
 with it. `gate_level_harness` drives the clock and reset and records the outputs,
 and `gate_level_memory` loads `+IMAGE`. The bench tells the harness when the core
 has stopped and flushed, then writes that memory to `+DUMP`.
+When your wrapper has report ports, connect them to the low bits of `observed` and set
+`RETIRED_W` to their width, so that the report says whether records were compared.
 The teaching wrapper has no data or report ports, and its core starts at address 0.
 Add the data ports, and the report ports when your core publishes records. GLS
 programs run from RAM, so set the core's reset address in the wrapper to
@@ -534,9 +536,12 @@ test the supplied Base core, not yours.
 ## Add an upstream core
 
 Connect a pinned RV32 core to Prism through a tile adapter and run its bench.
-A pinned upstream core runs as one tile on a fabric without a tile array, such as
-the direct fabric, so its SoC has no DMA;
-[direct and cached cores](interfaces.md#direct-and-cached-cores) gives the rule.
+The adapter in these steps connects to the fabric directly, so the core runs as one
+tile on a fabric without a tile array, such as the direct fabric, in a SoC without DMA.
+A core whose manifest declares both channel interfaces, as Hazard3's and SERV's do, can
+use cache components with matching interfaces. To run in a tile array or share a SoC with
+DMA, the core and its data cache must also declare the same `interfaces.coherent`.
+[Direct and cached cores](interfaces.md#direct-and-cached-cores) gives the rules.
 
 ### Before you start
 

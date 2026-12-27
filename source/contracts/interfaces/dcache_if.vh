@@ -90,6 +90,13 @@
 // Asynchronous active-low n_rst clears requests, line validity and completion
 // flags and both error-report outputs, discarding dirty data. Misses and
 // cleanup need fabric forward progress.
+// Direct connection: a transport whose entry point defines PRISM_DCACHE_DIRECT has a
+// parameter DIRECT. DIRECT = 1 joins the hart to the fabric without storage or byte
+// shifters, for a hart that holds each access and its fields until it completes, enables
+// none in reset or before the first rising clk after it, raises clean and halt only with
+// no access enabled, never raises lock and ignores snooped. No access needs a probe.
+// write_data and read_data then hold a byte or halfword in its byte lanes of the word at
+// address & ~3, and clean_done and flushed follow clean and halt in the same cycle.
 interface dcache_if;
     import riscv_pkg::*;
     import core_memory_pkg::*;

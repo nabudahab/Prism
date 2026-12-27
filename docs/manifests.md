@@ -565,7 +565,7 @@ When both caches set it to `true`, the build uses the data cache's
 | `capabilities.coherence` | Coherent cache | Protocols implemented by its RTL |
 | `capabilities.allocates_lines` | No | Boolean; `false` identifies a nonallocating transport; defaults to `true` |
 | `capabilities.store_queue` | No | Boolean. `true` identifies a cache with a store queue. |
-| `entrypoints.<entry>.integration.defines` | No | RTL defines for a tile that selects this `instruction_cache` or `data_cache` entry point, such as the [benchmark probes](verification.md#measure-a-benchmark) |
+| `entrypoints.<entry>.integration.defines` | No | RTL defines for a tile that selects this `instruction_cache` or `data_cache` entry point, such as the [benchmark probes](verification.md#measure-a-benchmark) or the names of a [direct connection](interfaces.md#direct-connection) |
 
 A data cache can declare `PRISM_PROBE_STORE_QUEUE` for its simulation
 entry point and supply `store_queue_performance_probe.svh` in its include

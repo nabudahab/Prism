@@ -20,6 +20,7 @@ Each term links to the section that explains it.
 | Case | One named entry in a case table that sets one run's parameters, programs and conditions; `CASE=<name>` runs it alone. | [Change a case](verification.md#change-a-case) |
 | Case table | The `<bench>.toml` file beside a bench that lists its cases under `[[cases]]`. | [Change a case](verification.md#change-a-case) |
 | Component | A reusable part, such as a core, cache, fabric, bus or peripheral, whose manifest beside its RTL lists its sources, interfaces and capabilities. | [Manifests](build-system.md#manifests) |
+| Direct connection | The way in which a core that keeps each waiting request unchanged, such as SERV, uses an uncached transport without request storage. | [Direct connection](interfaces.md#direct-connection) |
 | Fabric | The component that arbitrates the tiles' and bus masters' memory requests and passes each beat to the system bus; `atomic_snoop` also keeps a tile array's data caches coherent, and `direct` serves one tile. | [Follow a memory access](architecture.md#3-follow-a-memory-access) |
 | Fixture | The hardware a bench builds around the module under test for one case. | [Run one bench or case](verification.md#4-run-one-bench-or-case) |
 | Hardware boundary | The part of a SoC that `synth`, `route` or `gls` builds or compares, which `BOUNDARY` selects from `core`, `tile`, `cpu` (tiles and fabric) and `soc`. | [Hardware boundaries](build-system.md#hardware-boundaries) |

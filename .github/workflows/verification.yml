@@ -447,8 +447,9 @@ jobs:
       # the rest of the group, so each bench is a command of its own. Manifests
       # list their whole-core benches last; those take longest and start first.
       # A BENCH command leaves out runners and examples, so a manifest that
-      # declares either runs as one suite. Commands for one manifest would share
-      # its default output directory, so each uses its slot's store.
+      # declares either runs as one suite, and so does one that inherits its
+      # benches. Commands for one manifest would share its default output
+      # directory, so each uses its slot's store.
       - name: Run the core benches and upstream suites
         if: startsWith(matrix.group, 'core-tiles-') || startsWith(matrix.group, 'upstream-')
         shell: bash
@@ -459,7 +460,7 @@ jobs:
           for path in sys.argv[1:]:
               record = tomllib.loads(pathlib.Path(path).read_text())
               names = dict.fromkeys(record.get("unit_tests", []) + record.get("test_tile_benches", []))
-              if {"test_runners", "examples"} & record.keys():
+              if {"extends", "test_runners", "examples"} & record.keys():
                   names = [""]
               for name in names:
                   print(path + (" BENCH=" + name if name else ""))'

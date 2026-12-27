@@ -491,6 +491,16 @@ class HandlerTests(unittest.TestCase):
                         self.invoke('check', str(manifest))
                     generate.assert_not_called()
 
+    def test_check_requires_what_the_boot_service_needs_from_the_core(self):
+        layout = workflow.soc_layout(BASE)
+        with patch('scripts.workflow.soc_layout', return_value=layout):
+            self.invoke('check', str(BASE))
+            layout.core['capabilities']['validated_execution_contracts'] = []
+            with self.assertRaisesRegex(ValueError, 'validated RAM code-loading'):
+                self.invoke('check', str(BASE))
+            layout.boot_service = None
+            self.invoke('check', str(BASE))
+
     def test_directed_tile_bench_rejects_a_program_before_building_it(self):
         source = self.output.parent / 'fixture_tb.sv'
         source.write_text('module fixture_tb; endmodule\n')

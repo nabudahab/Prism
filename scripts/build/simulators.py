@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import shutil
 
-from scripts.build.artifacts import compiler_flags, model_directory, verilator_jobs
+from scripts.build.artifacts import MODEL_WARNINGS, compiler_flags, model_directory, verilator_jobs
 
 NAMES = ('verilator', 'xsim', 'questa')
 DEFAULT = 'verilator'
@@ -112,7 +112,7 @@ def build_stages(simulator, *, sources, include_dirs=(), search_dirs=(), defines
     if simulator == 'verilator':
         compile_cmd = [
             verilator, '--binary', '--timing', '--assert',
-            '-Wno-fatal', '-Wno-WIDTH', *waivers, '--timescale-override', timescale,
+            *MODEL_WARNINGS, '-Wno-WIDTH', *waivers, '--timescale-override', timescale,
             '--build-jobs', str(verilator_jobs()), *compiler_flags(),
             *verilator_design, '-o', 'simulate', *source_paths,
         ]
@@ -126,7 +126,7 @@ def build_stages(simulator, *, sources, include_dirs=(), search_dirs=(), defines
         # localparams), so Verilator lint enforces the same parameter contract first.
         stages.append(('preflight', [
             verilator, '--lint-only', '--timing', '--assert',
-            '-Wno-fatal', '-Wno-WIDTH', *waivers, '--timescale-override', timescale,
+            *MODEL_WARNINGS, '-Wno-WIDTH', *waivers, '--timescale-override', timescale,
             *verilator_design, *source_paths,
         ]))
 

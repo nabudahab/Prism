@@ -21,6 +21,14 @@ evidence = ["rtl/uncached_data.sv", "tb/uncached_data_tb.sv", "../../../verifica
 top = "uncached_instruction"
 files = ["rtl/uncached_instruction.sv"]
 
+# The module has the DIRECT parameter of the direct connection in icache_if.vh.
+[entrypoints.instruction_cache.integration]
+defines = ["PRISM_ICACHE_DIRECT"]
+
 [entrypoints.data_cache]
 top = "uncached_data"
 files = ["rtl/uncached_data.sv"]
+
+# The module has the DIRECT parameter of the direct connection in dcache_if.vh.
+[entrypoints.data_cache.integration]
+defines = ["PRISM_DCACHE_DIRECT"]

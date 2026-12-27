@@ -18,7 +18,8 @@
 // that reset cancels a waiting beat, with issue resuming only after the
 // first edge after release; and that a failed line held by repeated enabled
 // lookups, fabric waits and a disabled gap keeps its fault without a retry
-// beat until invalidation or reset clears it.
+// beat until invalidation or reset clears it. uncached_instruction_tb_direct.svh
+// checks a second instance with DIRECT = 1.
 // Run: make sim source/caches/uncached/component.toml BENCH=uncached_instruction_tb
 module uncached_instruction_tb;
     logic clk = 0;
@@ -66,6 +67,8 @@ module uncached_instruction_tb;
             $fatal(1, "%s", message);
         end
     endtask
+
+    `include "uncached_instruction_tb_direct.svh"
 
     initial begin
         fetch.address = 0;
@@ -385,7 +388,8 @@ module uncached_instruction_tb;
         tick();
         check(bus.instruction_read && bus.instruction_address == 32'h308 && fetch.hit && !fetch.access_fault,
             "reset did not clear the failed line");
-        $display("PASS uncached_instruction: direct completion, waits, redirects, faults, invalidation, reset");
+        wait (direct_done);
+        $display("PASS uncached_instruction: direct completion, waits, redirects, faults, invalidation, reset, DIRECT");
         $finish;
     end
 

@@ -15,6 +15,7 @@ from unittest.mock import patch
 from scripts.build import isa, manifests
 from scripts.build.components import Components
 from scripts.build.software import validate_compiler
+from tests.soc_inputs import fixture_tile
 from verification.generate_stress import generate_program
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -184,9 +185,36 @@ package core_uarch_pkg;
                             capabilities = dict(core['capabilities'])
                             # Exercise the ISA request independently of a hard-float ABI override.
                             capabilities.pop('compiler_abi', None)
-                            _, _, variant = isa.resolve({**core, 'isa': reduced, 'capabilities': capabilities},
-                                                        path.parent, includes)
+                            try:
+                                _, _, variant = isa.resolve({**core, 'isa': reduced, 'capabilities': capabilities},
+                                                            path.parent, includes)
+                            except ValueError as error:
+                                # The rejection names the extensions that need the omitted one.
+                                rejected = re.search(r'unavailable native extensions: ([\w, ]+)', str(error))
+                                self.assertIsNotNone(rejected, error)
+                                dependent = set(rejected[1].split(', '))
+                                self.assertLessEqual(dependent, {name for name in remaining if len(name) > 1})
+                                reduced = isa.format_march(remaining - dependent)
+                                _, _, variant = isa.resolve({**core, 'isa': reduced, 'capabilities': capabilities},
+                                                            path.parent, includes)
                             self.assertEqual(variant['capabilities']['compiler_march'], reduced)
+
+    def test_upstream_core_rejects_an_extension_without_the_ones_it_needs(self):
+        path = fixture_tile('upstream', 'core')
+        components = Components()
+        core = components.load(path)
+        includes = [component.parent / name for component in components.closure(path)
+                    for name in components.records[component].get('include_dirs', [])]
+        for extension, needed in (('zcb', {'c'}), ('zcmp', {'c'}), ('zclsd', {'c', 'zilsd'}), ('zbkb', {'zbb'})):
+            for missing in (None, *sorted(needed)):
+                with self.subTest(extension=extension, missing=missing):
+                    march = isa.format_march({'i', 'zicsr', 'zifencei', extension, *needed} - {missing})
+                    if missing is None:
+                        _, _, resolved = isa.resolve({**core, 'isa': march}, path.parent, includes)
+                        self.assertIn(extension, resolved['capabilities']['native_extensions'])
+                    else:
+                        with self.assertRaisesRegex(ValueError, f'isa = "{march}": .*unavailable native extensions: {extension};'):
+                            isa.resolve({**core, 'isa': march}, path.parent, includes)
 
     def test_fixture_core_can_enable_f_and_override_the_default_abi(self):
         for enabled, requested, abi, reservation, expected in (

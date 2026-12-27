@@ -37,7 +37,7 @@ from program_io import (
     record_comparison,
     benchmark_programs,
 )
-from scripts.build.artifacts import (compiler_flags, session, finish_case, store, reset_case,
+from scripts.build.artifacts import (MODEL_WARNINGS, compiler_flags, session, finish_case, store, reset_case,
                                      verilator_environment, verilator_jobs)
 from memory_model import MemoryModel
 from stream_compare import compare_streams
@@ -86,7 +86,7 @@ def build_model(output, *, profile=False, cache_opt=False):
                 "--binary",
                 "--timing",
                 "--assert",
-                "-Wno-fatal",
+                *MODEL_WARNINGS,
                 "-Wno-WIDTH",
                 "--timescale-override",  # 1 ns units and 1 ps precision
                 "1ns/1ps",
