@@ -194,7 +194,7 @@ module core_synthesis_top_tb;
         // icache_if/dcache_if request fields are meaningful under their enables.
         // Keep controls visible and zero inactive payloads in the trace only.
         .observed({instruction_read, instruction_invalidate, (instruction_read ? instruction_address : 32'b0),
-                   data_read, data_write, data_halt, data_clean, data_probe_accept,
+                   data_read, data_write, data_halt, data_clean, data_probe_accept, data_lock,
                    (data_probe_accept ? data_probe_address : 32'b0),
                    (data_probe_accept ? data_probe_size : {SIZE_W{1'b0}}),
                    (data_request ? data_address : 32'b0),

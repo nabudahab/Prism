@@ -355,7 +355,7 @@ Each gate-level bench records a trace of the signals below on every CPU cycle. P
 | --- | --- |
 | SoC, `synthesis_top_tb` | `halted`, the RAM word that the debug port reads as it steps through RAM one word per cycle, and every peripheral output port declared by your SoC manifest |
 | Tile, `tile_synthesis_top_tb` | Instruction and data requests with their addresses, write data and masks while enabled, halt and flush, and any retirement records that the core keeps in synthesis |
-| Core, `core_synthesis_top_tb` | The core's memory requests and controls while enabled, and any retirement records that the core keeps in synthesis |
+| Core, `core_synthesis_top_tb` | The core's memory requests and controls, including `data_lock`, and any retirement records that the core keeps in synthesis |
 
 The supplied cores leave retirement records out of synthesis, so GLS compares their netlists without them.
 GLS then misses a wrong register value that the program overwrites before it reaches a traced signal or RAM. To check a result, have your program store it to RAM.

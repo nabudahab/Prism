@@ -137,6 +137,9 @@ Without `BENCH`, `CASE`, `COVERS`, `PROGRAM`, `IMAGE` or `APP`, `sim` runs the m
 that name, supply `BENCH` to choose one. A [bench description](manifests.md#bench)
 can also select a single case with its `case` key.
 
+Use `SIMULATOR=xsim` or `SIMULATOR=questa` with `BENCH` or `CASE` to select
+a SystemVerilog run. Suites and cases that compare against Spike use Verilator.
+
 `COVERS` takes a [`covers` tag](manifests.md#bench), uses your SoC manifest and
 replaces the other selectors. It runs the part's benches, C examples and runners
 as the SoC suite does, in the same output directory and with the same models, and
@@ -463,7 +466,7 @@ strategy adds Fitter QSF assignments:
 | `PROFILE` | `benchmark`, `sim APP=...` | Set `1` to [profile each hart with a probe](verification.md#profile-stalls-and-compare-runs) |
 | `PROFILE_TRACE` | `benchmark`, `sim APP=...` | Maximum cycle-trace rows per hart. Requires `PROFILE=1` |
 | `CACHE_OPT` | `benchmark`, `sim APP=...` | Set `1` with `PROFILE=1` for [cache analysis](verification.md#compare-cache-misses-with-belady-opt) |
-| `SIMULATOR`, `GUI` | Directed SoC runs and standalone component benches | `verilator` (default), `xsim` or `questa`. Set `GUI=1` with `SIMULATOR=xsim` or `SIMULATOR=questa` to open the waveform viewer |
+| `SIMULATOR`, `GUI` | Selected SystemVerilog runs without Spike | `verilator` (default), `xsim` or `questa`. Set `GUI=1` with `SIMULATOR=xsim` or `SIMULATOR=questa` to open the waveform viewer |
 | `TOOLCHAIN` | `check`, `synth`, `route`, `gls`, `bitstream` | [FPGA toolchain](#fpga-toolchains): `vivado`, `quartus`, `placebo`, `vivado-placebo` or `openxc7`. Defaults to the platform's `toolchain` (`vivado` when omitted). `check` applies it to a system manifest |
 | `THREADS` | `synth`, `route`, `gls`, `bitstream` | Vivado, Quartus, Placebo or nextpnr-xilinx threads, 1–8, default 4 |
 | `JOBS` | `sim`, `benchmark`, `prove` | Parallel C++ compile jobs for each Verilator model, or parallel checks of `prove`. Default is the number of CPUs the command may use. A model built with another value is reused |
