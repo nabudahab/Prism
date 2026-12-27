@@ -205,9 +205,23 @@ jobs:
             ccache-${{ matrix.group }}-
             ccache-components-
 
-      - name: Cache C++ objects for framework tests that invoke Verilator directly
+      - name: Select Verilator and cache C++ objects for framework tests
         if: matrix.group == 'python' || matrix.group == 'rtl'
         run: |
+          launcher=$(command -v verilator)
+          version=$("$launcher" --version)
+          frontend=${launcher}_bin
+          if [[ -x $frontend ]]; then
+            direct=$("$frontend" --version)
+            if [[ "$direct" != "$version" ]]; then
+              echo "::error::$frontend reports $direct but $launcher reports $version"
+              exit 1
+            fi
+            echo "Framework probes use $frontend ($version)"
+            echo "PRISM_TEST_VERILATOR=$frontend" >> "$GITHUB_ENV"
+          else
+            echo "::warning::$frontend unavailable. Framework probes use $launcher ($version)"
+          fi
           python3 - <<'PYTHON' >> "$GITHUB_ENV"
           from scripts.build.artifacts import verilator_environment
           environment = verilator_environment()
@@ -223,6 +237,14 @@ jobs:
           cat > "$RUNNER_TEMP/in-slot" <<'EOF'
           #!/bin/bash
           export PRISM_VERIFY_ROOT="$PRISM_VERIFY_ROOT-$SLOT"
+          # Match the launcher's stack limit for deep elaborations.
+          if [[ $1 == python3 && $2 == -m && $3 == unittest && -n $PRISM_TEST_VERILATOR ]]; then
+              if ulimit -s unlimited; then
+                  export VERILATOR="$PRISM_TEST_VERILATOR"
+              else
+                  echo "::warning::Cannot raise stack limit for $4. Using $(command -v verilator)"
+              fi
+          fi
           log=$(mktemp)
           started=$SECONDS
           "$@" < /dev/null > "$log" 2>&1
