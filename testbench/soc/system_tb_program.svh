@@ -45,6 +45,11 @@
     end
     `include "system_tb_tile_clocks.svh"
     memory_port_if test_port();
+    assign test_port.valid = 1'b0;
+    assign test_port.operation = memory_bus_pkg::MEMORY_READ;
+    assign test_port.address = '0;
+    assign test_port.write_data = '0;
+    assign test_port.byte_enable = '0;
     logic halted;
     mmio_if mmio();
     assign mmio.ready = 1;
@@ -225,11 +230,6 @@
 `endif
 
     initial begin
-        system_tb.program_mode.test_port.valid = 1'b0;
-        system_tb.program_mode.test_port.operation = memory_bus_pkg::MEMORY_READ;
-        system_tb.program_mode.test_port.address = '0;
-        system_tb.program_mode.test_port.write_data = '0;
-        system_tb.program_mode.test_port.byte_enable = '0;
         if (!$value$plusargs("IMAGE=%s", image_path)) begin
             $fatal(1, "Supply IMAGE for RAM execution");
         end
@@ -257,6 +257,11 @@
                 $readmemh(expected_mask_path, expected_mask);
             end
         end
+    end
+
+    // Reset has a process without delays: the end of a delay makes Verilator
+    // evaluate the logic behind every signal that the delayed process drives.
+    initial begin
         repeat (4) begin
             @(negedge clk);
         end
@@ -266,7 +271,7 @@
 
     always @(negedge tile_clk[0]) begin
         retirement_t entry;
-        #2; // After retirement_trace_monitor samples this edge at 1 ns.
+        #1; // falling-edge updates settle
         if (n_rst) begin
             cycles++;
             // Base's MEM stall, when probed, replaces the channel count of data
@@ -318,7 +323,11 @@
             end
             // halted covers cleanup on every hart. Retirement checks also wait for
             // retirement_trace_monitor to queue every hart's terminal record,
-            // because retirement_trace_finish() closes the trace.
+            // because retirement_trace_finish() closes the trace. The monitors
+            // sample at this same time, so read saw_hart_halt after them.
+            if (system_tb.program_mode.halted) begin
+                #1;
+            end
             if (system_tb.program_mode.halted &&
                 (!CHECK_RETIREMENT || (&saw_hart_halt))) begin
                 if (interrupt_schedule_enabled) begin

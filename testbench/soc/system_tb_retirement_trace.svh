@@ -2,9 +2,9 @@
 // +TRACE=<path> receives every valid retirement record and trap entry of every
 // hart, in the order the harts' reports publish them: a record is sampled 1 ns
 // after its hart's falling tile_clk edge, and records sampled at the same time
-// follow ascending hart number. The writer runs 1 ns after a sample and writes
-// only records sampled before that time, so tile clocks of different periods
-// still merge in sampling order. One hart writes the 16 columns of
+// follow ascending hart number. Each sample first writes the records of earlier
+// samples, so tile clocks of different periods still merge in sampling order.
+// One hart writes the 16 columns of
 // stream_compare.FIELDS; several harts prepend a hart column, and each hart's
 // order field keeps counting its own records. The includer defines
 // PRISM_TRACE_REPORTS as the SoC's per-hart report array and declares n_rst
@@ -17,7 +17,6 @@
             datapath_report_pkg::retirement_t retirement_queue[$];
             int retirement_hart[$];
             realtime retirement_sampled[$];
-            int retirement_queued = 0;
 
             initial begin
                 if ($value$plusargs("TRACE=%s", retirement_trace_path)) begin
@@ -35,16 +34,17 @@
                 end
             end
 
+            // Spike's trace has no leading zeros either, so stream_compare parses equal rows once.
             task automatic retirement_trace_line(input datapath_report_pkg::retirement_t entry, input int hart);
                 if (NUM_HARTS == 1) begin
-                    $fdisplay(retirement_trace, "%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x",
+                    $fdisplay(retirement_trace, "%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x",
                         entry.order, entry.pc, entry.instruction, entry.pc_after,
                         entry.rd_write, entry.rd, entry.rd_value, entry.memory_completed,
                         entry.memory_address, entry.read_mask, entry.write_mask,
                         entry.read_value, entry.write_value, entry.trap, entry.cause, entry.halt);
                 end
                 else begin
-                    $fdisplay(retirement_trace, "%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x",
+                    $fdisplay(retirement_trace, "%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x",
                         hart, entry.order, entry.pc, entry.instruction, entry.pc_after,
                         entry.rd_write, entry.rd, entry.rd_value, entry.memory_completed,
                         entry.memory_address, entry.read_mask, entry.write_mask,
@@ -84,9 +84,10 @@
                     void'(retirement_hart.pop_front());
                     void'(retirement_sampled.pop_front());
                 end
-                retirement_queued -= ready;
                 // stream_compare reads the trace through a FIFO while the bench runs.
-                $fflush(retirement_trace);
+                if (ready != 0) begin
+                    $fflush(retirement_trace);
+                end
             endtask
 
             // Write every queued record and close the trace; the reader sees its end.
@@ -101,6 +102,9 @@
             for (genvar hart = 0; hart < NUM_HARTS; hart++) begin : retirement_trace_monitor
                 always @(negedge tile_clk[hart]) begin
                     #1; // falling-edge updates settle
+                    if (retirement_sampled.size() != 0) begin
+                        retirement_trace_write(0);
+                    end
                     if (n_rst) begin
                         for (int lane = 0; lane < $size(`PRISM_TRACE_REPORTS[hart].retired); lane++) begin
                             if (`PRISM_TRACE_REPORTS[hart].retired[lane].valid) begin
@@ -112,18 +116,9 @@
                                     retirement_queue.push_back(`PRISM_TRACE_REPORTS[hart].retired[lane]);
                                     retirement_hart.push_back(hart);
                                     retirement_sampled.push_back($realtime);
-                                    retirement_queued++;
                                 end
                             end
                         end
                     end
-                end
-            end
-
-            always begin
-                wait (retirement_queued != 0);
-                #1;
-                if (retirement_trace != 0) begin
-                    retirement_trace_write(0);
                 end
             end

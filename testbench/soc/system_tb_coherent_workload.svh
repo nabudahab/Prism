@@ -22,6 +22,11 @@
             wire uart_rx = DMA_UART_LOOPBACK ? uart_tx : 1'b1;
             int uart_frames = 0;
             memory_port_if test_port();
+            assign test_port.valid = 1'b0;
+            assign test_port.operation = memory_bus_pkg::MEMORY_READ;
+            assign test_port.address = '0;
+            assign test_port.write_data = '0;
+            assign test_port.byte_enable = '0;
             logic halted;
             mmio_if mmio();
             assign mmio.ready = 0;
@@ -30,8 +35,10 @@
             always #5 begin
                 clk = !clk;
             end
-            always #7 begin
-                peripheral_clk = !peripheral_clk;
+            if (ASYNC_PERIPHERALS) begin : peripheral_clock
+                always #7 begin
+                    peripheral_clk = !peripheral_clk;
+                end
             end
             `include "system_tb_tile_clocks.svh"
             `include "system_tb_dma_clock.svh"
@@ -229,11 +236,6 @@
                 else begin
                     $fatal(1, "Workload ABI requires 1..4 harts and at least 64 KiB RAM");
                 end
-                test_port.valid = 1'b0;
-                test_port.operation = memory_bus_pkg::MEMORY_READ;
-                test_port.address = '0;
-                test_port.write_data = '0;
-                test_port.byte_enable = '0;
                 if (!$value$plusargs("IMAGE=%s", image_path)) begin
                     $fatal(1, "Supply a multihart application as PROGRAM or IMAGE");
                 end
@@ -246,6 +248,11 @@
                 else begin
                     $fatal(1, "Application BSS overlaps the workload report");
                 end
+            end
+
+            // Reset has a process without delays: the end of a delay makes Verilator
+            // evaluate the logic behind every signal that the delayed process drives.
+            initial begin
                 repeat (4) begin
                     @(negedge clk);
                 end
@@ -289,7 +296,7 @@
 
             for (genvar hart = 0; hart < NUM_HARTS; hart++) begin : monitor
                 always @(negedge tile_clk[hart]) begin
-                    #2;
+                    #2; // after retirement_trace_monitor samples this edge at 1 ns
                     for (int lane = 0; lane < $size(system_tb.coherent_program.workload.DUT.CPU.reports[hart].retired); lane++) begin
                         automatic datapath_report_pkg::retirement_t entry =
                             system_tb.coherent_program.workload.DUT.CPU.reports[hart].retired[lane];
@@ -310,6 +317,9 @@
                 end
             end
 
+            // A tile on its own clock can fall after the fabric. results() closes the
+            // trace 3 ns after the fabric's falling edge, so the trace also holds what
+            // such a tile publishes for a falling edge up to 2 ns after the fabric's.
             always @(negedge clk) begin
                 #3;
                 if (n_rst) begin
