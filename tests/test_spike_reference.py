@@ -36,6 +36,12 @@ def jalr(register, address):
     return ((address & 0xfff) << 20) | (register << 15) | 0x67
 
 
+def setUpModule():
+    """Share the compiled adapter while each test owns its program and trace files."""
+    cache = unittest.enterModuleContext(tempfile.TemporaryDirectory(prefix='prism-spike-cache-'))
+    unittest.enterModuleContext(patch.dict(os.environ, PRISM_VERIFY_ROOT=cache))
+
+
 @unittest.skipUnless(os.environ.get('SPIKE_ROOT') and os.environ.get('SPIKE_LIB'),
                      'built Spike not selected')
 @unittest.skipUnless(shutil.which(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'),
@@ -48,9 +54,6 @@ class SpikeTrapObservationTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
         self.layout = program_io.Layout(fixture_path('scalar'), build_root=self.directory / 'layout')
-        environment = patch.dict(os.environ, PRISM_VERIFY_ROOT=str(self.directory / 'cache'))
-        environment.start()
-        self.addCleanup(environment.stop)
 
     def observe(self, source, *, isa=None, march=None, rtl=None, error=None):
         program = self.directory / 'program.asm'
@@ -419,9 +422,6 @@ class SpikeSoftwareInterruptTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
         self.layout = program_io.Layout(fixture_path('scalar'), build_root=self.directory / 'layout')
-        environment = patch.dict(os.environ, PRISM_VERIFY_ROOT=str(self.directory / 'cache'))
-        environment.start()
-        self.addCleanup(environment.stop)
         self.base = self.layout.memory['ram_base']
 
     def assemble(self, source):
@@ -516,9 +516,6 @@ class SpikeRomTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
         self.layout = program_io.Layout(fixture_path('scalar'), build_root=self.directory / 'layout')
-        environment = patch.dict(os.environ, PRISM_VERIFY_ROOT=str(self.directory / 'cache'))
-        environment.start()
-        self.addCleanup(environment.stop)
 
     def test_the_restart_patch_enters_ram_and_rom_stores_fault(self):
         rom = self.layout.memory['rom_base']
