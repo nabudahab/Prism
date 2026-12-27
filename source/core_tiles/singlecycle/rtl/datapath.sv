@@ -90,6 +90,10 @@ module datapath #(
     logic branch_taken;
     logic instruction_active; // fetch has started; defer IRQ until retirement/trap
     logic sleeping; // WFI has retired; locally enabled pending IRQ wakes it
+    // Set by the first clk edge after reset releases. The register RAM accepts
+    // writes in reset, so a fetch answered at once would execute the instruction
+    // at PC_INIT there.
+    logic running;
     logic interrupt_take;
     logic exception_valid;
     logic retire; // successful instruction boundary; enables GPR/CSR effects
@@ -440,7 +444,7 @@ module datapath #(
     // instruction until retirement/fault before taking an IRQ, so a started
     // fetch or store remains stable and its side effect occurs once.
     assign interrupt_take = !halted && !instruction_active && csrfif.mstatus[3] && |csrfif.pending;
-    assign fetch.read_enable = !halted && !sleeping && !interrupt_take && !instruction_held;
+    assign fetch.read_enable = running && !halted && !sleeping && !interrupt_take && !instruction_held;
     assign fetch.address = {pc[31:2] + 30'(straddle_pending), 2'b00};
     assign fetch.defer_ready = 1'b0;
     assign instruction_valid = instruction_held || (fetch.read_enable && fetch.hit && !straddle_start);
@@ -728,8 +732,10 @@ module datapath #(
             halted <= 0;
             sleeping <= 0;
             instruction_active <= 0;
+            running <= 1'b0;
         end
         else begin
+            running <= 1'b1;
             if (sleeping && |csrfif.pending) begin
                 sleeping <= 0;
             end

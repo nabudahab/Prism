@@ -1,6 +1,7 @@
-// The Singlecycle datapath receives instruction and data errors. Check precise traps,
-// MRET, the selected ISA's treatment of atomic instructions, and that synchronous
-// exceptions fetch next from MTVEC BASE in both direct and vectored mode.
+// The Singlecycle datapath receives immediate fetch responses and injected errors.
+// Check register retention during reset, the clock edge before the first fetch,
+// precise traps, MRET, the selected ISA's treatment of atomics and synchronous
+// trap entry at MTVEC BASE in both modes.
 // Run: make sim verification/configs/singlecycle.toml BENCH=datapath_tb CASE=directed
 
             bit done = 0;
@@ -78,8 +79,10 @@
                     input bit dfault=0,
                     input bit vectored_mode=0
                 );
+                logic [31:0] x1_before;
                 logic [31:0] x5_before; // reset keeps registers, so x5 counts across trials
                 @(negedge clk);
+                x1_before = datapath_tb.directed.traps.DUT.registerFile.regs[1];
                 n_rst=0;
                 fetch_error=ifault;
                 data_error=dfault;
@@ -109,9 +112,17 @@
                 repeat (3) begin
                     @(negedge clk);
                 end
+                // The instruction at the reset PC writes x1 on its first retirement.
+                if (datapath_tb.directed.traps.DUT.registerFile.regs[1] !== x1_before) begin
+                    $fatal(1, "Reset changed x1 from %h to %h", x1_before, datapath_tb.directed.traps.DUT.registerFile.regs[1]);
+                end
                 x5_before=datapath_tb.directed.traps.DUT.registerFile.regs[5];
                 #2;
                 n_rst=1;
+                #1;
+                if (datapath_tb.directed.traps.fetch.read_enable) begin
+                    $fatal(1, "Fetch starts before the first clock edge after reset");
+                end
                 wait(halted);
                 @(negedge clk);
                 #2;

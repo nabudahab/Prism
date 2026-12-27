@@ -1,13 +1,18 @@
 // Run LR, SC and every AMO with zero-wait memory under A. Model a DMA write
 // while an SC waits for its line lock and after an AMO read completes. Check
 // that LR, SC and an AMO past installed RAM fault before any access. Check
-// memory effects, retirement and faults.
+// memory effects, retirement, faults and the configured reservation size.
 // Run: make sim verification/configs/singlecycle.toml BENCH=datapath_tb CASE=directed
 
             typedef riscv_pkg::word_t word_t;
             // DATA is the first 4 KiB page in installed RAM and OUTSIDE the
             // first page past it, so one LUI loads either.
             localparam word_t DATA = (memory_map_pkg::RAM_BASE + 32'hfff) & ~32'hfff;
+            // DATA is page aligned. A reservation larger than one word covers
+            // DATA+4, where SC stores x7 and AMOADD then adds x7 again.
+            localparam bit ADJACENT_RESERVED = core_uarch_pkg::RESERVATION_BYTES > 4;
+            localparam word_t AFTER_SC = ADJACENT_RESERVED ? 32'd3 : 32'd0;
+            localparam word_t AFTER_AMO = AFTER_SC + 32'd3;
             localparam word_t OUTSIDE = (memory_map_pkg::RAM_BASE + `PRISM_RAM_BYTES + 32'hfff) & ~32'hfff;
             localparam word_t LUI_X1_DATA = {DATA[31:12], 12'h0b7}; // lui x1,DATA[31:12]
             localparam word_t LUI_X9_OUTSIDE = {OUTSIDE[31:12], 12'h4b7}; // lui x9,OUTSIDE[31:12]
@@ -224,7 +229,7 @@
                                 amo_dma_completed, memory[0], DMA_WORD);
                         end
 
-                        if (!dma_completed || memory[1] != 3 || memory[60] != 0 ||
+                        if (!dma_completed || memory[1] != AFTER_AMO || memory[60] != 0 ||
                             DUT.registerFile.regs[5] != 3 || DUT.registerFile.regs[6] != 1) begin
                             $fatal(1, "Final words %h/%h/%h x5=%h x6=%h", memory[0], memory[1], memory[60],
                                 DUT.registerFile.regs[5], DUT.registerFile.regs[6]);
@@ -331,12 +336,18 @@
                 expect_memory(32'h4c, DATA, 3, 2, 1, 2, 1, 7, 1, 1); // amoor.w 2|7
                 expect_memory(32'h54, DATA, 0, 0, 0, 0, 1, 5, 0, 1); // sw to the reserved word keeps the reservation
                 expect_memory(32'h5c, DATA, 6, 0, 0, 0, 1, 3, 0, 1); // sc.w succeeds after the store and an ECALL trap
-                expect_memory(32'h68, DATA + 32'h4, 6, 1, 0, 0, 0, 0, 0, 0); // sc.w to another word fails and clears
+                // sc.w x6,x7,(x9) consumes the reservation on either outcome.
+                if (ADJACENT_RESERVED) begin
+                    expect_memory(32'h68, DATA + 32'h4, 6, 0, 0, 0, 1, AFTER_SC, 0, 1);
+                end
+                else begin
+                    expect_memory(32'h68, DATA + 32'h4, 6, 1, 0, 0, 0, 0, 0, 0);
+                end
                 expect_memory(32'h6c, DATA, 6, 1, 0, 0, 0, 0, 0, 0); // sc.w after the clearing sc.w fails
                 expect_memory(32'h70, DATA, 1, 3, 1, 3, 0, 0, 1, 0); // lr.w x1,(x1) reserves the old x1 address
                 expect_memory(32'h78, DATA, 1, 0, 0, 0, 1, 5, 0, 1); // sc.w x1,x2,(x1) succeeds
-                expect_memory(32'h80, DATA + 32'h4, 0, 0, 1, 0, 1, 3, 1, 1); // amoadd.w to x0 still writes memory
-                expect_memory(32'h84, DATA + 32'h4, 11, 3, 1, 3, 0, 0, 1, 0); // lw sees the AMO result
+                expect_memory(32'h80, DATA + 32'h4, 0, 0, 1, AFTER_SC, 1, AFTER_AMO, 1, 1); // amoadd.w to x0 still writes memory
+                expect_memory(32'h84, DATA + 32'h4, 11, AFTER_AMO, 1, AFTER_AMO, 0, 0, 1, 0); // lw sees the AMO result
                 expect_memory(32'h8c, DATA + 32'h2, 31, 0, 0, 0, 0, 0, 0, 0); // misaligned lr.w traps before any access
                 expect_memory(32'h90, DATA + 32'h2, 31, 0, 0, 0, 0, 0, 0, 0); // misaligned sc.w traps without a reservation
                 expect_memory(32'h94, DATA + 32'h2, 31, 0, 0, 0, 0, 0, 0, 0); // misaligned amoadd.w

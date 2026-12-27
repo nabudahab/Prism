@@ -41,7 +41,7 @@
 
             int count=0;
             int cycles=0;
-            int last=0;
+            int last=1; // the first clk edge after reset only starts the fetch
             int loop_count;
             int expected_gap;
 
