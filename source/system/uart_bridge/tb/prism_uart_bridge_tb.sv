@@ -13,7 +13,8 @@
 // overflow and framing FAULTs including coincident host and target framing
 // errors, and INFO/LOAD/COMMIT/RESTART with the retained application_valid
 // sideband. The default_burst case checks 1500 escaped bytes at the default
-// queue and payload sizes. Target CPU entry belongs to the system bench.
+// queue and payload sizes. The five_targets case checks contended return
+// queues across wrap and target reset. Target CPU entry belongs to the system bench.
 // Run: make sim source/system/uart_bridge/component.toml BENCH=prism_uart_bridge_tb
 module prism_uart_bridge_tb;
     localparam int UART_DIVIDER=16; // clk edges per bit; the board build uses 868
@@ -40,6 +41,7 @@ module prism_uart_bridge_tb;
 
     `include "uart_bridge_driver.svh"
     `include "prism_uart_bridge_tb_default_burst.svh"
+    `include "prism_uart_bridge_tb_five_targets.svh"
 
     byte unsigned target_bytes0[$];
     byte unsigned target_bytes1[$];
@@ -712,7 +714,7 @@ module prism_uart_bridge_tb;
         assert_target_bytes(empty,empty);
         information(29,0);
         $display("PASS validity sideband, selective load/restart, warm retention, cold clear and no UART restart commands");
-        wait (default_burst.done);
+        wait (default_burst.done && five_targets.done);
         $display("PASS UART bridge component");
         $finish;
     end

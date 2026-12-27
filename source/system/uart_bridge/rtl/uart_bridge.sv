@@ -27,6 +27,7 @@ module prism_uart_bridge #(
     output logic [TARGETS-1:0] application_valid
 );
     localparam int RAW_LIMIT = MAX_PAYLOAD + 10; // 8-byte header, payload, 2-byte CRC
+    localparam int PICK_W = TARGETS > 1 ? $clog2(TARGETS) : 1;
     localparam int PTR_W = $clog2(FIFO_DEPTH);
     localparam int COUNT_W = $clog2(FIFO_DEPTH + 1);
     localparam logic [31:0] ALL_TARGETS = 32'hffffffff >> (32 - TARGETS);
@@ -312,15 +313,21 @@ module prism_uart_bridge #(
     logic host_fault_pending;
     logic take_host_fault;
     integer chosen;
+    logic [5:0] candidate; // round_robin + offset, below 2*TARGETS before the wrap
 
     always_comb begin
         // Descending scan makes the last hit the first nonempty queue at or
-        // after round_robin, wrapping around the target array.
+        // after round_robin, wrapping around the target array. The wrap subtracts,
+        // because a remainder by a count that is not a power of two needs a divider.
         chosen=-1;
         for (int offset=TARGETS-1;offset>=0;offset--) begin
-            if (fifo_count[(round_robin+offset)%TARGETS]!=0 &&
-                !target_reset[(round_robin+offset)%TARGETS]) begin
-                chosen=(round_robin+offset)%TARGETS;
+            candidate=6'(round_robin)+6'(offset);
+            if (candidate>=6'(TARGETS)) begin
+                candidate=candidate-6'(TARGETS);
+            end
+            if (fifo_count[PICK_W'(candidate)]!=0 &&
+                !target_reset[PICK_W'(candidate)]) begin
+                chosen=32'(candidate);
             end
         end
 

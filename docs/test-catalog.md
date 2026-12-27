@@ -173,7 +173,7 @@ The SPI and I2C suites also compile their
 
 | Bench | Checks | Run with | Guide |
 | --- | --- | --- | --- |
-| `source/system/uart_bridge/tb/prism_uart_bridge_tb.sv` | Bridge packets, broadcast, restart, faults | `source/system/uart_bridge/component.toml` | [Bridge protocol](uart_upload.md#bridge-protocol) |
+| `source/system/uart_bridge/tb/prism_uart_bridge_tb.sv` | Bridge packets, broadcast, restart, faults and five-target return arbitration across wrap and reset | `source/system/uart_bridge/component.toml` | [Bridge protocol](uart_upload.md#bridge-protocol) |
 | `testbench/system/prism_system_tb.sv` | Several SoCs: private memories, GPIO, uploads, bridge | Your system manifest | [System cases](#system-cases) |
 | `testbench/system/prism_system_fpga_tb.sv` | Board clocks, reset release and pads; needs Vivado | `source/platform/nexys_video/platform.toml`, whole suite only | [Board pins](fpga.md#4-connect-signals-to-board-pins) |
 
