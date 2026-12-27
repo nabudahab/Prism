@@ -78,7 +78,17 @@ The [MiG adapter](mig/component.toml) connects the 512 MiB DDR3 device to the
 SoC in the 80 MHz MiG user clock domain. Its native port transfers eight
 16-bit words per command. Byte-offset bit 3 selects the lower or upper eight
 bytes of that burst. The adapter submits write data before the command and
-uses the native byte mask to preserve the other bytes.
+uses the native byte mask to preserve the other bytes. The [external RAM
+contract](../../../docs/interfaces.md#external-ram-controller) defines the port
+that both controllers serve.
+
+Both adapters keep the unused 8 bytes of their last successful 16-byte DDR3
+read and answer a read of those bytes from them. This completes in four
+user-clock edges on MiG or two on LiteDRAM, counting the first edge with the
+request. Any other read waits for the controller, with one read outstanding.
+A write to the same burst, even a partial one, discards the kept bytes before
+it is issued. Errors and resets discard them too, and a cancelled read supplies
+no data to a later request.
 
 The [controller preset](mig/controller.prj) uses the pin map and 1.5 V I/O
 standards from [Digilent's Nexys Video board preset](https://github.com/Digilent/vivado-boards/blob/d8d43ed9f3f7e367ee3de82782ed601d88305677/new/board_files/nexys_video/A.0/1.2/mig.prj).

@@ -58,6 +58,14 @@ make sim configs/ddr.toml BENCH=system_tb CASE=uart_loader_25
 Expect the boot-service fixture to accept the UART upload and run its RAM
 application against the external storage model.
 
+The Nexys Video controllers transfer 16 bytes per DDR3 burst. Two adjacent
+8-byte beats in that burst can share one DDR3 read. An uninterrupted 16-byte
+Base data-cache refill from RAM needs one controller read.
+A stride of 16 bytes or more touches a different burst on each beat and waits
+for each controller reply. Writes use one masked controller transfer per beat.
+The [board guide](../source/platform/nexys_video/README.md#ddr3-through-mig)
+gives the completion edges of each controller and the rules for the saved half.
+
 ## Choose the clean-line source
 
 When another cache holds a requested line clean, `atomic_snoop` takes the line from

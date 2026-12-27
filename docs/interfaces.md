@@ -706,6 +706,11 @@ The requester holds its fields through that edge and may present an identical
 beat next. An error qualifies a completion. Read data qualifies a successful
 read completion.
 
+A controller may complete a read from data it already holds, so completion
+latency can differ from beat to beat. A read returns the bytes of every earlier
+write on this port, including partial writes. All harts, write-backs and DMA
+share the port.
+
 A low `mem_n_rst` cancels the outstanding reply. The controller must preserve
 storage, finish any write it has issued and suppress the cancelled completion.
 The board button, bridge restart and watchdog reset leave calibration and

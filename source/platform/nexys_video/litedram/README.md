@@ -7,8 +7,10 @@ the LiteX BIOS from block ROM, initializes the chip, trains the byte lanes and
 tests memory. The calibration CPU has a 16 MiB window. Prism has a separate
 128-bit Wishbone user port spanning all 512 MiB. The board adapter maps
 each 64-bit SoC write to half of a Wishbone word with a byte mask. The
-[external RAM contract](../../../../docs/interfaces.md#external-ram-controller)
-covers read reuse and completion timing.
+[board guide](../README.md#ddr3-through-mig) covers read reuse and completion
+timing. LiteDRAM's Wishbone bridge acknowledges a write when the controller takes
+its data, so consecutive writes to different rows of one bank each wait for the
+row change.
 
 The [LiteX-Boards platform](https://github.com/litex-hub/litex-boards/blob/a443ff519498e9bc79467d6d7d5a208bf1fee793/litex_boards/platforms/digilent_nexys_video.py)
 supplies the pin order, termination and Bank 35 reference voltage. Its
@@ -21,7 +23,9 @@ The wrapper leaves the generated chip-select output open.
 Hardware builds use the files in `upstream/`. To regenerate them, use Python
 3.10, Git and the xPack RISC-V GCC 15.2.0-1 toolchain on `PATH`. Run these
 commands from the Prism root. The editable installs keep the LiteX and
-LiteDRAM Git revisions visible to the firmware builder.
+LiteDRAM Git revisions visible to the firmware builder. The generated header
+prints the LiteX revision in Git's abbreviated form, so `core.abbrev` fixes its
+length for the checksums.
 
 ```sh
 python3.10 -m venv local/litedram-env
