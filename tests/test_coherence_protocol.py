@@ -14,12 +14,12 @@ from scripts.build.components import Components
 from scripts.build.isolation import TOKEN
 from scripts.build.layout import Layout
 from scripts.build.tiles import load as load_tile
-from tests.soc_inputs import fixture_path, soc_text
+from tests.soc_inputs import fixture_path, fixture_tile, soc_text
 
 ROOT = Path(__file__).resolve().parents[1]
 SCALAR_SOC = fixture_path('scalar')
 ARRAY_SOC = fixture_path('populated_pair')
-TILE = Path(manifests.load_inherited(ARRAY_SOC, manifests.SOC, manifests.SOC_PATHS)[0]['tile'])
+TILE = fixture_tile('populated_pair')
 TILE_RECORD, CORE = load_tile(TILE)
 CACHE = (TILE.parent / TILE_RECORD['data_cache']).resolve()
 CACHE_RECORD = Components().load(CACHE)

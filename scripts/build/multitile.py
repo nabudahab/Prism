@@ -1,16 +1,16 @@
 """Compose a SoC's tiles on an array fabric and its coherent bus.
 
-Called by Layout when the fabric declares integration.tile_array. The SoC's
-tiles list names one tile manifest per slot, and slots may select different
-cores; tile and num_tiles repeat one manifest. Each slot is a one-tile child
-Layout below tiles/<slot>. Verilator preprocesses the slot's Prism tile sources
-and prefixes their module names. Boundary interfaces and identical packages
-and interfaces stay shared; a package or tile-internal interface that differs
-between slots, such as each data cache's dcache_uarch_pkg or each core's CSR
-interface, also takes the slot prefix, as does every package or interface that
-names it. Slots with the same upstream [vendor]
-tree share one copy: the first tree compiles unmodified, and vendor.py renames
-the design units of each other tree.
+Called by Layout, after tiles.expand, when the fabric declares
+integration.tile_array. A tiles list names one tile manifest per slot, and
+slots may select different cores; tile and num_tiles repeat one manifest.
+Each slot is a one-tile child Layout below tiles/<slot>. Verilator
+preprocesses the slot's Prism tile sources and prefixes their module names.
+Boundary interfaces and identical packages and interfaces stay shared; a
+package or tile-internal interface that differs between slots, such as each
+data cache's dcache_uarch_pkg or each core's CSR interface, also takes the
+slot prefix, as does every package or interface that names it. Slots with the
+same upstream [vendor] tree share one copy: the first tree compiles
+unmodified, and vendor.py renames the design units of each other tree.
 Slot order assigns the fabric port, the coherent bus port and mhartid.
 """
 from copy import deepcopy
@@ -136,7 +136,7 @@ def configure(layout, selection, *, build_root):
         raise ValueError('A tile-array fabric requires an array-capable assembly and a NUM_TILES fabric parameter')
     coherent_interface = fabric.get('interfaces', {}).get('coherent')
     if fabric.get('max_tiles') is not None and (type(fabric['max_tiles']) is not int or count > fabric['max_tiles']):
-        raise ValueError('num_tiles exceeds the selected fabric capacity')
+        raise ValueError(f'{count} tiles exceed the selected fabric capacity')
     if assembly['tile_array'].get('cache_boundary') is not False:
         raise ValueError('An array-capable assembly must declare its cluster cache-boundary audit applicability')
     identity = layout.name
@@ -153,7 +153,7 @@ def configure(layout, selection, *, build_root):
         if not has_cache_ports(layout.components.load(core_path)):
             raise ValueError(f'Slot {slot}: {core_path}: a tile array requires both '
                              'interfaces.instruction and interfaces.data; '
-                             'use num_tiles = 1 on a scalar fabric for a direct fabric adapter')
+                             'use one tile on a scalar fabric for a direct fabric adapter')
         if coherent_interface:
             reference = tile['data_cache']
             if reference is False:

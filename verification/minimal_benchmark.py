@@ -117,9 +117,13 @@ def build_program(layout, program, work):
     return symbols(work / 'program.elf'), hashlib.sha256(image).hexdigest()
 
 
-def benchmark_capabilities(layout):
+def benchmark_settings(layout):
+    """Return slot 0's counter parameters and profile prefix from its core, or from a tile manifest that sets them."""
     source = layout.tiles[0] if getattr(layout, 'multitile', False) else layout
-    return getattr(source, 'tile', {}).get('capabilities', {})
+    core = getattr(source, 'core', {}).get('benchmark', {})
+    tile = getattr(source, 'tile', {}).get('capabilities', {})
+    return (tile.get('benchmark_parameters', core.get('parameters', {})),
+            tile.get('benchmark_profile_prefix', core.get('profile_prefix')))
 
 
 def build_model(layout, out, ram_latency=1, *, profile=False, cache_opt=False):
@@ -140,7 +144,7 @@ def build_model(layout, out, ram_latency=1, *, profile=False, cache_opt=False):
     # RAM_LAT is the requested RAM read latency after capture. The synchronous
     # RAM supports 1 through 16 cycles and uses one cycle for the suite.
     parameters = {
-        **benchmark_capabilities(layout).get('benchmark_parameters', {}),
+        **benchmark_settings(layout)[0],
         'RAM_LAT': ram_latency,
         'PERFORMANCE_PROFILE': int(profile),
     }
@@ -214,7 +218,7 @@ def run_suite(layout, args):
     digest = layout.digest()
     profile_config = performance.configuration(layout, clock_hz=round(layout.target_clock_mhz * 1_000_000), ram_read_cycles=1) if args.profile else None
     binary = build_model(layout, out, profile=args.profile, cache_opt=args.cache_opt)
-    profile_prefix = benchmark_capabilities(layout).get('benchmark_profile_prefix')
+    profile_prefix = benchmark_settings(layout)[1]
     rows = []
     for program in programs:
         program = program.resolve()

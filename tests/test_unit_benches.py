@@ -21,6 +21,7 @@ from scripts.build.bench_bindings import covered_parts, roles
 from scripts.build.bench_cases import applicable, integration_benches
 from scripts.build.components import Components
 from scripts.build.layout import Layout
+from scripts.build.tiles import expand
 from tests.soc_inputs import ROOT, fixture_input, fixture_path, fixture_tile, soc_text
 
 
@@ -38,6 +39,7 @@ def declared_parts(path):
     This does not use the tag lookup that COVERS and the CI plan share. Each
     supplied SoC names a device after its bench role."""
     soc, _ = manifests.load_inherited(path, manifests.SOC, manifests.SOC_PATHS, ('peripherals',))
+    soc = expand(soc, path)
     tiles = [Path(tile) for tile in soc.get('tiles') or [soc['tile']] * soc.get('num_tiles', 1)]
     fabric = Path(soc['fabric'])
     parts = {'tile': (tiles, []), 'fabric': ([], [fabric])}
@@ -387,6 +389,19 @@ class StandaloneCoreBenchTests(unittest.TestCase):
         with patch.object(test_inventory, 'component_closure', side_effect=with_buffer):
             self.assertIn((buffer, 'fixture_buffer_tb'), self.run_soc()[0])
             self.assertEqual(self.run_soc('tile')[0], [(self.core, 'fixture_adapter_tb')])
+
+    def test_a_bench_of_two_configured_copies_runs_once_for_each(self):
+        runs = []
+
+        def target(name, source, context):
+            return bench_cases.BenchTarget(name, Path(source), ('directed',), lambda output, *_: runs.append((context, output)), context)
+
+        targets = [target('unit_tb', '/core/unit_tb.sv', 'first'), target('unit_tb', '/core/unit_tb.sv', 'second')]
+        with contextlib.redirect_stdout(io.StringIO()):
+            bench_cases.find_target(targets, Path('unit_tb'), 'directed').run(self.root, None, {}, 'directed')
+        self.assertEqual(runs, [('first', self.root / '0'), ('second', self.root / '1')])
+        with self.assertRaisesRegex(ValueError, 'ambiguous'):
+            bench_cases.find_target([*targets, target('unit_tb', '/other/unit_tb.sv', 'third')], Path('unit_tb'), None)
 
     def test_component_suite_rejects_a_bench_with_two_matching_entry_points(self):
         manifest = self.root / 'ambiguous.toml'

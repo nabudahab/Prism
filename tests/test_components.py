@@ -426,7 +426,7 @@ class CapabilityTests(unittest.TestCase):
                 self.assertEqual(text.count(anchor), 1)
             config.write_text(text.replace(original, f'fabric = "{fixture_input("coherent_pair", "fabric")}"')
                               .replace('num_tiles = 1', 'num_tiles = 2'))
-            with self.assertRaisesRegex(ValueError, 'use num_tiles = 1 on a scalar fabric'):
+            with self.assertRaisesRegex(ValueError, 'use one tile on a scalar fabric'):
                 fixture.layout(build_root=Path(directory) / 'layout')
 
     def test_runtime_allocation_does_not_change_hardware_identity(self):

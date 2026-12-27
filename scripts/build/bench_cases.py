@@ -46,7 +46,11 @@ def matches_bench(target, selector):
 
 
 def find_target(targets, selector, case_name, *, verb='sim'):
-    """Resolve a bench or case among the applicable cases in a suite."""
+    """Resolve a bench or case among the applicable cases in a suite.
+
+    Tiles that configure one core or cache differently share its benches, so a
+    bench that only those copies match runs once for each.
+    """
     if selector is not None:
         matches = [target for target in targets if matches_bench(target, selector)]
         if not matches:
@@ -57,6 +61,13 @@ def find_target(targets, selector, case_name, *, verb='sim'):
         if not targets:
             scope = f'BENCH={selector}' if selector is not None else 'this manifest'
             raise ValueError(f'{verb}: no applicable CASE={case_name} in {scope}')
+    if len(targets) > 1 and len({target.source for target in targets}) == 1:
+        def run(output, *arguments):
+            for index, target in enumerate(targets):
+                print(f'{target.name}: {target.context or "default context"}', flush=True)
+                target.run(output / str(index), *arguments)
+
+        return replace(targets[0], run=run)
     if len(targets) > 1:
         benches = ', '.join(dict.fromkeys(
             f'{target.name} ({target.context})' if target.context else target.name for target in targets))

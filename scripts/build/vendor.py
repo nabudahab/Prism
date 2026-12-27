@@ -75,6 +75,7 @@ def missing_for_socs(configs):
     cores = {}
     for config in configs:
         record, _ = manifests.load_inherited(config, manifests.SOC, manifests.SOC_PATHS, ('peripherals',))
+        record = tiles.expand(record, config)
         for tile in record.get('tiles') or [record['tile']]:
             _, core_path = tiles.load(tile)
             if core_path not in cores:

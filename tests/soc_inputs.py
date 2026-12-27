@@ -9,7 +9,7 @@ import shutil
 from pathlib import Path
 import tomllib
 
-from scripts.build import manifests
+from scripts.build import manifests, tiles
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / 'tests/inputs.toml'
@@ -28,6 +28,7 @@ def fixture_input(role, *keys, root=None):
     """Read a test SoC path relative to the manifest that declares it."""
     path = fixture_path(role, root=root)
     data, _ = manifests.load_inherited(path, manifests.SOC, manifests.SOC_PATHS, ('peripherals',))
+    data = tiles.expand(data, path)
     for key in keys:
         data = data[key]
     return Path(data)
@@ -105,7 +106,7 @@ def copy_configs(root):
     for source in [fixture_path('scalar'), *supplied_configs()]:
         if 'socs' in tomllib.loads(source.read_text()):
             continue
-        text = soc_text(source).replace(str(ROOT) + '/', '../')
+        text = soc_text(source, expand=False).replace(str(ROOT) + '/', '../')
         (root / 'configs' / source.name).write_text(text)
 
 
@@ -133,9 +134,13 @@ def _toml(value):
     return '{ ' + ', '.join(f'{key} = {_toml(item)}' for key, item in value.items()) + ' }' if value else '{}'
 
 
-def soc_text(path):
-    """Return a SoC manifest, with its extends chain merged, as standalone text with absolute paths."""
+def soc_text(path, *, expand=True):
+    """Return a SoC manifest as standalone text with absolute paths and its extends chain merged.
+
+    expand writes [[tiles]] blocks as tile and num_tiles or a tiles list."""
     data, _ = manifests.load_inherited(path, manifests.SOC, manifests.SOC_PATHS, ('peripherals',))
+    if expand:
+        data = tiles.expand(data, path)
     lines = [f'{key} = {_toml(value)}' for key, value in data.items() if not isinstance(value, dict)]
     for key, value in data.items():
         if key == 'peripherals':

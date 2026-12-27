@@ -322,7 +322,7 @@ class ModelReuseTests(unittest.TestCase):
 
 
 class CounterBenchmarkTests(unittest.TestCase):
-    """Check that tile capabilities supply elaboration parameters for the counter runner."""
+    """Check that a tile or its core supplies elaboration parameters for the counter runner."""
 
     def test_scalar_and_slot0_tile_supply_generic_benchmark_parameters(self):
         from verification import minimal_benchmark
@@ -344,6 +344,11 @@ class CounterBenchmarkTests(unittest.TestCase):
             minimal_benchmark.build_model(layout, Path(directory) / 'array-slot0', ram_latency=9)
             self.assertIn('-GEXTRA_COUNTERS=1', execute.call_args.args[0])
             self.assertNotIn('-GOTHER_COUNTERS=1', execute.call_args.args[0])
+
+            core = SimpleNamespace(tile={}, core={'benchmark': {'parameters': {'CORE_COUNTERS': 1}}})
+            layout.tiles = [core, slot1]
+            minimal_benchmark.build_model(layout, Path(directory) / 'array-core', ram_latency=9)
+            self.assertIn('-GCORE_COUNTERS=1', execute.call_args.args[0])
 
             layout.tiles = [SimpleNamespace(tile={'capabilities': {}}), slot1]
             minimal_benchmark.build_model(layout, Path(directory) / 'array-plain', ram_latency=9)

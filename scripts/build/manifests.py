@@ -40,6 +40,13 @@ class Named:
         self.record = record
 
 
+class PathsOr:
+    """A path, false or an array of paths, or else tables that satisfy schema."""
+
+    def __init__(self, schema):
+        self.schema = schema
+
+
 ANY_VALUE = object()
 PORT = fields('direction width idle asynchronous_input')
 ENTRY = fields('top files dependencies interface boundary components constraints', integration=fields('defines'))
@@ -73,6 +80,7 @@ COMPONENT = fields('''name extends dependencies files include_dirs test_dirs ver
     registers=[fields('name offset access count', fields=Named(fields('lsb width')))],
     test_runners=[fields('script arguments requires system')],
     proof=fields('cycles tile stand_ins'),
+    benchmark=fields('profile_prefix', parameters=Named()),
     covered_by=Named(),
     protocol=fields('version baud max_targets max_payload'),
     peripheral_clock=fields('min_hz max_hz'),
@@ -97,16 +105,20 @@ COMPONENT_PATHS = (
     'capabilities.private_unit_sources', 'system_clock.constraints', 'resources.*.constraints',
     'resources.*.adapter', 'synthesis_component', 'memory_controller.generate_ip', 'memory_controller.ip_inputs',
     'memory_controller.constraints', 'memory_controller.init_files')
-SOC = fields('''name extends tile tiles fabric num_tiles memory assembly files include_dirs test_dirs
+CACHE_CHOICE = PathsOr(fields('component', settings=Named()))
+SOC = fields('''name extends tile fabric num_tiles memory assembly files include_dirs test_dirs
     boot_service target_clock_mhz''',
+    tiles=PathsOr([fields('count core isa', core_settings=Named(), instruction_cache=CACHE_CHOICE,
+                          data_cache=CACHE_CHOICE)]),
     components=Named(),
     peripherals=Named(fields('component interrupt region offset', connections=Named(), dma_requests=Named())))
-# A SoC that declares one of these keys drops the inherited alternatives: a
-# tiles list names every slot, and tile repeats one manifest num_tiles times.
+# A SoC that declares one of these keys drops the inherited alternatives: tiles
+# describes every slot, and tile repeats one manifest num_tiles times.
 SOC_ALTERNATIVES = {'tiles': ('tile', 'num_tiles'), 'tile': ('tiles',)}
 # Path-valued SoC keys; '*' matches every entry of a named table.
-SOC_PATHS = ('tile', 'tiles', 'fabric', 'memory', 'assembly', 'boot_service', 'files', 'include_dirs', 'test_dirs',
-             'components.*', 'peripherals.*.component')
+SOC_PATHS = ('tile', 'tiles', 'tiles.core', 'tiles.instruction_cache', 'tiles.instruction_cache.component',
+             'tiles.data_cache', 'tiles.data_cache.component', 'fabric', 'memory', 'assembly', 'boot_service',
+             'files', 'include_dirs', 'test_dirs', 'components.*', 'peripherals.*.component')
 SYSTEM = fields('name extends comparative',
     clocks=Named(),
     socs=Named(fields('manifest clock peripheral_clock tile_clocks', device_clocks=Named())),
@@ -148,6 +160,10 @@ def validate(data, schema, path, prefix=''):
     """Check record keys and bench role values."""
     if schema is ANY_VALUE:
         return
+    if isinstance(schema, PathsOr):
+        if not isinstance(data, dict) and not (isinstance(data, list) and any(isinstance(item, dict) for item in data)):
+            return
+        schema = schema.schema
     if isinstance(schema, list):
         if not isinstance(data, list):
             raise ValueError(f'{path}: {prefix} must be an array of tables')
@@ -251,7 +267,9 @@ def load_inherited(path, schema, paths, removable=(), _chain=()):
     declares it. Keys listed in paths become absolute relative to the file that
     declares them. Tables merge by key; scalars and arrays replace. In a table
     named in removable, `<entry> = false` deletes the inherited entry. A SoC key
-    in SOC_ALTERNATIVES also deletes the inherited keys it replaces.
+    in SOC_ALTERNATIVES also deletes the inherited keys it replaces, but over one
+    inherited [[tiles]] block, tile keeps the block's count and num_tiles
+    replaces only the count.
     """
     path = Path(path).resolve()
     if path in _chain:
@@ -288,6 +306,14 @@ def load_inherited(path, schema, paths, removable=(), _chain=()):
                              f'{parent_path} and its parents define no such entry')
         del entries[name]
     if schema is SOC:
+        blocks = merged.get('tiles')
+        if 'tiles' not in data and isinstance(blocks, list) and len(blocks) == 1 and isinstance(blocks[0], dict):
+            if 'tile' in data:
+                merged['num_tiles'] = blocks[0].get('count', 1)
+            elif 'num_tiles' in data:
+                if type(data['num_tiles']) is not int or data['num_tiles'] < 1:
+                    raise ValueError(f'{path}: num_tiles must be a positive integer')
+                merged['tiles'] = [{**blocks[0], 'count': data.pop('num_tiles')}]
         for key, replaced in SOC_ALTERNATIVES.items():
             if key in data:
                 for name in replaced:

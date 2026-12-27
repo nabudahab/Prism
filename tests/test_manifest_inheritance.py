@@ -1,7 +1,8 @@
 """Check manifest inheritance, path anchoring, merge, removal, cycles and required keys.
 
 A child's tiles list replaces an inherited tile and num_tiles, and a child's
-tile replaces an inherited tiles list.
+tile replaces an inherited tiles list. Over one inherited [[tiles]] block, tile
+keeps the count and num_tiles replaces only the count.
 
 Run: PYTHONPATH=.:verification python3 -m unittest tests.test_manifest_inheritance"""
 import json
@@ -55,10 +56,7 @@ class InheritanceTests(unittest.TestCase):
         self.assertEqual(data['boot_service'], parent['boot_service'])
 
     def test_a_tiles_list_and_a_tile_replace_each_other(self):
-        pair = fixture_path('coherent_pair')
-        parent, _ = load(pair)
-        self.assertIn('tile', parent)
-        self.assertIn('num_tiles', parent)
+        pair = self.write('pair.toml', f'extends = {json.dumps(str(BASE))}\ntile = "p.toml"\nnum_tiles = 2\n')
         listed = self.write('listed.toml', f'extends = {json.dumps(str(pair))}\ntiles = ["a.toml", "b.toml"]\n')
         data, _ = load(listed)
         self.assertEqual(data['tiles'], [str(self.root / 'a.toml'), str(self.root / 'b.toml')])
@@ -73,6 +71,23 @@ class InheritanceTests(unittest.TestCase):
         data, _ = load(repeated)
         self.assertEqual(data['tile'], str(self.root / 'c.toml'))
         self.assertNotIn('tiles', data)
+
+    def test_tile_and_num_tiles_apply_to_one_inherited_block(self):
+        block = '[[tiles]]\ncore = "core.toml"\ninstruction_cache = false\ndata_cache = { component = "d.toml" }\n'
+        self.write('one.toml', block + 'count = 3\n')
+        data, _ = load(self.write('count.toml', 'extends = "one.toml"\nnum_tiles = 4\n'))
+        self.assertEqual(data, {'tiles': [{'core': str(self.root / 'core.toml'), 'instruction_cache': False,
+                                           'data_cache': {'component': str(self.root / 'd.toml')}, 'count': 4}]})
+        with self.assertRaisesRegex(ValueError, 'none.toml: num_tiles must be a positive integer'):
+            load(self.write('none.toml', 'extends = "one.toml"\nnum_tiles = 0\n'))
+        data, _ = load(self.write('tile.toml', 'extends = "one.toml"\ntile = "t.toml"\n'))
+        self.assertEqual(data, {'tile': str(self.root / 't.toml'), 'num_tiles': 3})
+        data, _ = load(self.write('both.toml', 'extends = "one.toml"\ntile = "t.toml"\nnum_tiles = 1\n'))
+        self.assertEqual(data, {'tile': str(self.root / 't.toml'), 'num_tiles': 1})
+        # A count does not say which of several blocks it means, so the layout reports the conflict.
+        self.write('two.toml', block + block)
+        data, _ = load(self.write('several.toml', 'extends = "two.toml"\nnum_tiles = 4\n'))
+        self.assertEqual((len(data['tiles']), data['num_tiles']), (2, 4))
 
     def test_inherited_relative_paths_keep_the_declaring_file_origin(self):
         parent = self.write('parents/parent.toml', f'extends = {json.dumps(str(BASE))}\nname = "parent"\n'

@@ -1,12 +1,109 @@
-"""Resolve a tile manifest and connect its core adapter to its cache components.
+"""Resolve a SoC's tiles and connect each core adapter to its cache components.
 
+expand turns the [[tiles]] blocks of a SoC manifest into tile manifests below
+build/tiles, so every later step reads one form.
 SoC layout calls connect to check the interface bindings and collect source
 files and integration macros, and integration_defines for the defines that the
 selected cache entry points declare. An adapter with split instruction and data
 ports requires both slots to bind compatible components.
 """
+import hashlib
+import json
 from pathlib import Path
 from scripts.build import manifests
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def expand(config, owner):
+    """Return config with its [[tiles]] blocks as tile and num_tiles, or as a tiles list of paths.
+
+    config has absolute paths; owner is the SoC manifest that errors cite.
+    """
+    blocks = config.get('tiles')
+    if not isinstance(blocks, list) or not any(isinstance(block, dict) for block in blocks):
+        return config
+    if 'tile' in config or 'num_tiles' in config:
+        raise ValueError(f'{owner}: tiles replaces tile and num_tiles; remove them')
+    paths = []
+    for index, block in enumerate(blocks):
+        count = block.get('count', 1)
+        if type(count) is not int or count < 1:
+            raise ValueError(f'{owner}: tiles[{index}].count must be a positive integer')
+        paths += [str(_generate(block, f'{owner}: tiles[{index}]'))] * count
+    config = {key: value for key, value in config.items() if key != 'tiles'}
+    if len(set(paths)) == 1:
+        return {**config, 'tile': paths[0], 'num_tiles': len(paths)}
+    return {**config, 'tiles': paths}
+
+
+def _generate(block, label):
+    """Write one block's tile manifest, with a child manifest for each part that the block configures."""
+    missing = {'core', 'instruction_cache', 'data_cache'} - block.keys()
+    if missing:
+        raise ValueError(f'{label}: missing keys: ' + ', '.join(sorted(missing)))
+    tile = {}
+    for key in ('core', 'instruction_cache', 'data_cache'):
+        choice = block[key]
+        settings = block.get('core_settings', {}) if key == 'core' else {}
+        if isinstance(choice, dict):
+            settings = choice.get('settings', {})
+            choice = choice.get('component')
+        if choice is False and key != 'core' and not isinstance(block[key], dict):
+            tile[key] = False
+            continue
+        if not isinstance(choice, str) or not choice:
+            raise ValueError(f'{label}.{key} must name a component manifest')
+        if not Path(choice).is_file():
+            raise ValueError(f'{label}.{key} names a missing manifest: {choice}')
+        part = _component(choice, key, label)
+        for name, value in settings.items():
+            if not (name.isidentifier() and name.isascii()):
+                raise ValueError(f'{label}.{key}: {name!r} is not a setting name')
+            if any(type(item) not in (bool, int, str) for item in (value if isinstance(value, list) else [value])):
+                raise ValueError(f'{label}.{key}: {name} must be a boolean, an integer, a string or an array of these')
+        # A part that keeps its own values is used in place, so its builds are shared.
+        defaults = {name: option['default'] for name, option in part.get('microarchitecture_options', {}).items()
+                    if 'default' in option} | part.get('microarchitecture', {})
+        settings = {name: value for name, value in sorted(settings.items())
+                    if name not in defaults or json.dumps(defaults[name]) != json.dumps(value)}
+        root = {'extends': choice}
+        if key == 'core' and 'isa' in block and block['isa'] != part.get('isa'):
+            root['isa'] = block['isa']
+        if len(root) > 1 or settings:
+            choice = _write(part['name'], Path(choice).name, root, microarchitecture=settings)
+            _component(choice, key, label)
+        tile[key] = str(choice)
+    name = _component(tile['core'], 'core', label)['name']
+    return _write(name, 'tile.toml', {'name': name, **tile})
+
+
+def _component(path, key, label):
+    """Load one part and check its settings, citing the block instead of a generated manifest."""
+    from scripts.build.components import Components
+    from scripts.build.isa import configuration
+    try:
+        record = Components().load(path)
+        if key == 'core' and isinstance(record.get('uarch'), str):
+            configuration(record, Path(path).parent / record['uarch'])
+    except ValueError as error:
+        raise ValueError(f'{label}.{key}: ' + str(error).removeprefix(f'{path}: ')) from error
+    if not isinstance(record.get('name'), str):
+        raise ValueError(f'{label}.{key}: {path} has no name')
+    if key == 'core' and 'tile' not in record.get('entrypoints', {}):
+        raise ValueError(f'{label}.core: {path} is not a core; it has no tile entry point')
+    return record
+
+
+def _write(name, filename, root, **tables):
+    """Write a manifest in a directory named by its content, so equal choices share one file."""
+    def toml(values):
+        return ''.join(f'{key} = {json.dumps(value, ensure_ascii=False)}\n' for key, value in values.items())
+
+    text = '# Generated from the [[tiles]] blocks of a SoC manifest.\n' + toml(root)
+    text += ''.join(f'\n[{table}]\n{toml(values)}' for table, values in tables.items() if values)
+    digest = hashlib.sha256(text.encode()).hexdigest()[:10]
+    return manifests.write_changed(ROOT / 'build/tiles' / f'{name}-{digest}' / filename, text)
 
 
 def load(path):

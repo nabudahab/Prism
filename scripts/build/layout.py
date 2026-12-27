@@ -47,8 +47,8 @@ class Layout:
             self.config_path = ROOT / "configs" / (selection + ".toml")
         self.config, self.config_files = manifests.load_inherited(
             self.config_path, manifests.SOC, manifests.SOC_PATHS, ('peripherals',))
-        if _config is not None:
-            self.config = _config
+        from scripts.build import tiles
+        self.config = tiles.expand(self.config, self.config_path) if _config is None else _config
         required = REQUIRED_SOC_KEYS - {'tile'} if 'tiles' in self.config else REQUIRED_SOC_KEYS
         missing = required - self.config.keys()
         if missing:
@@ -77,7 +77,6 @@ class Layout:
         if not manifests.positive_number(self.target_clock_mhz):
             raise ValueError(f'{self.config_path}: target_clock_mhz must be a positive number of MHz')
         self.components = Components()
-        from scripts.build import tiles
         self.config_root = self.config_path.parent
         self.multitile = False
         # Child layouts resolve one slot against the same inherited SoC paths.
@@ -88,7 +87,7 @@ class Layout:
             self._profile_bindings(self.tiles)
             return
         if 'tiles' in self.config:
-            raise ValueError(f'{self.config_path}: a tiles list requires a tile-array fabric; use tile and num_tiles')
+            raise ValueError(f'{self.config_path}: a tiles list requires a tile-array fabric; describe one tile')
         self.tile_path = (self.config_root / self.config['tile']).resolve()
         self.tile, core_path = tiles.load(self.tile_path)
         self.core_path = core_path
