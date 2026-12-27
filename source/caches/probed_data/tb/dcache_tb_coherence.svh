@@ -682,7 +682,9 @@
             end
         endtask
 
-        assign coherence.model_ram.read_data = memory_at(coherence.model_ram.address);
+        always_comb begin
+            coherence.model_ram.read_data = memory_at(coherence.model_ram.address);
+        end
         assign coherence.model_ram.complete = coherence.model_ram.valid &&
             memory_age >= latency;
         assign coherence.model_ram.error = coherence.model_ram.complete &&

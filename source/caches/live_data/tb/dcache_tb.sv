@@ -210,7 +210,9 @@ module dcache_tb;
 
         assign bus.data_wait = age < WAIT;
         assign bus.data_error = poisoned && bus.data_address == poison && (poison_write ? bus.data_write : bus.data_read);
-        assign bus.data_read_data = in_device ? device_beat : memory_beat(bus.data_address);
+        always_comb begin
+            bus.data_read_data = in_device ? device_beat : memory_beat(bus.data_address);
+        end
 
         // Line transfers run their beats in order from the line's first byte;
         // a failed beat ends the transfer. Stalled requests stay stable.

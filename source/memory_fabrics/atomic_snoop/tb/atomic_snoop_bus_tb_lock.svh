@@ -122,7 +122,9 @@
 
         assign lock_trials[variant].ramif.complete = lock_trials[variant].ramif.valid && memory_waited;
         assign lock_trials[variant].ramif.error = 1'b0;
-        assign lock_trials[variant].ramif.read_data = memory_at(lock_trials[variant].ramif.address);
+        always_comb begin
+            lock_trials[variant].ramif.read_data = memory_at(lock_trials[variant].ramif.address);
+        end
 
         always @(posedge clk) begin
             if (n_rst) begin

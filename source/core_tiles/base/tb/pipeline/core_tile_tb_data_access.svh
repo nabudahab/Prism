@@ -145,7 +145,9 @@
             assign bus.instruction_data = {code[bus.instruction_address[8:2] + 1], code[bus.instruction_address[8:2]]};
             assign bus.data_wait = data_request && data_age < DELAY;
             assign bus.data_error = bus.data_wait || failing_beat;
-            assign bus.data_read_data = read_beat(bus.data_address);
+            always_comb begin
+                bus.data_read_data = read_beat(bus.data_address);
+            end
 
             always @(posedge clk) begin : data_target
                 if (!n_rst) begin

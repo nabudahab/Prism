@@ -192,7 +192,9 @@
             return {a ^ 32'h0123_4567, a ^ 32'h89ab_cdef};
         endfunction
 
-        assign environments[environment_index].ramif.read_data = memory_at(environments[environment_index].ramif.address);
+        always_comb begin
+            environments[environment_index].ramif.read_data = memory_at(environments[environment_index].ramif.address);
+        end
         assign environments[environment_index].ramif.complete = environments[environment_index].ramif.valid &&
             memory_age >= latency;
         assign environments[environment_index].ramif.error = environments[environment_index].ramif.complete &&

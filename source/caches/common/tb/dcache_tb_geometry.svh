@@ -67,8 +67,13 @@
         bit reject_reads = 0;
         assign ram.complete = ram.valid;
         assign ram.error = ram.valid && reject_reads && ram.operation == MEMORY_READ && ram.address == fail_address;
-        assign ram.read_data = stored.exists(ram.address) != 0 ? stored[ram.address] :
-            {initial_word(ram.address + 4), initial_word(ram.address)};
+
+        // The write count advances after storage updates, including writes to the held address.
+        always @(ram.address or writes) begin
+            ram.read_data = stored.exists(ram.address) != 0 ? stored[ram.address] :
+                {initial_word(ram.address + 4), initial_word(ram.address)};
+        end
+
         always @(posedge clk) begin
             if (n_rst && ram.valid) begin
                 if (ram.operation == MEMORY_WRITE) begin

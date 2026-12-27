@@ -87,10 +87,13 @@
             assign bus.data_error = 0;
             assign bus.instruction_wait = !n_rst || instruction_age < 9;
             assign bus.data_wait = !n_rst || data_age < 5;
-            assign bus.instruction_data = {memory_word(bus.instruction_address + 4),
-                memory_word(bus.instruction_address)};
-            assign bus.data_read_data = {memory_word(bus.data_address + 4),
-                memory_word(bus.data_address)};
+
+            always_comb begin
+                bus.instruction_data = {memory_word(bus.instruction_address + 4),
+                    memory_word(bus.instruction_address)};
+                bus.data_read_data = {memory_word(bus.data_address + 4),
+                    memory_word(bus.data_address)};
+            end
 
             // Latency begins on the first observed request cycle and resets after
             // completion even when the cache immediately presents the next beat.

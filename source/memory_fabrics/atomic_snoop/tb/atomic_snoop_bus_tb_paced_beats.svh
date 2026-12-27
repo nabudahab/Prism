@@ -121,7 +121,9 @@
 
         assign paced_beats[variant].ramif.complete = paced_beats[variant].ramif.valid && memory_waited;
         assign paced_beats[variant].ramif.error = 1'b0;
-        assign paced_beats[variant].ramif.read_data = memory_at(paced_beats[variant].ramif.address);
+        always_comb begin
+            paced_beats[variant].ramif.read_data = memory_at(paced_beats[variant].ramif.address);
+        end
 
         always @(posedge clk) begin
             if (n_rst) begin
