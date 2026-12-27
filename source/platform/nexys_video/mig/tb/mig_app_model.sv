@@ -42,28 +42,36 @@ module mig_app_model (
     logic write_pending;
     logic [2:0] phase;
     logic calibrated;
-    logic [2:0] read_pipe;
+    logic [3:0] read_delay;
+    bit random_timing;
+    logic [4:0] timing;
     wire [25:0] burst = app_addr[28:3];
 
     assign ui_clk = user_clock;
     assign ui_clk_sync_rst = reset_pipe[2];
     assign init_calib_complete = calibrated;
-    assign app_rdy = calibrated && phase[1:0] == 0;
-    assign app_wdf_rdy = calibrated && phase[1:0] == 2 && !write_pending;
+    assign app_rdy = calibrated && (random_timing ? timing[0] : phase[1:0] == 0);
+    assign app_wdf_rdy = calibrated && !write_pending && (random_timing ? timing[1] : phase[1:0] == 2);
 
     always_ff @(posedge ui_clk) begin
         if (ui_clk_sync_rst) begin
             phase <= '0;
             calibrated <= 1'b0;
             write_pending <= 1'b0;
-            read_pipe <= '0;
+            read_delay <= '0;
+            timing <= '0;
             app_rd_data_valid <= 1'b0;
         end
         else begin
             phase <= phase + 1'b1;
             calibrated <= calibrated || &phase;
-            app_rd_data_valid <= read_pipe[2];
-            read_pipe <= {read_pipe[1:0], 1'b0};
+            app_rd_data_valid <= read_delay == 1;
+            if (read_delay != 0) begin
+                read_delay <= read_delay - 1'b1;
+            end
+            if (random_timing) begin
+                timing <= 5'($urandom);
+            end
             if (app_wdf_wren && app_wdf_rdy) begin
                 assert (app_wdf_end);
                 write_data <= app_wdf_data;
@@ -77,8 +85,8 @@ module mig_app_model (
                     write_pending <= 1'b0;
                 end
                 else begin
-                    assert (app_cmd == 1 && read_pipe == 0);
-                    read_pipe[0] <= 1'b1;
+                    assert (app_cmd == 1 && read_delay == 0);
+                    read_delay <= random_timing ? {1'b0, timing[4:2]} + 4'd1 : 4'd3;
                     app_rd_data <= storage.exists(burst) != 0 ? storage[burst] : '0;
                 end
             end

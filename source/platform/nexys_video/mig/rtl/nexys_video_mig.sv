@@ -1,11 +1,11 @@
-// Translates one blocking 64-bit RAM beat in mem_clk to one masked DDR3 BL8
-// transfer. Connect the board's 100 MHz oscillator input port to ref_clk; the
-// adapter's PLL takes it directly. cold_n_rst resets the PHY and its
-// calibration. Hold request fields until the mem_complete edge.
+// Serves blocking 64-bit RAM beats in mem_clk from a DDR3 BL8 transfer or
+// the spare half of its read result. Connect the 100 MHz oscillator directly
+// to ref_clk. cold_n_rst resets the PHY and its calibration. Hold request
+// fields until the mem_complete edge.
 // A mem_n_rst pulse, even one shorter than a mem_clk period, cancels the
-// captured beat. A beat that has not reached a native FIFO is discarded; an
-// issued beat drains without completing before the adapter accepts work from
-// the restarted SoC.
+// reply. CONFIRM discards a beat whose cancellation reaches it. Once the
+// adapter advances to DATA or COMMAND, the native transfer drains before
+// the adapter accepts work from the restarted SoC.
 module nexys_video_mig (
     input wire ref_clk,
     input wire cold_n_rst,
@@ -57,6 +57,9 @@ module nexys_video_mig (
     logic [7:0] lanes;
     logic [63:0] payload;
     logic rejected;
+    logic spare_valid;
+    logic [25:0] spare_address; // 8-byte word address of the other half of a native read
+    logic [63:0] spare_data;
     logic response_wanted; // captured beat whose completion the requester still awaits
     // reset_pending latches any low mem_n_rst and releases on the first
     // mem_clk edge that samples it high; it suppresses completion at once.
@@ -66,6 +69,9 @@ module nexys_video_mig (
     (* ASYNC_REG = "TRUE" *) logic reset_active = 1'b1;
     wire capture = state == IDLE && !response_wanted && !reset_active && mem_valid && mem_ready;
     wire legal = mem_address[31:29] == 0 && mem_address[2:0] == 0;
+    wire confirmed = state == CONFIRM && response_wanted && !reset_active;
+    wire same_burst = burst_address == spare_address[25:1];
+    wire spare_hit = spare_valid && same_burst && upper_half == spare_address[0];
     wire [15:0] write_mask = upper_half ? {~lanes, 8'hff} : {8'hff, ~lanes};
     // MiG addresses count x16 memory words. BL8 selects a 16-byte boundary.
     wire [28:0] app_addr = {1'b0, burst_address, 3'b000};
@@ -98,6 +104,22 @@ module nexys_video_mig (
         end
         else if (capture) begin
             response_wanted <= 1'b1;
+        end
+    end
+
+    // The RAM port serializes every hart, write-back and DMA beat here. A
+    // write to either half invalidates before native issue, including a masked
+    // write or one that drains through reset. MiG strict ordering makes the
+    // next native read see those writes. Cancelled reads cannot seed the spare.
+    always_ff @(posedge mem_clk) begin
+        if (!mem_ready || reset_pending || reset_active ||
+            (confirmed && (rejected || (is_write && same_burst)))) begin
+            spare_valid <= 1'b0;
+        end
+        else if (state == READ && read_valid && response_wanted) begin
+            spare_valid <= 1'b1;
+            spare_address <= {burst_address, !upper_half};
+            spare_data <= upper_half ? read_data[63:0] : read_data[127:64];
         end
     end
 
@@ -134,6 +156,10 @@ module nexys_video_mig (
                     end
                     else if (is_write) begin
                         state <= DATA;
+                    end
+                    else if (spare_hit) begin
+                        mem_read_data <= spare_data;
+                        state <= REPLY;
                     end
                     else begin
                         state <= COMMAND;
