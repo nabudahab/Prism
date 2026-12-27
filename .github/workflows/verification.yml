@@ -667,7 +667,17 @@ jobs:
 
       - name: Install host tools
         run: |
-          if ! sudo apt-get install -y --no-install-recommends -o Dir::Cache::archives="$HOME/apt" ~/apt/*.deb; then
+          # Proofs use the cached Verilator package only to elaborate the core's ISA.
+          # With VERILATOR_ROOT set, its launcher looks for the binary under that root.
+          prefix="$RUNNER_TEMP/probe/usr"
+          root="$prefix/share/verilator"
+          if dpkg-deb -x ~/apt/verilator_*.deb "$RUNNER_TEMP/probe" &&
+              [[ -r "$root/include/verilated_std.sv" ]] &&
+              ln -s "$prefix/bin/verilator_bin" "$root/bin/verilator_bin" &&
+              VERILATOR_ROOT="$root" "$prefix/bin/verilator" --version; then
+            echo "VERILATOR_ROOT=$root" >> "$GITHUB_ENV"
+            echo "VERILATOR=$prefix/bin/verilator" >> "$GITHUB_ENV"
+          elif ! sudo apt-get install -y --no-install-recommends -o Dir::Cache::archives="$HOME/apt" ~/apt/*.deb; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends $APT_PACKAGES
           fi
