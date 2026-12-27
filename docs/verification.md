@@ -108,6 +108,8 @@ make sim configs/duo.toml BENCH=core_tile_tb CASE=assembly_lat7/test_alu_fwd
 Expect `PASS core_tile_tb case=assembly_lat7/test_alu_fwd` once Spike is set up. `BENCH` and `CASE` work the same way with component and system manifests.
 Lines that Prism prints name a case as `case=<name>`; lines that a bench prints use `CASE=`, the bench's own parameter.
 
+Use Verilator for component suites. Select `SIMULATOR=xsim` for an individual bench or case that supports Xsim.
+
 ## 5. Test your system manifest
 
 ```sh
