@@ -22,6 +22,7 @@ class ProgramModeTests(unittest.TestCase):
     """Check that the manifest's program role controls bench runtime options."""
 
     def setUp(self):
+        (ROOT / 'build').mkdir(exist_ok=True)
         temporary = tempfile.TemporaryDirectory(prefix='program-modes-', dir=ROOT / 'build')
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
