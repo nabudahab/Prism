@@ -315,6 +315,26 @@ class TileArrayBenchmarkTests(unittest.TestCase):
             build_model.assert_not_called()
             prepare.assert_not_called()
 
+    def test_counter_attempt_discards_earlier_results_before_building(self):
+        import minimal_benchmark
+
+        layout = SimpleNamespace(core={'capabilities': {'benchmark_counters': True}},
+                                 software_target={'compiler': {'march': 'rv32i_zicsr'}},
+                                 digest=lambda: 'digest')
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            work = output / 'runs/sample'
+            work.mkdir(parents=True)
+            for name in ('stream.json', 'metrics.json', 'sample.hex'):
+                (work / name).write_text('earlier run\n')
+            args = SimpleNamespace(program=[output / 'sample.c'], output=output, profile=False, cache_opt=False)
+            with patch.object(minimal_benchmark, 'store'), patch.object(
+                    minimal_benchmark, 'build_model', side_effect=RuntimeError('build failed')):
+                with self.assertRaisesRegex(RuntimeError, 'build failed'):
+                    minimal_benchmark.run_suite(layout, args)
+            for name in ('stream.json', 'metrics.json', 'sample.hex'):
+                self.assertFalse((work / name).exists(), name)
+
     def test_secondary_tile_without_stream_falls_back_to_slot0_counters(self):
         import minimal_benchmark
         from verification import benchmark

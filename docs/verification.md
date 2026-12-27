@@ -524,6 +524,7 @@ The bench counts these from signals inside hart 0's tile, so each count needs a 
 | `PRISM_PROBE_DCACHE_CAPTURE_MISS` | `probed_data`, `nonblocking_data` and `live_data` | `capture_miss` in the data cache instance that the core manifest's `integration.data_cache_instance` names, high on the edge a demand miss captures its line | Load and store misses in Base's counter profile |
 
 When any tile omits retirement records, such as Hazard3, or with `ARGS=--counters`, the command skips Spike and measures hart 0's region with `mcycle` and `minstret` deltas, which include the counter reads.
+It clears each selected workload's saved comparison, metrics and RAM dump before building the simulator.
 It runs each workload once, checks its status word and nonzero counts, and writes `results.json`. Compare counter results only with other counter results.
 When slot 0 uses Base's tile, the counter result adds a `profile` record: data stalls, loads, stores, load and store misses, and fabric beats in the same region.
 Its `load_misses` and `store_misses` need `PRISM_PROBE_DCACHE_CAPTURE_MISS` from slot 0's data cache; with the uncached transport, the record omits them.

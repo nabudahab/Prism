@@ -870,5 +870,5 @@ def finish_case(work, *, passed, keep=16):
 def reset_case(work):
     """Invalidate saved comparison and metric outputs before a new attempt."""
     for name in ('rtl.csv', 'rtl.hex', 'spike.csv', 'spike.hex', 'spike.mask', 'caches.csv',
-                 'comparison.txt', 'stream.json', 'failure.json', 'metrics.json'):
+                 'comparison.txt', 'stream.json', 'failure.json', 'metrics.json', 'sample.hex'):
         (work / name).unlink(missing_ok=True)
