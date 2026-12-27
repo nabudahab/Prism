@@ -4,6 +4,7 @@ Run: PYTHONPATH=.:verification python3 -m unittest tests.test_test_inventory
 """
 import contextlib
 import io
+import json
 from pathlib import Path
 import tempfile
 import shutil
@@ -159,6 +160,34 @@ class TestInventoryTests(unittest.TestCase):
                 warnings = test_inventory.report_system(selected, output)
             self.assertEqual(len(warnings), 1)
             self.assertIn('WARN no dedicated bench for module prism_instance_one', warnings[0])
+
+    def test_system_inventory_resolves_shared_names_within_each_soc(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            layouts = {}
+            records = []
+            elaborated = []
+            for owner in ('east', 'west'):
+                source = output / f'{owner}.sv'
+                source.write_text('module leaf; endmodule\nmodule branch; endmodule\n')
+                layouts[owner] = SimpleNamespace(files=[source])
+                namespace = {name: f'{owner}_{name}' for name in ('leaf', 'prism_slot1_leaf', 'branch', 'wrapper')}
+                records.append({'name': owner, 'namespace': namespace})
+                elaborated.extend((name, output / f'{owner}_generated.sv') for name in namespace.values())
+            (output / 'manifest.json').write_text(json.dumps({'socs': records}))
+            selected = SimpleNamespace(sources=[], generated=output, layouts=layouts, uart_bridges={},
+                                       verilator_flags=lambda: [])
+            with patch.object(test_inventory.artifacts, 'execute'), \
+                    patch.object(test_inventory, 'elaborated_modules', return_value=elaborated), \
+                    patch.object(test_inventory, 'reachable_benches', return_value=set()), \
+                    patch.object(test_inventory, 'covered_modules', return_value={}), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                warnings = test_inventory.report_system(selected, output)
+            expected = [('branch', 'east.sv'), ('branch', 'west.sv'), ('leaf', 'east.sv'), ('leaf', 'west.sv'),
+                        ('wrapper', 'east_generated.sv'), ('wrapper', 'west_generated.sv')]
+            shown = output.relative_to(ROOT) if output.is_relative_to(ROOT) else output
+            self.assertEqual(warnings, [f'WARN no dedicated bench for module {name} ({shown / file})'
+                                        for name, file in expected])
 
     def test_missing_inventory_is_advisory_and_prints_a_count(self):
         with tempfile.TemporaryDirectory() as directory:

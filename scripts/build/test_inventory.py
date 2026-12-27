@@ -183,7 +183,7 @@ def canonical_modules(layout, modules):
     if getattr(layout, 'multitile', False):
         for tile in layout.tiles:
             files.extend(tile.files)
-    for path in files:
+    for path in dict.fromkeys(files):
         if path.suffix not in ('.sv', '.v'):
             continue
         clean = TOKEN.sub(lambda match: ' ' if match[0].startswith(('//', '/*', '"')) else match[0],
@@ -257,15 +257,16 @@ def report_system(selected, output):
             benches.update(find_bench(components, manifest, name) for name in record.get('unit_tests', []))
         elaborated = elaborated_modules(xml)
         write_modules(elaborated, output)
+        by_owner = {}
         for name, source in elaborated:
             # Upstream, bridge and top modules keep their names, so reverse omits them.
             if name in reverse:
                 owner, original = reverse[name]
-                layout = selected.layouts[owner]
-                original, source = canonical_modules(layout, [(original, source)])[0]
-                modules.append((original, source))
+                by_owner.setdefault(owner, []).append((original, source))
             else:
                 modules.append((name, source))
+        for owner, instances in by_owner.items():
+            modules.extend(canonical_modules(selected.layouts[owner], instances))
         warnings = module_warnings(sorted(set(modules)), benches, covered)
     except (OSError, RuntimeError, ET.ParseError) as error:
         warnings = [f'WARN module inventory unavailable for prism_system: {error}']
