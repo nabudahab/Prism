@@ -41,12 +41,10 @@ with open(path,'w',buffering=1) as f:
   if flags and sys.stdin.readline() != line+'\n': sys.exit(8)
   if mode=='partial' and i==total-1: f.write(line);break
   f.write(line+'\n')
+  if i==3 and mode in ('mismatch','linger'): time.sleep(10)
   if delay: time.sleep(delay)
  if mode=='flood':
   for _ in range(512): os.write(1,b'x'*8192)
- if mode=='mismatch':
-  time.sleep(5)
-  open(path+'.escaped','w').write('producer should have been stopped')
 if mode=='error': sys.exit(7)
 if mode=='reported': print('FAIL: an assertion failed without a nonzero exit status')
 '''
@@ -120,14 +118,28 @@ class StreamTests(unittest.TestCase):
             self.compare('trap', 'wrong_cause')
 
     def test_first_mismatch_stops_both_producers(self):
+        # Both producers pause after record 3 so neither can finish on its own before the check.
+        producers = []
+        popen = subprocess.Popen
+
+        def start(*args, **kwargs):
+            process = popen(*args, **kwargs)
+            self.addCleanup(process.wait)
+            self.addCleanup(process.kill)
+            producers.append(process)
+            return process
+
         began = time.monotonic()
-        with self.assertRaisesRegex(RuntimeError, 'instruction 3'):
-            self.compare('mismatch', total=50)
+        with patch('stream_compare.subprocess.Popen', side_effect=start), \
+                self.assertRaisesRegex(RuntimeError, 'instruction 3'):
+            self.compare('mismatch', 'linger', total=50)
         self.assertLess(time.monotonic() - began, 3)
         failure = json.loads((self.root / 'artifacts/tmp/case/failure.json').read_text())
         self.assertEqual(failure['matched_instructions'], 3)
         self.assertEqual(len(failure['recent_matches']), 3)
-        self.assertFalse(list(self.root.rglob('*.escaped')))
+        self.assertEqual(len(producers), 2)
+        for process in producers:
+            self.assertIsNotNone(process.poll(), f'Producer {process.pid} is still running')
 
     def test_history_does_not_grow_with_run_length(self):
         with self.assertRaisesRegex(RuntimeError, 'Reference did not publish the final halt record'):
