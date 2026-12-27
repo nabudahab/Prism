@@ -4,6 +4,7 @@
 
         begin : batch_cases
             localparam int RAY_COUNT = 8;
+            localparam int DATAPATH_LATENCY = 12; // UnifiedDatapath stages from issue to result
             logic [1023:0] expected[RAY_COUNT]; // 256 records of four boxes
             int records;
             int full_cycles;
@@ -12,6 +13,8 @@
             int stride;
             int completed;
             logic [31:0] flags;
+            bit coincided;
+            bit cleared;
 
             reset_case("batch configuration");
             batch_start(0, 0, 0);
@@ -78,9 +81,11 @@
                 end
                 $display("full triangle=%0d waits=9 tests=%0d busy_clocks=%0d", triangle, 256 * RAY_COUNT, full_cycles);
 
-                // At ten clocks per beat, seven ray reads and at most sixteen
-                // mask writes fit under the 256 issues of the current ray.
-                for (int test = 0; test < 7; test++) begin
+                // 0: a full batch. 1: ten clocks per beat. 2 to 4, 6: record counts at and
+                // beside the ends of mask beats. 5: mask writes slower than the tests.
+                for (int test = 0; test < 8; test++) begin
+                    int beat_clocks;
+                    int limit;
                     reset_case($sformatf("batch triangle=%0d test=%0d", triangle, test));
                     records = 256;
                     case (test)
@@ -110,6 +115,11 @@
                             records = 17;
                         end
 
+                        // Seven reads and one write use all eight issue clocks.
+                        7: begin
+                            records = 8;
+                        end
+
                         default: begin
                         end
                     endcase
@@ -117,8 +127,14 @@
                     await_stop(2, RAY_COUNT, 0);
                     check(issues == records * RAY_COUNT, "batch issue count");
                     check(reads == scene_beats + 7 * RAY_COUNT && writes == write_beats * RAY_COUNT, "batch traffic");
-                    if (test <= 1 || test == 3) begin
+                    // When a ray's transfers fit under its tests, allow only
+                    // the scene and first ray reads, one synchronous fetch,
+                    // consecutive issues, datapath drain and final mask write.
+                    beat_clocks = wait_cycles + 1;
+                    if (!random_waits && write_waits == 0 && (read_beats + write_beats) * beat_clocks <= records) begin
                         check(last_issue - first_issue + 1 == issues, "gap between batch issues");
+                        limit = (scene_beats + read_beats + 1) * beat_clocks + 1 + issues + DATAPATH_LATENCY;
+                        check(cycles <= limit, $sformatf("batch took %0d clocks, limit %0d", cycles, limit));
                         $display("batch triangle=%0d waits=%0d tests=%0d busy_clocks=%0d issue_clocks=%0d",
                             triangle, wait_cycles, issues, cycles, last_issue - first_issue + 1);
                     end
@@ -194,6 +210,7 @@
                     expect_word(GEOMETRY, SCENE);
                     check(irq == (fault < 4), "batch interrupt");
                     check(writes == (fail_write < 0 ? completed * write_beats : fail_write + 1), "writes after interruption");
+                    check(fault != 4 || reads == 1, "a stopped geometry load read past its outstanding beat");
                     fail_read = -1;
                     fail_write = -1;
                     batch_start(triangle[0], 256, RAY_COUNT, completed, 1);
@@ -205,6 +222,31 @@
                         end
                     end
                 end
+
+                // Sweep a STATUS write across the edge that ends a failed batch.
+                // The flag that sets on that edge survives; a later write clears it.
+                coincided = 0;
+                cleared = 0;
+                for (int delay = 0; delay < 16; delay++) begin
+                    bit ended;
+                    reset_case($sformatf("batch flag clear triangle=%0d delay=%0d", triangle, delay));
+                    wait_cycles = 2;
+                    fail_read = 1;
+                    batch_start(triangle[0], 1, 1);
+                    repeat (delay) begin
+                        @(negedge clk);
+                    end
+                    ended = !dut.busy;
+                    coincided |= dut.drained;
+                    cleared |= ended;
+                    raw_access(1, 0, 8'hf0, {32'h1e, 32'b0}, result, 0, 1);
+                    do begin
+                        read_word(STATUS, value);
+                    end while (value[0]);
+                    check(value == (ended ? 0 : 4), $sformatf("STATUS after a clear got=%h", value));
+                end
+                check(coincided && cleared, "the STATUS writes missed the end of the batch");
+                fail_read = -1;
 
                 batch_start(triangle[0], 256, RAY_COUNT);
                 wait (memory.valid && memory.write);

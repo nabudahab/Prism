@@ -35,12 +35,13 @@ beat of input if one is pending. After the last read, it writes queued results
 back to back. Even on a long run, the port can sit idle while the last test finishes.
 
 For many rays over the same geometry, set CONTROL.BATCH if you only need to know
-which boxes or triangles each ray hits. RayFlex loads up to 256 records once,
+which boxes or triangles each ray hits. Each start loads up to 256 records,
 reads a list of rays from RAM and writes one [hit mask](#batch-hit-masks) per ray.
-It can start one record per RayFlex clock across successive rays if the port
-keeps up with ray reads and mask writes. Loading the geometry still takes
-12 beats per box record or 5 per triangle. For one ray over fresh records,
-the port limits both modes.
+Loading the geometry takes 12 beats per box record or 5 per triangle, and every
+start loads it again. Put all rays that share geometry in one batch to pay for
+the load once. RayFlex can then start one record per RayFlex clock across successive
+rays if the port keeps up with ray reads and mask writes. For one ray over fresh
+records, the port limits both modes.
 
 RayFlex is written in [Chisel](https://www.chisel-lang.org), a hardware language that
 compiles to Verilog. The build does this for you. The first command that uses a SoC
@@ -74,9 +75,10 @@ After hardware edits, follow the [rebuild table](configuration.md#after-a-hardwa
 
 ### Give it a slower clock
 
-On the Nexys Video, RayFlex's floating-point stages need a clock of at most
-33.3 MHz. Add a domain to `[clocks]` in `configs/system.toml` and name it for the
-device in `[socs.mcu]`, which leaves the cores and other peripherals at 100 MHz:
+The RayFlex component manifest caps the device clock at 33,333,334 Hz.
+For the Nexys Video, add a 25 MHz domain to `[clocks]` in `configs/system.toml`.
+Assign RayFlex to it in `[socs.mcu]` so the cores and other peripherals stay
+at 100 MHz:
 
 ```toml
 [clocks]
@@ -141,9 +143,9 @@ INVERSE and EXTENT.
 
 ### Records and results
 
-Align each array to 8 bytes. Every field is one 32-bit word. Records are read before
-earlier results are written, so keep the result array apart from the record array. Each
-array must fit in RAM without passing address `0xffffffff`.
+Align each array to 8 bytes. Keep the result array separate from all input
+arrays. Each array must fit in RAM without passing address `0xffffffff`.
+Every field is one 32-bit word.
 
 Every coordinate of the origin, the direction, the boxes and the triangles must be
 finite, and at least one direction component must be nonzero. An infinity or a NaN can
@@ -199,8 +201,8 @@ A valid start with COUNT zero sets DONE at once. Otherwise RayFlex presents the
 first read on its bus master port one RayFlex clock cycle after it accepts the
 CONTROL write.
 
-A record in full-result mode or a ray in batch mode finishes when its last
-result beat reaches RAM. Each completion advances SOURCE and DESTINATION by
+A result or hit mask is valid only after its last write beat succeeds.
+That completion advances SOURCE and DESTINATION by
 one input and one output and decrements COUNT. When COUNT reaches zero,
 ENABLE clears and DONE sets, with every result in RAM. A failed
 RAM access sets READ_ERROR or WRITE_ERROR and clears ENABLE; SOURCE, DESTINATION
@@ -221,7 +223,8 @@ and leaves all rays pending.
 Poll BUSY until it clears. A stop sets no flag and raises no interrupt unless
 the run completes or an access fails. Write ENABLE with the same TRIANGLE
 and BATCH settings to continue at the first unfinished record or ray.
-Restarting a batch reloads GEOMETRY.
+Restarting a batch reloads the geometry. Keep the geometry and all unfinished
+rays unchanged until the restarted batch finishes.
 
 The interrupt output is high while IRQ_ENABLE and IRQ_PENDING are both set. In
 `rayflex_irq_handler`, clear the flags through STATUS before returning
@@ -471,11 +474,7 @@ Expect `PASS rayflex_tb`, followed by a `PASS sim` line. The bench compares rand
 with a reference model and checks the registers, errors, stop, restart and reset. It also
 checks that the first read follows the start without a gap, that requests continue
 through slow writes and that queued results are written back to back after the last read.
-The batch case compares every mask bit with the full results and checks for
-one issue per RayFlex clock across eight rays over 256 records with one
-or ten clocks per beat. In `rayflex_tb.log` under the printed output directory,
-`busy_clocks` includes geometry loading and the last write. Divide `tests` by
-`busy_clocks` for the whole-run rate, or by `issue_clocks` for the rate from
-the first through the last issue.
+For batches, it compares every mask bit with the full results and checks that a
+record starts in every RayFlex clock across successive rays when the port keeps up.
 With [`GENERATE=0`](build-system.md#environment) and no earlier build of RayFlex, the command prints
 `SKIP rayflex_tb` instead.

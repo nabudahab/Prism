@@ -62,7 +62,8 @@
 //                               direction along AXES.Z.
 // 0x70    SHEAR_Z       RW      [31:0] VALUE, binary32: 1 / direction along AXES.Z.
 // 0x74    AXES          RW      [1:0] X, [3:2] Y, [5:4] Z: axis numbers, 0 for x to
-//                               2 for z. Z names the largest direction component.
+//                               2 for z. Z names the axis with the largest
+//                               absolute direction component.
 //
 // Records and results, as 32-bit words in address order:
 // Box record     min x, y, z, max x, y, z for box 0, then boxes 1, 2 and 3.
@@ -82,7 +83,7 @@
 // An error stops the engine with SOURCE, DESTINATION and COUNT naming the failed
 // record or ray. Every earlier result is written and no later one is. A write
 // failure can leave part of the current result in RAM.
-// A write merges each enabled byte; the effects of ENABLE, TRIANGLE, AXES,
+// A write merges each enabled byte; the effects of ENABLE, TRIANGLE, BATCH, AXES,
 // the W1C flags and IRQ_ENABLE need byte 0. An access that enables no bytes, spans
 // two words or addresses an offset outside the table completes with error and
 // has no effect.
