@@ -31,7 +31,7 @@ module prism_litedram (
     output wire          user_port_memory_ack,
     input  wire   [24:0] user_port_memory_adr,
     input  wire          user_port_memory_cyc,
-    output wire  [127:0] user_port_memory_dat_r,
+    output logic [127:0] user_port_memory_dat_r,
     input  wire  [127:0] user_port_memory_dat_w,
     output wire          user_port_memory_err,
     input  wire   [15:0] user_port_memory_sel,
@@ -43,6 +43,7 @@ module prism_litedram (
     logic calibrated;
     logic failed;
     logic pending;
+    logic accept;
     logic [127:0] storage[bit [24:0]];
 
     assign pll_locked = locked;
@@ -52,11 +53,15 @@ module prism_litedram (
     assign user_rst = rst || !locked;
     assign user_port_memory_ack = pending && user_port_memory_cyc;
     assign user_port_memory_err = 1'b0;
-    assign user_port_memory_dat_r = storage[user_port_memory_adr];
+
+    assign accept = !user_rst && calibrated && !failed && !pending &&
+        user_port_memory_cyc && user_port_memory_stb;
 
     always @(posedge clk) begin
-        pending <= !user_rst && calibrated && !failed && !pending &&
-            user_port_memory_cyc && user_port_memory_stb;
+        pending <= accept;
+        if (accept && !user_port_memory_we) begin
+            user_port_memory_dat_r <= storage[user_port_memory_adr];
+        end
         if (user_port_memory_ack && user_port_memory_we) begin
             for (int i = 0; i < 16; i++) begin
                 if (user_port_memory_sel[i]) begin
