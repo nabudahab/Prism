@@ -2916,8 +2916,10 @@ module execute
     fu_index_t cand0_unit;
     fu_index_t cand1_unit;
 
+    // MRET and a faulting C.ADDI4SPN occupy an integer pipeline for timing
+    // even though they leave its ALU idle. Route a paired ALU op past it.
     assign cand0_takes_int0 = !bank_uop[tail[0]].no_cost &&
-        (integer_kind(bank_uop[tail[0]].kind) || bank_uop[tail[0]].any_unit);
+        (bank_uop[tail[0]].fu_class == FU_INT || bank_uop[tail[0]].any_unit);
 
     always_comb begin
         logic [OUTCOMES-1:0] int0_free_full;
@@ -4146,12 +4148,14 @@ module execute
                 $fatal(1, "execute: a CSR micro-op without serialize_after has no path to its consumers");
             end
         end
-        if (n_rst && FAST_UNIT_MAP && issued[0] && query_writes[0] && query_rd[0] != '0 &&
+        // The shared scoreboard queries the arriving group even when an
+        // older buffered group issues. Check the writers selected for issue.
+        if (n_rst && FAST_UNIT_MAP && issued[0] && mark_writes[0] && mark_rd[0] != '0 &&
                 cand0_unit != sim_issue_unit[tail[0]]) begin
             $fatal(1, "execute: cand0_unit %0d disagrees with sim_issue_unit %0d",
                 cand0_unit, sim_issue_unit[tail[0]]);
         end
-        if (n_rst && FAST_UNIT_MAP && issued[1] && query_writes[1] && query_rd[1] != '0 &&
+        if (n_rst && FAST_UNIT_MAP && issued[1] && mark_writes[1] && mark_rd[1] != '0 &&
                 cand1_unit != sim_issue_unit[!tail[0]]) begin
             $fatal(1, "execute: cand1_unit %0d disagrees with sim_issue_unit %0d",
                 cand1_unit, sim_issue_unit[!tail[0]]);

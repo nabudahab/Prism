@@ -1,6 +1,8 @@
 // system case of execute_tb: directed programs through the bench's trap
 // handler (mtval, mcause, mepc + 4 for exceptions, MRET), each checked record
 // by record against the reference model.
+//   MRET pair: MRET takes an integer pipeline while the next ADDI issues
+//     to the other one. Only the return retires.
 //   exceptions: ECALL, EBREAK, an illegal CSR address, an illegal-instruction
 //     micro-op, a fetch fault (any_unit), a misaligned load and an
 //     out-of-range store, each between ALU micro-ops that must commit.
@@ -96,6 +98,18 @@ task automatic run_system();
     uop_t op;
     int latency; // of the D-cache
     int wrong_path; // micro-ops behind the branch of "interrupt at a redirect"
+
+    // With mepc at its reset value, the return redirects to address zero.
+    clear_program();
+    place(pc_at(0), mret());
+    place(pc_at(1), alu_ri(ALU_ADD, 1, 0, 32'd1));
+    start_program();
+    run_until('0, "MRET pair");
+    if (WIDTH == 2 && ISSUE_LIMIT == 2 && INT_UNITS >= 2 &&
+            (issue_cycle.exists(pc_at(1)) == 0 || issue_cycle[pc_at(0)] != issue_cycle[pc_at(1)])) begin
+        $error("execute_tb: MRET and the following ADDI must issue together");
+        errors++;
+    end
 
     ops = '{alu_ri(ALU_ADD, 1, 0, 32'd5), no_cost(KIND_ECALL), alu_ri(ALU_ADD, 2, 1, 32'd1),
         no_cost(KIND_EBREAK), alu_ri(ALU_ADD, 3, 2, 32'd1), csr(CSR_SET, 4, 12'h7FF, 0),
