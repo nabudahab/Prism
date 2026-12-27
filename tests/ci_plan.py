@@ -77,8 +77,10 @@ def partition(runs, records, shard):
     if count == 1:
         return runs
     groups = {}
+    timeouts = []
     for index, (manifest, bench, name) in enumerate(runs):
         case = records.get(manifest, {}).get((bench, name), {})
+        timeouts.append(case.get('timeout', 0))
         parameters = tuple(sorted(case.get('parameters', {}).items()))
         key = manifest, bench, case.get('case', name), parameters
         groups.setdefault(key, []).append(index)
@@ -88,16 +90,38 @@ def partition(runs, records, shard):
     loads = [0] * count
     builds = [0] * count
     manifests = {}
-    selected = set()
+    assignment = [None] * len(runs)
+    budgets = {}
+    singles = {}
     for key, indices in sorted(groups.items(), key=lambda item: -len(item[1])):
         same = manifests.setdefault(key[0], [0] * count)
         target = min(range(count), key=lambda i: (loads[i] + same[i], builds[i], same[i]))
         loads[target] += len(indices)
         builds[target] += 1
         same[target] += len(indices)
-        if target == first - 1:
-            selected.update(indices)
-    return [run for i, run in enumerate(runs) if i in selected]
+        budget = budgets.setdefault(key[0], [0] * count)
+        for index in indices:
+            assignment[index] = target
+            budget[target] += timeouts[index]
+        if len(indices) == 1:
+            singles.setdefault(key[0], []).append(indices[0])
+
+    # Explicit timeouts hint at long simulations. Moving a model can cost a
+    # cache miss, so exchange single-case models only when the receiving queue
+    # still has a smaller timeout sum after the move. Keep each manifest's
+    # queue lengths and shared models intact.
+    for manifest, indices in singles.items():
+        budget = budgets[manifest]
+        longest = max(indices, key=lambda i: timeouts[i])
+        duration = timeouts[longest]
+        if not duration:
+            continue
+        other = min(indices, key=lambda i: budget[assignment[i]])
+        source = assignment[longest]
+        target = assignment[other]
+        if not timeouts[other] and budget[target] + duration < budget[source] - duration:
+            assignment[longest], assignment[other] = target, source
+    return [run for run, target in zip(runs, assignment) if target == first - 1]
 
 
 def plan(upstream=None, shard=(1, 1)):

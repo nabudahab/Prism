@@ -55,6 +55,37 @@ class CIPlanTests(unittest.TestCase):
             self.assertLessEqual(len(shard), 5)
             self.assertLessEqual(sum(manifest == 'b' for manifest, _, _ in shard), 4)
 
+    def test_shards_spread_long_cases_without_splitting_models_or_growing_queues(self):
+        runs = [('soc', 'bench', name) for name in ('first', 'second', 'a', 'b', 'long', 'c')]
+        records = {'soc': {
+            ('bench', 'first'): {'case': 'shared', 'timeout': 1200},
+            ('bench', 'second'): {'case': 'shared', 'timeout': 1200},
+            ('bench', 'long'): {'timeout': 900},
+        }}
+        shards = [ci_plan.partition(runs, records, (i, 2)) for i in (1, 2)]
+        self.assertCountEqual(sum(shards, []), runs)
+        for shard in shards:
+            self.assertEqual(len(shard), 3)
+            self.assertEqual(shard, [run for run in runs if run in shard])
+            self.assertEqual(runs[0] in shard, runs[1] in shard)
+            self.assertNotEqual(runs[0] in shard, runs[4] in shard)
+
+    def test_single_case_move_requires_a_lighter_destination_after_the_move(self):
+        runs = [('soc', 'bench', name) for name in ('first', 'second', 'a', 'b', 'long', 'c')]
+        records = {'soc': {('bench', name): {'case': 'shared', 'timeout': 450}
+                           for name in ('first', 'second')}}
+        original = ci_plan.partition(runs, records, (1, 2))
+        records['soc']['bench', 'long'] = {'timeout': 900}
+        self.assertEqual(ci_plan.partition(runs, records, (1, 2)), original)
+
+    def test_shared_model_timeouts_alone_do_not_move_independent_cases(self):
+        runs = [('soc', 'bench', name) for name in ('first', 'second', 'a', 'b', 'c', 'd')]
+        records = {'soc': {('bench', name): {'case': 'shared'} for name in ('first', 'second')}}
+        original = ci_plan.partition(runs, records, (1, 2))
+        for case in records['soc'].values():
+            case['timeout'] = 600
+        self.assertEqual(ci_plan.partition(runs, records, (1, 2)), original)
+
     def test_each_case_reruns_only_for_a_part_it_has_not_run_with(self):
         parts = {('a', 'smoke'): set(), ('a', 'core'): {'tile one'}, ('a', 'serial'): {'uart'},
                  ('b', 'smoke'): set(), ('b', 'core'): {'tile one'}, ('b', 'serial'): set(),
