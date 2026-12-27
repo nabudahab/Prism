@@ -193,6 +193,16 @@ jobs:
             ccache-${{ matrix.group }}-
             ccache-components-
 
+      - name: Cache C++ objects for framework tests that invoke Verilator directly
+        if: matrix.group == 'python' || matrix.group == 'rtl'
+        run: |
+          python3 - <<'PYTHON' >> "$GITHUB_ENV"
+          from scripts.build.artifacts import verilator_environment
+          environment = verilator_environment()
+          for key in ('OBJCACHE', 'CCACHE_PCH_EXTSUM', 'CCACHE_SLOPPINESS'):
+              print(f'{key}={environment[key]}')
+          PYTHON
+
       # Steps that run several commands at once give each a verification store,
       # because commands that share a store wait for each other. SLOT numbers the
       # concurrent commands, and each prints its log when it finishes.
