@@ -8,6 +8,7 @@ selected RAM base. Preparation writes program.elf, program.bin and image.hex
 with installed-RAM padding.
 Rejects a wrong entry address, an image larger than RAM and any mismatch."""
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -255,6 +256,33 @@ def software_interrupt_registers(layout):
     return None
 
 
+def reference_adapter(spike_root, spike_lib):
+    """CI workers share the adapter checked by the job's Spike preflight."""
+    fingerprint = reference_fingerprint(spike_root, spike_lib)
+    if shared := os.environ.get('PRISM_CI_SPIKE'):
+        tools = Path(shared) / fingerprint
+        tools.mkdir(parents=True, exist_ok=True)
+    else:
+        tools = store().cache('spike-reference-' + fingerprint[:16])
+    spike_source = ROOT / "verification/spike_reference.cpp"
+    reference = tools / "spike_reference"
+    identity = tools / 'inputs.sha256'
+    with (tools / '.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if reference.exists() and identity.exists() and identity.read_text().strip() == fingerprint:
+            return reference
+        identity.unlink(missing_ok=True)
+        execute([os.environ.get("CXX", "g++"), "-std=c++20", "-O2", spike_source,
+                 "-I", spike_root, "-I", spike_root / "build", "-I", spike_root / "riscv",
+                 "-I", spike_root / "fesvr", "-L", spike_lib,
+                 f"-Wl,-rpath,{spike_lib}", "-lriscv", "-lfesvr", "-lsoftfloat",
+                 "-ldisasm", "-lpthread", "-ldl", "-o", reference], tools / "spike_build.log")
+        if reference_fingerprint(spike_root, spike_lib) != fingerprint:
+            raise RuntimeError('Spike adapter inputs changed while compiling; rerun verification')
+        identity.write_text(fingerprint + '\n')
+    return reference
+
+
 def reference_command(work, max_instructions=10000, isa=None, trace='{trace}', *,
                       layout=None, harts=None, rtl_input=False, boot=None):
     """Write the final-RAM mask and return the spike_reference argv.
@@ -286,21 +314,7 @@ def reference_command(work, max_instructions=10000, isa=None, trace='{trace}', *
                            "(docs/verification.md)")
     spike_root = Path(os.environ["SPIKE_ROOT"]).resolve()
     spike_lib = Path(os.environ["SPIKE_LIB"]).resolve()
-    fingerprint = reference_fingerprint(spike_root, spike_lib)
-    tools = store().cache('spike-reference-' + fingerprint[:16])
-    spike_source = ROOT / "verification/spike_reference.cpp"
-    reference = tools / "spike_reference"
-    identity = tools / 'inputs.sha256'
-    if not reference.exists() or not identity.exists() or identity.read_text().strip() != fingerprint:
-        identity.unlink(missing_ok=True)
-        execute([os.environ.get("CXX", "g++"), "-std=c++20", "-O2", spike_source,
-                 "-I", spike_root, "-I", spike_root / "build", "-I", spike_root / "riscv",
-                 "-I", spike_root / "fesvr", "-L", spike_lib,
-                 f"-Wl,-rpath,{spike_lib}", "-lriscv", "-lfesvr", "-lsoftfloat",
-                 "-ldisasm", "-lpthread", "-ldl", "-o", reference], tools / "spike_build.log")
-        if reference_fingerprint(spike_root, spike_lib) != fingerprint:
-            raise RuntimeError('Spike adapter inputs changed while compiling; rerun verification')
-        identity.write_text(fingerprint + '\n')
+    reference = reference_adapter(spike_root, spike_lib)
     # The positional 1 enables terminal WFI with interrupts masked.
     command = [reference, work / "program.bin", trace, work / "spike.hex", max_instructions,
                ram_bytes, isa, entry, 1, harts]

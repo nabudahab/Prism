@@ -307,6 +307,7 @@ jobs:
           echo "key=spike-$SPIKE_REVISION-${digest%% *}" >> "$GITHUB_OUTPUT"
           echo "SPIKE_ROOT=$RUNNER_TEMP/spike" >> "$GITHUB_ENV"
           echo "SPIKE_LIB=$RUNNER_TEMP/spike/install/lib" >> "$GITHUB_ENV"
+          echo "PRISM_CI_SPIKE=$RUNNER_TEMP/spike-adapters" >> "$GITHUB_ENV"
 
       # The reference adapter reads headers from several source directories and
       # the build directory. The restore and save paths must match.

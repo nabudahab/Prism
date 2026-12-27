@@ -110,6 +110,25 @@ class ProgramInputTests(unittest.TestCase):
             with patch.dict('os.environ', {'CXX': 'different-host-compiler'}):
                 self.assertNotEqual(third, reference_fingerprint(includes, libraries))
 
+    def test_ci_workers_reuse_only_the_matching_spike_adapter(self):
+        def compile_adapter(command, log):
+            Path(command[-1]).touch()
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.dict(os.environ, PRISM_CI_SPIKE=str(root / 'shared')), \
+                    patch.object(program_io, 'execute', side_effect=compile_adapter) as build:
+                header = root / 'adapter.h'
+                header.write_text('typedef int word;')
+                with patch.dict(os.environ, PRISM_VERIFY_ROOT=str(root / 'one')):
+                    first = program_io.reference_adapter(root, root)
+                with patch.dict(os.environ, PRISM_VERIFY_ROOT=str(root / 'two')):
+                    self.assertEqual(first, program_io.reference_adapter(root, root))
+                    self.assertEqual(build.call_count, 1)
+                    header.write_text('typedef long word;')
+                    self.assertNotEqual(first, program_io.reference_adapter(root, root))
+                    self.assertEqual(build.call_count, 2)
+
     @unittest.skipUnless(shutil.which(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'),
                          'RISC-V GCC unavailable')
     def test_assembly_uses_the_selected_ram_origin_and_capacity(self):
