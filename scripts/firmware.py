@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.build import isa
 from scripts.build.layout import Layout
 from scripts.build.software import boot_service, runtime_profile, validate_compiler
+from scripts.build_image import format_words
 from scripts.compile_commands import entries, publish, write_database
 from scripts.uart_upload import BOOT_SERVICE_BAUD as LOADER_BAUD
 
@@ -51,10 +52,7 @@ def loader_defines(clock_hz, peripheral_hz, baud=LOADER_BAUD, timeout_ms=LOADER_
 def word_image(data, capacity, fill_word):
     if not 0 < len(data) <= capacity:
         raise ValueError(f'ROM image must contain 1..{capacity} bytes')
-    data += b'\0' * (-len(data) % 4)
-    words = [int.from_bytes(data[i:i + 4], 'little') for i in range(0, len(data), 4)]
-    words.extend([fill_word] * (capacity // 4 - len(words)))
-    return ''.join(f'{word:08x}\n' for word in words)
+    return format_words(data, capacity, fill_word)
 
 
 def build(kind, output, source=None, *, clock_hz=None, peripheral_hz=None, baud=LOADER_BAUD,

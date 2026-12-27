@@ -9,6 +9,7 @@ a wrong ELF format or entry before writing the image."""
 import argparse
 import os
 from pathlib import Path
+import struct
 import subprocess
 import shutil
 import tempfile
@@ -26,11 +27,15 @@ def word_image(binary, capacity, fill_word):
         raise ValueError("The program has no loadable bytes")
     if len(binary) > capacity:
         raise ValueError(f"Image needs {len(binary)} bytes; capacity is {capacity}")
-    # Pad the final word so trailing data bytes survive the word-oriented output.
+    return format_words(binary, capacity, fill_word)
+
+
+def format_words(binary, capacity, fill_word):
+    """Format a validated image in little-endian words for $readmemh."""
+    # Pad a partial payload word with zero bytes before filling unused words.
     binary += b"\0" * (-len(binary) % 4)
-    words = [int.from_bytes(binary[i:i + 4], "little") for i in range(0, len(binary), 4)]
-    words.extend([fill_word] * (capacity // 4 - len(words)))
-    return "".join(f"{word:08x}\n" for word in words)
+    payload = "".join(f"{word:08x}\n" for (word,) in struct.iter_unpack("<I", binary))
+    return payload + f"{fill_word:08x}\n" * ((capacity - len(binary)) // 4)
 
 
 def build(source, output, region, defines=(), gcc=None, objcopy=None, march=None, *,

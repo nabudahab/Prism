@@ -42,6 +42,15 @@ class BuildImageTests(unittest.TestCase):
             self.assertEqual(module['word_image'](b'\x13\x00\x00\x00', 8, 0),
                              '00000013\n00000000\n')
 
+    def test_partial_word_uses_zero_bytes_before_the_fill_words(self):
+        from scripts import build_image, firmware
+
+        for formatter in (build_image.word_image, firmware.word_image):
+            with self.subTest(formatter=formatter):
+                self.assertEqual(formatter(bytes.fromhex('0123456789ab'), 16, 0x13),
+                                 '67452301\n0000ab89\n00000013\n00000013\n')
+                self.assertEqual(formatter(bytes.fromhex('01234567'), 4, 0x13), '67452301\n')
+
     def invoke(self, source_text, region, output_text=None, *, march='rv32i'):
         with tempfile.TemporaryDirectory(prefix="riscy-image-test-") as folder:
             source, output = Path(folder) / "input.S", Path(folder) / "output.mem"

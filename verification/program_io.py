@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from scripts.build.artifacts import execute, store, tool_identity, reset_case
 from scripts.build.layout import Layout
+from scripts.build_image import format_words
 from scripts.compile_commands import entries, publish, write_database
 from scripts.build import isa
 
@@ -171,9 +172,7 @@ def prepare_program(program, work, *, fixture_isa=None, application=False,
     if len(image) > ram_bytes:
         raise RuntimeError(f"Program exceeds {ram_bytes} bytes of RAM")
     # Zero-fill BSS and the rest of installed RAM for identical initial memory.
-    image = image.ljust(ram_bytes, b"\0")
-    (work / "image.hex").write_text("".join(
-        f"{int.from_bytes(image[i:i + 4], 'little'):08x}\n" for i in range(0, ram_bytes, 4)))
+    (work / "image.hex").write_text(format_words(image, ram_bytes, 0))
 
 
 def reference_fingerprint(spike_root, spike_lib):
