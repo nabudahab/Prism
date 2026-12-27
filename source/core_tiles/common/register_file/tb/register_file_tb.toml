@@ -1,0 +1,5 @@
+source = "register_file_tb.sv"
+
+# The trials elaborate many register files, which take longer to optimize than to simulate.
+[runner]
+optimize = false

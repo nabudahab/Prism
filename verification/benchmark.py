@@ -94,7 +94,7 @@ def build_model(output, *, profile=False, cache_opt=False):
                 str(verilator_jobs()),
                 "--output-split-cfuncs",
                 "2000",  # split model functions around 2,000 statements
-                *compiler_flags(opt_fast="-O1"),
+                *compiler_flags(),
                 *LAYOUT.verilator_flags(),
                 *probe_flags,
                 "--top-module",

@@ -446,7 +446,7 @@ data_cache = false
                     self.assertEqual(compiler.call_args.kwargs, {'timeout': 1800})
                     self.assertEqual(execute.call_args.args, ([models[-1] / 'simulate', '+FINISH_ON_WFI'],
                                                               output / 'test.log'))
-                self.assertIn('OPT_FAST=-Os', command)
+                self.assertIn('OPT_FAST=-O1', command)
                 bench.runner['optimize'] = False
                 component_tests.run_tile_default(bench, layout, root / 'third', None, {})
                 self.assertIn('OPT_FAST=-O0', compiler.call_args.args[0])

@@ -176,18 +176,18 @@ for name in ('.deps', 'obj_dir'):
             subprocess.run([binary], check=True)
             self.assertFalse(list((budget.root / 'blobs').iterdir()))
 
-    def test_compiler_flags_default_to_size_optimization_and_honor_overrides(self):
+    def test_compiler_flags_default_to_light_optimization_and_honor_overrides(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(artifacts.compiler_flags(), [
                 '-MAKEFLAGS', 'CXX=g++', '-MAKEFLAGS', 'LINK=g++',
-                '-MAKEFLAGS', 'OPT_FAST=-Os', '-MAKEFLAGS', 'OPT_SLOW=-O0',
+                '-MAKEFLAGS', 'OPT_FAST=-O1', '-MAKEFLAGS', 'OPT_SLOW=-O0',
             ])
-            self.assertIn('OPT_FAST=-O1', artifacts.compiler_flags(opt_fast='-O1'))
+            self.assertIn('OPT_FAST=-O0', artifacts.compiler_flags(opt_fast='-O0'))
             with patch.dict(os.environ, OPT_FAST='-O3', OPT_SLOW=''):
                 flags = artifacts.compiler_flags()
                 self.assertIn('OPT_FAST=-O3', flags)
                 self.assertIn('OPT_SLOW=', flags)
-                self.assertNotIn('OPT_FAST=-Os', flags)
+                self.assertNotIn('OPT_FAST=-O1', flags)
             with patch.dict(os.environ, MAKEFLAGS='-- OPT_FAST=-O0 OPT_SLOW=-O2'):
                 flags = artifacts.compiler_flags()
                 self.assertEqual(flags, ['-MAKEFLAGS', 'CXX=g++', '-MAKEFLAGS', 'LINK=g++'])

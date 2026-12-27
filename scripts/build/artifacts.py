@@ -844,7 +844,7 @@ def compile_model(command, log, *, inputs=(), timeout=900):
 MODEL_WARNINGS = ('-Wno-fatal', '-Werror-USERERROR')
 
 
-def compiler_flags(opt_fast='-Os', opt_slow='-O0'):
+def compiler_flags(opt_fast='-O1', opt_slow='-O0'):
     """Pass the compiler and optimization macros through the generated makefile.
 
     Verilator compiles start-up code, which runs once, with OPT_SLOW and the

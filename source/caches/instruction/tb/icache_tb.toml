@@ -1,0 +1,5 @@
+source = "icache_tb.sv"
+
+# The trials elaborate many caches, which take longer to optimize than to simulate.
+[runner]
+optimize = false
