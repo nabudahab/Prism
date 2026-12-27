@@ -344,6 +344,7 @@ jobs:
         id: spike
         if: startsWith(matrix.group, 'core-tiles-') || matrix.group == 'components' || matrix.group == 'reference' || startsWith(matrix.group, 'integration-') || startsWith(matrix.group, 'upstream-')
         run: |
+          ccache --print-stats > "$RUNNER_TEMP/initial-ccache-stats"
           echo "PRISM_CI_SPIKE=$RUNNER_TEMP/spike-adapters" >> "$GITHUB_ENV"
           {
             echo "${ImageOS:?} ${RUNNER_TEMP:?}"
@@ -622,9 +623,11 @@ jobs:
         run: |
           ccache --show-stats
           df -B1 --output=avail,target "$GITHUB_WORKSPACE"
-          if test -n "${PRISM_CI_MODELS:-}" && test -d "$CCACHE_DIR"; then
-            changed=$(find "$CCACHE_DIR" -type f -newer "$RUNNER_TEMP/in-slot" -print -quit)
-            if test -z "$changed"; then
+          # Cache hits update file times even when the job adds no objects.
+          if [[ -n ${PRISM_CI_MODELS:-} && -f $RUNNER_TEMP/initial-ccache-stats ]]; then
+            writes=$(ccache --print-stats | awk '$1 == "local_storage_write" {print $2}')
+            before=$(awk '$1 == "local_storage_write" {print $2}' "$RUNNER_TEMP/initial-ccache-stats")
+            if [[ -n $writes && $writes == "$before" ]]; then
               echo "unchanged=true" >> "$GITHUB_OUTPUT"
             fi
           fi

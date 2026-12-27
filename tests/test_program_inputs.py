@@ -116,7 +116,7 @@ class ProgramInputTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            with patch.dict(os.environ, PRISM_CI_SPIKE=str(root / 'shared')), \
+            with patch.dict(os.environ, PRISM_CI_SPIKE=str(root / 'shared'), CCACHE_DIR=''), \
                     patch.object(program_io, 'execute', side_effect=compile_adapter) as build:
                 header = root / 'adapter.h'
                 header.write_text('typedef int word;')
@@ -128,6 +128,21 @@ class ProgramInputTests(unittest.TestCase):
                     header.write_text('typedef long word;')
                     self.assertNotEqual(first, program_io.reference_adapter(root, root))
                     self.assertEqual(build.call_count, 2)
+
+    def test_ci_links_cached_adapter_against_each_jobs_libraries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = dict(PRISM_CI_SPIKE=str(root / 'shared'), CCACHE_DIR=str(root / 'cache'))
+            with patch.dict(os.environ, env), \
+                    patch.object(program_io.shutil, 'which', return_value=__file__), \
+                    patch.object(program_io, 'execute') as build:
+                program_io.reference_adapter(root, root / 'lib')
+                compile_call, link = build.call_args_list
+                self.assertEqual(compile_call.args[0][0], 'ccache')
+                self.assertEqual(compile_call.kwargs['env']['CCACHE_NODIRECT'], '1')
+                self.assertIn(compile_call.args[0][-1], link.args[0])
+                self.assertIn(root / 'lib', link.args[0])
+                self.assertIn('-lriscv', link.args[0])
 
     @unittest.skipUnless(shutil.which(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'),
                          'RISC-V GCC unavailable')

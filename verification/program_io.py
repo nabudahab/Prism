@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -271,9 +272,16 @@ def reference_adapter(spike_root, spike_lib):
         if reference.exists() and identity.exists() and identity.read_text().strip() == fingerprint:
             return reference
         identity.unlink(missing_ok=True)
-        execute([os.environ.get("CXX", "g++"), "-std=c++20", "-O2", spike_source,
-                 "-I", spike_root, "-I", spike_root / "build", "-I", spike_root / "riscv",
-                 "-I", spike_root / "fesvr", "-L", spike_lib,
+        compiler = [os.environ.get("CXX", "g++"), "-std=c++20", "-O2"]
+        inputs = [spike_source, "-I", spike_root, "-I", spike_root / "build",
+                  "-I", spike_root / "riscv", "-I", spike_root / "fesvr"]
+        if shared and os.environ.get('CCACHE_DIR') and shutil.which('ccache'):
+            # Preprocess on each runner so a header earlier on the search path takes effect.
+            obj = tools / "spike_reference.o"
+            execute(["ccache", *compiler, "-c", *inputs, "-o", obj], tools / "spike_compile.log",
+                    env=dict(os.environ, CCACHE_NODIRECT="1"))
+            inputs = [obj]
+        execute([*compiler, *inputs, "-L", spike_lib,
                  f"-Wl,-rpath,{spike_lib}", "-lriscv", "-lfesvr", "-lsoftfloat",
                  "-ldisasm", "-lpthread", "-ldl", "-o", reference], tools / "spike_build.log")
         if reference_fingerprint(spike_root, spike_lib) != fingerprint:
