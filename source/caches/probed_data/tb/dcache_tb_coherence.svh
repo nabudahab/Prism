@@ -883,6 +883,8 @@
             end
         end
 
+        // This scan covers every frame on every clock, so it formats a message only
+        // for a failed check. An unknown comparison fails too.
         always @(negedge clk) begin
             #2;
             if (n_rst) begin
@@ -894,19 +896,22 @@
                             line = {frame_tag[tile][set_index][way], DIDX_W'(set_index), 4'b0};
                             state_value = frame_state[tile][set_index][way];
                             if (cache_protocol[tile] == MSI) begin
-                                check(state_value != EXCLUSIVE, $sformatf("MSI tile=%0d holds EXCLUSIVE", tile));
+                                if ((state_value != EXCLUSIVE) !== 1'b1) begin
+                                    check(0, $sformatf("MSI tile=%0d holds EXCLUSIVE", tile));
+                                end
                             end
                             if (state_value inside {EXCLUSIVE, MODIFIED}) begin
                                 for (int peer = 0; peer < num_tiles; peer++) begin
-                                    if (peer != tile) begin
-                                        check(resident_state(peer, line) == INVALID,
+                                    if (peer != tile && (resident_state(peer, line) == INVALID) !== 1'b1) begin
+                                        check(0,
                                             $sformatf("sole ownership line=%08x tile=%0d state=%s peer=%0d holds=%s",
                                                 line, tile, state_value.name(), peer, $sformatf("%0d", resident_state(peer, line))));
                                     end
                                 end
                             end
-                            if (state_value inside {SHARED, EXCLUSIVE} && !partial_fill[tile][set_index][way]) begin
-                                check(frame_data[tile][set_index][way] === golden_line(line),
+                            if (state_value inside {SHARED, EXCLUSIVE} && !partial_fill[tile][set_index][way] &&
+                                    frame_data[tile][set_index][way] !== golden_line(line)) begin
+                                check(0,
                                     $sformatf("stale clean line=%08x tile=%0d state=%s data=%032x golden=%032x",
                                         line, tile, state_value.name(), frame_data[tile][set_index][way], golden_line(line)));
                             end
