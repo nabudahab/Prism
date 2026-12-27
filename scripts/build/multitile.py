@@ -7,7 +7,8 @@ Layout below tiles/<slot>. Verilator preprocesses the slot's Prism tile sources
 and prefixes their module names. Boundary interfaces and identical packages
 and interfaces stay shared; a package or tile-internal interface that differs
 between slots, such as each data cache's dcache_uarch_pkg or each core's CSR
-interface, also takes the slot prefix. Slots with the same upstream [vendor]
+interface, also takes the slot prefix, as does every package or interface that
+names it. Slots with the same upstream [vendor]
 tree share one copy: the first tree compiles unmodified, and vendor.py renames
 the design units of each other tree.
 Slot order assigns the fabric port, the coherent bus port and mhartid.
@@ -34,8 +35,8 @@ def module_sources(text, prefix, shared_types=None, boundary=BOUNDARY_INTERFACES
     shared_types records the first call's stripped
     token signatures. A later call strips the units that match them. A package,
     or an interface outside boundary, that differs or is absent there stays in
-    this text under the prefix, with its references; a boundary interface that
-    differs raises ValueError.
+    this text under the prefix, with its references, and so does one that names
+    it. A boundary interface that differs or names such a unit raises ValueError.
     """
     clean = TOKEN.sub(lambda m: ' ' * len(m[0]) if m[0].startswith(('//', '/*', '"')) else m[0], text)
     spans = []
@@ -58,10 +59,16 @@ def module_sources(text, prefix, shared_types=None, boundary=BOUNDARY_INTERFACES
             if kind != 'package' and name in boundary:
                 raise ValueError(f'Tile-array slots require identical shared {kind} {name} definitions')
             private[name] = prefix + name
-        for (kind, name), signature in signatures.items():
-            used = sorted(private.keys() & set(signature)) if name not in private else []
-            if used:
-                raise ValueError(f'Shared {kind} {name} uses package {used[0]}, which differs between tile-array slots')
+        # A package or interface that names a private one needs its own copy too.
+        pending = True
+        while pending:
+            pending = [(kind, name) for (kind, name), signature in signatures.items()
+                       if name not in private and private.keys() & set(signature)]
+            for kind, name in pending:
+                if kind != 'package' and name in boundary:
+                    used = sorted(private.keys() & set(signatures[kind, name]))[0]
+                    raise ValueError(f'Shared {kind} {name} uses {used}, which differs between tile-array slots')
+                private[name] = prefix + name
     elif shared_types is not None:
         shared_types.update(signatures)
     for name, start, end in reversed(spans):

@@ -533,8 +533,14 @@ endmodule
         module_sources(text, 'first_', shared)
         anchor = 'logic alu;'
         self.assertEqual(text.count(anchor), 1)
-        with self.assertRaisesRegex(ValueError, 'uses package shared, which differs'):
-            module_sources(text.replace(anchor, 'logic [1:0] alu;'), 'second_', shared)
+        # The unchanged interface names the changed package, so both take the prefix.
+        changed = text.replace(anchor, 'logic [1:0] alu;')
+        private, _ = module_sources(changed, 'second_', shared)
+        self.assertIn('package second_shared;', private)
+        self.assertIn('interface second_control_if; second_shared::packet control;', private)
+        self.assertIn('second_control_if control_port()', private)
+        with self.assertRaisesRegex(ValueError, 'interface control_if uses shared, which differs'):
+            module_sources(changed, 'second_', shared, ('control_if',))
         interface = 'shared::packet control;'
         self.assertEqual(text.count(interface), 1)
         private, _ = module_sources(text.replace(interface, 'logic control;'), 'third_', shared)
