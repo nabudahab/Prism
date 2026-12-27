@@ -3,8 +3,7 @@
 `include "execute_pkg.vh"
 
 // div_unit in 34 trials, one DUT each. Trials 0-31 take BITS = 1 to 32
-// quotient bits per cycle, so the firing cycle and the last iteration find
-// every number of bits a legal set can leave them, with the shortest legal
+// across the Goldschmidt and radix-4 SRT paths, with the shortest legal
 // OP_LAT (ITERATIONS + 1 + max(SRC_LAT, 1), ITERATIONS = ceil(32 / BITS));
 // SRC_LAT runs over 0 to 4 and BYPASS alternates. Trial 4 is the default set
 // (5, 9, 0, 1). Trials 32 and 33 are BITS 5 with OP_LAT 18 and 34, whose
@@ -13,10 +12,9 @@
 // of every width and either sign and on corner operands (0, -1, 0x80000000,
 // 0x7FFFFFFF, small, equal pairs), so division by zero and the signed overflow
 // case occur. One pair in 12 is a signed division by -(2**FIRST - 1) or
-// -(2**FIRST): the last negative divisor that fits in the FIRST dividend bits
-// the firing cycle consumes, and the first that does not. Another one in 12
-// has a quotient of 12 or more ones, so that consecutive iterations find their
-// largest digits. Each source operand is either ready at push or waits on a
+// -(2**FIRST), sampling adjacent magnitudes at a power of two. Another one in 12
+// targets a quotient of 12 or more consecutive ones.
+// Each source operand is either ready at push or waits on a
 // producer tag that a bus carries 1-4, or one time in four up to ITERATIONS +
 // 4, cycles after the push: the load bus (load_result and
 // buses[FU_MEM_INDEX], one delivery per cycle) or another unit's bus. The
@@ -56,8 +54,7 @@ module div_unit_tb;
         return (32 + trial_bits(trial) - 1) / trial_bits(trial);
     endfunction
 
-    // Dividend bits the firing cycle consumes: what the full iterations leave,
-    // at most four.
+    // Vary the small-divisor boundary with BITS, up to a magnitude of 16.
     function automatic int trial_first(input int trial);
         int left;
         left = 32 - (trial_iterations(trial) - 1) * trial_bits(trial);

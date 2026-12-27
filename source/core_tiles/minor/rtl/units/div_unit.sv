@@ -14,15 +14,11 @@
 // cycle load_result carries the last missing one).
 //
 // With ITERATIONS = ceil(32 / BITS) >= 7 (including the default BITS = 5), the
-// divider runs a 7-cycle Goldschmidt reciprocal pipeline using a 256x11
-// initial LUT and a shared 35x34 multiplier split into four 18x17 DSP blocks:
-//   cycle 1: abs, clz, divisor normalization, initial 11-bit reciprocal F0
-//   cycle 2: D1 = (norm_d * F0) >> 8
-//   cycle 3: D2 = (D1 * F1) >> 17, R2 = (F0 * F1) >> 1
-//   cycle 4: R3 = (R2 * F2) >> 26  (35-bit reciprocal, error < 2^-33)
-//   cycle 5: q_est = ((R3 * dividend_mag) >> (65 - shift)) clamped to 32 bits
-//   cycle 6: prod = q_est * divisor_mag (33-bit exact product)
-//   cycle 7: exact +-1 quotient/remainder correction and result sign on result
+// divider interpolates an 18-bit reciprocal from 256 linear segments and
+// scales both operands in parallel. One Goldschmidt step estimates the
+// quotient. The exact product of that estimate and the divisor determines
+// the final correction by at most one. The divider registers the signed
+// result six cycles after firing and holds it until the result cycle.
 // With ITERATIONS < 7, minimal-redundant carry-save radix-4 SRT computes the
 // 16 radix-4 digits across the available cycles.
 //

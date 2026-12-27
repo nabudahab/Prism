@@ -227,9 +227,8 @@ package core_uarch_pkg;
     localparam int INT_STAGES = INT_OP_LAT - (INT_SRC_LAT > 1 ? INT_SRC_LAT : 1);
     localparam int MUL_STAGES = MUL_OP_LAT - (MUL_SRC_LAT > 1 ? MUL_SRC_LAT : 1);
     localparam int DIV_STAGES = DIV_OP_LAT - (DIV_SRC_LAT > 1 ? DIV_SRC_LAT : 1);
-    // Divider cycles: the firing cycle, which registers the operand magnitudes
-    // and the first quotient bits, and one iteration per DIV_BITS quotient
-    // bits. The last iteration also applies the signs.
+    // Both divider algorithms use this schedule, including the firing cycle.
+    // div_unit selects Goldschmidt or radix-4 SRT by the available cycles.
     localparam int DIV_CYCLES = (32 + DIV_BITS - 1) / DIV_BITS + 1;
 
     // The largest latency and input buffer execute accepts, and the largest
