@@ -239,7 +239,7 @@ support for those crossings, and at most four harts.
 | `dma_application` | [DMA](dma.md#test-it) over dirty and cached lines, a REPEAT pass and UART-paced output | Boot service, UART, controller, DMA, UART TX request route |
 | `code_visibility` | Uploaded code visible to fetch | Boot service, UART, controller |
 | `rv32e_runtime` | E runtime startup and interrupts | One hart with E; boot service, timer, GPIO, UART, controller |
-| `cache_fixtures/<program>` | `cache_smoke`, `dirty_eviction`, `final_set_flush` and `subword_eviction` in cacheable RAM, against Spike | One hart with retirement records |
+| `cache_fixtures/<program>` | Cacheable RAM against Spike | One hart with retirement records. Minimum RAM includes alignment padding for any supported base. `cache_smoke` needs 1032 bytes, `dirty_eviction` 1288, `final_set_flush` 1264 and `subword_eviction` 4488 |
 | `unchecked_memory` | `mcycle` replay and the final-RAM mask for `.unchecked` | One hart with Zicsr and retirement records |
 | `trap_replay` | ECALL and software-interrupt entry, cycle reads and MMIO against Spike | One hart with I, Zicsr and retirement records; controller |
 | `interrupt_schedule_lat<2,7>_seed<1,17,103>`, `interrupt_schedule_tile_clocks` | [Seeded interrupt entry and return](verification.md#check-scheduled-machine-interrupts), exactly-once service and priority | One hart with I, Zicsr and retirement records; GPIO A and B with interrupts, timer interrupt, controller, at least 2 KiB of RAM |

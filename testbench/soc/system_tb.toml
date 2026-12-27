@@ -1011,19 +1011,23 @@ source = "../../verification/programs/multihart_memory.c"
 
 [[cases]]
 name = "cache_fixtures"
+# Allow 120 bytes to reach a 128-byte boundary from any eight-byte-aligned RAM base.
+# subword_eviction reads through the third line at offset 4096 + padding + 256.
+matrix = { fixture = [
+    { program = "cache_smoke", bytes = 1032 },
+    { program = "dirty_eviction", bytes = 1288 },
+    { program = "final_set_flush", bytes = 1264 },
+    { program = "subword_eviction", bytes = 4488 },
+] }
 covers = ["tile", "ram"]
 case = "program"
 [cases.when]
 max_harts = 1
+min_ram_bytes = "<fixture.bytes>"
 retirement_stream = true
 [[cases.programs]]
 name = "app"
-sources = [
-    "verification/programs/hart_tile/cache_smoke.asm",
-    "verification/programs/hart_tile/dirty_eviction.asm",
-    "verification/programs/hart_tile/final_set_flush.asm",
-    "verification/programs/hart_tile/subword_eviction.asm",
-]
+sources = ["verification/programs/hart_tile/<fixture.program>.asm"]
 
 [[cases]]
 name = "store_queue"
