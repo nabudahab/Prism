@@ -36,17 +36,17 @@ module nexys_video_litedram (
     wire user_rst;
     wire cycle;
     wire write;
-    wire [25:0] address;
-    wire [7:0] lanes;
-    wire [63:0] data;
+    wire [24:0] address;
+    wire [15:0] lanes;
+    wire [127:0] data;
     wire ack;
     wire error;
-    wire [63:0] result;
+    wire [127:0] result;
 
     assign mem_ready = locked && !user_rst && init_done && !init_error;
 
     litedram_port port (
-        .clk(mem_clk), .controller_n_rst(!user_rst), .mem_n_rst, .mem_valid,
+        .clk(mem_clk), .controller_n_rst(!user_rst), .mem_n_rst, .mem_valid(mem_valid && mem_ready),
         .mem_write, .mem_address, .mem_byte_enable, .mem_write_data,
         .mem_complete, .mem_error, .mem_read_data,
         .cycle, .write, .address, .lanes, .data, .ack, .error, .result

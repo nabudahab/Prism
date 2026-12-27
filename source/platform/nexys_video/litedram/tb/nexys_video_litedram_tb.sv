@@ -1,4 +1,4 @@
-// Checks the board wrapper's calibration gate and 64-bit user port using a
+// Checks the board wrapper's calibration gate and 128-bit user port using a
 // Wishbone memory model in place of the generated core. PHY training and pad
 // timing require the FPGA. Warm reset preserves calibration and written data.
 // Run: make sim source/platform/nexys_video/litedram/tb/simulation.toml
@@ -62,8 +62,14 @@ module nexys_video_litedram_tb;
         assert (!mem_ready) else $fatal(1, "ready without lock");
         dut.core.calibrated = 0;
         dut.core.locked = 1;
-        #1;
-        assert (!mem_ready) else $fatal(1, "ready before calibration");
+        mem_n_rst = 1;
+        mem_valid = 1;
+        repeat (3) begin
+            @(negedge mem_clk);
+            assert (!mem_ready && !mem_complete && !dut.cycle)
+                else $fatal(1, "request reached Wishbone before calibration");
+        end
+        mem_valid = 0;
         dut.core.calibrated = 1;
         dut.core.failed = 1;
         #1;
@@ -71,7 +77,6 @@ module nexys_video_litedram_tb;
         dut.core.failed = 0;
         #1;
         assert (mem_ready) else $fatal(1, "calibrated");
-        mem_n_rst = 1;
         mem_address = 32'h1fff_fff8;
         beat(1, 8'hff, 64'h01234567_89abcdef);
         beat(1, 8'h55, 64'hffffffff_ffffffff);

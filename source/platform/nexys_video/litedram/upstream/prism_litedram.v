@@ -49,12 +49,12 @@ module prism_litedram (
     output wire          uart_tx_valid,
     output wire          user_clk,
     output wire          user_port_memory_ack,
-    input  wire   [25:0] user_port_memory_adr,
+    input  wire   [24:0] user_port_memory_adr,
     input  wire          user_port_memory_cyc,
-    output wire   [63:0] user_port_memory_dat_r,
-    input  wire   [63:0] user_port_memory_dat_w,
+    output wire  [127:0] user_port_memory_dat_r,
+    input  wire  [127:0] user_port_memory_dat_w,
     output wire          user_port_memory_err,
-    input  wire    [7:0] user_port_memory_sel,
+    input  wire   [15:0] user_port_memory_sel,
     input  wire          user_port_memory_stb,
     input  wire          user_port_memory_we,
     output wire          user_rst
@@ -71,6 +71,22 @@ module prism_litedram (
 //------------------------------------------------------------------------------
 
 wire   [13:0] builder_adr;
+reg     [3:0] builder_bankmachine0_next_state = 4'd0;
+reg     [3:0] builder_bankmachine0_state = 4'd0;
+reg     [3:0] builder_bankmachine1_next_state = 4'd0;
+reg     [3:0] builder_bankmachine1_state = 4'd0;
+reg     [3:0] builder_bankmachine2_next_state = 4'd0;
+reg     [3:0] builder_bankmachine2_state = 4'd0;
+reg     [3:0] builder_bankmachine3_next_state = 4'd0;
+reg     [3:0] builder_bankmachine3_state = 4'd0;
+reg     [3:0] builder_bankmachine4_next_state = 4'd0;
+reg     [3:0] builder_bankmachine4_state = 4'd0;
+reg     [3:0] builder_bankmachine5_next_state = 4'd0;
+reg     [3:0] builder_bankmachine5_state = 4'd0;
+reg     [3:0] builder_bankmachine6_next_state = 4'd0;
+reg     [3:0] builder_bankmachine6_state = 4'd0;
+reg     [3:0] builder_bankmachine7_next_state = 4'd0;
+reg     [3:0] builder_bankmachine7_state = 4'd0;
 reg    [31:0] builder_cases_self = 32'd0;
 reg    [19:0] builder_count = 20'd1000000;
 wire   [31:0] builder_csrbank0_bus_errors_r;
@@ -274,6 +290,7 @@ reg           builder_error = 1'd0;
 reg     [1:0] builder_fullmemorywe_next_state = 2'd0;
 reg     [1:0] builder_fullmemorywe_state = 2'd0;
 reg           builder_grant = 1'd0;
+wire    [1:0] builder_i;
 reg           builder_interface0_ack = 1'd0;
 wire   [29:0] builder_interface0_adr;
 wire   [13:0] builder_interface0_bank_bus_adr;
@@ -328,104 +345,57 @@ reg    [31:0] builder_interface5_bank_bus_dat_r = 32'd0;
 wire   [31:0] builder_interface5_bank_bus_dat_w;
 wire          builder_interface5_bank_bus_re;
 wire          builder_interface5_bank_bus_we;
-reg     [3:0] builder_litedramcore_bankmachine0_next_state = 4'd0;
-reg     [3:0] builder_litedramcore_bankmachine0_state = 4'd0;
-reg     [3:0] builder_litedramcore_bankmachine1_next_state = 4'd0;
-reg     [3:0] builder_litedramcore_bankmachine1_state = 4'd0;
-reg     [3:0] builder_litedramcore_bankmachine2_next_state = 4'd0;
-reg     [3:0] builder_litedramcore_bankmachine2_state = 4'd0;
-reg     [3:0] builder_litedramcore_bankmachine3_next_state = 4'd0;
-reg     [3:0] builder_litedramcore_bankmachine3_state = 4'd0;
-reg     [3:0] builder_litedramcore_bankmachine4_next_state = 4'd0;
-reg     [3:0] builder_litedramcore_bankmachine4_state = 4'd0;
-reg     [3:0] builder_litedramcore_bankmachine5_next_state = 4'd0;
-reg     [3:0] builder_litedramcore_bankmachine5_state = 4'd0;
-reg     [3:0] builder_litedramcore_bankmachine6_next_state = 4'd0;
-reg     [3:0] builder_litedramcore_bankmachine6_state = 4'd0;
-reg     [3:0] builder_litedramcore_bankmachine7_next_state = 4'd0;
-reg     [3:0] builder_litedramcore_bankmachine7_state = 4'd0;
-reg           builder_litedramcore_f_next_value = 1'd0;
-reg           builder_litedramcore_f_next_value_ce = 1'd0;
-wire    [1:0] builder_litedramcore_i;
-reg           builder_litedramcore_locked0 = 1'd0;
-reg           builder_litedramcore_locked1 = 1'd0;
-reg           builder_litedramcore_locked10 = 1'd0;
-reg           builder_litedramcore_locked11 = 1'd0;
-reg           builder_litedramcore_locked12 = 1'd0;
-reg           builder_litedramcore_locked13 = 1'd0;
-reg           builder_litedramcore_locked14 = 1'd0;
-reg           builder_litedramcore_locked15 = 1'd0;
-reg           builder_litedramcore_locked2 = 1'd0;
-reg           builder_litedramcore_locked3 = 1'd0;
-reg           builder_litedramcore_locked4 = 1'd0;
-reg           builder_litedramcore_locked5 = 1'd0;
-reg           builder_litedramcore_locked6 = 1'd0;
-reg           builder_litedramcore_locked7 = 1'd0;
-reg           builder_litedramcore_locked8 = 1'd0;
-reg           builder_litedramcore_locked9 = 1'd0;
-reg     [2:0] builder_litedramcore_multiplexer_next_state = 3'd0;
-reg     [2:0] builder_litedramcore_multiplexer_state = 3'd0;
-wire          builder_litedramcore_n;
-reg           builder_litedramcore_new_master_rdata_valid0 = 1'd0;
-reg           builder_litedramcore_new_master_rdata_valid1 = 1'd0;
-reg           builder_litedramcore_new_master_rdata_valid10 = 1'd0;
-reg           builder_litedramcore_new_master_rdata_valid11 = 1'd0;
-reg           builder_litedramcore_new_master_rdata_valid12 = 1'd0;
-reg           builder_litedramcore_new_master_rdata_valid13 = 1'd0;
-reg           builder_litedramcore_new_master_rdata_valid14 = 1'd0;
-reg           builder_litedramcore_new_master_rdata_valid15 = 1'd0;
-reg           builder_litedramcore_new_master_rdata_valid16 = 1'd0;
-reg           builder_litedramcore_new_master_rdata_valid17 = 1'd0;
-reg           builder_litedramcore_new_master_rdata_valid2 = 1'd0;
-reg           builder_litedramcore_new_master_rdata_valid3 = 1'd0;
-reg           builder_litedramcore_new_master_rdata_valid4 = 1'd0;
-reg           builder_litedramcore_new_master_rdata_valid5 = 1'd0;
-reg           builder_litedramcore_new_master_rdata_valid6 = 1'd0;
-reg           builder_litedramcore_new_master_rdata_valid7 = 1'd0;
-reg           builder_litedramcore_new_master_rdata_valid8 = 1'd0;
-reg           builder_litedramcore_new_master_rdata_valid9 = 1'd0;
-reg           builder_litedramcore_new_master_wdata_ready0 = 1'd0;
-reg           builder_litedramcore_new_master_wdata_ready1 = 1'd0;
-reg           builder_litedramcore_new_master_wdata_ready2 = 1'd0;
-reg           builder_litedramcore_new_master_wdata_ready3 = 1'd0;
-reg     [1:0] builder_litedramcore_next_state = 2'd0;
-reg           builder_litedramcore_o = 1'd0;
-reg     [1:0] builder_litedramcore_refresher_next_state = 2'd0;
-reg     [1:0] builder_litedramcore_refresher_state = 2'd0;
-wire          builder_litedramcore_roundrobin0_ce;
-reg           builder_litedramcore_roundrobin0_grant = 1'd0;
-wire    [1:0] builder_litedramcore_roundrobin0_request;
-wire          builder_litedramcore_roundrobin1_ce;
-reg           builder_litedramcore_roundrobin1_grant = 1'd0;
-wire    [1:0] builder_litedramcore_roundrobin1_request;
-wire          builder_litedramcore_roundrobin2_ce;
-reg           builder_litedramcore_roundrobin2_grant = 1'd0;
-wire    [1:0] builder_litedramcore_roundrobin2_request;
-wire          builder_litedramcore_roundrobin3_ce;
-reg           builder_litedramcore_roundrobin3_grant = 1'd0;
-wire    [1:0] builder_litedramcore_roundrobin3_request;
-wire          builder_litedramcore_roundrobin4_ce;
-reg           builder_litedramcore_roundrobin4_grant = 1'd0;
-wire    [1:0] builder_litedramcore_roundrobin4_request;
-wire          builder_litedramcore_roundrobin5_ce;
-reg           builder_litedramcore_roundrobin5_grant = 1'd0;
-wire    [1:0] builder_litedramcore_roundrobin5_request;
-wire          builder_litedramcore_roundrobin6_ce;
-reg           builder_litedramcore_roundrobin6_grant = 1'd0;
-wire    [1:0] builder_litedramcore_roundrobin6_request;
-wire          builder_litedramcore_roundrobin7_ce;
-reg           builder_litedramcore_roundrobin7_grant = 1'd0;
-wire    [1:0] builder_litedramcore_roundrobin7_request;
-reg     [1:0] builder_litedramcore_state = 2'd0;
-reg           builder_litedramcore_t_next_value = 1'd0;
-reg           builder_litedramcore_t_next_value_ce = 1'd0;
 reg     [1:0] builder_litedramwishbone2native0_next_state = 2'd0;
 reg     [1:0] builder_litedramwishbone2native0_state = 2'd0;
 reg     [1:0] builder_litedramwishbone2native1_next_state = 2'd0;
 reg     [1:0] builder_litedramwishbone2native1_state = 2'd0;
+reg           builder_locked0 = 1'd0;
+reg           builder_locked1 = 1'd0;
+reg           builder_locked10 = 1'd0;
+reg           builder_locked11 = 1'd0;
+reg           builder_locked12 = 1'd0;
+reg           builder_locked13 = 1'd0;
+reg           builder_locked14 = 1'd0;
+reg           builder_locked15 = 1'd0;
+reg           builder_locked2 = 1'd0;
+reg           builder_locked3 = 1'd0;
+reg           builder_locked4 = 1'd0;
+reg           builder_locked5 = 1'd0;
+reg           builder_locked6 = 1'd0;
+reg           builder_locked7 = 1'd0;
+reg           builder_locked8 = 1'd0;
+reg           builder_locked9 = 1'd0;
 reg     [3:0] builder_master = 4'd0;
+reg     [2:0] builder_multiplexer_next_state = 3'd0;
+reg     [2:0] builder_multiplexer_state = 3'd0;
+wire          builder_n;
+reg           builder_new_master_rdata_valid0 = 1'd0;
+reg           builder_new_master_rdata_valid1 = 1'd0;
+reg           builder_new_master_rdata_valid10 = 1'd0;
+reg           builder_new_master_rdata_valid11 = 1'd0;
+reg           builder_new_master_rdata_valid12 = 1'd0;
+reg           builder_new_master_rdata_valid13 = 1'd0;
+reg           builder_new_master_rdata_valid14 = 1'd0;
+reg           builder_new_master_rdata_valid15 = 1'd0;
+reg           builder_new_master_rdata_valid16 = 1'd0;
+reg           builder_new_master_rdata_valid17 = 1'd0;
+reg           builder_new_master_rdata_valid2 = 1'd0;
+reg           builder_new_master_rdata_valid3 = 1'd0;
+reg           builder_new_master_rdata_valid4 = 1'd0;
+reg           builder_new_master_rdata_valid5 = 1'd0;
+reg           builder_new_master_rdata_valid6 = 1'd0;
+reg           builder_new_master_rdata_valid7 = 1'd0;
+reg           builder_new_master_rdata_valid8 = 1'd0;
+reg           builder_new_master_rdata_valid9 = 1'd0;
+reg           builder_new_master_wdata_ready0 = 1'd0;
+reg           builder_new_master_wdata_ready1 = 1'd0;
+reg           builder_new_master_wdata_ready2 = 1'd0;
+reg           builder_new_master_wdata_ready3 = 1'd0;
+reg           builder_o = 1'd0;
 wire          builder_pll_fb;
 wire          builder_re;
+reg     [1:0] builder_refresher_next_state = 2'd0;
+reg     [1:0] builder_refresher_state = 2'd0;
 reg           builder_register = 1'd0;
 wire    [1:0] builder_request;
 wire          builder_reset0;
@@ -482,6 +452,30 @@ reg     [2:0] builder_rhs_self6 = 3'd0;
 reg     [1:0] builder_rhs_self7 = 2'd0;
 reg           builder_rhs_self8 = 1'd0;
 reg    [14:0] builder_rhs_self9 = 15'd0;
+wire          builder_roundrobin0_ce;
+reg           builder_roundrobin0_grant = 1'd0;
+wire    [1:0] builder_roundrobin0_request;
+wire          builder_roundrobin1_ce;
+reg           builder_roundrobin1_grant = 1'd0;
+wire    [1:0] builder_roundrobin1_request;
+wire          builder_roundrobin2_ce;
+reg           builder_roundrobin2_grant = 1'd0;
+wire    [1:0] builder_roundrobin2_request;
+wire          builder_roundrobin3_ce;
+reg           builder_roundrobin3_grant = 1'd0;
+wire    [1:0] builder_roundrobin3_request;
+wire          builder_roundrobin4_ce;
+reg           builder_roundrobin4_grant = 1'd0;
+wire    [1:0] builder_roundrobin4_request;
+wire          builder_roundrobin5_ce;
+reg           builder_roundrobin5_grant = 1'd0;
+wire    [1:0] builder_roundrobin5_request;
+wire          builder_roundrobin6_ce;
+reg           builder_roundrobin6_grant = 1'd0;
+wire    [1:0] builder_roundrobin6_request;
+wire          builder_roundrobin7_ce;
+reg           builder_roundrobin7_grant = 1'd0;
+wire    [1:0] builder_roundrobin7_request;
 reg           builder_selected_r = 1'd0;
 reg           builder_selected_r_wishbone2csr_next_value1 = 1'd0;
 reg           builder_selected_r_wishbone2csr_next_value_ce1 = 1'd0;
@@ -875,6 +869,11 @@ reg           main_a7ddrphy_write_control_tappeddelayline1 = 1'd0;
 reg           main_a7ddrphy_write_control_tappeddelayline2 = 1'd0;
 reg     [1:0] main_a7ddrphy_wrphase_storage = 2'd3;
 reg           main_a7ddrphy_wrphase_wr_stb = 1'd0;
+wire          main_cmd_last;
+wire   [24:0] main_cmd_payload_addr;
+wire          main_cmd_payload_we;
+wire          main_cmd_ready;
+reg           main_cmd_valid = 1'd0;
 reg    [26:0] main_count = 27'd100000000;
 wire          main_crg_clkin_signal;
 wire          main_crg_clkout0;
@@ -892,6 +891,7 @@ wire          main_crg_reset;
 reg     [3:0] main_crg_reset_counter = 4'd15;
 reg           main_crg_rst = 1'd0;
 wire          main_done;
+wire          main_flush;
 reg     [6:0] main_flush_count = 7'd0;
 wire          main_flush_ep_first;
 wire          main_flush_ep_last;
@@ -2476,6 +2476,9 @@ reg           main_litedramcore_zero_pending = 1'd0;
 wire          main_litedramcore_zero_status;
 wire          main_litedramcore_zero_trigger;
 reg           main_litedramcore_zero_trigger_d = 1'd0;
+wire  [127:0] main_rdata_payload_data;
+wire          main_rdata_ready;
+wire          main_rdata_valid;
 wire    [7:0] main_rxtx_r;
 reg           main_rxtx_re = 1'd0;
 wire    [7:0] main_rxtx_w;
@@ -2578,211 +2581,28 @@ wire    [7:0] main_uart_interface_source_payload_data;
 wire          main_uart_interface_source_ready;
 wire          main_uart_interface_source_valid;
 reg           main_user_enable = 1'd0;
-wire          main_user_port_litedramnativeportconverter_addr_changed;
-reg    [25:0] main_user_port_litedramnativeportconverter_cmd_addr = 26'd0;
-reg    [25:0] main_user_port_litedramnativeportconverter_cmd_addr_litedramcore_next_value0 = 26'd0;
-reg           main_user_port_litedramnativeportconverter_cmd_addr_litedramcore_next_value_ce0 = 1'd0;
-reg     [2:0] main_user_port_litedramnativeportconverter_cmd_buffer_consume = 3'd0;
-wire          main_user_port_litedramnativeportconverter_cmd_buffer_do_read;
-wire          main_user_port_litedramnativeportconverter_cmd_buffer_fifo_in_first;
-wire          main_user_port_litedramnativeportconverter_cmd_buffer_fifo_in_last;
-wire    [1:0] main_user_port_litedramnativeportconverter_cmd_buffer_fifo_in_payload_count;
-wire    [1:0] main_user_port_litedramnativeportconverter_cmd_buffer_fifo_in_payload_order;
-wire          main_user_port_litedramnativeportconverter_cmd_buffer_fifo_in_payload_we;
-wire          main_user_port_litedramnativeportconverter_cmd_buffer_fifo_out_first;
-wire          main_user_port_litedramnativeportconverter_cmd_buffer_fifo_out_last;
-wire    [1:0] main_user_port_litedramnativeportconverter_cmd_buffer_fifo_out_payload_count;
-wire    [1:0] main_user_port_litedramnativeportconverter_cmd_buffer_fifo_out_payload_order;
-wire          main_user_port_litedramnativeportconverter_cmd_buffer_fifo_out_payload_we;
-reg     [3:0] main_user_port_litedramnativeportconverter_cmd_buffer_level = 4'd0;
-reg     [2:0] main_user_port_litedramnativeportconverter_cmd_buffer_produce = 3'd0;
-wire    [2:0] main_user_port_litedramnativeportconverter_cmd_buffer_rdport_adr;
-wire    [6:0] main_user_port_litedramnativeportconverter_cmd_buffer_rdport_dat_r;
-reg           main_user_port_litedramnativeportconverter_cmd_buffer_replace = 1'd0;
-reg           main_user_port_litedramnativeportconverter_cmd_buffer_sink_first = 1'd0;
-reg           main_user_port_litedramnativeportconverter_cmd_buffer_sink_last = 1'd0;
-reg     [1:0] main_user_port_litedramnativeportconverter_cmd_buffer_sink_payload_count = 2'd0;
-reg     [1:0] main_user_port_litedramnativeportconverter_cmd_buffer_sink_payload_order = 2'd0;
-reg           main_user_port_litedramnativeportconverter_cmd_buffer_sink_payload_we = 1'd0;
-wire          main_user_port_litedramnativeportconverter_cmd_buffer_sink_ready;
-reg           main_user_port_litedramnativeportconverter_cmd_buffer_sink_valid = 1'd0;
-wire          main_user_port_litedramnativeportconverter_cmd_buffer_source_first;
-wire          main_user_port_litedramnativeportconverter_cmd_buffer_source_last;
-wire    [1:0] main_user_port_litedramnativeportconverter_cmd_buffer_source_payload_count;
-wire    [1:0] main_user_port_litedramnativeportconverter_cmd_buffer_source_payload_order;
-wire          main_user_port_litedramnativeportconverter_cmd_buffer_source_payload_we;
-wire          main_user_port_litedramnativeportconverter_cmd_buffer_source_ready;
-wire          main_user_port_litedramnativeportconverter_cmd_buffer_source_valid;
-wire    [6:0] main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_din;
-wire    [6:0] main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_dout;
-wire          main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_re;
-wire          main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_readable;
-wire          main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_we;
-wire          main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_writable;
-reg     [2:0] main_user_port_litedramnativeportconverter_cmd_buffer_wrport_adr = 3'd0;
-wire    [6:0] main_user_port_litedramnativeportconverter_cmd_buffer_wrport_dat_w;
-wire          main_user_port_litedramnativeportconverter_cmd_buffer_wrport_we;
-reg     [1:0] main_user_port_litedramnativeportconverter_cmd_chunks = 2'd0;
-reg     [1:0] main_user_port_litedramnativeportconverter_cmd_chunks_litedramcore_next_value4 = 2'd0;
-reg           main_user_port_litedramnativeportconverter_cmd_chunks_litedramcore_next_value_ce4 = 1'd0;
-reg     [1:0] main_user_port_litedramnativeportconverter_cmd_count = 2'd0;
-reg     [1:0] main_user_port_litedramnativeportconverter_cmd_count_litedramcore_next_value3 = 2'd0;
-reg           main_user_port_litedramnativeportconverter_cmd_count_litedramcore_next_value_ce3 = 1'd0;
-reg           main_user_port_litedramnativeportconverter_cmd_last = 1'd0;
-reg           main_user_port_litedramnativeportconverter_cmd_last_litedramcore_next_value2 = 1'd0;
-reg           main_user_port_litedramnativeportconverter_cmd_last_litedramcore_next_value_ce2 = 1'd0;
-reg     [1:0] main_user_port_litedramnativeportconverter_cmd_order = 2'd0;
-wire    [1:0] main_user_port_litedramnativeportconverter_cmd_sel;
-wire          main_user_port_litedramnativeportconverter_cmd_selected;
-reg           main_user_port_litedramnativeportconverter_cmd_we = 1'd0;
-reg           main_user_port_litedramnativeportconverter_cmd_we_litedramcore_next_value1 = 1'd0;
-reg           main_user_port_litedramnativeportconverter_cmd_we_litedramcore_next_value_ce1 = 1'd0;
-wire          main_user_port_litedramnativeportconverter_next_cmd;
-reg           main_user_port_litedramnativeportconverter_rdata_chunk = 1'd0;
-reg           main_user_port_litedramnativeportconverter_rdata_count = 1'd0;
-reg     [3:0] main_user_port_litedramnativeportconverter_rdata_fifo_consume = 4'd0;
-wire          main_user_port_litedramnativeportconverter_rdata_fifo_do_read;
-wire          main_user_port_litedramnativeportconverter_rdata_fifo_fifo_in_first;
-wire          main_user_port_litedramnativeportconverter_rdata_fifo_fifo_in_last;
-wire  [127:0] main_user_port_litedramnativeportconverter_rdata_fifo_fifo_in_payload_data;
-wire          main_user_port_litedramnativeportconverter_rdata_fifo_fifo_out_first;
-wire          main_user_port_litedramnativeportconverter_rdata_fifo_fifo_out_last;
-wire  [127:0] main_user_port_litedramnativeportconverter_rdata_fifo_fifo_out_payload_data;
-reg     [3:0] main_user_port_litedramnativeportconverter_rdata_fifo_level = 4'd0;
-reg     [3:0] main_user_port_litedramnativeportconverter_rdata_fifo_produce = 4'd0;
-wire    [3:0] main_user_port_litedramnativeportconverter_rdata_fifo_rdport_adr;
-wire  [129:0] main_user_port_litedramnativeportconverter_rdata_fifo_rdport_dat_r;
-reg           main_user_port_litedramnativeportconverter_rdata_fifo_replace = 1'd0;
-wire          main_user_port_litedramnativeportconverter_rdata_fifo_sink_first;
-wire          main_user_port_litedramnativeportconverter_rdata_fifo_sink_last;
-wire  [127:0] main_user_port_litedramnativeportconverter_rdata_fifo_sink_payload_data;
-wire          main_user_port_litedramnativeportconverter_rdata_fifo_sink_ready;
-wire          main_user_port_litedramnativeportconverter_rdata_fifo_sink_valid;
-wire          main_user_port_litedramnativeportconverter_rdata_fifo_source_first;
-wire          main_user_port_litedramnativeportconverter_rdata_fifo_source_last;
-wire  [127:0] main_user_port_litedramnativeportconverter_rdata_fifo_source_payload_data;
-wire          main_user_port_litedramnativeportconverter_rdata_fifo_source_ready;
-wire          main_user_port_litedramnativeportconverter_rdata_fifo_source_valid;
-wire  [129:0] main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_din;
-wire  [129:0] main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_dout;
-wire          main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_re;
-wire          main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_readable;
-wire          main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_we;
-wire          main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_writable;
-reg     [3:0] main_user_port_litedramnativeportconverter_rdata_fifo_wrport_adr = 4'd0;
-wire  [129:0] main_user_port_litedramnativeportconverter_rdata_fifo_wrport_dat_w;
-wire          main_user_port_litedramnativeportconverter_rdata_fifo_wrport_we;
-wire          main_user_port_litedramnativeportconverter_rdata_finished;
-wire          main_user_port_litedramnativeportconverter_rdata_valid;
-reg           main_user_port_litedramnativeportconverter_read_lock = 1'd0;
-reg           main_user_port_litedramnativeportconverter_read_unlocked = 1'd0;
-wire          main_user_port_litedramnativeportconverter_rw_collision;
-wire          main_user_port_litedramnativeportconverter_wdata_accept;
-wire          main_user_port_litedramnativeportconverter_wdata_buffer_level;
-wire          main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_sink_first;
-wire          main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_sink_last;
-wire  [127:0] main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_sink_payload_data;
-wire   [15:0] main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_sink_payload_we;
-wire          main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_sink_ready;
-wire          main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_sink_valid;
-reg           main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_first = 1'd0;
-reg           main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_last = 1'd0;
-reg   [127:0] main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_payload_data = 128'd0;
-reg    [15:0] main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_payload_we = 16'd0;
-wire          main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_ready;
-reg           main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_valid = 1'd0;
-reg           main_user_port_litedramnativeportconverter_wdata_buffer_sink_sink_first = 1'd0;
-reg           main_user_port_litedramnativeportconverter_wdata_buffer_sink_sink_last = 1'd0;
-wire  [127:0] main_user_port_litedramnativeportconverter_wdata_buffer_sink_sink_payload_data;
-wire   [15:0] main_user_port_litedramnativeportconverter_wdata_buffer_sink_sink_payload_we;
-wire          main_user_port_litedramnativeportconverter_wdata_buffer_sink_sink_ready;
-wire          main_user_port_litedramnativeportconverter_wdata_buffer_sink_sink_valid;
-wire          main_user_port_litedramnativeportconverter_wdata_buffer_source_source_first;
-wire          main_user_port_litedramnativeportconverter_wdata_buffer_source_source_last;
-wire  [127:0] main_user_port_litedramnativeportconverter_wdata_buffer_source_source_payload_data;
-wire   [15:0] main_user_port_litedramnativeportconverter_wdata_buffer_source_source_payload_we;
-wire          main_user_port_litedramnativeportconverter_wdata_buffer_source_source_ready;
-wire          main_user_port_litedramnativeportconverter_wdata_buffer_source_source_valid;
-reg           main_user_port_litedramnativeportconverter_wdata_chunk = 1'd0;
-reg           main_user_port_litedramnativeportconverter_wdata_count = 1'd0;
-reg   [127:0] main_user_port_litedramnativeportconverter_wdata_data = 128'd0;
-wire          main_user_port_litedramnativeportconverter_wdata_fifo_level;
-wire          main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_sink_first;
-wire          main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_sink_last;
-wire   [63:0] main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_sink_payload_data;
-wire    [7:0] main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_sink_payload_we;
-wire          main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_sink_ready;
-wire          main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_sink_valid;
-reg           main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_first = 1'd0;
-reg           main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_last = 1'd0;
-reg    [63:0] main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_payload_data = 64'd0;
-reg     [7:0] main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_payload_we = 8'd0;
-wire          main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_ready;
-reg           main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_valid = 1'd0;
-wire          main_user_port_litedramnativeportconverter_wdata_fifo_sink_sink_first;
-wire          main_user_port_litedramnativeportconverter_wdata_fifo_sink_sink_last;
-wire   [63:0] main_user_port_litedramnativeportconverter_wdata_fifo_sink_sink_payload_data;
-wire    [7:0] main_user_port_litedramnativeportconverter_wdata_fifo_sink_sink_payload_we;
-wire          main_user_port_litedramnativeportconverter_wdata_fifo_sink_sink_ready;
-wire          main_user_port_litedramnativeportconverter_wdata_fifo_sink_sink_valid;
-wire          main_user_port_litedramnativeportconverter_wdata_fifo_source_source_first;
-wire          main_user_port_litedramnativeportconverter_wdata_fifo_source_source_last;
-wire   [63:0] main_user_port_litedramnativeportconverter_wdata_fifo_source_source_payload_data;
-wire    [7:0] main_user_port_litedramnativeportconverter_wdata_fifo_source_source_payload_we;
-wire          main_user_port_litedramnativeportconverter_wdata_fifo_source_source_ready;
-wire          main_user_port_litedramnativeportconverter_wdata_fifo_source_source_valid;
-wire          main_user_port_litedramnativeportconverter_wdata_finished;
-wire          main_user_port_litedramnativeportconverter_wdata_last;
-reg           main_user_port_litedramnativeportconverter_wdata_pending = 1'd0;
-reg    [15:0] main_user_port_litedramnativeportconverter_wdata_we = 16'd0;
-wire          main_user_port_new_port_cmd_last;
-wire   [25:0] main_user_port_new_port_cmd_payload_addr;
-wire          main_user_port_new_port_cmd_payload_we;
-reg           main_user_port_new_port_cmd_ready = 1'd0;
-reg           main_user_port_new_port_cmd_valid = 1'd0;
-wire          main_user_port_new_port_flush;
-reg    [63:0] main_user_port_new_port_rdata_payload_data = 64'd0;
-wire          main_user_port_new_port_rdata_ready;
-wire          main_user_port_new_port_rdata_valid;
-reg           main_user_port_new_port_wdata_first = 1'd0;
-reg           main_user_port_new_port_wdata_last = 1'd0;
-wire   [63:0] main_user_port_new_port_wdata_payload_data;
-wire    [7:0] main_user_port_new_port_wdata_payload_we;
-wire          main_user_port_new_port_wdata_ready;
-reg           main_user_port_new_port_wdata_valid = 1'd0;
-reg    [24:0] main_user_port_port_cmd_payload_addr = 25'd0;
-reg           main_user_port_port_cmd_payload_we = 1'd0;
-wire          main_user_port_port_cmd_ready;
-reg           main_user_port_port_cmd_valid = 1'd0;
-reg           main_user_port_port_rdata_first = 1'd0;
-reg           main_user_port_port_rdata_last = 1'd0;
-wire  [127:0] main_user_port_port_rdata_payload_data;
-wire          main_user_port_port_rdata_ready;
-wire          main_user_port_port_rdata_valid;
-wire          main_user_port_port_wdata_first;
-wire          main_user_port_port_wdata_last;
-wire  [127:0] main_user_port_port_wdata_payload_data;
-wire   [15:0] main_user_port_port_wdata_payload_we;
-wire          main_user_port_port_wdata_ready;
-wire          main_user_port_port_wdata_valid;
 wire          main_wait;
 reg           main_wb_port_ack = 1'd0;
-wire   [25:0] main_wb_port_adr;
+wire   [24:0] main_wb_port_adr;
 wire          main_wb_port_cyc;
-reg    [63:0] main_wb_port_dat_r = 64'd0;
-wire   [63:0] main_wb_port_dat_w;
+reg   [127:0] main_wb_port_dat_r = 128'd0;
+wire  [127:0] main_wb_port_dat_w;
 reg           main_wb_port_err = 1'd0;
-wire    [7:0] main_wb_port_sel;
+wire   [15:0] main_wb_port_sel;
 wire          main_wb_port_stb;
 wire          main_wb_port_we;
+wire  [127:0] main_wdata_payload_data;
+wire   [15:0] main_wdata_payload_we;
+wire          main_wdata_ready;
+reg           main_wdata_valid = 1'd0;
 reg           main_wishbone2native_aborted = 1'd0;
 reg           main_wishbone2native_aborted_litedramwishbone2native1_next_value2 = 1'd0;
 reg           main_wishbone2native_aborted_litedramwishbone2native1_next_value_ce2 = 1'd0;
-reg    [63:0] main_wishbone2native_wdata_data = 64'd0;
-reg    [63:0] main_wishbone2native_wdata_data_litedramwishbone2native1_next_value0 = 64'd0;
+reg   [127:0] main_wishbone2native_wdata_data = 128'd0;
+reg   [127:0] main_wishbone2native_wdata_data_litedramwishbone2native1_next_value0 = 128'd0;
 reg           main_wishbone2native_wdata_data_litedramwishbone2native1_next_value_ce0 = 1'd0;
-reg     [7:0] main_wishbone2native_wdata_we = 8'd0;
-reg     [7:0] main_wishbone2native_wdata_we_litedramwishbone2native1_next_value1 = 8'd0;
+reg    [15:0] main_wishbone2native_wdata_we = 16'd0;
+reg    [15:0] main_wishbone2native_wdata_we_litedramwishbone2native1_next_value1 = 16'd0;
 reg           main_wishbone2native_wdata_we_litedramwishbone2native1_next_value_ce1 = 1'd0;
 reg     [1:0] main_wr_data = 2'd0;
 wire          sys4x_clk;
@@ -4878,18 +4698,18 @@ assign main_litedramcore_sdram_zqcs_timer_done1 = (main_litedramcore_sdram_zqcs_
 assign main_litedramcore_sdram_zqcs_timer_done0 = main_litedramcore_sdram_zqcs_timer_done1;
 assign main_litedramcore_sdram_zqcs_timer_count0 = main_litedramcore_sdram_zqcs_timer_count1;
 always @(*) begin
-    builder_litedramcore_refresher_next_state = 2'd0;
+    builder_refresher_next_state = 2'd0;
     main_litedramcore_sdram_cmd_last = 1'd0;
     main_litedramcore_sdram_cmd_valid = 1'd0;
     main_litedramcore_sdram_sequencer_start0 = 1'd0;
     main_litedramcore_sdram_zqcs_executer_start = 1'd0;
-    builder_litedramcore_refresher_next_state = builder_litedramcore_refresher_state;
-    case (builder_litedramcore_refresher_state)
+    builder_refresher_next_state = builder_refresher_state;
+    case (builder_refresher_state)
         1'd1: begin
             main_litedramcore_sdram_cmd_valid = 1'd1;
             if (main_litedramcore_sdram_cmd_ready) begin
                 main_litedramcore_sdram_sequencer_start0 = 1'd1;
-                builder_litedramcore_refresher_next_state = 2'd2;
+                builder_refresher_next_state = 2'd2;
             end
         end
         2'd2: begin
@@ -4897,11 +4717,11 @@ always @(*) begin
             if (main_litedramcore_sdram_sequencer_done0) begin
                 if (main_litedramcore_sdram_wants_zqcs) begin
                     main_litedramcore_sdram_zqcs_executer_start = 1'd1;
-                    builder_litedramcore_refresher_next_state = 2'd3;
+                    builder_refresher_next_state = 2'd3;
                 end else begin
                     main_litedramcore_sdram_cmd_valid = 1'd0;
                     main_litedramcore_sdram_cmd_last = 1'd1;
-                    builder_litedramcore_refresher_next_state = 1'd0;
+                    builder_refresher_next_state = 1'd0;
                 end
             end
         end
@@ -4910,13 +4730,13 @@ always @(*) begin
             if (main_litedramcore_sdram_zqcs_executer_done) begin
                 main_litedramcore_sdram_cmd_valid = 1'd0;
                 main_litedramcore_sdram_cmd_last = 1'd1;
-                builder_litedramcore_refresher_next_state = 1'd0;
+                builder_refresher_next_state = 1'd0;
             end
         end
         default: begin
             if (1'd1) begin
                 if (main_litedramcore_sdram_wants_refresh) begin
-                    builder_litedramcore_refresher_next_state = 1'd1;
+                    builder_refresher_next_state = 1'd1;
                 end
             end
         end
@@ -4999,7 +4819,7 @@ assign main_litedramcore_sdram_bankmachine0_source_source_last = main_litedramco
 assign main_litedramcore_sdram_bankmachine0_source_source_payload_we = main_litedramcore_sdram_bankmachine0_pipe_valid_source_payload_we;
 assign main_litedramcore_sdram_bankmachine0_source_source_payload_addr = main_litedramcore_sdram_bankmachine0_pipe_valid_source_payload_addr;
 always @(*) begin
-    builder_litedramcore_bankmachine0_next_state = 4'd0;
+    builder_bankmachine0_next_state = 4'd0;
     main_litedramcore_sdram_bankmachine0_cmd_payload_cas = 1'd0;
     main_litedramcore_sdram_bankmachine0_cmd_payload_is_cmd = 1'd0;
     main_litedramcore_sdram_bankmachine0_cmd_payload_is_read = 1'd0;
@@ -5013,13 +4833,13 @@ always @(*) begin
     main_litedramcore_sdram_bankmachine0_row_close = 1'd0;
     main_litedramcore_sdram_bankmachine0_row_col_n_addr_sel = 1'd0;
     main_litedramcore_sdram_bankmachine0_row_open = 1'd0;
-    builder_litedramcore_bankmachine0_next_state = builder_litedramcore_bankmachine0_state;
-    case (builder_litedramcore_bankmachine0_state)
+    builder_bankmachine0_next_state = builder_bankmachine0_state;
+    case (builder_bankmachine0_state)
         1'd1: begin
             if (((main_litedramcore_sdram_bankmachine0_twtpcon_ready & main_litedramcore_sdram_bankmachine0_trtpcon_ready) & main_litedramcore_sdram_bankmachine0_trascon_ready)) begin
                 main_litedramcore_sdram_bankmachine0_cmd_valid = 1'd1;
                 if (main_litedramcore_sdram_bankmachine0_cmd_ready) begin
-                    builder_litedramcore_bankmachine0_next_state = 3'd5;
+                    builder_bankmachine0_next_state = 3'd5;
                 end
                 main_litedramcore_sdram_bankmachine0_cmd_payload_ras = 1'd1;
                 main_litedramcore_sdram_bankmachine0_cmd_payload_we = 1'd1;
@@ -5029,7 +4849,7 @@ always @(*) begin
         end
         2'd2: begin
             if (((main_litedramcore_sdram_bankmachine0_twtpcon_ready & main_litedramcore_sdram_bankmachine0_trtpcon_ready) & main_litedramcore_sdram_bankmachine0_trascon_ready)) begin
-                builder_litedramcore_bankmachine0_next_state = 3'd5;
+                builder_bankmachine0_next_state = 3'd5;
             end
             main_litedramcore_sdram_bankmachine0_row_close = 1'd1;
         end
@@ -5040,7 +4860,7 @@ always @(*) begin
                 main_litedramcore_sdram_bankmachine0_cmd_valid = 1'd1;
                 main_litedramcore_sdram_bankmachine0_cmd_payload_is_cmd = 1'd1;
                 if (main_litedramcore_sdram_bankmachine0_cmd_ready) begin
-                    builder_litedramcore_bankmachine0_next_state = 3'd7;
+                    builder_bankmachine0_next_state = 3'd7;
                 end
                 main_litedramcore_sdram_bankmachine0_cmd_payload_ras = 1'd1;
             end
@@ -5052,24 +4872,24 @@ always @(*) begin
             main_litedramcore_sdram_bankmachine0_row_close = 1'd1;
             main_litedramcore_sdram_bankmachine0_cmd_payload_is_cmd = 1'd1;
             if ((~main_litedramcore_sdram_bankmachine0_refresh_req)) begin
-                builder_litedramcore_bankmachine0_next_state = 1'd0;
+                builder_bankmachine0_next_state = 1'd0;
             end
         end
         3'd5: begin
-            builder_litedramcore_bankmachine0_next_state = 3'd6;
+            builder_bankmachine0_next_state = 3'd6;
         end
         3'd6: begin
-            builder_litedramcore_bankmachine0_next_state = 2'd3;
+            builder_bankmachine0_next_state = 2'd3;
         end
         3'd7: begin
-            builder_litedramcore_bankmachine0_next_state = 4'd8;
+            builder_bankmachine0_next_state = 4'd8;
         end
         4'd8: begin
-            builder_litedramcore_bankmachine0_next_state = 1'd0;
+            builder_bankmachine0_next_state = 1'd0;
         end
         default: begin
             if (main_litedramcore_sdram_bankmachine0_refresh_req) begin
-                builder_litedramcore_bankmachine0_next_state = 3'd4;
+                builder_bankmachine0_next_state = 3'd4;
             end else begin
                 if (main_litedramcore_sdram_bankmachine0_source_source_valid) begin
                     if (main_litedramcore_sdram_bankmachine0_row_opened) begin
@@ -5085,13 +4905,13 @@ always @(*) begin
                             end
                             main_litedramcore_sdram_bankmachine0_cmd_payload_cas = 1'd1;
                             if ((main_litedramcore_sdram_bankmachine0_cmd_ready & main_litedramcore_sdram_bankmachine0_auto_precharge)) begin
-                                builder_litedramcore_bankmachine0_next_state = 2'd2;
+                                builder_bankmachine0_next_state = 2'd2;
                             end
                         end else begin
-                            builder_litedramcore_bankmachine0_next_state = 1'd1;
+                            builder_bankmachine0_next_state = 1'd1;
                         end
                     end else begin
-                        builder_litedramcore_bankmachine0_next_state = 2'd3;
+                        builder_bankmachine0_next_state = 2'd3;
                     end
                 end
             end
@@ -5175,7 +4995,7 @@ assign main_litedramcore_sdram_bankmachine1_source_source_last = main_litedramco
 assign main_litedramcore_sdram_bankmachine1_source_source_payload_we = main_litedramcore_sdram_bankmachine1_pipe_valid_source_payload_we;
 assign main_litedramcore_sdram_bankmachine1_source_source_payload_addr = main_litedramcore_sdram_bankmachine1_pipe_valid_source_payload_addr;
 always @(*) begin
-    builder_litedramcore_bankmachine1_next_state = 4'd0;
+    builder_bankmachine1_next_state = 4'd0;
     main_litedramcore_sdram_bankmachine1_cmd_payload_cas = 1'd0;
     main_litedramcore_sdram_bankmachine1_cmd_payload_is_cmd = 1'd0;
     main_litedramcore_sdram_bankmachine1_cmd_payload_is_read = 1'd0;
@@ -5189,13 +5009,13 @@ always @(*) begin
     main_litedramcore_sdram_bankmachine1_row_close = 1'd0;
     main_litedramcore_sdram_bankmachine1_row_col_n_addr_sel = 1'd0;
     main_litedramcore_sdram_bankmachine1_row_open = 1'd0;
-    builder_litedramcore_bankmachine1_next_state = builder_litedramcore_bankmachine1_state;
-    case (builder_litedramcore_bankmachine1_state)
+    builder_bankmachine1_next_state = builder_bankmachine1_state;
+    case (builder_bankmachine1_state)
         1'd1: begin
             if (((main_litedramcore_sdram_bankmachine1_twtpcon_ready & main_litedramcore_sdram_bankmachine1_trtpcon_ready) & main_litedramcore_sdram_bankmachine1_trascon_ready)) begin
                 main_litedramcore_sdram_bankmachine1_cmd_valid = 1'd1;
                 if (main_litedramcore_sdram_bankmachine1_cmd_ready) begin
-                    builder_litedramcore_bankmachine1_next_state = 3'd5;
+                    builder_bankmachine1_next_state = 3'd5;
                 end
                 main_litedramcore_sdram_bankmachine1_cmd_payload_ras = 1'd1;
                 main_litedramcore_sdram_bankmachine1_cmd_payload_we = 1'd1;
@@ -5205,7 +5025,7 @@ always @(*) begin
         end
         2'd2: begin
             if (((main_litedramcore_sdram_bankmachine1_twtpcon_ready & main_litedramcore_sdram_bankmachine1_trtpcon_ready) & main_litedramcore_sdram_bankmachine1_trascon_ready)) begin
-                builder_litedramcore_bankmachine1_next_state = 3'd5;
+                builder_bankmachine1_next_state = 3'd5;
             end
             main_litedramcore_sdram_bankmachine1_row_close = 1'd1;
         end
@@ -5216,7 +5036,7 @@ always @(*) begin
                 main_litedramcore_sdram_bankmachine1_cmd_valid = 1'd1;
                 main_litedramcore_sdram_bankmachine1_cmd_payload_is_cmd = 1'd1;
                 if (main_litedramcore_sdram_bankmachine1_cmd_ready) begin
-                    builder_litedramcore_bankmachine1_next_state = 3'd7;
+                    builder_bankmachine1_next_state = 3'd7;
                 end
                 main_litedramcore_sdram_bankmachine1_cmd_payload_ras = 1'd1;
             end
@@ -5228,24 +5048,24 @@ always @(*) begin
             main_litedramcore_sdram_bankmachine1_row_close = 1'd1;
             main_litedramcore_sdram_bankmachine1_cmd_payload_is_cmd = 1'd1;
             if ((~main_litedramcore_sdram_bankmachine1_refresh_req)) begin
-                builder_litedramcore_bankmachine1_next_state = 1'd0;
+                builder_bankmachine1_next_state = 1'd0;
             end
         end
         3'd5: begin
-            builder_litedramcore_bankmachine1_next_state = 3'd6;
+            builder_bankmachine1_next_state = 3'd6;
         end
         3'd6: begin
-            builder_litedramcore_bankmachine1_next_state = 2'd3;
+            builder_bankmachine1_next_state = 2'd3;
         end
         3'd7: begin
-            builder_litedramcore_bankmachine1_next_state = 4'd8;
+            builder_bankmachine1_next_state = 4'd8;
         end
         4'd8: begin
-            builder_litedramcore_bankmachine1_next_state = 1'd0;
+            builder_bankmachine1_next_state = 1'd0;
         end
         default: begin
             if (main_litedramcore_sdram_bankmachine1_refresh_req) begin
-                builder_litedramcore_bankmachine1_next_state = 3'd4;
+                builder_bankmachine1_next_state = 3'd4;
             end else begin
                 if (main_litedramcore_sdram_bankmachine1_source_source_valid) begin
                     if (main_litedramcore_sdram_bankmachine1_row_opened) begin
@@ -5261,13 +5081,13 @@ always @(*) begin
                             end
                             main_litedramcore_sdram_bankmachine1_cmd_payload_cas = 1'd1;
                             if ((main_litedramcore_sdram_bankmachine1_cmd_ready & main_litedramcore_sdram_bankmachine1_auto_precharge)) begin
-                                builder_litedramcore_bankmachine1_next_state = 2'd2;
+                                builder_bankmachine1_next_state = 2'd2;
                             end
                         end else begin
-                            builder_litedramcore_bankmachine1_next_state = 1'd1;
+                            builder_bankmachine1_next_state = 1'd1;
                         end
                     end else begin
-                        builder_litedramcore_bankmachine1_next_state = 2'd3;
+                        builder_bankmachine1_next_state = 2'd3;
                     end
                 end
             end
@@ -5351,7 +5171,7 @@ assign main_litedramcore_sdram_bankmachine2_source_source_last = main_litedramco
 assign main_litedramcore_sdram_bankmachine2_source_source_payload_we = main_litedramcore_sdram_bankmachine2_pipe_valid_source_payload_we;
 assign main_litedramcore_sdram_bankmachine2_source_source_payload_addr = main_litedramcore_sdram_bankmachine2_pipe_valid_source_payload_addr;
 always @(*) begin
-    builder_litedramcore_bankmachine2_next_state = 4'd0;
+    builder_bankmachine2_next_state = 4'd0;
     main_litedramcore_sdram_bankmachine2_cmd_payload_cas = 1'd0;
     main_litedramcore_sdram_bankmachine2_cmd_payload_is_cmd = 1'd0;
     main_litedramcore_sdram_bankmachine2_cmd_payload_is_read = 1'd0;
@@ -5365,13 +5185,13 @@ always @(*) begin
     main_litedramcore_sdram_bankmachine2_row_close = 1'd0;
     main_litedramcore_sdram_bankmachine2_row_col_n_addr_sel = 1'd0;
     main_litedramcore_sdram_bankmachine2_row_open = 1'd0;
-    builder_litedramcore_bankmachine2_next_state = builder_litedramcore_bankmachine2_state;
-    case (builder_litedramcore_bankmachine2_state)
+    builder_bankmachine2_next_state = builder_bankmachine2_state;
+    case (builder_bankmachine2_state)
         1'd1: begin
             if (((main_litedramcore_sdram_bankmachine2_twtpcon_ready & main_litedramcore_sdram_bankmachine2_trtpcon_ready) & main_litedramcore_sdram_bankmachine2_trascon_ready)) begin
                 main_litedramcore_sdram_bankmachine2_cmd_valid = 1'd1;
                 if (main_litedramcore_sdram_bankmachine2_cmd_ready) begin
-                    builder_litedramcore_bankmachine2_next_state = 3'd5;
+                    builder_bankmachine2_next_state = 3'd5;
                 end
                 main_litedramcore_sdram_bankmachine2_cmd_payload_ras = 1'd1;
                 main_litedramcore_sdram_bankmachine2_cmd_payload_we = 1'd1;
@@ -5381,7 +5201,7 @@ always @(*) begin
         end
         2'd2: begin
             if (((main_litedramcore_sdram_bankmachine2_twtpcon_ready & main_litedramcore_sdram_bankmachine2_trtpcon_ready) & main_litedramcore_sdram_bankmachine2_trascon_ready)) begin
-                builder_litedramcore_bankmachine2_next_state = 3'd5;
+                builder_bankmachine2_next_state = 3'd5;
             end
             main_litedramcore_sdram_bankmachine2_row_close = 1'd1;
         end
@@ -5392,7 +5212,7 @@ always @(*) begin
                 main_litedramcore_sdram_bankmachine2_cmd_valid = 1'd1;
                 main_litedramcore_sdram_bankmachine2_cmd_payload_is_cmd = 1'd1;
                 if (main_litedramcore_sdram_bankmachine2_cmd_ready) begin
-                    builder_litedramcore_bankmachine2_next_state = 3'd7;
+                    builder_bankmachine2_next_state = 3'd7;
                 end
                 main_litedramcore_sdram_bankmachine2_cmd_payload_ras = 1'd1;
             end
@@ -5404,24 +5224,24 @@ always @(*) begin
             main_litedramcore_sdram_bankmachine2_row_close = 1'd1;
             main_litedramcore_sdram_bankmachine2_cmd_payload_is_cmd = 1'd1;
             if ((~main_litedramcore_sdram_bankmachine2_refresh_req)) begin
-                builder_litedramcore_bankmachine2_next_state = 1'd0;
+                builder_bankmachine2_next_state = 1'd0;
             end
         end
         3'd5: begin
-            builder_litedramcore_bankmachine2_next_state = 3'd6;
+            builder_bankmachine2_next_state = 3'd6;
         end
         3'd6: begin
-            builder_litedramcore_bankmachine2_next_state = 2'd3;
+            builder_bankmachine2_next_state = 2'd3;
         end
         3'd7: begin
-            builder_litedramcore_bankmachine2_next_state = 4'd8;
+            builder_bankmachine2_next_state = 4'd8;
         end
         4'd8: begin
-            builder_litedramcore_bankmachine2_next_state = 1'd0;
+            builder_bankmachine2_next_state = 1'd0;
         end
         default: begin
             if (main_litedramcore_sdram_bankmachine2_refresh_req) begin
-                builder_litedramcore_bankmachine2_next_state = 3'd4;
+                builder_bankmachine2_next_state = 3'd4;
             end else begin
                 if (main_litedramcore_sdram_bankmachine2_source_source_valid) begin
                     if (main_litedramcore_sdram_bankmachine2_row_opened) begin
@@ -5437,13 +5257,13 @@ always @(*) begin
                             end
                             main_litedramcore_sdram_bankmachine2_cmd_payload_cas = 1'd1;
                             if ((main_litedramcore_sdram_bankmachine2_cmd_ready & main_litedramcore_sdram_bankmachine2_auto_precharge)) begin
-                                builder_litedramcore_bankmachine2_next_state = 2'd2;
+                                builder_bankmachine2_next_state = 2'd2;
                             end
                         end else begin
-                            builder_litedramcore_bankmachine2_next_state = 1'd1;
+                            builder_bankmachine2_next_state = 1'd1;
                         end
                     end else begin
-                        builder_litedramcore_bankmachine2_next_state = 2'd3;
+                        builder_bankmachine2_next_state = 2'd3;
                     end
                 end
             end
@@ -5527,7 +5347,7 @@ assign main_litedramcore_sdram_bankmachine3_source_source_last = main_litedramco
 assign main_litedramcore_sdram_bankmachine3_source_source_payload_we = main_litedramcore_sdram_bankmachine3_pipe_valid_source_payload_we;
 assign main_litedramcore_sdram_bankmachine3_source_source_payload_addr = main_litedramcore_sdram_bankmachine3_pipe_valid_source_payload_addr;
 always @(*) begin
-    builder_litedramcore_bankmachine3_next_state = 4'd0;
+    builder_bankmachine3_next_state = 4'd0;
     main_litedramcore_sdram_bankmachine3_cmd_payload_cas = 1'd0;
     main_litedramcore_sdram_bankmachine3_cmd_payload_is_cmd = 1'd0;
     main_litedramcore_sdram_bankmachine3_cmd_payload_is_read = 1'd0;
@@ -5541,13 +5361,13 @@ always @(*) begin
     main_litedramcore_sdram_bankmachine3_row_close = 1'd0;
     main_litedramcore_sdram_bankmachine3_row_col_n_addr_sel = 1'd0;
     main_litedramcore_sdram_bankmachine3_row_open = 1'd0;
-    builder_litedramcore_bankmachine3_next_state = builder_litedramcore_bankmachine3_state;
-    case (builder_litedramcore_bankmachine3_state)
+    builder_bankmachine3_next_state = builder_bankmachine3_state;
+    case (builder_bankmachine3_state)
         1'd1: begin
             if (((main_litedramcore_sdram_bankmachine3_twtpcon_ready & main_litedramcore_sdram_bankmachine3_trtpcon_ready) & main_litedramcore_sdram_bankmachine3_trascon_ready)) begin
                 main_litedramcore_sdram_bankmachine3_cmd_valid = 1'd1;
                 if (main_litedramcore_sdram_bankmachine3_cmd_ready) begin
-                    builder_litedramcore_bankmachine3_next_state = 3'd5;
+                    builder_bankmachine3_next_state = 3'd5;
                 end
                 main_litedramcore_sdram_bankmachine3_cmd_payload_ras = 1'd1;
                 main_litedramcore_sdram_bankmachine3_cmd_payload_we = 1'd1;
@@ -5557,7 +5377,7 @@ always @(*) begin
         end
         2'd2: begin
             if (((main_litedramcore_sdram_bankmachine3_twtpcon_ready & main_litedramcore_sdram_bankmachine3_trtpcon_ready) & main_litedramcore_sdram_bankmachine3_trascon_ready)) begin
-                builder_litedramcore_bankmachine3_next_state = 3'd5;
+                builder_bankmachine3_next_state = 3'd5;
             end
             main_litedramcore_sdram_bankmachine3_row_close = 1'd1;
         end
@@ -5568,7 +5388,7 @@ always @(*) begin
                 main_litedramcore_sdram_bankmachine3_cmd_valid = 1'd1;
                 main_litedramcore_sdram_bankmachine3_cmd_payload_is_cmd = 1'd1;
                 if (main_litedramcore_sdram_bankmachine3_cmd_ready) begin
-                    builder_litedramcore_bankmachine3_next_state = 3'd7;
+                    builder_bankmachine3_next_state = 3'd7;
                 end
                 main_litedramcore_sdram_bankmachine3_cmd_payload_ras = 1'd1;
             end
@@ -5580,24 +5400,24 @@ always @(*) begin
             main_litedramcore_sdram_bankmachine3_row_close = 1'd1;
             main_litedramcore_sdram_bankmachine3_cmd_payload_is_cmd = 1'd1;
             if ((~main_litedramcore_sdram_bankmachine3_refresh_req)) begin
-                builder_litedramcore_bankmachine3_next_state = 1'd0;
+                builder_bankmachine3_next_state = 1'd0;
             end
         end
         3'd5: begin
-            builder_litedramcore_bankmachine3_next_state = 3'd6;
+            builder_bankmachine3_next_state = 3'd6;
         end
         3'd6: begin
-            builder_litedramcore_bankmachine3_next_state = 2'd3;
+            builder_bankmachine3_next_state = 2'd3;
         end
         3'd7: begin
-            builder_litedramcore_bankmachine3_next_state = 4'd8;
+            builder_bankmachine3_next_state = 4'd8;
         end
         4'd8: begin
-            builder_litedramcore_bankmachine3_next_state = 1'd0;
+            builder_bankmachine3_next_state = 1'd0;
         end
         default: begin
             if (main_litedramcore_sdram_bankmachine3_refresh_req) begin
-                builder_litedramcore_bankmachine3_next_state = 3'd4;
+                builder_bankmachine3_next_state = 3'd4;
             end else begin
                 if (main_litedramcore_sdram_bankmachine3_source_source_valid) begin
                     if (main_litedramcore_sdram_bankmachine3_row_opened) begin
@@ -5613,13 +5433,13 @@ always @(*) begin
                             end
                             main_litedramcore_sdram_bankmachine3_cmd_payload_cas = 1'd1;
                             if ((main_litedramcore_sdram_bankmachine3_cmd_ready & main_litedramcore_sdram_bankmachine3_auto_precharge)) begin
-                                builder_litedramcore_bankmachine3_next_state = 2'd2;
+                                builder_bankmachine3_next_state = 2'd2;
                             end
                         end else begin
-                            builder_litedramcore_bankmachine3_next_state = 1'd1;
+                            builder_bankmachine3_next_state = 1'd1;
                         end
                     end else begin
-                        builder_litedramcore_bankmachine3_next_state = 2'd3;
+                        builder_bankmachine3_next_state = 2'd3;
                     end
                 end
             end
@@ -5703,7 +5523,7 @@ assign main_litedramcore_sdram_bankmachine4_source_source_last = main_litedramco
 assign main_litedramcore_sdram_bankmachine4_source_source_payload_we = main_litedramcore_sdram_bankmachine4_pipe_valid_source_payload_we;
 assign main_litedramcore_sdram_bankmachine4_source_source_payload_addr = main_litedramcore_sdram_bankmachine4_pipe_valid_source_payload_addr;
 always @(*) begin
-    builder_litedramcore_bankmachine4_next_state = 4'd0;
+    builder_bankmachine4_next_state = 4'd0;
     main_litedramcore_sdram_bankmachine4_cmd_payload_cas = 1'd0;
     main_litedramcore_sdram_bankmachine4_cmd_payload_is_cmd = 1'd0;
     main_litedramcore_sdram_bankmachine4_cmd_payload_is_read = 1'd0;
@@ -5717,13 +5537,13 @@ always @(*) begin
     main_litedramcore_sdram_bankmachine4_row_close = 1'd0;
     main_litedramcore_sdram_bankmachine4_row_col_n_addr_sel = 1'd0;
     main_litedramcore_sdram_bankmachine4_row_open = 1'd0;
-    builder_litedramcore_bankmachine4_next_state = builder_litedramcore_bankmachine4_state;
-    case (builder_litedramcore_bankmachine4_state)
+    builder_bankmachine4_next_state = builder_bankmachine4_state;
+    case (builder_bankmachine4_state)
         1'd1: begin
             if (((main_litedramcore_sdram_bankmachine4_twtpcon_ready & main_litedramcore_sdram_bankmachine4_trtpcon_ready) & main_litedramcore_sdram_bankmachine4_trascon_ready)) begin
                 main_litedramcore_sdram_bankmachine4_cmd_valid = 1'd1;
                 if (main_litedramcore_sdram_bankmachine4_cmd_ready) begin
-                    builder_litedramcore_bankmachine4_next_state = 3'd5;
+                    builder_bankmachine4_next_state = 3'd5;
                 end
                 main_litedramcore_sdram_bankmachine4_cmd_payload_ras = 1'd1;
                 main_litedramcore_sdram_bankmachine4_cmd_payload_we = 1'd1;
@@ -5733,7 +5553,7 @@ always @(*) begin
         end
         2'd2: begin
             if (((main_litedramcore_sdram_bankmachine4_twtpcon_ready & main_litedramcore_sdram_bankmachine4_trtpcon_ready) & main_litedramcore_sdram_bankmachine4_trascon_ready)) begin
-                builder_litedramcore_bankmachine4_next_state = 3'd5;
+                builder_bankmachine4_next_state = 3'd5;
             end
             main_litedramcore_sdram_bankmachine4_row_close = 1'd1;
         end
@@ -5744,7 +5564,7 @@ always @(*) begin
                 main_litedramcore_sdram_bankmachine4_cmd_valid = 1'd1;
                 main_litedramcore_sdram_bankmachine4_cmd_payload_is_cmd = 1'd1;
                 if (main_litedramcore_sdram_bankmachine4_cmd_ready) begin
-                    builder_litedramcore_bankmachine4_next_state = 3'd7;
+                    builder_bankmachine4_next_state = 3'd7;
                 end
                 main_litedramcore_sdram_bankmachine4_cmd_payload_ras = 1'd1;
             end
@@ -5756,24 +5576,24 @@ always @(*) begin
             main_litedramcore_sdram_bankmachine4_row_close = 1'd1;
             main_litedramcore_sdram_bankmachine4_cmd_payload_is_cmd = 1'd1;
             if ((~main_litedramcore_sdram_bankmachine4_refresh_req)) begin
-                builder_litedramcore_bankmachine4_next_state = 1'd0;
+                builder_bankmachine4_next_state = 1'd0;
             end
         end
         3'd5: begin
-            builder_litedramcore_bankmachine4_next_state = 3'd6;
+            builder_bankmachine4_next_state = 3'd6;
         end
         3'd6: begin
-            builder_litedramcore_bankmachine4_next_state = 2'd3;
+            builder_bankmachine4_next_state = 2'd3;
         end
         3'd7: begin
-            builder_litedramcore_bankmachine4_next_state = 4'd8;
+            builder_bankmachine4_next_state = 4'd8;
         end
         4'd8: begin
-            builder_litedramcore_bankmachine4_next_state = 1'd0;
+            builder_bankmachine4_next_state = 1'd0;
         end
         default: begin
             if (main_litedramcore_sdram_bankmachine4_refresh_req) begin
-                builder_litedramcore_bankmachine4_next_state = 3'd4;
+                builder_bankmachine4_next_state = 3'd4;
             end else begin
                 if (main_litedramcore_sdram_bankmachine4_source_source_valid) begin
                     if (main_litedramcore_sdram_bankmachine4_row_opened) begin
@@ -5789,13 +5609,13 @@ always @(*) begin
                             end
                             main_litedramcore_sdram_bankmachine4_cmd_payload_cas = 1'd1;
                             if ((main_litedramcore_sdram_bankmachine4_cmd_ready & main_litedramcore_sdram_bankmachine4_auto_precharge)) begin
-                                builder_litedramcore_bankmachine4_next_state = 2'd2;
+                                builder_bankmachine4_next_state = 2'd2;
                             end
                         end else begin
-                            builder_litedramcore_bankmachine4_next_state = 1'd1;
+                            builder_bankmachine4_next_state = 1'd1;
                         end
                     end else begin
-                        builder_litedramcore_bankmachine4_next_state = 2'd3;
+                        builder_bankmachine4_next_state = 2'd3;
                     end
                 end
             end
@@ -5879,7 +5699,7 @@ assign main_litedramcore_sdram_bankmachine5_source_source_last = main_litedramco
 assign main_litedramcore_sdram_bankmachine5_source_source_payload_we = main_litedramcore_sdram_bankmachine5_pipe_valid_source_payload_we;
 assign main_litedramcore_sdram_bankmachine5_source_source_payload_addr = main_litedramcore_sdram_bankmachine5_pipe_valid_source_payload_addr;
 always @(*) begin
-    builder_litedramcore_bankmachine5_next_state = 4'd0;
+    builder_bankmachine5_next_state = 4'd0;
     main_litedramcore_sdram_bankmachine5_cmd_payload_cas = 1'd0;
     main_litedramcore_sdram_bankmachine5_cmd_payload_is_cmd = 1'd0;
     main_litedramcore_sdram_bankmachine5_cmd_payload_is_read = 1'd0;
@@ -5893,13 +5713,13 @@ always @(*) begin
     main_litedramcore_sdram_bankmachine5_row_close = 1'd0;
     main_litedramcore_sdram_bankmachine5_row_col_n_addr_sel = 1'd0;
     main_litedramcore_sdram_bankmachine5_row_open = 1'd0;
-    builder_litedramcore_bankmachine5_next_state = builder_litedramcore_bankmachine5_state;
-    case (builder_litedramcore_bankmachine5_state)
+    builder_bankmachine5_next_state = builder_bankmachine5_state;
+    case (builder_bankmachine5_state)
         1'd1: begin
             if (((main_litedramcore_sdram_bankmachine5_twtpcon_ready & main_litedramcore_sdram_bankmachine5_trtpcon_ready) & main_litedramcore_sdram_bankmachine5_trascon_ready)) begin
                 main_litedramcore_sdram_bankmachine5_cmd_valid = 1'd1;
                 if (main_litedramcore_sdram_bankmachine5_cmd_ready) begin
-                    builder_litedramcore_bankmachine5_next_state = 3'd5;
+                    builder_bankmachine5_next_state = 3'd5;
                 end
                 main_litedramcore_sdram_bankmachine5_cmd_payload_ras = 1'd1;
                 main_litedramcore_sdram_bankmachine5_cmd_payload_we = 1'd1;
@@ -5909,7 +5729,7 @@ always @(*) begin
         end
         2'd2: begin
             if (((main_litedramcore_sdram_bankmachine5_twtpcon_ready & main_litedramcore_sdram_bankmachine5_trtpcon_ready) & main_litedramcore_sdram_bankmachine5_trascon_ready)) begin
-                builder_litedramcore_bankmachine5_next_state = 3'd5;
+                builder_bankmachine5_next_state = 3'd5;
             end
             main_litedramcore_sdram_bankmachine5_row_close = 1'd1;
         end
@@ -5920,7 +5740,7 @@ always @(*) begin
                 main_litedramcore_sdram_bankmachine5_cmd_valid = 1'd1;
                 main_litedramcore_sdram_bankmachine5_cmd_payload_is_cmd = 1'd1;
                 if (main_litedramcore_sdram_bankmachine5_cmd_ready) begin
-                    builder_litedramcore_bankmachine5_next_state = 3'd7;
+                    builder_bankmachine5_next_state = 3'd7;
                 end
                 main_litedramcore_sdram_bankmachine5_cmd_payload_ras = 1'd1;
             end
@@ -5932,24 +5752,24 @@ always @(*) begin
             main_litedramcore_sdram_bankmachine5_row_close = 1'd1;
             main_litedramcore_sdram_bankmachine5_cmd_payload_is_cmd = 1'd1;
             if ((~main_litedramcore_sdram_bankmachine5_refresh_req)) begin
-                builder_litedramcore_bankmachine5_next_state = 1'd0;
+                builder_bankmachine5_next_state = 1'd0;
             end
         end
         3'd5: begin
-            builder_litedramcore_bankmachine5_next_state = 3'd6;
+            builder_bankmachine5_next_state = 3'd6;
         end
         3'd6: begin
-            builder_litedramcore_bankmachine5_next_state = 2'd3;
+            builder_bankmachine5_next_state = 2'd3;
         end
         3'd7: begin
-            builder_litedramcore_bankmachine5_next_state = 4'd8;
+            builder_bankmachine5_next_state = 4'd8;
         end
         4'd8: begin
-            builder_litedramcore_bankmachine5_next_state = 1'd0;
+            builder_bankmachine5_next_state = 1'd0;
         end
         default: begin
             if (main_litedramcore_sdram_bankmachine5_refresh_req) begin
-                builder_litedramcore_bankmachine5_next_state = 3'd4;
+                builder_bankmachine5_next_state = 3'd4;
             end else begin
                 if (main_litedramcore_sdram_bankmachine5_source_source_valid) begin
                     if (main_litedramcore_sdram_bankmachine5_row_opened) begin
@@ -5965,13 +5785,13 @@ always @(*) begin
                             end
                             main_litedramcore_sdram_bankmachine5_cmd_payload_cas = 1'd1;
                             if ((main_litedramcore_sdram_bankmachine5_cmd_ready & main_litedramcore_sdram_bankmachine5_auto_precharge)) begin
-                                builder_litedramcore_bankmachine5_next_state = 2'd2;
+                                builder_bankmachine5_next_state = 2'd2;
                             end
                         end else begin
-                            builder_litedramcore_bankmachine5_next_state = 1'd1;
+                            builder_bankmachine5_next_state = 1'd1;
                         end
                     end else begin
-                        builder_litedramcore_bankmachine5_next_state = 2'd3;
+                        builder_bankmachine5_next_state = 2'd3;
                     end
                 end
             end
@@ -6055,7 +5875,7 @@ assign main_litedramcore_sdram_bankmachine6_source_source_last = main_litedramco
 assign main_litedramcore_sdram_bankmachine6_source_source_payload_we = main_litedramcore_sdram_bankmachine6_pipe_valid_source_payload_we;
 assign main_litedramcore_sdram_bankmachine6_source_source_payload_addr = main_litedramcore_sdram_bankmachine6_pipe_valid_source_payload_addr;
 always @(*) begin
-    builder_litedramcore_bankmachine6_next_state = 4'd0;
+    builder_bankmachine6_next_state = 4'd0;
     main_litedramcore_sdram_bankmachine6_cmd_payload_cas = 1'd0;
     main_litedramcore_sdram_bankmachine6_cmd_payload_is_cmd = 1'd0;
     main_litedramcore_sdram_bankmachine6_cmd_payload_is_read = 1'd0;
@@ -6069,13 +5889,13 @@ always @(*) begin
     main_litedramcore_sdram_bankmachine6_row_close = 1'd0;
     main_litedramcore_sdram_bankmachine6_row_col_n_addr_sel = 1'd0;
     main_litedramcore_sdram_bankmachine6_row_open = 1'd0;
-    builder_litedramcore_bankmachine6_next_state = builder_litedramcore_bankmachine6_state;
-    case (builder_litedramcore_bankmachine6_state)
+    builder_bankmachine6_next_state = builder_bankmachine6_state;
+    case (builder_bankmachine6_state)
         1'd1: begin
             if (((main_litedramcore_sdram_bankmachine6_twtpcon_ready & main_litedramcore_sdram_bankmachine6_trtpcon_ready) & main_litedramcore_sdram_bankmachine6_trascon_ready)) begin
                 main_litedramcore_sdram_bankmachine6_cmd_valid = 1'd1;
                 if (main_litedramcore_sdram_bankmachine6_cmd_ready) begin
-                    builder_litedramcore_bankmachine6_next_state = 3'd5;
+                    builder_bankmachine6_next_state = 3'd5;
                 end
                 main_litedramcore_sdram_bankmachine6_cmd_payload_ras = 1'd1;
                 main_litedramcore_sdram_bankmachine6_cmd_payload_we = 1'd1;
@@ -6085,7 +5905,7 @@ always @(*) begin
         end
         2'd2: begin
             if (((main_litedramcore_sdram_bankmachine6_twtpcon_ready & main_litedramcore_sdram_bankmachine6_trtpcon_ready) & main_litedramcore_sdram_bankmachine6_trascon_ready)) begin
-                builder_litedramcore_bankmachine6_next_state = 3'd5;
+                builder_bankmachine6_next_state = 3'd5;
             end
             main_litedramcore_sdram_bankmachine6_row_close = 1'd1;
         end
@@ -6096,7 +5916,7 @@ always @(*) begin
                 main_litedramcore_sdram_bankmachine6_cmd_valid = 1'd1;
                 main_litedramcore_sdram_bankmachine6_cmd_payload_is_cmd = 1'd1;
                 if (main_litedramcore_sdram_bankmachine6_cmd_ready) begin
-                    builder_litedramcore_bankmachine6_next_state = 3'd7;
+                    builder_bankmachine6_next_state = 3'd7;
                 end
                 main_litedramcore_sdram_bankmachine6_cmd_payload_ras = 1'd1;
             end
@@ -6108,24 +5928,24 @@ always @(*) begin
             main_litedramcore_sdram_bankmachine6_row_close = 1'd1;
             main_litedramcore_sdram_bankmachine6_cmd_payload_is_cmd = 1'd1;
             if ((~main_litedramcore_sdram_bankmachine6_refresh_req)) begin
-                builder_litedramcore_bankmachine6_next_state = 1'd0;
+                builder_bankmachine6_next_state = 1'd0;
             end
         end
         3'd5: begin
-            builder_litedramcore_bankmachine6_next_state = 3'd6;
+            builder_bankmachine6_next_state = 3'd6;
         end
         3'd6: begin
-            builder_litedramcore_bankmachine6_next_state = 2'd3;
+            builder_bankmachine6_next_state = 2'd3;
         end
         3'd7: begin
-            builder_litedramcore_bankmachine6_next_state = 4'd8;
+            builder_bankmachine6_next_state = 4'd8;
         end
         4'd8: begin
-            builder_litedramcore_bankmachine6_next_state = 1'd0;
+            builder_bankmachine6_next_state = 1'd0;
         end
         default: begin
             if (main_litedramcore_sdram_bankmachine6_refresh_req) begin
-                builder_litedramcore_bankmachine6_next_state = 3'd4;
+                builder_bankmachine6_next_state = 3'd4;
             end else begin
                 if (main_litedramcore_sdram_bankmachine6_source_source_valid) begin
                     if (main_litedramcore_sdram_bankmachine6_row_opened) begin
@@ -6141,13 +5961,13 @@ always @(*) begin
                             end
                             main_litedramcore_sdram_bankmachine6_cmd_payload_cas = 1'd1;
                             if ((main_litedramcore_sdram_bankmachine6_cmd_ready & main_litedramcore_sdram_bankmachine6_auto_precharge)) begin
-                                builder_litedramcore_bankmachine6_next_state = 2'd2;
+                                builder_bankmachine6_next_state = 2'd2;
                             end
                         end else begin
-                            builder_litedramcore_bankmachine6_next_state = 1'd1;
+                            builder_bankmachine6_next_state = 1'd1;
                         end
                     end else begin
-                        builder_litedramcore_bankmachine6_next_state = 2'd3;
+                        builder_bankmachine6_next_state = 2'd3;
                     end
                 end
             end
@@ -6231,7 +6051,7 @@ assign main_litedramcore_sdram_bankmachine7_source_source_last = main_litedramco
 assign main_litedramcore_sdram_bankmachine7_source_source_payload_we = main_litedramcore_sdram_bankmachine7_pipe_valid_source_payload_we;
 assign main_litedramcore_sdram_bankmachine7_source_source_payload_addr = main_litedramcore_sdram_bankmachine7_pipe_valid_source_payload_addr;
 always @(*) begin
-    builder_litedramcore_bankmachine7_next_state = 4'd0;
+    builder_bankmachine7_next_state = 4'd0;
     main_litedramcore_sdram_bankmachine7_cmd_payload_cas = 1'd0;
     main_litedramcore_sdram_bankmachine7_cmd_payload_is_cmd = 1'd0;
     main_litedramcore_sdram_bankmachine7_cmd_payload_is_read = 1'd0;
@@ -6245,13 +6065,13 @@ always @(*) begin
     main_litedramcore_sdram_bankmachine7_row_close = 1'd0;
     main_litedramcore_sdram_bankmachine7_row_col_n_addr_sel = 1'd0;
     main_litedramcore_sdram_bankmachine7_row_open = 1'd0;
-    builder_litedramcore_bankmachine7_next_state = builder_litedramcore_bankmachine7_state;
-    case (builder_litedramcore_bankmachine7_state)
+    builder_bankmachine7_next_state = builder_bankmachine7_state;
+    case (builder_bankmachine7_state)
         1'd1: begin
             if (((main_litedramcore_sdram_bankmachine7_twtpcon_ready & main_litedramcore_sdram_bankmachine7_trtpcon_ready) & main_litedramcore_sdram_bankmachine7_trascon_ready)) begin
                 main_litedramcore_sdram_bankmachine7_cmd_valid = 1'd1;
                 if (main_litedramcore_sdram_bankmachine7_cmd_ready) begin
-                    builder_litedramcore_bankmachine7_next_state = 3'd5;
+                    builder_bankmachine7_next_state = 3'd5;
                 end
                 main_litedramcore_sdram_bankmachine7_cmd_payload_ras = 1'd1;
                 main_litedramcore_sdram_bankmachine7_cmd_payload_we = 1'd1;
@@ -6261,7 +6081,7 @@ always @(*) begin
         end
         2'd2: begin
             if (((main_litedramcore_sdram_bankmachine7_twtpcon_ready & main_litedramcore_sdram_bankmachine7_trtpcon_ready) & main_litedramcore_sdram_bankmachine7_trascon_ready)) begin
-                builder_litedramcore_bankmachine7_next_state = 3'd5;
+                builder_bankmachine7_next_state = 3'd5;
             end
             main_litedramcore_sdram_bankmachine7_row_close = 1'd1;
         end
@@ -6272,7 +6092,7 @@ always @(*) begin
                 main_litedramcore_sdram_bankmachine7_cmd_valid = 1'd1;
                 main_litedramcore_sdram_bankmachine7_cmd_payload_is_cmd = 1'd1;
                 if (main_litedramcore_sdram_bankmachine7_cmd_ready) begin
-                    builder_litedramcore_bankmachine7_next_state = 3'd7;
+                    builder_bankmachine7_next_state = 3'd7;
                 end
                 main_litedramcore_sdram_bankmachine7_cmd_payload_ras = 1'd1;
             end
@@ -6284,24 +6104,24 @@ always @(*) begin
             main_litedramcore_sdram_bankmachine7_row_close = 1'd1;
             main_litedramcore_sdram_bankmachine7_cmd_payload_is_cmd = 1'd1;
             if ((~main_litedramcore_sdram_bankmachine7_refresh_req)) begin
-                builder_litedramcore_bankmachine7_next_state = 1'd0;
+                builder_bankmachine7_next_state = 1'd0;
             end
         end
         3'd5: begin
-            builder_litedramcore_bankmachine7_next_state = 3'd6;
+            builder_bankmachine7_next_state = 3'd6;
         end
         3'd6: begin
-            builder_litedramcore_bankmachine7_next_state = 2'd3;
+            builder_bankmachine7_next_state = 2'd3;
         end
         3'd7: begin
-            builder_litedramcore_bankmachine7_next_state = 4'd8;
+            builder_bankmachine7_next_state = 4'd8;
         end
         4'd8: begin
-            builder_litedramcore_bankmachine7_next_state = 1'd0;
+            builder_bankmachine7_next_state = 1'd0;
         end
         default: begin
             if (main_litedramcore_sdram_bankmachine7_refresh_req) begin
-                builder_litedramcore_bankmachine7_next_state = 3'd4;
+                builder_bankmachine7_next_state = 3'd4;
             end else begin
                 if (main_litedramcore_sdram_bankmachine7_source_source_valid) begin
                     if (main_litedramcore_sdram_bankmachine7_row_opened) begin
@@ -6317,13 +6137,13 @@ always @(*) begin
                             end
                             main_litedramcore_sdram_bankmachine7_cmd_payload_cas = 1'd1;
                             if ((main_litedramcore_sdram_bankmachine7_cmd_ready & main_litedramcore_sdram_bankmachine7_auto_precharge)) begin
-                                builder_litedramcore_bankmachine7_next_state = 2'd2;
+                                builder_bankmachine7_next_state = 2'd2;
                             end
                         end else begin
-                            builder_litedramcore_bankmachine7_next_state = 1'd1;
+                            builder_bankmachine7_next_state = 1'd1;
                         end
                     end else begin
-                        builder_litedramcore_bankmachine7_next_state = 2'd3;
+                        builder_bankmachine7_next_state = 2'd3;
                     end
                 end
             end
@@ -6522,7 +6342,7 @@ assign main_litedramcore_sdram_dfi_p3_bank = main_litedramcore_sdram_steerer_ban
 assign main_litedramcore_sdram_dfi_p3_address = main_litedramcore_sdram_steerer_address3;
 assign main_litedramcore_sdram_tfawcon_count = (((main_litedramcore_sdram_tfawcon_self[0] + main_litedramcore_sdram_tfawcon_self[1]) + main_litedramcore_sdram_tfawcon_self[2]) + main_litedramcore_sdram_tfawcon_valid);
 always @(*) begin
-    builder_litedramcore_multiplexer_next_state = 3'd0;
+    builder_multiplexer_next_state = 3'd0;
     main_litedramcore_sdram_choose_cmd_cmd_ready = 1'd0;
     main_litedramcore_sdram_choose_cmd_want_activates = 1'd0;
     main_litedramcore_sdram_choose_cmd_want_cmds = 1'd0;
@@ -6536,8 +6356,8 @@ always @(*) begin
     main_litedramcore_sdram_steerer_sel1 = 2'd0;
     main_litedramcore_sdram_steerer_sel2 = 2'd0;
     main_litedramcore_sdram_steerer_sel3 = 2'd0;
-    builder_litedramcore_multiplexer_next_state = builder_litedramcore_multiplexer_state;
-    case (builder_litedramcore_multiplexer_state)
+    builder_multiplexer_next_state = builder_multiplexer_state;
+    case (builder_multiplexer_state)
         1'd1: begin
             main_litedramcore_sdram_en1 = 1'd1;
             main_litedramcore_sdram_choose_req_want_writes = 1'd1;
@@ -6579,11 +6399,11 @@ always @(*) begin
             end
             if (main_litedramcore_sdram_read_available) begin
                 if (((~main_litedramcore_sdram_write_available) | main_litedramcore_sdram_max_time1)) begin
-                    builder_litedramcore_multiplexer_next_state = 2'd3;
+                    builder_multiplexer_next_state = 2'd3;
                 end
             end
             if (main_litedramcore_sdram_go_to_refresh) begin
-                builder_litedramcore_multiplexer_next_state = 2'd2;
+                builder_multiplexer_next_state = 2'd2;
             end
         end
         2'd2: begin
@@ -6591,25 +6411,25 @@ always @(*) begin
             main_litedramcore_sdram_cmd_ready = 1'd1;
             if (main_litedramcore_sdram_cmd_last) begin
                 if ((main_litedramcore_sdram_write_available & (~main_litedramcore_sdram_read_available))) begin
-                    builder_litedramcore_multiplexer_next_state = 1'd1;
+                    builder_multiplexer_next_state = 1'd1;
                 end else begin
-                    builder_litedramcore_multiplexer_next_state = 1'd0;
+                    builder_multiplexer_next_state = 1'd0;
                 end
             end
         end
         2'd3: begin
             if (main_litedramcore_sdram_twtrcon_ready) begin
-                builder_litedramcore_multiplexer_next_state = 1'd0;
+                builder_multiplexer_next_state = 1'd0;
             end
         end
         3'd4: begin
-            builder_litedramcore_multiplexer_next_state = 3'd5;
+            builder_multiplexer_next_state = 3'd5;
         end
         3'd5: begin
-            builder_litedramcore_multiplexer_next_state = 3'd6;
+            builder_multiplexer_next_state = 3'd6;
         end
         3'd6: begin
-            builder_litedramcore_multiplexer_next_state = 1'd1;
+            builder_multiplexer_next_state = 1'd1;
         end
         default: begin
             main_litedramcore_sdram_en0 = 1'd1;
@@ -6652,648 +6472,76 @@ always @(*) begin
             end
             if (main_litedramcore_sdram_write_available) begin
                 if (((~main_litedramcore_sdram_read_available) | main_litedramcore_sdram_max_time0)) begin
-                    builder_litedramcore_multiplexer_next_state = 3'd4;
+                    builder_multiplexer_next_state = 3'd4;
                 end
             end
             if (main_litedramcore_sdram_go_to_refresh) begin
-                builder_litedramcore_multiplexer_next_state = 2'd2;
+                builder_multiplexer_next_state = 2'd2;
             end
         end
     endcase
 end
-assign builder_litedramcore_roundrobin0_request = {(((main_user_port_port_cmd_payload_addr[9:7] == 1'd0) & (~(((((((builder_litedramcore_locked1 | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1))))) & main_user_port_port_cmd_valid), (((main_litedramcore_port_cmd_payload_addr[9:7] == 1'd0) & (~(((((((builder_litedramcore_locked0 | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid)};
-assign builder_litedramcore_roundrobin0_ce = ((~main_litedramcore_sdram_interface_bank0_valid) & (~main_litedramcore_sdram_interface_bank0_lock));
+assign builder_roundrobin0_request = {(((main_cmd_payload_addr[9:7] == 1'd0) & (~(((((((builder_locked1 | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1))))) & main_cmd_valid), (((main_litedramcore_port_cmd_payload_addr[9:7] == 1'd0) & (~(((((((builder_locked0 | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid)};
+assign builder_roundrobin0_ce = ((~main_litedramcore_sdram_interface_bank0_valid) & (~main_litedramcore_sdram_interface_bank0_lock));
 assign main_litedramcore_sdram_interface_bank0_addr = builder_rhs_self20;
 assign main_litedramcore_sdram_interface_bank0_we = builder_rhs_self21;
 assign main_litedramcore_sdram_interface_bank0_valid = builder_rhs_self22;
-assign builder_litedramcore_roundrobin1_request = {(((main_user_port_port_cmd_payload_addr[9:7] == 1'd1) & (~(((((((builder_litedramcore_locked3 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1))))) & main_user_port_port_cmd_valid), (((main_litedramcore_port_cmd_payload_addr[9:7] == 1'd1) & (~(((((((builder_litedramcore_locked2 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid)};
-assign builder_litedramcore_roundrobin1_ce = ((~main_litedramcore_sdram_interface_bank1_valid) & (~main_litedramcore_sdram_interface_bank1_lock));
+assign builder_roundrobin1_request = {(((main_cmd_payload_addr[9:7] == 1'd1) & (~(((((((builder_locked3 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1))))) & main_cmd_valid), (((main_litedramcore_port_cmd_payload_addr[9:7] == 1'd1) & (~(((((((builder_locked2 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid)};
+assign builder_roundrobin1_ce = ((~main_litedramcore_sdram_interface_bank1_valid) & (~main_litedramcore_sdram_interface_bank1_lock));
 assign main_litedramcore_sdram_interface_bank1_addr = builder_rhs_self23;
 assign main_litedramcore_sdram_interface_bank1_we = builder_rhs_self24;
 assign main_litedramcore_sdram_interface_bank1_valid = builder_rhs_self25;
-assign builder_litedramcore_roundrobin2_request = {(((main_user_port_port_cmd_payload_addr[9:7] == 2'd2) & (~(((((((builder_litedramcore_locked5 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1))))) & main_user_port_port_cmd_valid), (((main_litedramcore_port_cmd_payload_addr[9:7] == 2'd2) & (~(((((((builder_litedramcore_locked4 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid)};
-assign builder_litedramcore_roundrobin2_ce = ((~main_litedramcore_sdram_interface_bank2_valid) & (~main_litedramcore_sdram_interface_bank2_lock));
+assign builder_roundrobin2_request = {(((main_cmd_payload_addr[9:7] == 2'd2) & (~(((((((builder_locked5 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1))))) & main_cmd_valid), (((main_litedramcore_port_cmd_payload_addr[9:7] == 2'd2) & (~(((((((builder_locked4 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid)};
+assign builder_roundrobin2_ce = ((~main_litedramcore_sdram_interface_bank2_valid) & (~main_litedramcore_sdram_interface_bank2_lock));
 assign main_litedramcore_sdram_interface_bank2_addr = builder_rhs_self26;
 assign main_litedramcore_sdram_interface_bank2_we = builder_rhs_self27;
 assign main_litedramcore_sdram_interface_bank2_valid = builder_rhs_self28;
-assign builder_litedramcore_roundrobin3_request = {(((main_user_port_port_cmd_payload_addr[9:7] == 2'd3) & (~(((((((builder_litedramcore_locked7 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1))))) & main_user_port_port_cmd_valid), (((main_litedramcore_port_cmd_payload_addr[9:7] == 2'd3) & (~(((((((builder_litedramcore_locked6 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid)};
-assign builder_litedramcore_roundrobin3_ce = ((~main_litedramcore_sdram_interface_bank3_valid) & (~main_litedramcore_sdram_interface_bank3_lock));
+assign builder_roundrobin3_request = {(((main_cmd_payload_addr[9:7] == 2'd3) & (~(((((((builder_locked7 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1))))) & main_cmd_valid), (((main_litedramcore_port_cmd_payload_addr[9:7] == 2'd3) & (~(((((((builder_locked6 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid)};
+assign builder_roundrobin3_ce = ((~main_litedramcore_sdram_interface_bank3_valid) & (~main_litedramcore_sdram_interface_bank3_lock));
 assign main_litedramcore_sdram_interface_bank3_addr = builder_rhs_self29;
 assign main_litedramcore_sdram_interface_bank3_we = builder_rhs_self30;
 assign main_litedramcore_sdram_interface_bank3_valid = builder_rhs_self31;
-assign builder_litedramcore_roundrobin4_request = {(((main_user_port_port_cmd_payload_addr[9:7] == 3'd4) & (~(((((((builder_litedramcore_locked9 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1))))) & main_user_port_port_cmd_valid), (((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd4) & (~(((((((builder_litedramcore_locked8 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid)};
-assign builder_litedramcore_roundrobin4_ce = ((~main_litedramcore_sdram_interface_bank4_valid) & (~main_litedramcore_sdram_interface_bank4_lock));
+assign builder_roundrobin4_request = {(((main_cmd_payload_addr[9:7] == 3'd4) & (~(((((((builder_locked9 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1))))) & main_cmd_valid), (((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd4) & (~(((((((builder_locked8 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid)};
+assign builder_roundrobin4_ce = ((~main_litedramcore_sdram_interface_bank4_valid) & (~main_litedramcore_sdram_interface_bank4_lock));
 assign main_litedramcore_sdram_interface_bank4_addr = builder_rhs_self32;
 assign main_litedramcore_sdram_interface_bank4_we = builder_rhs_self33;
 assign main_litedramcore_sdram_interface_bank4_valid = builder_rhs_self34;
-assign builder_litedramcore_roundrobin5_request = {(((main_user_port_port_cmd_payload_addr[9:7] == 3'd5) & (~(((((((builder_litedramcore_locked11 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1))))) & main_user_port_port_cmd_valid), (((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd5) & (~(((((((builder_litedramcore_locked10 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid)};
-assign builder_litedramcore_roundrobin5_ce = ((~main_litedramcore_sdram_interface_bank5_valid) & (~main_litedramcore_sdram_interface_bank5_lock));
+assign builder_roundrobin5_request = {(((main_cmd_payload_addr[9:7] == 3'd5) & (~(((((((builder_locked11 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1))))) & main_cmd_valid), (((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd5) & (~(((((((builder_locked10 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid)};
+assign builder_roundrobin5_ce = ((~main_litedramcore_sdram_interface_bank5_valid) & (~main_litedramcore_sdram_interface_bank5_lock));
 assign main_litedramcore_sdram_interface_bank5_addr = builder_rhs_self35;
 assign main_litedramcore_sdram_interface_bank5_we = builder_rhs_self36;
 assign main_litedramcore_sdram_interface_bank5_valid = builder_rhs_self37;
-assign builder_litedramcore_roundrobin6_request = {(((main_user_port_port_cmd_payload_addr[9:7] == 3'd6) & (~(((((((builder_litedramcore_locked13 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1))))) & main_user_port_port_cmd_valid), (((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd6) & (~(((((((builder_litedramcore_locked12 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid)};
-assign builder_litedramcore_roundrobin6_ce = ((~main_litedramcore_sdram_interface_bank6_valid) & (~main_litedramcore_sdram_interface_bank6_lock));
+assign builder_roundrobin6_request = {(((main_cmd_payload_addr[9:7] == 3'd6) & (~(((((((builder_locked13 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1))))) & main_cmd_valid), (((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd6) & (~(((((((builder_locked12 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid)};
+assign builder_roundrobin6_ce = ((~main_litedramcore_sdram_interface_bank6_valid) & (~main_litedramcore_sdram_interface_bank6_lock));
 assign main_litedramcore_sdram_interface_bank6_addr = builder_rhs_self38;
 assign main_litedramcore_sdram_interface_bank6_we = builder_rhs_self39;
 assign main_litedramcore_sdram_interface_bank6_valid = builder_rhs_self40;
-assign builder_litedramcore_roundrobin7_request = {(((main_user_port_port_cmd_payload_addr[9:7] == 3'd7) & (~(((((((builder_litedramcore_locked15 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1))))) & main_user_port_port_cmd_valid), (((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd7) & (~(((((((builder_litedramcore_locked14 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0))))) & main_litedramcore_port_cmd_valid)};
-assign builder_litedramcore_roundrobin7_ce = ((~main_litedramcore_sdram_interface_bank7_valid) & (~main_litedramcore_sdram_interface_bank7_lock));
+assign builder_roundrobin7_request = {(((main_cmd_payload_addr[9:7] == 3'd7) & (~(((((((builder_locked15 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1))))) & main_cmd_valid), (((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd7) & (~(((((((builder_locked14 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0))))) & main_litedramcore_port_cmd_valid)};
+assign builder_roundrobin7_ce = ((~main_litedramcore_sdram_interface_bank7_valid) & (~main_litedramcore_sdram_interface_bank7_lock));
 assign main_litedramcore_sdram_interface_bank7_addr = builder_rhs_self41;
 assign main_litedramcore_sdram_interface_bank7_we = builder_rhs_self42;
 assign main_litedramcore_sdram_interface_bank7_valid = builder_rhs_self43;
-assign main_litedramcore_port_cmd_ready = ((((((((1'd0 | (((builder_litedramcore_roundrobin0_grant == 1'd0) & ((main_litedramcore_port_cmd_payload_addr[9:7] == 1'd0) & (~(((((((builder_litedramcore_locked0 | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0)))))) & main_litedramcore_sdram_interface_bank0_ready)) | (((builder_litedramcore_roundrobin1_grant == 1'd0) & ((main_litedramcore_port_cmd_payload_addr[9:7] == 1'd1) & (~(((((((builder_litedramcore_locked2 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0)))))) & main_litedramcore_sdram_interface_bank1_ready)) | (((builder_litedramcore_roundrobin2_grant == 1'd0) & ((main_litedramcore_port_cmd_payload_addr[9:7] == 2'd2) & (~(((((((builder_litedramcore_locked4 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0)))))) & main_litedramcore_sdram_interface_bank2_ready)) | (((builder_litedramcore_roundrobin3_grant == 1'd0) & ((main_litedramcore_port_cmd_payload_addr[9:7] == 2'd3) & (~(((((((builder_litedramcore_locked6 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0)))))) & main_litedramcore_sdram_interface_bank3_ready)) | (((builder_litedramcore_roundrobin4_grant == 1'd0) & ((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd4) & (~(((((((builder_litedramcore_locked8 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0)))))) & main_litedramcore_sdram_interface_bank4_ready)) | (((builder_litedramcore_roundrobin5_grant == 1'd0) & ((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd5) & (~(((((((builder_litedramcore_locked10 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0)))))) & main_litedramcore_sdram_interface_bank5_ready)) | (((builder_litedramcore_roundrobin6_grant == 1'd0) & ((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd6) & (~(((((((builder_litedramcore_locked12 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0)))))) & main_litedramcore_sdram_interface_bank6_ready)) | (((builder_litedramcore_roundrobin7_grant == 1'd0) & ((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd7) & (~(((((((builder_litedramcore_locked14 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0)))))) & main_litedramcore_sdram_interface_bank7_ready));
-assign main_user_port_port_cmd_ready = ((((((((1'd0 | (((builder_litedramcore_roundrobin0_grant == 1'd1) & ((main_user_port_port_cmd_payload_addr[9:7] == 1'd0) & (~(((((((builder_litedramcore_locked1 | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1)))))) & main_litedramcore_sdram_interface_bank0_ready)) | (((builder_litedramcore_roundrobin1_grant == 1'd1) & ((main_user_port_port_cmd_payload_addr[9:7] == 1'd1) & (~(((((((builder_litedramcore_locked3 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1)))))) & main_litedramcore_sdram_interface_bank1_ready)) | (((builder_litedramcore_roundrobin2_grant == 1'd1) & ((main_user_port_port_cmd_payload_addr[9:7] == 2'd2) & (~(((((((builder_litedramcore_locked5 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1)))))) & main_litedramcore_sdram_interface_bank2_ready)) | (((builder_litedramcore_roundrobin3_grant == 1'd1) & ((main_user_port_port_cmd_payload_addr[9:7] == 2'd3) & (~(((((((builder_litedramcore_locked7 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1)))))) & main_litedramcore_sdram_interface_bank3_ready)) | (((builder_litedramcore_roundrobin4_grant == 1'd1) & ((main_user_port_port_cmd_payload_addr[9:7] == 3'd4) & (~(((((((builder_litedramcore_locked9 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1)))))) & main_litedramcore_sdram_interface_bank4_ready)) | (((builder_litedramcore_roundrobin5_grant == 1'd1) & ((main_user_port_port_cmd_payload_addr[9:7] == 3'd5) & (~(((((((builder_litedramcore_locked11 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1)))))) & main_litedramcore_sdram_interface_bank5_ready)) | (((builder_litedramcore_roundrobin6_grant == 1'd1) & ((main_user_port_port_cmd_payload_addr[9:7] == 3'd6) & (~(((((((builder_litedramcore_locked13 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1)))))) & main_litedramcore_sdram_interface_bank6_ready)) | (((builder_litedramcore_roundrobin7_grant == 1'd1) & ((main_user_port_port_cmd_payload_addr[9:7] == 3'd7) & (~(((((((builder_litedramcore_locked15 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1)))))) & main_litedramcore_sdram_interface_bank7_ready));
-assign main_litedramcore_port_wdata_ready = builder_litedramcore_new_master_wdata_ready1;
-assign main_user_port_port_wdata_ready = builder_litedramcore_new_master_wdata_ready3;
-assign main_litedramcore_port_rdata_valid = builder_litedramcore_new_master_rdata_valid8;
-assign main_user_port_port_rdata_valid = builder_litedramcore_new_master_rdata_valid17;
-assign builder_litedramcore_i = {builder_litedramcore_new_master_wdata_ready3, builder_litedramcore_new_master_wdata_ready1};
+assign main_litedramcore_port_cmd_ready = ((((((((1'd0 | (((builder_roundrobin0_grant == 1'd0) & ((main_litedramcore_port_cmd_payload_addr[9:7] == 1'd0) & (~(((((((builder_locked0 | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0)))))) & main_litedramcore_sdram_interface_bank0_ready)) | (((builder_roundrobin1_grant == 1'd0) & ((main_litedramcore_port_cmd_payload_addr[9:7] == 1'd1) & (~(((((((builder_locked2 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0)))))) & main_litedramcore_sdram_interface_bank1_ready)) | (((builder_roundrobin2_grant == 1'd0) & ((main_litedramcore_port_cmd_payload_addr[9:7] == 2'd2) & (~(((((((builder_locked4 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0)))))) & main_litedramcore_sdram_interface_bank2_ready)) | (((builder_roundrobin3_grant == 1'd0) & ((main_litedramcore_port_cmd_payload_addr[9:7] == 2'd3) & (~(((((((builder_locked6 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0)))))) & main_litedramcore_sdram_interface_bank3_ready)) | (((builder_roundrobin4_grant == 1'd0) & ((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd4) & (~(((((((builder_locked8 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0)))))) & main_litedramcore_sdram_interface_bank4_ready)) | (((builder_roundrobin5_grant == 1'd0) & ((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd5) & (~(((((((builder_locked10 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0)))))) & main_litedramcore_sdram_interface_bank5_ready)) | (((builder_roundrobin6_grant == 1'd0) & ((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd6) & (~(((((((builder_locked12 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0)))))) & main_litedramcore_sdram_interface_bank6_ready)) | (((builder_roundrobin7_grant == 1'd0) & ((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd7) & (~(((((((builder_locked14 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0)))))) & main_litedramcore_sdram_interface_bank7_ready));
+assign main_cmd_ready = ((((((((1'd0 | (((builder_roundrobin0_grant == 1'd1) & ((main_cmd_payload_addr[9:7] == 1'd0) & (~(((((((builder_locked1 | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1)))))) & main_litedramcore_sdram_interface_bank0_ready)) | (((builder_roundrobin1_grant == 1'd1) & ((main_cmd_payload_addr[9:7] == 1'd1) & (~(((((((builder_locked3 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1)))))) & main_litedramcore_sdram_interface_bank1_ready)) | (((builder_roundrobin2_grant == 1'd1) & ((main_cmd_payload_addr[9:7] == 2'd2) & (~(((((((builder_locked5 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1)))))) & main_litedramcore_sdram_interface_bank2_ready)) | (((builder_roundrobin3_grant == 1'd1) & ((main_cmd_payload_addr[9:7] == 2'd3) & (~(((((((builder_locked7 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1)))))) & main_litedramcore_sdram_interface_bank3_ready)) | (((builder_roundrobin4_grant == 1'd1) & ((main_cmd_payload_addr[9:7] == 3'd4) & (~(((((((builder_locked9 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1)))))) & main_litedramcore_sdram_interface_bank4_ready)) | (((builder_roundrobin5_grant == 1'd1) & ((main_cmd_payload_addr[9:7] == 3'd5) & (~(((((((builder_locked11 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1)))))) & main_litedramcore_sdram_interface_bank5_ready)) | (((builder_roundrobin6_grant == 1'd1) & ((main_cmd_payload_addr[9:7] == 3'd6) & (~(((((((builder_locked13 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1)))))) & main_litedramcore_sdram_interface_bank6_ready)) | (((builder_roundrobin7_grant == 1'd1) & ((main_cmd_payload_addr[9:7] == 3'd7) & (~(((((((builder_locked15 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1)))))) & main_litedramcore_sdram_interface_bank7_ready));
+assign main_litedramcore_port_wdata_ready = builder_new_master_wdata_ready1;
+assign main_wdata_ready = builder_new_master_wdata_ready3;
+assign main_litedramcore_port_rdata_valid = builder_new_master_rdata_valid8;
+assign main_rdata_valid = builder_new_master_rdata_valid17;
+assign builder_i = {builder_new_master_wdata_ready3, builder_new_master_wdata_ready1};
 assign main_litedramcore_sdram_interface_wdata = builder_rhs_self44;
 assign main_litedramcore_sdram_interface_wdata_we = builder_rhs_self45;
 assign main_litedramcore_port_rdata_payload_data = main_litedramcore_sdram_interface_rdata;
-assign main_user_port_port_rdata_payload_data = main_litedramcore_sdram_interface_rdata;
-assign main_user_port_litedramnativeportconverter_cmd_sel = (1'd1 <<< main_user_port_new_port_cmd_payload_addr[0]);
-assign main_user_port_litedramnativeportconverter_cmd_selected = ((main_user_port_litedramnativeportconverter_cmd_chunks & main_user_port_litedramnativeportconverter_cmd_sel) != 1'd0);
-assign main_user_port_litedramnativeportconverter_cmd_buffer_source_ready = (main_user_port_litedramnativeportconverter_wdata_finished | main_user_port_litedramnativeportconverter_rdata_finished);
-assign main_user_port_litedramnativeportconverter_addr_changed = (main_user_port_litedramnativeportconverter_cmd_addr[25:1] != main_user_port_new_port_cmd_payload_addr[25:1]);
-assign main_user_port_litedramnativeportconverter_rw_collision = ((main_user_port_litedramnativeportconverter_cmd_we & (main_user_port_new_port_cmd_valid & (~main_user_port_new_port_cmd_payload_we))) & (~main_user_port_litedramnativeportconverter_addr_changed));
-assign main_user_port_litedramnativeportconverter_next_cmd = ((((main_user_port_new_port_cmd_valid & ((main_user_port_litedramnativeportconverter_addr_changed | (main_user_port_litedramnativeportconverter_cmd_we != main_user_port_new_port_cmd_payload_we)) | main_user_port_litedramnativeportconverter_cmd_selected)) | (main_user_port_litedramnativeportconverter_cmd_count == 2'd2)) | main_user_port_litedramnativeportconverter_cmd_last) | main_user_port_new_port_flush);
-assign main_user_port_litedramnativeportconverter_rdata_fifo_sink_valid = main_user_port_port_rdata_valid;
-assign main_user_port_port_rdata_ready = main_user_port_litedramnativeportconverter_rdata_fifo_sink_ready;
-assign main_user_port_litedramnativeportconverter_rdata_fifo_sink_first = main_user_port_port_rdata_first;
-assign main_user_port_litedramnativeportconverter_rdata_fifo_sink_last = main_user_port_port_rdata_last;
-assign main_user_port_litedramnativeportconverter_rdata_fifo_sink_payload_data = main_user_port_port_rdata_payload_data;
+assign main_rdata_payload_data = main_litedramcore_sdram_interface_rdata;
 always @(*) begin
-    main_user_port_litedramnativeportconverter_rdata_chunk = 1'd0;
-    case (main_user_port_litedramnativeportconverter_rdata_count)
-        1'd0: begin
-            main_user_port_litedramnativeportconverter_rdata_chunk = main_user_port_litedramnativeportconverter_cmd_buffer_source_payload_order[0];
-        end
-        1'd1: begin
-            main_user_port_litedramnativeportconverter_rdata_chunk = main_user_port_litedramnativeportconverter_cmd_buffer_source_payload_order[1];
-        end
-    endcase
-end
-always @(*) begin
-    main_user_port_new_port_rdata_payload_data = 64'd0;
-    case (main_user_port_litedramnativeportconverter_rdata_chunk)
-        1'd0: begin
-            main_user_port_new_port_rdata_payload_data = main_user_port_litedramnativeportconverter_rdata_fifo_source_payload_data[63:0];
-        end
-        1'd1: begin
-            main_user_port_new_port_rdata_payload_data = main_user_port_litedramnativeportconverter_rdata_fifo_source_payload_data[127:64];
-        end
-    endcase
-end
-assign main_user_port_litedramnativeportconverter_rdata_valid = ((main_user_port_litedramnativeportconverter_cmd_buffer_source_valid & (~main_user_port_litedramnativeportconverter_cmd_buffer_source_payload_we)) & main_user_port_litedramnativeportconverter_rdata_fifo_source_valid);
-assign main_user_port_new_port_rdata_valid = main_user_port_litedramnativeportconverter_rdata_valid;
-assign main_user_port_litedramnativeportconverter_rdata_fifo_source_ready = main_user_port_litedramnativeportconverter_rdata_finished;
-assign main_user_port_litedramnativeportconverter_rdata_finished = ((main_user_port_litedramnativeportconverter_rdata_valid & main_user_port_new_port_rdata_ready) & ($signed({1'd0, main_user_port_litedramnativeportconverter_rdata_count}) == ($signed({1'd0, main_user_port_litedramnativeportconverter_cmd_buffer_source_payload_count}) - $signed({1'd0, 1'd1}))));
-assign main_user_port_litedramnativeportconverter_wdata_fifo_sink_sink_valid = main_user_port_new_port_wdata_valid;
-assign main_user_port_new_port_wdata_ready = main_user_port_litedramnativeportconverter_wdata_fifo_sink_sink_ready;
-assign main_user_port_litedramnativeportconverter_wdata_fifo_sink_sink_first = main_user_port_new_port_wdata_first;
-assign main_user_port_litedramnativeportconverter_wdata_fifo_sink_sink_last = main_user_port_new_port_wdata_last;
-assign main_user_port_litedramnativeportconverter_wdata_fifo_sink_sink_payload_data = main_user_port_new_port_wdata_payload_data;
-assign main_user_port_litedramnativeportconverter_wdata_fifo_sink_sink_payload_we = main_user_port_new_port_wdata_payload_we;
-assign main_user_port_port_wdata_valid = main_user_port_litedramnativeportconverter_wdata_buffer_source_source_valid;
-assign main_user_port_litedramnativeportconverter_wdata_buffer_source_source_ready = main_user_port_port_wdata_ready;
-assign main_user_port_port_wdata_first = main_user_port_litedramnativeportconverter_wdata_buffer_source_source_first;
-assign main_user_port_port_wdata_last = main_user_port_litedramnativeportconverter_wdata_buffer_source_source_last;
-assign main_user_port_port_wdata_payload_data = main_user_port_litedramnativeportconverter_wdata_buffer_source_source_payload_data;
-assign main_user_port_port_wdata_payload_we = main_user_port_litedramnativeportconverter_wdata_buffer_source_source_payload_we;
-assign main_user_port_litedramnativeportconverter_wdata_buffer_sink_sink_valid = main_user_port_litedramnativeportconverter_wdata_pending;
-assign main_user_port_litedramnativeportconverter_wdata_buffer_sink_sink_payload_data = main_user_port_litedramnativeportconverter_wdata_data;
-assign main_user_port_litedramnativeportconverter_wdata_buffer_sink_sink_payload_we = main_user_port_litedramnativeportconverter_wdata_we;
-always @(*) begin
-    main_user_port_litedramnativeportconverter_wdata_chunk = 1'd0;
-    case (main_user_port_litedramnativeportconverter_wdata_count)
-        1'd0: begin
-            main_user_port_litedramnativeportconverter_wdata_chunk = main_user_port_litedramnativeportconverter_cmd_buffer_source_payload_order[0];
-        end
-        1'd1: begin
-            main_user_port_litedramnativeportconverter_wdata_chunk = main_user_port_litedramnativeportconverter_cmd_buffer_source_payload_order[1];
-        end
-    endcase
-end
-assign main_user_port_litedramnativeportconverter_wdata_fifo_source_source_ready = ((main_user_port_litedramnativeportconverter_cmd_buffer_source_valid & main_user_port_litedramnativeportconverter_cmd_buffer_source_payload_we) & (~main_user_port_litedramnativeportconverter_wdata_pending));
-assign main_user_port_litedramnativeportconverter_wdata_accept = (main_user_port_litedramnativeportconverter_wdata_fifo_source_source_valid & main_user_port_litedramnativeportconverter_wdata_fifo_source_source_ready);
-assign main_user_port_litedramnativeportconverter_wdata_last = ($signed({1'd0, main_user_port_litedramnativeportconverter_wdata_count}) == ($signed({1'd0, main_user_port_litedramnativeportconverter_cmd_buffer_source_payload_count}) - $signed({1'd0, 1'd1})));
-assign main_user_port_litedramnativeportconverter_wdata_finished = (main_user_port_litedramnativeportconverter_wdata_buffer_sink_sink_valid & main_user_port_litedramnativeportconverter_wdata_buffer_sink_sink_ready);
-assign main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_din = {main_user_port_litedramnativeportconverter_cmd_buffer_fifo_in_last, main_user_port_litedramnativeportconverter_cmd_buffer_fifo_in_first, main_user_port_litedramnativeportconverter_cmd_buffer_fifo_in_payload_order, main_user_port_litedramnativeportconverter_cmd_buffer_fifo_in_payload_count, main_user_port_litedramnativeportconverter_cmd_buffer_fifo_in_payload_we};
-assign {main_user_port_litedramnativeportconverter_cmd_buffer_fifo_out_last, main_user_port_litedramnativeportconverter_cmd_buffer_fifo_out_first, main_user_port_litedramnativeportconverter_cmd_buffer_fifo_out_payload_order, main_user_port_litedramnativeportconverter_cmd_buffer_fifo_out_payload_count, main_user_port_litedramnativeportconverter_cmd_buffer_fifo_out_payload_we} = main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_dout;
-assign main_user_port_litedramnativeportconverter_cmd_buffer_sink_ready = main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_writable;
-assign main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_we = main_user_port_litedramnativeportconverter_cmd_buffer_sink_valid;
-assign main_user_port_litedramnativeportconverter_cmd_buffer_fifo_in_first = main_user_port_litedramnativeportconverter_cmd_buffer_sink_first;
-assign main_user_port_litedramnativeportconverter_cmd_buffer_fifo_in_last = main_user_port_litedramnativeportconverter_cmd_buffer_sink_last;
-assign main_user_port_litedramnativeportconverter_cmd_buffer_fifo_in_payload_we = main_user_port_litedramnativeportconverter_cmd_buffer_sink_payload_we;
-assign main_user_port_litedramnativeportconverter_cmd_buffer_fifo_in_payload_count = main_user_port_litedramnativeportconverter_cmd_buffer_sink_payload_count;
-assign main_user_port_litedramnativeportconverter_cmd_buffer_fifo_in_payload_order = main_user_port_litedramnativeportconverter_cmd_buffer_sink_payload_order;
-assign main_user_port_litedramnativeportconverter_cmd_buffer_source_valid = main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_readable;
-assign main_user_port_litedramnativeportconverter_cmd_buffer_source_first = main_user_port_litedramnativeportconverter_cmd_buffer_fifo_out_first;
-assign main_user_port_litedramnativeportconverter_cmd_buffer_source_last = main_user_port_litedramnativeportconverter_cmd_buffer_fifo_out_last;
-assign main_user_port_litedramnativeportconverter_cmd_buffer_source_payload_we = main_user_port_litedramnativeportconverter_cmd_buffer_fifo_out_payload_we;
-assign main_user_port_litedramnativeportconverter_cmd_buffer_source_payload_count = main_user_port_litedramnativeportconverter_cmd_buffer_fifo_out_payload_count;
-assign main_user_port_litedramnativeportconverter_cmd_buffer_source_payload_order = main_user_port_litedramnativeportconverter_cmd_buffer_fifo_out_payload_order;
-assign main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_re = main_user_port_litedramnativeportconverter_cmd_buffer_source_ready;
-always @(*) begin
-    main_user_port_litedramnativeportconverter_cmd_buffer_wrport_adr = 3'd0;
-    if (main_user_port_litedramnativeportconverter_cmd_buffer_replace) begin
-        main_user_port_litedramnativeportconverter_cmd_buffer_wrport_adr = (main_user_port_litedramnativeportconverter_cmd_buffer_produce - 1'd1);
-    end else begin
-        main_user_port_litedramnativeportconverter_cmd_buffer_wrport_adr = main_user_port_litedramnativeportconverter_cmd_buffer_produce;
+    builder_o = 1'd0;
+    if (builder_i[1]) begin
+        builder_o = 1'd1;
+    end
+    if (builder_i[0]) begin
+        builder_o = 1'd0;
     end
 end
-assign main_user_port_litedramnativeportconverter_cmd_buffer_wrport_dat_w = main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_din;
-assign main_user_port_litedramnativeportconverter_cmd_buffer_wrport_we = (main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_we & (main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_writable | main_user_port_litedramnativeportconverter_cmd_buffer_replace));
-assign main_user_port_litedramnativeportconverter_cmd_buffer_do_read = (main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_readable & main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_re);
-assign main_user_port_litedramnativeportconverter_cmd_buffer_rdport_adr = main_user_port_litedramnativeportconverter_cmd_buffer_consume;
-assign main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_dout = main_user_port_litedramnativeportconverter_cmd_buffer_rdport_dat_r;
-assign main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_writable = (main_user_port_litedramnativeportconverter_cmd_buffer_level != 4'd8);
-assign main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_readable = (main_user_port_litedramnativeportconverter_cmd_buffer_level != 1'd0);
-always @(*) begin
-    builder_litedramcore_f_next_value = 1'd0;
-    builder_litedramcore_f_next_value_ce = 1'd0;
-    builder_litedramcore_next_state = 2'd0;
-    builder_litedramcore_t_next_value = 1'd0;
-    builder_litedramcore_t_next_value_ce = 1'd0;
-    main_user_port_litedramnativeportconverter_cmd_addr_litedramcore_next_value0 = 26'd0;
-    main_user_port_litedramnativeportconverter_cmd_addr_litedramcore_next_value_ce0 = 1'd0;
-    main_user_port_litedramnativeportconverter_cmd_buffer_sink_payload_count = 2'd0;
-    main_user_port_litedramnativeportconverter_cmd_buffer_sink_payload_order = 2'd0;
-    main_user_port_litedramnativeportconverter_cmd_buffer_sink_payload_we = 1'd0;
-    main_user_port_litedramnativeportconverter_cmd_buffer_sink_valid = 1'd0;
-    main_user_port_litedramnativeportconverter_cmd_chunks_litedramcore_next_value4 = 2'd0;
-    main_user_port_litedramnativeportconverter_cmd_chunks_litedramcore_next_value_ce4 = 1'd0;
-    main_user_port_litedramnativeportconverter_cmd_count_litedramcore_next_value3 = 2'd0;
-    main_user_port_litedramnativeportconverter_cmd_count_litedramcore_next_value_ce3 = 1'd0;
-    main_user_port_litedramnativeportconverter_cmd_last_litedramcore_next_value2 = 1'd0;
-    main_user_port_litedramnativeportconverter_cmd_last_litedramcore_next_value_ce2 = 1'd0;
-    main_user_port_litedramnativeportconverter_cmd_we_litedramcore_next_value1 = 1'd0;
-    main_user_port_litedramnativeportconverter_cmd_we_litedramcore_next_value_ce1 = 1'd0;
-    main_user_port_new_port_cmd_ready = 1'd0;
-    main_user_port_port_cmd_payload_addr = 25'd0;
-    main_user_port_port_cmd_payload_we = 1'd0;
-    main_user_port_port_cmd_valid = 1'd0;
-    case (builder_litedramcore_state)
-        1'd1: begin
-        end
-        2'd2: begin
-            if (main_user_port_litedramnativeportconverter_next_cmd) begin
-            end else begin
-                if (main_user_port_new_port_cmd_valid) begin
-                    case (main_user_port_litedramnativeportconverter_cmd_count)
-                        1'd0: begin
-                        end
-                        1'd1: begin
-                            builder_litedramcore_f_next_value = main_user_port_new_port_cmd_payload_addr[0];
-                        end
-                    endcase
-                end
-            end
-        end
-        2'd3: begin
-        end
-        default: begin
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-        end
-        2'd2: begin
-            if (main_user_port_litedramnativeportconverter_next_cmd) begin
-            end else begin
-                if (main_user_port_new_port_cmd_valid) begin
-                    case (main_user_port_litedramnativeportconverter_cmd_count)
-                        1'd0: begin
-                        end
-                        1'd1: begin
-                            builder_litedramcore_f_next_value_ce = 1'd1;
-                        end
-                    endcase
-                end
-            end
-        end
-        2'd3: begin
-        end
-        default: begin
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-        end
-        2'd2: begin
-        end
-        2'd3: begin
-            main_user_port_litedramnativeportconverter_cmd_buffer_sink_payload_count = main_user_port_litedramnativeportconverter_cmd_count;
-        end
-        default: begin
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-        end
-        2'd2: begin
-        end
-        2'd3: begin
-            main_user_port_litedramnativeportconverter_cmd_buffer_sink_payload_order = main_user_port_litedramnativeportconverter_cmd_order;
-        end
-        default: begin
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-        end
-        2'd2: begin
-        end
-        2'd3: begin
-            main_user_port_litedramnativeportconverter_cmd_buffer_sink_payload_we = main_user_port_litedramnativeportconverter_cmd_we;
-        end
-        default: begin
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-        end
-        2'd2: begin
-        end
-        2'd3: begin
-            if (main_user_port_litedramnativeportconverter_cmd_we) begin
-                main_user_port_litedramnativeportconverter_cmd_buffer_sink_valid = (main_user_port_litedramnativeportconverter_cmd_buffer_level == 1'd0);
-            end else begin
-                main_user_port_litedramnativeportconverter_cmd_buffer_sink_valid = 1'd1;
-            end
-        end
-        default: begin
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-        end
-        2'd2: begin
-            if (main_user_port_litedramnativeportconverter_next_cmd) begin
-            end else begin
-                main_user_port_new_port_cmd_ready = main_user_port_new_port_cmd_valid;
-            end
-        end
-        2'd3: begin
-        end
-        default: begin
-            main_user_port_new_port_cmd_ready = (main_user_port_new_port_cmd_valid & (~main_user_port_litedramnativeportconverter_read_lock));
-        end
-    endcase
-    builder_litedramcore_next_state = builder_litedramcore_state;
-    case (builder_litedramcore_state)
-        1'd1: begin
-            if (main_user_port_port_cmd_ready) begin
-                if (main_user_port_litedramnativeportconverter_cmd_we) begin
-                    builder_litedramcore_next_state = 1'd0;
-                end else begin
-                    builder_litedramcore_next_state = 2'd2;
-                end
-            end
-        end
-        2'd2: begin
-            if (main_user_port_litedramnativeportconverter_next_cmd) begin
-                builder_litedramcore_next_state = 2'd3;
-            end else begin
-            end
-        end
-        2'd3: begin
-            if (main_user_port_litedramnativeportconverter_cmd_we) begin
-                if (main_user_port_litedramnativeportconverter_wdata_finished) begin
-                    builder_litedramcore_next_state = 1'd1;
-                end
-            end else begin
-                if (main_user_port_litedramnativeportconverter_cmd_buffer_sink_ready) begin
-                    builder_litedramcore_next_state = 1'd0;
-                end
-            end
-        end
-        default: begin
-            if (main_user_port_new_port_cmd_ready) begin
-                if (main_user_port_new_port_cmd_payload_we) begin
-                    builder_litedramcore_next_state = 2'd2;
-                end else begin
-                    builder_litedramcore_next_state = 1'd1;
-                end
-            end
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-        end
-        2'd2: begin
-            if (main_user_port_litedramnativeportconverter_next_cmd) begin
-            end else begin
-                if (main_user_port_new_port_cmd_valid) begin
-                    case (main_user_port_litedramnativeportconverter_cmd_count)
-                        1'd0: begin
-                            builder_litedramcore_t_next_value = main_user_port_new_port_cmd_payload_addr[0];
-                        end
-                        1'd1: begin
-                        end
-                    endcase
-                end
-            end
-        end
-        2'd3: begin
-        end
-        default: begin
-            if (main_user_port_new_port_cmd_ready) begin
-                builder_litedramcore_t_next_value = main_user_port_new_port_cmd_payload_addr[0];
-            end
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-        end
-        2'd2: begin
-            if (main_user_port_litedramnativeportconverter_next_cmd) begin
-            end else begin
-                if (main_user_port_new_port_cmd_valid) begin
-                    case (main_user_port_litedramnativeportconverter_cmd_count)
-                        1'd0: begin
-                            builder_litedramcore_t_next_value_ce = 1'd1;
-                        end
-                        1'd1: begin
-                        end
-                    endcase
-                end
-            end
-        end
-        2'd3: begin
-        end
-        default: begin
-            if (main_user_port_new_port_cmd_ready) begin
-                builder_litedramcore_t_next_value_ce = 1'd1;
-            end
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-        end
-        2'd2: begin
-        end
-        2'd3: begin
-        end
-        default: begin
-            if (main_user_port_new_port_cmd_ready) begin
-                main_user_port_litedramnativeportconverter_cmd_addr_litedramcore_next_value0 = main_user_port_new_port_cmd_payload_addr;
-            end
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-        end
-        2'd2: begin
-        end
-        2'd3: begin
-        end
-        default: begin
-            if (main_user_port_new_port_cmd_ready) begin
-                main_user_port_litedramnativeportconverter_cmd_addr_litedramcore_next_value_ce0 = 1'd1;
-            end
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-        end
-        2'd2: begin
-            if (main_user_port_litedramnativeportconverter_next_cmd) begin
-            end else begin
-                if (main_user_port_new_port_cmd_valid) begin
-                    main_user_port_litedramnativeportconverter_cmd_chunks_litedramcore_next_value4 = (main_user_port_litedramnativeportconverter_cmd_chunks | main_user_port_litedramnativeportconverter_cmd_sel);
-                end
-            end
-        end
-        2'd3: begin
-        end
-        default: begin
-            if (main_user_port_new_port_cmd_ready) begin
-                main_user_port_litedramnativeportconverter_cmd_chunks_litedramcore_next_value4 = main_user_port_litedramnativeportconverter_cmd_sel;
-            end
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-        end
-        2'd2: begin
-            if (main_user_port_litedramnativeportconverter_next_cmd) begin
-            end else begin
-                if (main_user_port_new_port_cmd_valid) begin
-                    main_user_port_litedramnativeportconverter_cmd_chunks_litedramcore_next_value_ce4 = 1'd1;
-                end
-            end
-        end
-        2'd3: begin
-        end
-        default: begin
-            if (main_user_port_new_port_cmd_ready) begin
-                main_user_port_litedramnativeportconverter_cmd_chunks_litedramcore_next_value_ce4 = 1'd1;
-            end
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-        end
-        2'd2: begin
-            if (main_user_port_litedramnativeportconverter_next_cmd) begin
-            end else begin
-                if (main_user_port_new_port_cmd_valid) begin
-                    main_user_port_litedramnativeportconverter_cmd_count_litedramcore_next_value3 = (main_user_port_litedramnativeportconverter_cmd_count + 1'd1);
-                end
-            end
-        end
-        2'd3: begin
-        end
-        default: begin
-            if (main_user_port_new_port_cmd_ready) begin
-                main_user_port_litedramnativeportconverter_cmd_count_litedramcore_next_value3 = 1'd1;
-            end
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-        end
-        2'd2: begin
-            if (main_user_port_litedramnativeportconverter_next_cmd) begin
-            end else begin
-                if (main_user_port_new_port_cmd_valid) begin
-                    main_user_port_litedramnativeportconverter_cmd_count_litedramcore_next_value_ce3 = 1'd1;
-                end
-            end
-        end
-        2'd3: begin
-        end
-        default: begin
-            if (main_user_port_new_port_cmd_ready) begin
-                main_user_port_litedramnativeportconverter_cmd_count_litedramcore_next_value_ce3 = 1'd1;
-            end
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-        end
-        2'd2: begin
-            if (main_user_port_litedramnativeportconverter_next_cmd) begin
-            end else begin
-                if (main_user_port_new_port_cmd_valid) begin
-                    main_user_port_litedramnativeportconverter_cmd_last_litedramcore_next_value2 = main_user_port_new_port_cmd_last;
-                end
-            end
-        end
-        2'd3: begin
-        end
-        default: begin
-            if (main_user_port_new_port_cmd_ready) begin
-                main_user_port_litedramnativeportconverter_cmd_last_litedramcore_next_value2 = main_user_port_new_port_cmd_last;
-            end
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-        end
-        2'd2: begin
-            if (main_user_port_litedramnativeportconverter_next_cmd) begin
-            end else begin
-                if (main_user_port_new_port_cmd_valid) begin
-                    main_user_port_litedramnativeportconverter_cmd_last_litedramcore_next_value_ce2 = 1'd1;
-                end
-            end
-        end
-        2'd3: begin
-        end
-        default: begin
-            if (main_user_port_new_port_cmd_ready) begin
-                main_user_port_litedramnativeportconverter_cmd_last_litedramcore_next_value_ce2 = 1'd1;
-            end
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-        end
-        2'd2: begin
-        end
-        2'd3: begin
-        end
-        default: begin
-            if (main_user_port_new_port_cmd_ready) begin
-                main_user_port_litedramnativeportconverter_cmd_we_litedramcore_next_value1 = main_user_port_new_port_cmd_payload_we;
-            end
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-        end
-        2'd2: begin
-        end
-        2'd3: begin
-        end
-        default: begin
-            if (main_user_port_new_port_cmd_ready) begin
-                main_user_port_litedramnativeportconverter_cmd_we_litedramcore_next_value_ce1 = 1'd1;
-            end
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-            main_user_port_port_cmd_payload_addr = main_user_port_litedramnativeportconverter_cmd_addr[25:1];
-        end
-        2'd2: begin
-        end
-        2'd3: begin
-        end
-        default: begin
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-            main_user_port_port_cmd_payload_we = main_user_port_litedramnativeportconverter_cmd_we;
-        end
-        2'd2: begin
-        end
-        2'd3: begin
-        end
-        default: begin
-        end
-    endcase
-    case (builder_litedramcore_state)
-        1'd1: begin
-            main_user_port_port_cmd_valid = 1'd1;
-        end
-        2'd2: begin
-        end
-        2'd3: begin
-        end
-        default: begin
-        end
-    endcase
-end
-assign main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_din = {main_user_port_litedramnativeportconverter_rdata_fifo_fifo_in_last, main_user_port_litedramnativeportconverter_rdata_fifo_fifo_in_first, main_user_port_litedramnativeportconverter_rdata_fifo_fifo_in_payload_data};
-assign {main_user_port_litedramnativeportconverter_rdata_fifo_fifo_out_last, main_user_port_litedramnativeportconverter_rdata_fifo_fifo_out_first, main_user_port_litedramnativeportconverter_rdata_fifo_fifo_out_payload_data} = main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_dout;
-assign main_user_port_litedramnativeportconverter_rdata_fifo_sink_ready = main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_writable;
-assign main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_we = main_user_port_litedramnativeportconverter_rdata_fifo_sink_valid;
-assign main_user_port_litedramnativeportconverter_rdata_fifo_fifo_in_first = main_user_port_litedramnativeportconverter_rdata_fifo_sink_first;
-assign main_user_port_litedramnativeportconverter_rdata_fifo_fifo_in_last = main_user_port_litedramnativeportconverter_rdata_fifo_sink_last;
-assign main_user_port_litedramnativeportconverter_rdata_fifo_fifo_in_payload_data = main_user_port_litedramnativeportconverter_rdata_fifo_sink_payload_data;
-assign main_user_port_litedramnativeportconverter_rdata_fifo_source_valid = main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_readable;
-assign main_user_port_litedramnativeportconverter_rdata_fifo_source_first = main_user_port_litedramnativeportconverter_rdata_fifo_fifo_out_first;
-assign main_user_port_litedramnativeportconverter_rdata_fifo_source_last = main_user_port_litedramnativeportconverter_rdata_fifo_fifo_out_last;
-assign main_user_port_litedramnativeportconverter_rdata_fifo_source_payload_data = main_user_port_litedramnativeportconverter_rdata_fifo_fifo_out_payload_data;
-assign main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_re = main_user_port_litedramnativeportconverter_rdata_fifo_source_ready;
-always @(*) begin
-    main_user_port_litedramnativeportconverter_rdata_fifo_wrport_adr = 4'd0;
-    if (main_user_port_litedramnativeportconverter_rdata_fifo_replace) begin
-        main_user_port_litedramnativeportconverter_rdata_fifo_wrport_adr = (main_user_port_litedramnativeportconverter_rdata_fifo_produce - 1'd1);
-    end else begin
-        main_user_port_litedramnativeportconverter_rdata_fifo_wrport_adr = main_user_port_litedramnativeportconverter_rdata_fifo_produce;
-    end
-end
-assign main_user_port_litedramnativeportconverter_rdata_fifo_wrport_dat_w = main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_din;
-assign main_user_port_litedramnativeportconverter_rdata_fifo_wrport_we = (main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_we & (main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_writable | main_user_port_litedramnativeportconverter_rdata_fifo_replace));
-assign main_user_port_litedramnativeportconverter_rdata_fifo_do_read = (main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_readable & main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_re);
-assign main_user_port_litedramnativeportconverter_rdata_fifo_rdport_adr = main_user_port_litedramnativeportconverter_rdata_fifo_consume;
-assign main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_dout = main_user_port_litedramnativeportconverter_rdata_fifo_rdport_dat_r;
-assign main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_writable = (main_user_port_litedramnativeportconverter_rdata_fifo_level != 4'd9);
-assign main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_readable = (main_user_port_litedramnativeportconverter_rdata_fifo_level != 1'd0);
-assign main_user_port_litedramnativeportconverter_wdata_fifo_level = main_user_port_litedramnativeportconverter_wdata_fifo_source_source_valid;
-assign main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_sink_ready = ((~main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_valid) | main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_ready);
-assign main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_sink_valid = main_user_port_litedramnativeportconverter_wdata_fifo_sink_sink_valid;
-assign main_user_port_litedramnativeportconverter_wdata_fifo_sink_sink_ready = main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_sink_ready;
-assign main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_sink_first = main_user_port_litedramnativeportconverter_wdata_fifo_sink_sink_first;
-assign main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_sink_last = main_user_port_litedramnativeportconverter_wdata_fifo_sink_sink_last;
-assign main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_sink_payload_data = main_user_port_litedramnativeportconverter_wdata_fifo_sink_sink_payload_data;
-assign main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_sink_payload_we = main_user_port_litedramnativeportconverter_wdata_fifo_sink_sink_payload_we;
-assign main_user_port_litedramnativeportconverter_wdata_fifo_source_source_valid = main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_valid;
-assign main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_ready = main_user_port_litedramnativeportconverter_wdata_fifo_source_source_ready;
-assign main_user_port_litedramnativeportconverter_wdata_fifo_source_source_first = main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_first;
-assign main_user_port_litedramnativeportconverter_wdata_fifo_source_source_last = main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_last;
-assign main_user_port_litedramnativeportconverter_wdata_fifo_source_source_payload_data = main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_payload_data;
-assign main_user_port_litedramnativeportconverter_wdata_fifo_source_source_payload_we = main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_payload_we;
-assign main_user_port_litedramnativeportconverter_wdata_buffer_level = main_user_port_litedramnativeportconverter_wdata_buffer_source_source_valid;
-assign main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_sink_ready = ((~main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_valid) | main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_ready);
-assign main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_sink_valid = main_user_port_litedramnativeportconverter_wdata_buffer_sink_sink_valid;
-assign main_user_port_litedramnativeportconverter_wdata_buffer_sink_sink_ready = main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_sink_ready;
-assign main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_sink_first = main_user_port_litedramnativeportconverter_wdata_buffer_sink_sink_first;
-assign main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_sink_last = main_user_port_litedramnativeportconverter_wdata_buffer_sink_sink_last;
-assign main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_sink_payload_data = main_user_port_litedramnativeportconverter_wdata_buffer_sink_sink_payload_data;
-assign main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_sink_payload_we = main_user_port_litedramnativeportconverter_wdata_buffer_sink_sink_payload_we;
-assign main_user_port_litedramnativeportconverter_wdata_buffer_source_source_valid = main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_valid;
-assign main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_ready = main_user_port_litedramnativeportconverter_wdata_buffer_source_source_ready;
-assign main_user_port_litedramnativeportconverter_wdata_buffer_source_source_first = main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_first;
-assign main_user_port_litedramnativeportconverter_wdata_buffer_source_source_last = main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_last;
-assign main_user_port_litedramnativeportconverter_wdata_buffer_source_source_payload_data = main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_payload_data;
-assign main_user_port_litedramnativeportconverter_wdata_buffer_source_source_payload_we = main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_payload_we;
-always @(*) begin
-    builder_litedramcore_o = 1'd0;
-    if (builder_litedramcore_i[1]) begin
-        builder_litedramcore_o = 1'd1;
-    end
-    if (builder_litedramcore_i[0]) begin
-        builder_litedramcore_o = 1'd0;
-    end
-end
-assign builder_litedramcore_n = (builder_litedramcore_i == 1'd0);
+assign builder_n = (builder_i == 1'd0);
 assign main_litedramcore_data_port_adr = main_litedramcore_wb_sdram_adr[2];
 always @(*) begin
     main_litedramcore_data_port_dat_w = 128'd0;
@@ -7548,24 +6796,24 @@ always @(*) begin
         end
     endcase
 end
-assign main_user_port_new_port_cmd_payload_addr = (main_wb_port_adr - 1'd0);
-assign main_user_port_new_port_cmd_payload_we = main_wb_port_we;
-assign main_user_port_new_port_cmd_last = (~main_wb_port_we);
-assign main_user_port_new_port_flush = (~main_wb_port_cyc);
-assign main_user_port_new_port_wdata_payload_data = main_wishbone2native_wdata_data;
-assign main_user_port_new_port_wdata_payload_we = main_wishbone2native_wdata_we;
-assign main_user_port_new_port_rdata_ready = 1'd1;
+assign main_cmd_payload_addr = (main_wb_port_adr - 1'd0);
+assign main_cmd_payload_we = main_wb_port_we;
+assign main_cmd_last = (~main_wb_port_we);
+assign main_flush = (~main_wb_port_cyc);
+assign main_wdata_payload_data = main_wishbone2native_wdata_data;
+assign main_wdata_payload_we = main_wishbone2native_wdata_we;
+assign main_rdata_ready = 1'd1;
 always @(*) begin
     builder_litedramwishbone2native1_next_state = 2'd0;
-    main_user_port_new_port_cmd_valid = 1'd0;
-    main_user_port_new_port_wdata_valid = 1'd0;
+    main_cmd_valid = 1'd0;
     main_wb_port_ack = 1'd0;
-    main_wb_port_dat_r = 64'd0;
+    main_wb_port_dat_r = 128'd0;
+    main_wdata_valid = 1'd0;
     main_wishbone2native_aborted_litedramwishbone2native1_next_value2 = 1'd0;
     main_wishbone2native_aborted_litedramwishbone2native1_next_value_ce2 = 1'd0;
-    main_wishbone2native_wdata_data_litedramwishbone2native1_next_value0 = 64'd0;
+    main_wishbone2native_wdata_data_litedramwishbone2native1_next_value0 = 128'd0;
     main_wishbone2native_wdata_data_litedramwishbone2native1_next_value_ce0 = 1'd0;
-    main_wishbone2native_wdata_we_litedramwishbone2native1_next_value1 = 8'd0;
+    main_wishbone2native_wdata_we_litedramwishbone2native1_next_value1 = 16'd0;
     main_wishbone2native_wdata_we_litedramwishbone2native1_next_value_ce1 = 1'd0;
     case (builder_litedramwishbone2native1_state)
         1'd1: begin
@@ -7573,47 +6821,38 @@ always @(*) begin
         2'd2: begin
         end
         default: begin
-            main_user_port_new_port_cmd_valid = (main_wb_port_cyc & main_wb_port_stb);
+            main_cmd_valid = (main_wb_port_cyc & main_wb_port_stb);
         end
     endcase
     builder_litedramwishbone2native1_next_state = builder_litedramwishbone2native1_state;
     case (builder_litedramwishbone2native1_state)
         1'd1: begin
-            if (main_user_port_new_port_wdata_ready) begin
+            if (main_wdata_ready) begin
                 builder_litedramwishbone2native1_next_state = 1'd0;
             end
         end
         2'd2: begin
-            if (main_user_port_new_port_rdata_valid) begin
+            if (main_rdata_valid) begin
                 builder_litedramwishbone2native1_next_state = 1'd0;
             end
         end
         default: begin
-            if (((main_user_port_new_port_cmd_valid & main_user_port_new_port_cmd_ready) & main_wb_port_we)) begin
+            if (((main_cmd_valid & main_cmd_ready) & main_wb_port_we)) begin
                 builder_litedramwishbone2native1_next_state = 1'd1;
             end
-            if (((main_user_port_new_port_cmd_valid & main_user_port_new_port_cmd_ready) & (~main_wb_port_we))) begin
+            if (((main_cmd_valid & main_cmd_ready) & (~main_wb_port_we))) begin
                 builder_litedramwishbone2native1_next_state = 2'd2;
             end
         end
     endcase
     case (builder_litedramwishbone2native1_state)
         1'd1: begin
-            main_user_port_new_port_wdata_valid = 1'd1;
-        end
-        2'd2: begin
-        end
-        default: begin
-        end
-    endcase
-    case (builder_litedramwishbone2native1_state)
-        1'd1: begin
-            if (main_user_port_new_port_wdata_ready) begin
+            if (main_wdata_ready) begin
                 main_wb_port_ack = (main_wb_port_cyc & (~main_wishbone2native_aborted));
             end
         end
         2'd2: begin
-            if (main_user_port_new_port_rdata_valid) begin
+            if (main_rdata_valid) begin
                 main_wb_port_ack = (main_wb_port_cyc & (~main_wishbone2native_aborted));
             end
         end
@@ -7624,9 +6863,18 @@ always @(*) begin
         1'd1: begin
         end
         2'd2: begin
-            if (main_user_port_new_port_rdata_valid) begin
-                main_wb_port_dat_r = main_user_port_new_port_rdata_payload_data;
+            if (main_rdata_valid) begin
+                main_wb_port_dat_r = main_rdata_payload_data;
             end
+        end
+        default: begin
+        end
+    endcase
+    case (builder_litedramwishbone2native1_state)
+        1'd1: begin
+            main_wdata_valid = 1'd1;
+        end
+        2'd2: begin
         end
         default: begin
         end
@@ -7659,7 +6907,7 @@ always @(*) begin
         2'd2: begin
         end
         default: begin
-            if (((main_user_port_new_port_cmd_valid & main_user_port_new_port_cmd_ready) & main_wb_port_we)) begin
+            if (((main_cmd_valid & main_cmd_ready) & main_wb_port_we)) begin
                 main_wishbone2native_wdata_data_litedramwishbone2native1_next_value0 = main_wb_port_dat_w;
             end
         end
@@ -7670,7 +6918,7 @@ always @(*) begin
         2'd2: begin
         end
         default: begin
-            if (((main_user_port_new_port_cmd_valid & main_user_port_new_port_cmd_ready) & main_wb_port_we)) begin
+            if (((main_cmd_valid & main_cmd_ready) & main_wb_port_we)) begin
                 main_wishbone2native_wdata_data_litedramwishbone2native1_next_value_ce0 = 1'd1;
             end
         end
@@ -7681,7 +6929,7 @@ always @(*) begin
         2'd2: begin
         end
         default: begin
-            if (((main_user_port_new_port_cmd_valid & main_user_port_new_port_cmd_ready) & main_wb_port_we)) begin
+            if (((main_cmd_valid & main_cmd_ready) & main_wb_port_we)) begin
                 main_wishbone2native_wdata_we_litedramwishbone2native1_next_value1 = main_wb_port_sel;
             end
         end
@@ -7692,7 +6940,7 @@ always @(*) begin
         2'd2: begin
         end
         default: begin
-            if (((main_user_port_new_port_cmd_valid & main_user_port_new_port_cmd_ready) & main_wb_port_we)) begin
+            if (((main_cmd_valid & main_cmd_ready) & main_wb_port_we)) begin
                 main_wishbone2native_wdata_we_litedramwishbone2native1_next_value_ce1 = 1'd1;
             end
         end
@@ -9055,287 +8303,287 @@ always @(*) begin
 end
 always @(*) begin
     builder_rhs_self20 = 22'd0;
-    case (builder_litedramcore_roundrobin0_grant)
+    case (builder_roundrobin0_grant)
         1'd0: begin
             builder_rhs_self20 = {main_litedramcore_port_cmd_payload_addr[24:10], main_litedramcore_port_cmd_payload_addr[6:0]};
         end
         default: begin
-            builder_rhs_self20 = {main_user_port_port_cmd_payload_addr[24:10], main_user_port_port_cmd_payload_addr[6:0]};
+            builder_rhs_self20 = {main_cmd_payload_addr[24:10], main_cmd_payload_addr[6:0]};
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self21 = 1'd0;
-    case (builder_litedramcore_roundrobin0_grant)
+    case (builder_roundrobin0_grant)
         1'd0: begin
             builder_rhs_self21 = main_litedramcore_port_cmd_payload_we;
         end
         default: begin
-            builder_rhs_self21 = main_user_port_port_cmd_payload_we;
+            builder_rhs_self21 = main_cmd_payload_we;
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self22 = 1'd0;
-    case (builder_litedramcore_roundrobin0_grant)
+    case (builder_roundrobin0_grant)
         1'd0: begin
-            builder_rhs_self22 = (((main_litedramcore_port_cmd_payload_addr[9:7] == 1'd0) & (~(((((((builder_litedramcore_locked0 | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid);
+            builder_rhs_self22 = (((main_litedramcore_port_cmd_payload_addr[9:7] == 1'd0) & (~(((((((builder_locked0 | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid);
         end
         default: begin
-            builder_rhs_self22 = (((main_user_port_port_cmd_payload_addr[9:7] == 1'd0) & (~(((((((builder_litedramcore_locked1 | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1))))) & main_user_port_port_cmd_valid);
+            builder_rhs_self22 = (((main_cmd_payload_addr[9:7] == 1'd0) & (~(((((((builder_locked1 | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1))))) & main_cmd_valid);
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self23 = 22'd0;
-    case (builder_litedramcore_roundrobin1_grant)
+    case (builder_roundrobin1_grant)
         1'd0: begin
             builder_rhs_self23 = {main_litedramcore_port_cmd_payload_addr[24:10], main_litedramcore_port_cmd_payload_addr[6:0]};
         end
         default: begin
-            builder_rhs_self23 = {main_user_port_port_cmd_payload_addr[24:10], main_user_port_port_cmd_payload_addr[6:0]};
+            builder_rhs_self23 = {main_cmd_payload_addr[24:10], main_cmd_payload_addr[6:0]};
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self24 = 1'd0;
-    case (builder_litedramcore_roundrobin1_grant)
+    case (builder_roundrobin1_grant)
         1'd0: begin
             builder_rhs_self24 = main_litedramcore_port_cmd_payload_we;
         end
         default: begin
-            builder_rhs_self24 = main_user_port_port_cmd_payload_we;
+            builder_rhs_self24 = main_cmd_payload_we;
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self25 = 1'd0;
-    case (builder_litedramcore_roundrobin1_grant)
+    case (builder_roundrobin1_grant)
         1'd0: begin
-            builder_rhs_self25 = (((main_litedramcore_port_cmd_payload_addr[9:7] == 1'd1) & (~(((((((builder_litedramcore_locked2 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid);
+            builder_rhs_self25 = (((main_litedramcore_port_cmd_payload_addr[9:7] == 1'd1) & (~(((((((builder_locked2 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid);
         end
         default: begin
-            builder_rhs_self25 = (((main_user_port_port_cmd_payload_addr[9:7] == 1'd1) & (~(((((((builder_litedramcore_locked3 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1))))) & main_user_port_port_cmd_valid);
+            builder_rhs_self25 = (((main_cmd_payload_addr[9:7] == 1'd1) & (~(((((((builder_locked3 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1))))) & main_cmd_valid);
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self26 = 22'd0;
-    case (builder_litedramcore_roundrobin2_grant)
+    case (builder_roundrobin2_grant)
         1'd0: begin
             builder_rhs_self26 = {main_litedramcore_port_cmd_payload_addr[24:10], main_litedramcore_port_cmd_payload_addr[6:0]};
         end
         default: begin
-            builder_rhs_self26 = {main_user_port_port_cmd_payload_addr[24:10], main_user_port_port_cmd_payload_addr[6:0]};
+            builder_rhs_self26 = {main_cmd_payload_addr[24:10], main_cmd_payload_addr[6:0]};
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self27 = 1'd0;
-    case (builder_litedramcore_roundrobin2_grant)
+    case (builder_roundrobin2_grant)
         1'd0: begin
             builder_rhs_self27 = main_litedramcore_port_cmd_payload_we;
         end
         default: begin
-            builder_rhs_self27 = main_user_port_port_cmd_payload_we;
+            builder_rhs_self27 = main_cmd_payload_we;
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self28 = 1'd0;
-    case (builder_litedramcore_roundrobin2_grant)
+    case (builder_roundrobin2_grant)
         1'd0: begin
-            builder_rhs_self28 = (((main_litedramcore_port_cmd_payload_addr[9:7] == 2'd2) & (~(((((((builder_litedramcore_locked4 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid);
+            builder_rhs_self28 = (((main_litedramcore_port_cmd_payload_addr[9:7] == 2'd2) & (~(((((((builder_locked4 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid);
         end
         default: begin
-            builder_rhs_self28 = (((main_user_port_port_cmd_payload_addr[9:7] == 2'd2) & (~(((((((builder_litedramcore_locked5 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1))))) & main_user_port_port_cmd_valid);
+            builder_rhs_self28 = (((main_cmd_payload_addr[9:7] == 2'd2) & (~(((((((builder_locked5 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1))))) & main_cmd_valid);
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self29 = 22'd0;
-    case (builder_litedramcore_roundrobin3_grant)
+    case (builder_roundrobin3_grant)
         1'd0: begin
             builder_rhs_self29 = {main_litedramcore_port_cmd_payload_addr[24:10], main_litedramcore_port_cmd_payload_addr[6:0]};
         end
         default: begin
-            builder_rhs_self29 = {main_user_port_port_cmd_payload_addr[24:10], main_user_port_port_cmd_payload_addr[6:0]};
+            builder_rhs_self29 = {main_cmd_payload_addr[24:10], main_cmd_payload_addr[6:0]};
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self30 = 1'd0;
-    case (builder_litedramcore_roundrobin3_grant)
+    case (builder_roundrobin3_grant)
         1'd0: begin
             builder_rhs_self30 = main_litedramcore_port_cmd_payload_we;
         end
         default: begin
-            builder_rhs_self30 = main_user_port_port_cmd_payload_we;
+            builder_rhs_self30 = main_cmd_payload_we;
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self31 = 1'd0;
-    case (builder_litedramcore_roundrobin3_grant)
+    case (builder_roundrobin3_grant)
         1'd0: begin
-            builder_rhs_self31 = (((main_litedramcore_port_cmd_payload_addr[9:7] == 2'd3) & (~(((((((builder_litedramcore_locked6 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid);
+            builder_rhs_self31 = (((main_litedramcore_port_cmd_payload_addr[9:7] == 2'd3) & (~(((((((builder_locked6 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid);
         end
         default: begin
-            builder_rhs_self31 = (((main_user_port_port_cmd_payload_addr[9:7] == 2'd3) & (~(((((((builder_litedramcore_locked7 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1))))) & main_user_port_port_cmd_valid);
+            builder_rhs_self31 = (((main_cmd_payload_addr[9:7] == 2'd3) & (~(((((((builder_locked7 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1))))) & main_cmd_valid);
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self32 = 22'd0;
-    case (builder_litedramcore_roundrobin4_grant)
+    case (builder_roundrobin4_grant)
         1'd0: begin
             builder_rhs_self32 = {main_litedramcore_port_cmd_payload_addr[24:10], main_litedramcore_port_cmd_payload_addr[6:0]};
         end
         default: begin
-            builder_rhs_self32 = {main_user_port_port_cmd_payload_addr[24:10], main_user_port_port_cmd_payload_addr[6:0]};
+            builder_rhs_self32 = {main_cmd_payload_addr[24:10], main_cmd_payload_addr[6:0]};
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self33 = 1'd0;
-    case (builder_litedramcore_roundrobin4_grant)
+    case (builder_roundrobin4_grant)
         1'd0: begin
             builder_rhs_self33 = main_litedramcore_port_cmd_payload_we;
         end
         default: begin
-            builder_rhs_self33 = main_user_port_port_cmd_payload_we;
+            builder_rhs_self33 = main_cmd_payload_we;
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self34 = 1'd0;
-    case (builder_litedramcore_roundrobin4_grant)
+    case (builder_roundrobin4_grant)
         1'd0: begin
-            builder_rhs_self34 = (((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd4) & (~(((((((builder_litedramcore_locked8 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid);
+            builder_rhs_self34 = (((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd4) & (~(((((((builder_locked8 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid);
         end
         default: begin
-            builder_rhs_self34 = (((main_user_port_port_cmd_payload_addr[9:7] == 3'd4) & (~(((((((builder_litedramcore_locked9 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1))))) & main_user_port_port_cmd_valid);
+            builder_rhs_self34 = (((main_cmd_payload_addr[9:7] == 3'd4) & (~(((((((builder_locked9 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1))))) & main_cmd_valid);
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self35 = 22'd0;
-    case (builder_litedramcore_roundrobin5_grant)
+    case (builder_roundrobin5_grant)
         1'd0: begin
             builder_rhs_self35 = {main_litedramcore_port_cmd_payload_addr[24:10], main_litedramcore_port_cmd_payload_addr[6:0]};
         end
         default: begin
-            builder_rhs_self35 = {main_user_port_port_cmd_payload_addr[24:10], main_user_port_port_cmd_payload_addr[6:0]};
+            builder_rhs_self35 = {main_cmd_payload_addr[24:10], main_cmd_payload_addr[6:0]};
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self36 = 1'd0;
-    case (builder_litedramcore_roundrobin5_grant)
+    case (builder_roundrobin5_grant)
         1'd0: begin
             builder_rhs_self36 = main_litedramcore_port_cmd_payload_we;
         end
         default: begin
-            builder_rhs_self36 = main_user_port_port_cmd_payload_we;
+            builder_rhs_self36 = main_cmd_payload_we;
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self37 = 1'd0;
-    case (builder_litedramcore_roundrobin5_grant)
+    case (builder_roundrobin5_grant)
         1'd0: begin
-            builder_rhs_self37 = (((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd5) & (~(((((((builder_litedramcore_locked10 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid);
+            builder_rhs_self37 = (((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd5) & (~(((((((builder_locked10 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid);
         end
         default: begin
-            builder_rhs_self37 = (((main_user_port_port_cmd_payload_addr[9:7] == 3'd5) & (~(((((((builder_litedramcore_locked11 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1))))) & main_user_port_port_cmd_valid);
+            builder_rhs_self37 = (((main_cmd_payload_addr[9:7] == 3'd5) & (~(((((((builder_locked11 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1))))) & main_cmd_valid);
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self38 = 22'd0;
-    case (builder_litedramcore_roundrobin6_grant)
+    case (builder_roundrobin6_grant)
         1'd0: begin
             builder_rhs_self38 = {main_litedramcore_port_cmd_payload_addr[24:10], main_litedramcore_port_cmd_payload_addr[6:0]};
         end
         default: begin
-            builder_rhs_self38 = {main_user_port_port_cmd_payload_addr[24:10], main_user_port_port_cmd_payload_addr[6:0]};
+            builder_rhs_self38 = {main_cmd_payload_addr[24:10], main_cmd_payload_addr[6:0]};
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self39 = 1'd0;
-    case (builder_litedramcore_roundrobin6_grant)
+    case (builder_roundrobin6_grant)
         1'd0: begin
             builder_rhs_self39 = main_litedramcore_port_cmd_payload_we;
         end
         default: begin
-            builder_rhs_self39 = main_user_port_port_cmd_payload_we;
+            builder_rhs_self39 = main_cmd_payload_we;
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self40 = 1'd0;
-    case (builder_litedramcore_roundrobin6_grant)
+    case (builder_roundrobin6_grant)
         1'd0: begin
-            builder_rhs_self40 = (((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd6) & (~(((((((builder_litedramcore_locked12 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid);
+            builder_rhs_self40 = (((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd6) & (~(((((((builder_locked12 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd0))))) & main_litedramcore_port_cmd_valid);
         end
         default: begin
-            builder_rhs_self40 = (((main_user_port_port_cmd_payload_addr[9:7] == 3'd6) & (~(((((((builder_litedramcore_locked13 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_litedramcore_roundrobin7_grant == 1'd1))))) & main_user_port_port_cmd_valid);
+            builder_rhs_self40 = (((main_cmd_payload_addr[9:7] == 3'd6) & (~(((((((builder_locked13 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank7_lock & (builder_roundrobin7_grant == 1'd1))))) & main_cmd_valid);
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self41 = 22'd0;
-    case (builder_litedramcore_roundrobin7_grant)
+    case (builder_roundrobin7_grant)
         1'd0: begin
             builder_rhs_self41 = {main_litedramcore_port_cmd_payload_addr[24:10], main_litedramcore_port_cmd_payload_addr[6:0]};
         end
         default: begin
-            builder_rhs_self41 = {main_user_port_port_cmd_payload_addr[24:10], main_user_port_port_cmd_payload_addr[6:0]};
+            builder_rhs_self41 = {main_cmd_payload_addr[24:10], main_cmd_payload_addr[6:0]};
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self42 = 1'd0;
-    case (builder_litedramcore_roundrobin7_grant)
+    case (builder_roundrobin7_grant)
         1'd0: begin
             builder_rhs_self42 = main_litedramcore_port_cmd_payload_we;
         end
         default: begin
-            builder_rhs_self42 = main_user_port_port_cmd_payload_we;
+            builder_rhs_self42 = main_cmd_payload_we;
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self43 = 1'd0;
-    case (builder_litedramcore_roundrobin7_grant)
+    case (builder_roundrobin7_grant)
         1'd0: begin
-            builder_rhs_self43 = (((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd7) & (~(((((((builder_litedramcore_locked14 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd0))))) & main_litedramcore_port_cmd_valid);
+            builder_rhs_self43 = (((main_litedramcore_port_cmd_payload_addr[9:7] == 3'd7) & (~(((((((builder_locked14 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd0))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd0))))) & main_litedramcore_port_cmd_valid);
         end
         default: begin
-            builder_rhs_self43 = (((main_user_port_port_cmd_payload_addr[9:7] == 3'd7) & (~(((((((builder_litedramcore_locked15 | (main_litedramcore_sdram_interface_bank0_lock & (builder_litedramcore_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_litedramcore_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_litedramcore_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_litedramcore_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_litedramcore_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_litedramcore_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_litedramcore_roundrobin6_grant == 1'd1))))) & main_user_port_port_cmd_valid);
+            builder_rhs_self43 = (((main_cmd_payload_addr[9:7] == 3'd7) & (~(((((((builder_locked15 | (main_litedramcore_sdram_interface_bank0_lock & (builder_roundrobin0_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank1_lock & (builder_roundrobin1_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank2_lock & (builder_roundrobin2_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank3_lock & (builder_roundrobin3_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank4_lock & (builder_roundrobin4_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank5_lock & (builder_roundrobin5_grant == 1'd1))) | (main_litedramcore_sdram_interface_bank6_lock & (builder_roundrobin6_grant == 1'd1))))) & main_cmd_valid);
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self44 = 128'd0;
-    case (builder_litedramcore_o)
+    case (builder_o)
         1'd0: begin
             builder_rhs_self44 = main_litedramcore_port_wdata_payload_data;
         end
         default: begin
-            builder_rhs_self44 = main_user_port_port_wdata_payload_data;
+            builder_rhs_self44 = main_wdata_payload_data;
         end
     endcase
 end
 always @(*) begin
     builder_rhs_self45 = 16'd0;
-    case (builder_litedramcore_o)
+    case (builder_o)
         1'd0: begin
             builder_rhs_self45 = main_litedramcore_port_wdata_payload_we;
         end
         default: begin
-            builder_rhs_self45 = main_user_port_port_wdata_payload_we;
+            builder_rhs_self45 = main_wdata_payload_we;
         end
     endcase
 end
@@ -10310,7 +9558,7 @@ always @(posedge sys_clk) begin
             end
         end
     end
-    builder_litedramcore_refresher_state <= builder_litedramcore_refresher_next_state;
+    builder_refresher_state <= builder_refresher_next_state;
     if (main_litedramcore_sdram_bankmachine0_row_close) begin
         main_litedramcore_sdram_bankmachine0_row_opened <= 1'd0;
     end else begin
@@ -10401,7 +9649,7 @@ always @(posedge sys_clk) begin
             end
         end
     end
-    builder_litedramcore_bankmachine0_state <= builder_litedramcore_bankmachine0_next_state;
+    builder_bankmachine0_state <= builder_bankmachine0_next_state;
     if (main_litedramcore_sdram_bankmachine1_row_close) begin
         main_litedramcore_sdram_bankmachine1_row_opened <= 1'd0;
     end else begin
@@ -10492,7 +9740,7 @@ always @(posedge sys_clk) begin
             end
         end
     end
-    builder_litedramcore_bankmachine1_state <= builder_litedramcore_bankmachine1_next_state;
+    builder_bankmachine1_state <= builder_bankmachine1_next_state;
     if (main_litedramcore_sdram_bankmachine2_row_close) begin
         main_litedramcore_sdram_bankmachine2_row_opened <= 1'd0;
     end else begin
@@ -10583,7 +9831,7 @@ always @(posedge sys_clk) begin
             end
         end
     end
-    builder_litedramcore_bankmachine2_state <= builder_litedramcore_bankmachine2_next_state;
+    builder_bankmachine2_state <= builder_bankmachine2_next_state;
     if (main_litedramcore_sdram_bankmachine3_row_close) begin
         main_litedramcore_sdram_bankmachine3_row_opened <= 1'd0;
     end else begin
@@ -10674,7 +9922,7 @@ always @(posedge sys_clk) begin
             end
         end
     end
-    builder_litedramcore_bankmachine3_state <= builder_litedramcore_bankmachine3_next_state;
+    builder_bankmachine3_state <= builder_bankmachine3_next_state;
     if (main_litedramcore_sdram_bankmachine4_row_close) begin
         main_litedramcore_sdram_bankmachine4_row_opened <= 1'd0;
     end else begin
@@ -10765,7 +10013,7 @@ always @(posedge sys_clk) begin
             end
         end
     end
-    builder_litedramcore_bankmachine4_state <= builder_litedramcore_bankmachine4_next_state;
+    builder_bankmachine4_state <= builder_bankmachine4_next_state;
     if (main_litedramcore_sdram_bankmachine5_row_close) begin
         main_litedramcore_sdram_bankmachine5_row_opened <= 1'd0;
     end else begin
@@ -10856,7 +10104,7 @@ always @(posedge sys_clk) begin
             end
         end
     end
-    builder_litedramcore_bankmachine5_state <= builder_litedramcore_bankmachine5_next_state;
+    builder_bankmachine5_state <= builder_bankmachine5_next_state;
     if (main_litedramcore_sdram_bankmachine6_row_close) begin
         main_litedramcore_sdram_bankmachine6_row_opened <= 1'd0;
     end else begin
@@ -10947,7 +10195,7 @@ always @(posedge sys_clk) begin
             end
         end
     end
-    builder_litedramcore_bankmachine6_state <= builder_litedramcore_bankmachine6_next_state;
+    builder_bankmachine6_state <= builder_bankmachine6_next_state;
     if (main_litedramcore_sdram_bankmachine7_row_close) begin
         main_litedramcore_sdram_bankmachine7_row_opened <= 1'd0;
     end else begin
@@ -11038,7 +10286,7 @@ always @(posedge sys_clk) begin
             end
         end
     end
-    builder_litedramcore_bankmachine7_state <= builder_litedramcore_bankmachine7_next_state;
+    builder_bankmachine7_state <= builder_bankmachine7_next_state;
     if ((~main_litedramcore_sdram_en0)) begin
         main_litedramcore_sdram_time0 <= 6'd63;
     end else begin
@@ -11604,253 +10852,137 @@ always @(posedge sys_clk) begin
             end
         end
     end
-    builder_litedramcore_multiplexer_state <= builder_litedramcore_multiplexer_next_state;
-    builder_litedramcore_new_master_wdata_ready0 <= ((((((((1'd0 | ((builder_litedramcore_roundrobin0_grant == 1'd0) & main_litedramcore_sdram_interface_bank0_wdata_ready)) | ((builder_litedramcore_roundrobin1_grant == 1'd0) & main_litedramcore_sdram_interface_bank1_wdata_ready)) | ((builder_litedramcore_roundrobin2_grant == 1'd0) & main_litedramcore_sdram_interface_bank2_wdata_ready)) | ((builder_litedramcore_roundrobin3_grant == 1'd0) & main_litedramcore_sdram_interface_bank3_wdata_ready)) | ((builder_litedramcore_roundrobin4_grant == 1'd0) & main_litedramcore_sdram_interface_bank4_wdata_ready)) | ((builder_litedramcore_roundrobin5_grant == 1'd0) & main_litedramcore_sdram_interface_bank5_wdata_ready)) | ((builder_litedramcore_roundrobin6_grant == 1'd0) & main_litedramcore_sdram_interface_bank6_wdata_ready)) | ((builder_litedramcore_roundrobin7_grant == 1'd0) & main_litedramcore_sdram_interface_bank7_wdata_ready));
-    builder_litedramcore_new_master_wdata_ready1 <= builder_litedramcore_new_master_wdata_ready0;
-    builder_litedramcore_new_master_wdata_ready2 <= ((((((((1'd0 | ((builder_litedramcore_roundrobin0_grant == 1'd1) & main_litedramcore_sdram_interface_bank0_wdata_ready)) | ((builder_litedramcore_roundrobin1_grant == 1'd1) & main_litedramcore_sdram_interface_bank1_wdata_ready)) | ((builder_litedramcore_roundrobin2_grant == 1'd1) & main_litedramcore_sdram_interface_bank2_wdata_ready)) | ((builder_litedramcore_roundrobin3_grant == 1'd1) & main_litedramcore_sdram_interface_bank3_wdata_ready)) | ((builder_litedramcore_roundrobin4_grant == 1'd1) & main_litedramcore_sdram_interface_bank4_wdata_ready)) | ((builder_litedramcore_roundrobin5_grant == 1'd1) & main_litedramcore_sdram_interface_bank5_wdata_ready)) | ((builder_litedramcore_roundrobin6_grant == 1'd1) & main_litedramcore_sdram_interface_bank6_wdata_ready)) | ((builder_litedramcore_roundrobin7_grant == 1'd1) & main_litedramcore_sdram_interface_bank7_wdata_ready));
-    builder_litedramcore_new_master_wdata_ready3 <= builder_litedramcore_new_master_wdata_ready2;
-    builder_litedramcore_new_master_rdata_valid0 <= ((((((((1'd0 | ((builder_litedramcore_roundrobin0_grant == 1'd0) & main_litedramcore_sdram_interface_bank0_rdata_valid)) | ((builder_litedramcore_roundrobin1_grant == 1'd0) & main_litedramcore_sdram_interface_bank1_rdata_valid)) | ((builder_litedramcore_roundrobin2_grant == 1'd0) & main_litedramcore_sdram_interface_bank2_rdata_valid)) | ((builder_litedramcore_roundrobin3_grant == 1'd0) & main_litedramcore_sdram_interface_bank3_rdata_valid)) | ((builder_litedramcore_roundrobin4_grant == 1'd0) & main_litedramcore_sdram_interface_bank4_rdata_valid)) | ((builder_litedramcore_roundrobin5_grant == 1'd0) & main_litedramcore_sdram_interface_bank5_rdata_valid)) | ((builder_litedramcore_roundrobin6_grant == 1'd0) & main_litedramcore_sdram_interface_bank6_rdata_valid)) | ((builder_litedramcore_roundrobin7_grant == 1'd0) & main_litedramcore_sdram_interface_bank7_rdata_valid));
-    builder_litedramcore_new_master_rdata_valid1 <= builder_litedramcore_new_master_rdata_valid0;
-    builder_litedramcore_new_master_rdata_valid2 <= builder_litedramcore_new_master_rdata_valid1;
-    builder_litedramcore_new_master_rdata_valid3 <= builder_litedramcore_new_master_rdata_valid2;
-    builder_litedramcore_new_master_rdata_valid4 <= builder_litedramcore_new_master_rdata_valid3;
-    builder_litedramcore_new_master_rdata_valid5 <= builder_litedramcore_new_master_rdata_valid4;
-    builder_litedramcore_new_master_rdata_valid6 <= builder_litedramcore_new_master_rdata_valid5;
-    builder_litedramcore_new_master_rdata_valid7 <= builder_litedramcore_new_master_rdata_valid6;
-    builder_litedramcore_new_master_rdata_valid8 <= builder_litedramcore_new_master_rdata_valid7;
-    builder_litedramcore_new_master_rdata_valid9 <= ((((((((1'd0 | ((builder_litedramcore_roundrobin0_grant == 1'd1) & main_litedramcore_sdram_interface_bank0_rdata_valid)) | ((builder_litedramcore_roundrobin1_grant == 1'd1) & main_litedramcore_sdram_interface_bank1_rdata_valid)) | ((builder_litedramcore_roundrobin2_grant == 1'd1) & main_litedramcore_sdram_interface_bank2_rdata_valid)) | ((builder_litedramcore_roundrobin3_grant == 1'd1) & main_litedramcore_sdram_interface_bank3_rdata_valid)) | ((builder_litedramcore_roundrobin4_grant == 1'd1) & main_litedramcore_sdram_interface_bank4_rdata_valid)) | ((builder_litedramcore_roundrobin5_grant == 1'd1) & main_litedramcore_sdram_interface_bank5_rdata_valid)) | ((builder_litedramcore_roundrobin6_grant == 1'd1) & main_litedramcore_sdram_interface_bank6_rdata_valid)) | ((builder_litedramcore_roundrobin7_grant == 1'd1) & main_litedramcore_sdram_interface_bank7_rdata_valid));
-    builder_litedramcore_new_master_rdata_valid10 <= builder_litedramcore_new_master_rdata_valid9;
-    builder_litedramcore_new_master_rdata_valid11 <= builder_litedramcore_new_master_rdata_valid10;
-    builder_litedramcore_new_master_rdata_valid12 <= builder_litedramcore_new_master_rdata_valid11;
-    builder_litedramcore_new_master_rdata_valid13 <= builder_litedramcore_new_master_rdata_valid12;
-    builder_litedramcore_new_master_rdata_valid14 <= builder_litedramcore_new_master_rdata_valid13;
-    builder_litedramcore_new_master_rdata_valid15 <= builder_litedramcore_new_master_rdata_valid14;
-    builder_litedramcore_new_master_rdata_valid16 <= builder_litedramcore_new_master_rdata_valid15;
-    builder_litedramcore_new_master_rdata_valid17 <= builder_litedramcore_new_master_rdata_valid16;
-    if (main_user_port_litedramnativeportconverter_wdata_finished) begin
-        main_user_port_litedramnativeportconverter_read_lock <= 1'd0;
-        main_user_port_litedramnativeportconverter_read_unlocked <= 1'd1;
-    end else begin
-        if (((main_user_port_litedramnativeportconverter_rw_collision & (~main_user_port_port_cmd_valid)) & (~main_user_port_litedramnativeportconverter_read_unlocked))) begin
-            main_user_port_litedramnativeportconverter_read_lock <= 1'd1;
-        end
-    end
-    if ((main_user_port_new_port_cmd_valid & main_user_port_new_port_cmd_ready)) begin
-        main_user_port_litedramnativeportconverter_read_unlocked <= 1'd0;
-    end
-    if (main_user_port_litedramnativeportconverter_rdata_finished) begin
-        main_user_port_litedramnativeportconverter_rdata_count <= 1'd0;
-    end else begin
-        if ((main_user_port_litedramnativeportconverter_rdata_valid & main_user_port_new_port_rdata_ready)) begin
-            main_user_port_litedramnativeportconverter_rdata_count <= (main_user_port_litedramnativeportconverter_rdata_count + 1'd1);
-        end
-    end
-    if (main_user_port_litedramnativeportconverter_wdata_finished) begin
-        main_user_port_litedramnativeportconverter_wdata_count <= 1'd0;
-        main_user_port_litedramnativeportconverter_wdata_data <= 1'd0;
-        main_user_port_litedramnativeportconverter_wdata_we <= 1'd0;
-        main_user_port_litedramnativeportconverter_wdata_pending <= 1'd0;
-    end else begin
-        if (main_user_port_litedramnativeportconverter_wdata_accept) begin
-            case (main_user_port_litedramnativeportconverter_wdata_chunk)
-                1'd0: begin
-                    main_user_port_litedramnativeportconverter_wdata_data[63:0] <= main_user_port_litedramnativeportconverter_wdata_fifo_source_source_payload_data;
-                    main_user_port_litedramnativeportconverter_wdata_we[7:0] <= main_user_port_litedramnativeportconverter_wdata_fifo_source_source_payload_we;
-                end
-                1'd1: begin
-                    main_user_port_litedramnativeportconverter_wdata_data[127:64] <= main_user_port_litedramnativeportconverter_wdata_fifo_source_source_payload_data;
-                    main_user_port_litedramnativeportconverter_wdata_we[15:8] <= main_user_port_litedramnativeportconverter_wdata_fifo_source_source_payload_we;
-                end
-            endcase
-            if (main_user_port_litedramnativeportconverter_wdata_last) begin
-                main_user_port_litedramnativeportconverter_wdata_pending <= 1'd1;
-            end else begin
-                main_user_port_litedramnativeportconverter_wdata_count <= (main_user_port_litedramnativeportconverter_wdata_count + 1'd1);
-            end
-        end
-    end
-    if (((main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_we & main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_writable) & (~main_user_port_litedramnativeportconverter_cmd_buffer_replace))) begin
-        main_user_port_litedramnativeportconverter_cmd_buffer_produce <= (main_user_port_litedramnativeportconverter_cmd_buffer_produce + 1'd1);
-    end
-    if (main_user_port_litedramnativeportconverter_cmd_buffer_do_read) begin
-        main_user_port_litedramnativeportconverter_cmd_buffer_consume <= (main_user_port_litedramnativeportconverter_cmd_buffer_consume + 1'd1);
-    end
-    if (((main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_we & main_user_port_litedramnativeportconverter_cmd_buffer_syncfifo_writable) & (~main_user_port_litedramnativeportconverter_cmd_buffer_replace))) begin
-        if ((~main_user_port_litedramnativeportconverter_cmd_buffer_do_read)) begin
-            main_user_port_litedramnativeportconverter_cmd_buffer_level <= (main_user_port_litedramnativeportconverter_cmd_buffer_level + 1'd1);
-        end
-    end else begin
-        if (main_user_port_litedramnativeportconverter_cmd_buffer_do_read) begin
-            main_user_port_litedramnativeportconverter_cmd_buffer_level <= (main_user_port_litedramnativeportconverter_cmd_buffer_level - 1'd1);
-        end
-    end
-    builder_litedramcore_state <= builder_litedramcore_next_state;
-    if (main_user_port_litedramnativeportconverter_cmd_addr_litedramcore_next_value_ce0) begin
-        main_user_port_litedramnativeportconverter_cmd_addr <= main_user_port_litedramnativeportconverter_cmd_addr_litedramcore_next_value0;
-    end
-    if (main_user_port_litedramnativeportconverter_cmd_we_litedramcore_next_value_ce1) begin
-        main_user_port_litedramnativeportconverter_cmd_we <= main_user_port_litedramnativeportconverter_cmd_we_litedramcore_next_value1;
-    end
-    if (main_user_port_litedramnativeportconverter_cmd_last_litedramcore_next_value_ce2) begin
-        main_user_port_litedramnativeportconverter_cmd_last <= main_user_port_litedramnativeportconverter_cmd_last_litedramcore_next_value2;
-    end
-    if (main_user_port_litedramnativeportconverter_cmd_count_litedramcore_next_value_ce3) begin
-        main_user_port_litedramnativeportconverter_cmd_count <= main_user_port_litedramnativeportconverter_cmd_count_litedramcore_next_value3;
-    end
-    if (builder_litedramcore_t_next_value_ce) begin
-        main_user_port_litedramnativeportconverter_cmd_order[0] <= builder_litedramcore_t_next_value;
-    end
-    if (main_user_port_litedramnativeportconverter_cmd_chunks_litedramcore_next_value_ce4) begin
-        main_user_port_litedramnativeportconverter_cmd_chunks <= main_user_port_litedramnativeportconverter_cmd_chunks_litedramcore_next_value4;
-    end
-    if (builder_litedramcore_f_next_value_ce) begin
-        main_user_port_litedramnativeportconverter_cmd_order[1] <= builder_litedramcore_f_next_value;
-    end
-    if (((main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_we & main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_writable) & (~main_user_port_litedramnativeportconverter_rdata_fifo_replace))) begin
-        if ((main_user_port_litedramnativeportconverter_rdata_fifo_produce == 4'd8)) begin
-            main_user_port_litedramnativeportconverter_rdata_fifo_produce <= 1'd0;
-        end else begin
-            main_user_port_litedramnativeportconverter_rdata_fifo_produce <= (main_user_port_litedramnativeportconverter_rdata_fifo_produce + 1'd1);
-        end
-    end
-    if (main_user_port_litedramnativeportconverter_rdata_fifo_do_read) begin
-        if ((main_user_port_litedramnativeportconverter_rdata_fifo_consume == 4'd8)) begin
-            main_user_port_litedramnativeportconverter_rdata_fifo_consume <= 1'd0;
-        end else begin
-            main_user_port_litedramnativeportconverter_rdata_fifo_consume <= (main_user_port_litedramnativeportconverter_rdata_fifo_consume + 1'd1);
-        end
-    end
-    if (((main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_we & main_user_port_litedramnativeportconverter_rdata_fifo_syncfifo_writable) & (~main_user_port_litedramnativeportconverter_rdata_fifo_replace))) begin
-        if ((~main_user_port_litedramnativeportconverter_rdata_fifo_do_read)) begin
-            main_user_port_litedramnativeportconverter_rdata_fifo_level <= (main_user_port_litedramnativeportconverter_rdata_fifo_level + 1'd1);
-        end
-    end else begin
-        if (main_user_port_litedramnativeportconverter_rdata_fifo_do_read) begin
-            main_user_port_litedramnativeportconverter_rdata_fifo_level <= (main_user_port_litedramnativeportconverter_rdata_fifo_level - 1'd1);
-        end
-    end
-    if (((~main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_valid) | main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_ready)) begin
-        main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_valid <= main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_sink_valid;
-        main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_first <= main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_sink_first;
-        main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_last <= main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_sink_last;
-        main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_payload_data <= main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_sink_payload_data;
-        main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_payload_we <= main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_sink_payload_we;
-    end
-    if (((~main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_valid) | main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_ready)) begin
-        main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_valid <= main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_sink_valid;
-        main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_first <= main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_sink_first;
-        main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_last <= main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_sink_last;
-        main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_payload_data <= main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_sink_payload_data;
-        main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_payload_we <= main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_sink_payload_we;
-    end
-    if (builder_litedramcore_roundrobin0_ce) begin
-        case (builder_litedramcore_roundrobin0_grant)
+    builder_multiplexer_state <= builder_multiplexer_next_state;
+    builder_new_master_wdata_ready0 <= ((((((((1'd0 | ((builder_roundrobin0_grant == 1'd0) & main_litedramcore_sdram_interface_bank0_wdata_ready)) | ((builder_roundrobin1_grant == 1'd0) & main_litedramcore_sdram_interface_bank1_wdata_ready)) | ((builder_roundrobin2_grant == 1'd0) & main_litedramcore_sdram_interface_bank2_wdata_ready)) | ((builder_roundrobin3_grant == 1'd0) & main_litedramcore_sdram_interface_bank3_wdata_ready)) | ((builder_roundrobin4_grant == 1'd0) & main_litedramcore_sdram_interface_bank4_wdata_ready)) | ((builder_roundrobin5_grant == 1'd0) & main_litedramcore_sdram_interface_bank5_wdata_ready)) | ((builder_roundrobin6_grant == 1'd0) & main_litedramcore_sdram_interface_bank6_wdata_ready)) | ((builder_roundrobin7_grant == 1'd0) & main_litedramcore_sdram_interface_bank7_wdata_ready));
+    builder_new_master_wdata_ready1 <= builder_new_master_wdata_ready0;
+    builder_new_master_wdata_ready2 <= ((((((((1'd0 | ((builder_roundrobin0_grant == 1'd1) & main_litedramcore_sdram_interface_bank0_wdata_ready)) | ((builder_roundrobin1_grant == 1'd1) & main_litedramcore_sdram_interface_bank1_wdata_ready)) | ((builder_roundrobin2_grant == 1'd1) & main_litedramcore_sdram_interface_bank2_wdata_ready)) | ((builder_roundrobin3_grant == 1'd1) & main_litedramcore_sdram_interface_bank3_wdata_ready)) | ((builder_roundrobin4_grant == 1'd1) & main_litedramcore_sdram_interface_bank4_wdata_ready)) | ((builder_roundrobin5_grant == 1'd1) & main_litedramcore_sdram_interface_bank5_wdata_ready)) | ((builder_roundrobin6_grant == 1'd1) & main_litedramcore_sdram_interface_bank6_wdata_ready)) | ((builder_roundrobin7_grant == 1'd1) & main_litedramcore_sdram_interface_bank7_wdata_ready));
+    builder_new_master_wdata_ready3 <= builder_new_master_wdata_ready2;
+    builder_new_master_rdata_valid0 <= ((((((((1'd0 | ((builder_roundrobin0_grant == 1'd0) & main_litedramcore_sdram_interface_bank0_rdata_valid)) | ((builder_roundrobin1_grant == 1'd0) & main_litedramcore_sdram_interface_bank1_rdata_valid)) | ((builder_roundrobin2_grant == 1'd0) & main_litedramcore_sdram_interface_bank2_rdata_valid)) | ((builder_roundrobin3_grant == 1'd0) & main_litedramcore_sdram_interface_bank3_rdata_valid)) | ((builder_roundrobin4_grant == 1'd0) & main_litedramcore_sdram_interface_bank4_rdata_valid)) | ((builder_roundrobin5_grant == 1'd0) & main_litedramcore_sdram_interface_bank5_rdata_valid)) | ((builder_roundrobin6_grant == 1'd0) & main_litedramcore_sdram_interface_bank6_rdata_valid)) | ((builder_roundrobin7_grant == 1'd0) & main_litedramcore_sdram_interface_bank7_rdata_valid));
+    builder_new_master_rdata_valid1 <= builder_new_master_rdata_valid0;
+    builder_new_master_rdata_valid2 <= builder_new_master_rdata_valid1;
+    builder_new_master_rdata_valid3 <= builder_new_master_rdata_valid2;
+    builder_new_master_rdata_valid4 <= builder_new_master_rdata_valid3;
+    builder_new_master_rdata_valid5 <= builder_new_master_rdata_valid4;
+    builder_new_master_rdata_valid6 <= builder_new_master_rdata_valid5;
+    builder_new_master_rdata_valid7 <= builder_new_master_rdata_valid6;
+    builder_new_master_rdata_valid8 <= builder_new_master_rdata_valid7;
+    builder_new_master_rdata_valid9 <= ((((((((1'd0 | ((builder_roundrobin0_grant == 1'd1) & main_litedramcore_sdram_interface_bank0_rdata_valid)) | ((builder_roundrobin1_grant == 1'd1) & main_litedramcore_sdram_interface_bank1_rdata_valid)) | ((builder_roundrobin2_grant == 1'd1) & main_litedramcore_sdram_interface_bank2_rdata_valid)) | ((builder_roundrobin3_grant == 1'd1) & main_litedramcore_sdram_interface_bank3_rdata_valid)) | ((builder_roundrobin4_grant == 1'd1) & main_litedramcore_sdram_interface_bank4_rdata_valid)) | ((builder_roundrobin5_grant == 1'd1) & main_litedramcore_sdram_interface_bank5_rdata_valid)) | ((builder_roundrobin6_grant == 1'd1) & main_litedramcore_sdram_interface_bank6_rdata_valid)) | ((builder_roundrobin7_grant == 1'd1) & main_litedramcore_sdram_interface_bank7_rdata_valid));
+    builder_new_master_rdata_valid10 <= builder_new_master_rdata_valid9;
+    builder_new_master_rdata_valid11 <= builder_new_master_rdata_valid10;
+    builder_new_master_rdata_valid12 <= builder_new_master_rdata_valid11;
+    builder_new_master_rdata_valid13 <= builder_new_master_rdata_valid12;
+    builder_new_master_rdata_valid14 <= builder_new_master_rdata_valid13;
+    builder_new_master_rdata_valid15 <= builder_new_master_rdata_valid14;
+    builder_new_master_rdata_valid16 <= builder_new_master_rdata_valid15;
+    builder_new_master_rdata_valid17 <= builder_new_master_rdata_valid16;
+    if (builder_roundrobin0_ce) begin
+        case (builder_roundrobin0_grant)
             1'd0: begin
-                if (builder_litedramcore_roundrobin0_request[1]) begin
-                    builder_litedramcore_roundrobin0_grant <= 1'd1;
+                if (builder_roundrobin0_request[1]) begin
+                    builder_roundrobin0_grant <= 1'd1;
                 end
             end
             1'd1: begin
-                if (builder_litedramcore_roundrobin0_request[0]) begin
-                    builder_litedramcore_roundrobin0_grant <= 1'd0;
+                if (builder_roundrobin0_request[0]) begin
+                    builder_roundrobin0_grant <= 1'd0;
                 end
             end
         endcase
     end
-    if (builder_litedramcore_roundrobin1_ce) begin
-        case (builder_litedramcore_roundrobin1_grant)
+    if (builder_roundrobin1_ce) begin
+        case (builder_roundrobin1_grant)
             1'd0: begin
-                if (builder_litedramcore_roundrobin1_request[1]) begin
-                    builder_litedramcore_roundrobin1_grant <= 1'd1;
+                if (builder_roundrobin1_request[1]) begin
+                    builder_roundrobin1_grant <= 1'd1;
                 end
             end
             1'd1: begin
-                if (builder_litedramcore_roundrobin1_request[0]) begin
-                    builder_litedramcore_roundrobin1_grant <= 1'd0;
+                if (builder_roundrobin1_request[0]) begin
+                    builder_roundrobin1_grant <= 1'd0;
                 end
             end
         endcase
     end
-    if (builder_litedramcore_roundrobin2_ce) begin
-        case (builder_litedramcore_roundrobin2_grant)
+    if (builder_roundrobin2_ce) begin
+        case (builder_roundrobin2_grant)
             1'd0: begin
-                if (builder_litedramcore_roundrobin2_request[1]) begin
-                    builder_litedramcore_roundrobin2_grant <= 1'd1;
+                if (builder_roundrobin2_request[1]) begin
+                    builder_roundrobin2_grant <= 1'd1;
                 end
             end
             1'd1: begin
-                if (builder_litedramcore_roundrobin2_request[0]) begin
-                    builder_litedramcore_roundrobin2_grant <= 1'd0;
+                if (builder_roundrobin2_request[0]) begin
+                    builder_roundrobin2_grant <= 1'd0;
                 end
             end
         endcase
     end
-    if (builder_litedramcore_roundrobin3_ce) begin
-        case (builder_litedramcore_roundrobin3_grant)
+    if (builder_roundrobin3_ce) begin
+        case (builder_roundrobin3_grant)
             1'd0: begin
-                if (builder_litedramcore_roundrobin3_request[1]) begin
-                    builder_litedramcore_roundrobin3_grant <= 1'd1;
+                if (builder_roundrobin3_request[1]) begin
+                    builder_roundrobin3_grant <= 1'd1;
                 end
             end
             1'd1: begin
-                if (builder_litedramcore_roundrobin3_request[0]) begin
-                    builder_litedramcore_roundrobin3_grant <= 1'd0;
+                if (builder_roundrobin3_request[0]) begin
+                    builder_roundrobin3_grant <= 1'd0;
                 end
             end
         endcase
     end
-    if (builder_litedramcore_roundrobin4_ce) begin
-        case (builder_litedramcore_roundrobin4_grant)
+    if (builder_roundrobin4_ce) begin
+        case (builder_roundrobin4_grant)
             1'd0: begin
-                if (builder_litedramcore_roundrobin4_request[1]) begin
-                    builder_litedramcore_roundrobin4_grant <= 1'd1;
+                if (builder_roundrobin4_request[1]) begin
+                    builder_roundrobin4_grant <= 1'd1;
                 end
             end
             1'd1: begin
-                if (builder_litedramcore_roundrobin4_request[0]) begin
-                    builder_litedramcore_roundrobin4_grant <= 1'd0;
+                if (builder_roundrobin4_request[0]) begin
+                    builder_roundrobin4_grant <= 1'd0;
                 end
             end
         endcase
     end
-    if (builder_litedramcore_roundrobin5_ce) begin
-        case (builder_litedramcore_roundrobin5_grant)
+    if (builder_roundrobin5_ce) begin
+        case (builder_roundrobin5_grant)
             1'd0: begin
-                if (builder_litedramcore_roundrobin5_request[1]) begin
-                    builder_litedramcore_roundrobin5_grant <= 1'd1;
+                if (builder_roundrobin5_request[1]) begin
+                    builder_roundrobin5_grant <= 1'd1;
                 end
             end
             1'd1: begin
-                if (builder_litedramcore_roundrobin5_request[0]) begin
-                    builder_litedramcore_roundrobin5_grant <= 1'd0;
+                if (builder_roundrobin5_request[0]) begin
+                    builder_roundrobin5_grant <= 1'd0;
                 end
             end
         endcase
     end
-    if (builder_litedramcore_roundrobin6_ce) begin
-        case (builder_litedramcore_roundrobin6_grant)
+    if (builder_roundrobin6_ce) begin
+        case (builder_roundrobin6_grant)
             1'd0: begin
-                if (builder_litedramcore_roundrobin6_request[1]) begin
-                    builder_litedramcore_roundrobin6_grant <= 1'd1;
+                if (builder_roundrobin6_request[1]) begin
+                    builder_roundrobin6_grant <= 1'd1;
                 end
             end
             1'd1: begin
-                if (builder_litedramcore_roundrobin6_request[0]) begin
-                    builder_litedramcore_roundrobin6_grant <= 1'd0;
+                if (builder_roundrobin6_request[0]) begin
+                    builder_roundrobin6_grant <= 1'd0;
                 end
             end
         endcase
     end
-    if (builder_litedramcore_roundrobin7_ce) begin
-        case (builder_litedramcore_roundrobin7_grant)
+    if (builder_roundrobin7_ce) begin
+        case (builder_roundrobin7_grant)
             1'd0: begin
-                if (builder_litedramcore_roundrobin7_request[1]) begin
-                    builder_litedramcore_roundrobin7_grant <= 1'd1;
+                if (builder_roundrobin7_request[1]) begin
+                    builder_roundrobin7_grant <= 1'd1;
                 end
             end
             1'd1: begin
-                if (builder_litedramcore_roundrobin7_request[0]) begin
-                    builder_litedramcore_roundrobin7_grant <= 1'd0;
+                if (builder_roundrobin7_request[0]) begin
+                    builder_roundrobin7_grant <= 1'd0;
                 end
             end
         endcase
@@ -12538,25 +11670,6 @@ always @(posedge sys_clk) begin
         main_init_error_storage <= 1'd0;
         main_init_error_wr_stb <= 1'd0;
         main_user_enable <= 1'd0;
-        main_user_port_litedramnativeportconverter_cmd_count <= 2'd0;
-        main_user_port_litedramnativeportconverter_cmd_order <= 2'd0;
-        main_user_port_litedramnativeportconverter_cmd_chunks <= 2'd0;
-        main_user_port_litedramnativeportconverter_cmd_buffer_level <= 4'd0;
-        main_user_port_litedramnativeportconverter_cmd_buffer_produce <= 3'd0;
-        main_user_port_litedramnativeportconverter_cmd_buffer_consume <= 3'd0;
-        main_user_port_litedramnativeportconverter_cmd_we <= 1'd0;
-        main_user_port_litedramnativeportconverter_cmd_last <= 1'd0;
-        main_user_port_litedramnativeportconverter_read_lock <= 1'd0;
-        main_user_port_litedramnativeportconverter_read_unlocked <= 1'd0;
-        main_user_port_litedramnativeportconverter_rdata_fifo_level <= 4'd0;
-        main_user_port_litedramnativeportconverter_rdata_fifo_produce <= 4'd0;
-        main_user_port_litedramnativeportconverter_rdata_fifo_consume <= 4'd0;
-        main_user_port_litedramnativeportconverter_rdata_count <= 1'd0;
-        main_user_port_litedramnativeportconverter_wdata_fifo_pipe_valid_source_valid <= 1'd0;
-        main_user_port_litedramnativeportconverter_wdata_buffer_pipe_valid_source_valid <= 1'd0;
-        main_user_port_litedramnativeportconverter_wdata_count <= 1'd0;
-        main_user_port_litedramnativeportconverter_wdata_we <= 16'd0;
-        main_user_port_litedramnativeportconverter_wdata_pending <= 1'd0;
         main_wishbone2native_aborted <= 1'd0;
         builder_interface1_re <= 1'd0;
         builder_interface1_we <= 1'd0;
@@ -12564,47 +11677,46 @@ always @(posedge sys_clk) begin
         builder_grant <= 1'd0;
         builder_slaves <= 4'd0;
         builder_count <= 20'd1000000;
-        builder_litedramcore_refresher_state <= 2'd0;
-        builder_litedramcore_bankmachine0_state <= 4'd0;
-        builder_litedramcore_bankmachine1_state <= 4'd0;
-        builder_litedramcore_bankmachine2_state <= 4'd0;
-        builder_litedramcore_bankmachine3_state <= 4'd0;
-        builder_litedramcore_bankmachine4_state <= 4'd0;
-        builder_litedramcore_bankmachine5_state <= 4'd0;
-        builder_litedramcore_bankmachine6_state <= 4'd0;
-        builder_litedramcore_bankmachine7_state <= 4'd0;
-        builder_litedramcore_multiplexer_state <= 3'd0;
-        builder_litedramcore_state <= 2'd0;
-        builder_litedramcore_roundrobin0_grant <= 1'd0;
-        builder_litedramcore_roundrobin1_grant <= 1'd0;
-        builder_litedramcore_roundrobin2_grant <= 1'd0;
-        builder_litedramcore_roundrobin3_grant <= 1'd0;
-        builder_litedramcore_roundrobin4_grant <= 1'd0;
-        builder_litedramcore_roundrobin5_grant <= 1'd0;
-        builder_litedramcore_roundrobin6_grant <= 1'd0;
-        builder_litedramcore_roundrobin7_grant <= 1'd0;
-        builder_litedramcore_new_master_wdata_ready0 <= 1'd0;
-        builder_litedramcore_new_master_wdata_ready1 <= 1'd0;
-        builder_litedramcore_new_master_wdata_ready2 <= 1'd0;
-        builder_litedramcore_new_master_wdata_ready3 <= 1'd0;
-        builder_litedramcore_new_master_rdata_valid0 <= 1'd0;
-        builder_litedramcore_new_master_rdata_valid1 <= 1'd0;
-        builder_litedramcore_new_master_rdata_valid2 <= 1'd0;
-        builder_litedramcore_new_master_rdata_valid3 <= 1'd0;
-        builder_litedramcore_new_master_rdata_valid4 <= 1'd0;
-        builder_litedramcore_new_master_rdata_valid5 <= 1'd0;
-        builder_litedramcore_new_master_rdata_valid6 <= 1'd0;
-        builder_litedramcore_new_master_rdata_valid7 <= 1'd0;
-        builder_litedramcore_new_master_rdata_valid8 <= 1'd0;
-        builder_litedramcore_new_master_rdata_valid9 <= 1'd0;
-        builder_litedramcore_new_master_rdata_valid10 <= 1'd0;
-        builder_litedramcore_new_master_rdata_valid11 <= 1'd0;
-        builder_litedramcore_new_master_rdata_valid12 <= 1'd0;
-        builder_litedramcore_new_master_rdata_valid13 <= 1'd0;
-        builder_litedramcore_new_master_rdata_valid14 <= 1'd0;
-        builder_litedramcore_new_master_rdata_valid15 <= 1'd0;
-        builder_litedramcore_new_master_rdata_valid16 <= 1'd0;
-        builder_litedramcore_new_master_rdata_valid17 <= 1'd0;
+        builder_refresher_state <= 2'd0;
+        builder_bankmachine0_state <= 4'd0;
+        builder_bankmachine1_state <= 4'd0;
+        builder_bankmachine2_state <= 4'd0;
+        builder_bankmachine3_state <= 4'd0;
+        builder_bankmachine4_state <= 4'd0;
+        builder_bankmachine5_state <= 4'd0;
+        builder_bankmachine6_state <= 4'd0;
+        builder_bankmachine7_state <= 4'd0;
+        builder_multiplexer_state <= 3'd0;
+        builder_roundrobin0_grant <= 1'd0;
+        builder_roundrobin1_grant <= 1'd0;
+        builder_roundrobin2_grant <= 1'd0;
+        builder_roundrobin3_grant <= 1'd0;
+        builder_roundrobin4_grant <= 1'd0;
+        builder_roundrobin5_grant <= 1'd0;
+        builder_roundrobin6_grant <= 1'd0;
+        builder_roundrobin7_grant <= 1'd0;
+        builder_new_master_wdata_ready0 <= 1'd0;
+        builder_new_master_wdata_ready1 <= 1'd0;
+        builder_new_master_wdata_ready2 <= 1'd0;
+        builder_new_master_wdata_ready3 <= 1'd0;
+        builder_new_master_rdata_valid0 <= 1'd0;
+        builder_new_master_rdata_valid1 <= 1'd0;
+        builder_new_master_rdata_valid2 <= 1'd0;
+        builder_new_master_rdata_valid3 <= 1'd0;
+        builder_new_master_rdata_valid4 <= 1'd0;
+        builder_new_master_rdata_valid5 <= 1'd0;
+        builder_new_master_rdata_valid6 <= 1'd0;
+        builder_new_master_rdata_valid7 <= 1'd0;
+        builder_new_master_rdata_valid8 <= 1'd0;
+        builder_new_master_rdata_valid9 <= 1'd0;
+        builder_new_master_rdata_valid10 <= 1'd0;
+        builder_new_master_rdata_valid11 <= 1'd0;
+        builder_new_master_rdata_valid12 <= 1'd0;
+        builder_new_master_rdata_valid13 <= 1'd0;
+        builder_new_master_rdata_valid14 <= 1'd0;
+        builder_new_master_rdata_valid15 <= 1'd0;
+        builder_new_master_rdata_valid16 <= 1'd0;
+        builder_new_master_rdata_valid17 <= 1'd0;
         builder_fullmemorywe_state <= 2'd0;
         builder_litedramwishbone2native0_state <= 2'd0;
         builder_litedramwishbone2native1_state <= 2'd0;
@@ -15435,36 +14547,6 @@ always @(posedge sys_clk) begin
 		tag_mem_dat0 <= tag_mem[main_litedramcore_tag_port_adr];
 end
 assign main_litedramcore_tag_port_dat_r = tag_mem_dat0;
-
-
-//------------------------------------------------------------------------------
-// Memory storage_8: 8-words x 7-bit
-//------------------------------------------------------------------------------
-// Port 0 | Read: ----  | Write: Sync | Mode: Read-First 
-// Port 1 | Read: Async | Write: ---- | 
-reg [6:0] storage_8[0:7];
-always @(posedge sys_clk) begin
-	if (main_user_port_litedramnativeportconverter_cmd_buffer_wrport_we)
-		storage_8[main_user_port_litedramnativeportconverter_cmd_buffer_wrport_adr] <= main_user_port_litedramnativeportconverter_cmd_buffer_wrport_dat_w;
-end
-always @(posedge sys_clk) begin
-end
-assign main_user_port_litedramnativeportconverter_cmd_buffer_rdport_dat_r = storage_8[main_user_port_litedramnativeportconverter_cmd_buffer_rdport_adr];
-
-
-//------------------------------------------------------------------------------
-// Memory storage_9: 9-words x 130-bit
-//------------------------------------------------------------------------------
-// Port 0 | Read: ----  | Write: Sync | Mode: Read-First 
-// Port 1 | Read: Async | Write: ---- | 
-reg [129:0] storage_9[0:8];
-always @(posedge sys_clk) begin
-	if (main_user_port_litedramnativeportconverter_rdata_fifo_wrport_we)
-		storage_9[main_user_port_litedramnativeportconverter_rdata_fifo_wrport_adr] <= main_user_port_litedramnativeportconverter_rdata_fifo_wrport_dat_w;
-end
-always @(posedge sys_clk) begin
-end
-assign main_user_port_litedramnativeportconverter_rdata_fifo_rdport_dat_r = storage_9[main_user_port_litedramnativeportconverter_rdata_fifo_rdport_adr];
 
 
 //------------------------------------------------------------------------------
