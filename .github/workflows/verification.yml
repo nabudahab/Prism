@@ -556,9 +556,11 @@ jobs:
           started=$(stat -c %Y "$RUNNER_TEMP/in-slot")
           ccache --evict-older-than "$(($(date +%s) - started))s"
 
-      - name: Show the compiler cache's hit rate
+      - name: Show the compiler cache's hit rate and remaining disk space
         if: always()
-        run: ccache --show-stats
+        run: |
+          ccache --show-stats
+          df -B1 --output=avail,target "$GITHUB_WORKSPACE"
 
       # The next run restores the most recent entry, so a cancelled run saves nothing.
       - name: Save compiled simulation objects
