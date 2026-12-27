@@ -86,8 +86,10 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
     def parse(name, s):
         # Leave complete lines in the byte buffer when the comparison queue fills.
         buffer = s['buffer']
+        queue = s['queue']
+        other = states['spike' if name == 'rtl' else 'rtl']['queue']
         start = 0
-        while len(s['queue']) < QUEUE_RECORDS:
+        while len(queue) < QUEUE_RECORDS:
             end = buffer.find(b'\n', start)
             if end < 0:
                 break
@@ -100,15 +102,21 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
                     raise RuntimeError(f'{name}: invalid retirement header')
                 s['header'] = True
                 continue
-            parts = line.decode('ascii').strip().split(',')
-            if len(parts) != len(columns):
-                raise RuntimeError(f'{name}: invalid retirement field count')
-            try:
-                values = tuple(map(int, parts, repeat(16)))
-            except ValueError:
-                raise RuntimeError(f'{name}: invalid hexadecimal retirement field') from None
-            if min(values) < 0 or not all(map(lt, values, limits)):
-                raise RuntimeError(f'{name}: retirement field out of range')
+            # Equal text has equal fields, so the row that the other producer
+            # already queued at this position needs no second parse.
+            twin = other[len(queue)] if len(queue) < len(other) else None
+            if twin is not None and twin[0] == line:
+                values = twin[1]
+            else:
+                parts = line.decode('ascii').strip().split(',')
+                if len(parts) != len(columns):
+                    raise RuntimeError(f'{name}: invalid retirement field count')
+                try:
+                    values = tuple(map(int, parts, repeat(16)))
+                except ValueError:
+                    raise RuntimeError(f'{name}: invalid hexadecimal retirement field') from None
+                if min(values) < 0 or not all(map(lt, values, limits)):
+                    raise RuntimeError(f'{name}: retirement field out of range')
             hart = values[0] if shared else 0
             if hart >= harts:
                 raise RuntimeError(f'{name}: retirement record names hart {hart} of {harts}')
@@ -118,10 +126,10 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
             s['rows'] += 1
             if s['rows'] > max_instructions:
                 raise RuntimeError(f'{name}: instruction limit exceeded')
-            s['queue'].append(values)
-            s['peak_queue'] = max(s['peak_queue'], len(s['queue']))
+            queue.append((line, values))
             if name == 'rtl' and spike_input is not None:
                 pending_input.extend(line + b'\n')
+        s['peak_queue'] = max(s['peak_queue'], len(queue))
         del buffer[:start]
         if b'\n' not in buffer and len(buffer) > MAX_LINE:
             raise RuntimeError(f'{name}: oversized unfinished record')
@@ -210,8 +218,8 @@ def compare_streams(rtl_command, reference_command, work, *, timeout=180,
             # Pair by contiguous architectural order, never by simulation cycle
             # or PC alone (loops legitimately revisit the same PC many times).
             while a['queue'] and b['queue']:
-                actual = a['queue'].popleft()
-                expected = b['queue'].popleft()
+                actual = a['queue'].popleft()[1]
+                expected = b['queue'].popleft()[1]
                 hart = expected[0] if shared else 0
                 record = expected[first:]
                 if actual != expected:

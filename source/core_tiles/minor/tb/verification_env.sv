@@ -453,7 +453,7 @@ module verification_env #(
                     if (!entry.trap) begin
                         commit_line(entry);
                     end
-                    $fdisplay(trace_file, "%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x,%x",
+                    $fdisplay(trace_file, "%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x,%0x",
                         entry.order, entry.pc, entry.instruction, entry.pc_after, entry.rd_write, entry.rd,
                         entry.rd_value, entry.memory_completed, entry.memory_address, entry.read_mask,
                         entry.write_mask, entry.read_value, entry.write_value, entry.trap, entry.cause, entry.halt);
