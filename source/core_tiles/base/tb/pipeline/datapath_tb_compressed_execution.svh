@@ -58,6 +58,9 @@
             assign data.access_fault = 1'b0;
             assign data.writeback_failed = 1'b0;
             assign data.writeback_failed_line = '0;
+            assign data.lock_wait = 1'b0;
+            assign data.snooped = 1'b0;
+            assign data.snooped_address = '0;
             assign data.clean_done = data.clean;
             assign data.flushed = data.halt;
             assign halted = data.halt;

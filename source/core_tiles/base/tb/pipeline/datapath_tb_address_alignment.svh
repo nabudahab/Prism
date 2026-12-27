@@ -22,6 +22,7 @@
             word_t base_setup; // addi x1,x0,<base> at PC 8
             word_t access; // access under test at PC 12, using x1 as base
             assign fetch.access_fault = 0;
+            assign fetch.invalidate_done = fetch.invalidate;
             assign fetch.hit = n_rst && fetch.read_enable;
             always_comb begin
                 case (fetch.address)
@@ -63,6 +64,7 @@
             assign data.snooped_address = '0;
             assign data.read_data = {16'hc0de, data.address[15:0]};
             assign data.flushed = data.halt;
+            assign data.clean_done = data.clean;
 
             int accesses = 0; // completed data accesses since reset
             word_t accessed_address;

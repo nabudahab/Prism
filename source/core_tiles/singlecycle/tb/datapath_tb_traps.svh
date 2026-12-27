@@ -31,13 +31,18 @@
             // skips the faulting instruction and returns to its successor.
             assign fetch.hit=fetch.read_enable && !(fetch_error && fetch.address==8);
             assign fetch.access_fault=fetch.read_enable && fetch_error && fetch.address==8;
+            assign fetch.invalidate_done = fetch.invalidate;
             assign fetch.read_data=code[fetch.address[8:2]];
             assign data.hit=(data.read_enable || data.write_enable) && !data_error;
             assign data.access_fault=(data.read_enable || data.write_enable) && data_error;
             assign data.read_data=32'hdeadbeef;
             assign data.flushed=1;
+            assign data.clean_done = data.clean;
             assign data.writeback_failed=0;
             assign data.writeback_failed_line=0;
+            assign data.lock_wait = 1'b0;
+            assign data.snooped = 1'b0;
+            assign data.snooped_address = '0;
 
             always @(posedge clk) begin
                 if(n_rst) begin

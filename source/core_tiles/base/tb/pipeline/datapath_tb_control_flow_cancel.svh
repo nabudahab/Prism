@@ -25,6 +25,7 @@
             datapath #(.EXTENSIONS(EXTENSIONS)) DUT(clk, n_rst, fetch, data, 1'b0, 1'b0, 1'b0);
             assign fetch.hit = n_rst && fetch.read_enable;
             assign fetch.access_fault = 0;
+            assign fetch.invalidate_done = fetch.invalidate;
             always_comb begin
                 fetch.read_data = 32'h10500073; // wfi
                 if (fetch.address == resume_pc) begin
@@ -51,6 +52,7 @@
             assign data.snooped_address = '0;
             assign data.read_data = 0;
             assign data.flushed = data.halt;
+            assign data.clean_done = data.clean;
             bit saw_younger = 0;
             bit saw_blocked = 0;
             always @(posedge clk or negedge n_rst) begin

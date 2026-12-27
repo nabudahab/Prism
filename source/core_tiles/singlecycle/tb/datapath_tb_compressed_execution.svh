@@ -57,6 +57,9 @@
             assign data.clean_done = data.clean;
             assign data.writeback_failed = 0;
             assign data.writeback_failed_line = 0;
+            assign data.lock_wait = 1'b0;
+            assign data.snooped = 1'b0;
+            assign data.snooped_address = '0;
 
             always @(posedge clk) begin
                 if (n_rst) begin

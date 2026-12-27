@@ -44,6 +44,9 @@
             assign data.clean_done = data.clean && clean_edges >= MAINTENANCE_DELAY;
             assign data.writeback_failed = 0;
             assign data.writeback_failed_line = 0;
+            assign data.lock_wait = 1'b0;
+            assign data.snooped = 1'b0;
+            assign data.snooped_address = '0;
             assign retiring = n_rst && report.retired[0].valid && !report.retired[0].trap;
 
             always_comb begin

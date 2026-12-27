@@ -24,6 +24,7 @@
                 32'h30405073, // csrwi mie,0
                 32'h10500073}; // wfi
             assign fetch.access_fault = 0;
+            assign fetch.invalidate_done = fetch.invalidate;
             assign fetch.hit = n_rst && fetch.read_enable;
             assign fetch.read_data = fetch.address < 28 ? instructions[fetch.address >> 2] : 32'h13; // addi x0,x0,0
             assign data.hit = 0;
@@ -35,6 +36,7 @@
             assign data.snooped_address = '0;
             assign data.read_data = 0;
             assign data.flushed = data.halt;
+            assign data.clean_done = data.clean;
             int writes_seen = 0;
             bit saw_trap = 0;
             // Each CSR writer leaves ID with MEM and WB empty, so its old value
