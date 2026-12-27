@@ -379,6 +379,30 @@ jobs:
           echo "${modules:?no test module depends on the source}"
           xargs -P 4 -n 1 --process-slot-var=SLOT "$RUNNER_TEMP/in-slot" python3 -m unittest <<< "$modules"
 
+      # The runner rechecks each model's command and file contents. Include the
+      # checkout's file names here too, since a new nested include can hide one
+      # on a later search path. Submodules contribute their pinned revisions.
+      - name: Identify compatible simulation models
+        id: models
+        if: steps.spike.outputs.key
+        run: |
+          {
+            dpkg-query -W verilator g++-13 gcc-13 libc6-dev libstdc++-13-dev binutils make
+            git ls-files -z
+            git ls-files -s | awk '$1 == "160000"'
+          } > "$RUNNER_TEMP/model-inputs"
+          digest=$(sha256sum < "$RUNNER_TEMP/model-inputs")
+          echo "prefix=models-${{ matrix.group }}-${digest%% *}-" >> "$GITHUB_OUTPUT"
+          echo "PRISM_CI_MODELS=$GITHUB_WORKSPACE/build/ci-models" >> "$GITHUB_ENV"
+
+      - name: Restore compiled simulation models
+        if: steps.models.outputs.prefix
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/ci-models
+          key: ${{ steps.models.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ steps.models.outputs.prefix }}
+
       # tests/ci.toml lists the simulated manifests. The plan runs each SoC
       # case once per covered part it has not run with, and each system case once.
       - name: Run planned SoC and system integration
@@ -506,10 +530,26 @@ jobs:
           python3 -m unittest tests.test_spike_reference
           make sim configs/base.toml PROGRAM=benchmarks/binary_search.c MAX_CYCLES=5000000 MAX_INSTRUCTIONS=5000000
 
-      # The runs of all branches share 10 GB of cache storage. in-slot was written
-      # just after the restore, so its age separates the entries this run used from
-      # the rest. A failed run may have used only some of its entries and keeps all.
+      # Successful restores touch the corresponding archive. Keep only models
+      # built or used by this group, excluding test results and simulation logs.
+      - name: Drop unused simulation models
+        if: steps.models.outputs.prefix
+        run: |
+          if test -d "$PRISM_CI_MODELS"; then
+            find "$PRISM_CI_MODELS" -name '*.zip' ! -newer "$RUNNER_TEMP/model-inputs" -delete
+          fi
+
+      - name: Save compiled simulation models
+        if: steps.models.outputs.prefix
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/ci-models
+          key: ${{ steps.models.outputs.prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+
+      # A restored model bypasses ccache. Keep its objects for partial rebuilds
+      # under CCACHE_MAXSIZE. Other groups trim entries by the runner's start time.
       - name: Drop compiled simulation objects this run did not use
+        if: ${{ !steps.models.outputs.prefix }}
         run: |
           started=$(stat -c %Y "$RUNNER_TEMP/in-slot")
           ccache --evict-older-than "$(($(date +%s) - started))s"

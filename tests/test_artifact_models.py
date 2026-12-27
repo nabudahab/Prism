@@ -480,6 +480,34 @@ for name in ('.deps', 'obj_dir'):
         self.assertNotEqual(artifacts.model_directory(self.root, 'fixture_tb', command(2)[:-2]),
                             artifacts.model_directory(self.root, 'fixture_tb', [*command(2)[:-2], '-GLAT=2']))
 
+    def test_ci_restores_only_a_complete_model_with_current_dependencies(self):
+        directory, bench, searched, build = self.model_fixture()
+        command = ['verilator', '--binary', '--Mdir', directory]
+        log = directory / 'compile.log'
+        cache = self.root / 'compiled'
+
+        def compile_bench(*args, **options):
+            build(*args, **options)
+            (directory / 'simulate').chmod(0o755)
+            log.write_text('compiler diagnostics')
+
+        with patch.dict(os.environ, PRISM_CI_MODELS=str(cache)), \
+                patch.object(artifacts, 'execute', side_effect=compile_bench):
+            self.assertTrue(artifacts.compile_model(command, log))
+            (directory / 'test.log').write_text('case result')
+            shutil.rmtree(directory)
+            self.assertFalse(artifacts.compile_model(command, log))
+            self.assertEqual(log.read_text(), 'compiler diagnostics')
+            self.assertTrue(os.access(directory / 'simulate', os.X_OK))
+            self.assertFalse((directory / 'test.log').exists())
+            shutil.rmtree(directory)
+            searched.write_text('// changed')
+            self.assertTrue(artifacts.compile_model(command, log))
+            shutil.rmtree(directory)
+            archive, = cache.glob('*.zip')
+            archive.write_bytes(b'broken')
+            self.assertTrue(artifacts.compile_model(command, log))
+
     def test_a_name_added_to_a_search_directory_rebuilds_and_run_outputs_do_not(self):
         directory, bench, searched, build = self.model_fixture()
         first, library = self.root / 'first', self.root / 'library'

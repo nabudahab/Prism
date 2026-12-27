@@ -590,7 +590,9 @@ intermediates after a successful build. A later run reuses a model while its
 Verilator command, apart from `JOBS`, the host tools, the names of the HDL files
 (`.v`, `.sv`, `.vh`, `.svh`) directly in its include and library directories
 and every file Verilator read for it are unchanged. Otherwise it rebuilds the
-model from scratch. With [ccache](getting-started.md) installed, a rebuild takes
+model from scratch. CI checks the same inputs before reusing a compiled model
+from an earlier run. It runs each simulation and its comparisons again.
+With [ccache](getting-started.md) installed, a rebuild takes
 each C++ file whose text, flags and compiler are unchanged from the cache. Names in
 subdirectories of those directories do not count, so a new file that an
 `` `include "<subdirectory>/<name>" `` would find first leaves the model in

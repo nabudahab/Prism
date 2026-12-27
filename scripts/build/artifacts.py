@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 import uuid
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 LOG_LIMIT = 256 * 1024  # bytes of each command's output tail written to its log
@@ -700,7 +701,12 @@ def dependency_digest(directory, *, unchanged_since=None):
     lists = list(directory.glob('*__ver.d'))
     if len(lists) != 1:
         return None
-    _, separator, prerequisites = lists[0].read_text().partition(' : ')
+    return prerequisite_digest(lists[0].read_text(), unchanged_since)
+
+
+def prerequisite_digest(text, unchanged_since=None):
+    """Resolve the prerequisites in one Verilator dependency file against this checkout."""
+    _, separator, prerequisites = text.partition(' : ')
     if not separator:
         return None
     digest = hashlib.sha256()
@@ -741,6 +747,44 @@ def build_stamp(directory):
     return started
 
 
+def restore_model(archive, directory, command, log, fingerprint):
+    """Check a CI model against this checkout before publishing its local identity."""
+    try:
+        with zipfile.ZipFile(archive) as saved:
+            listing = saved.read('dependencies').decode()
+            expected = saved.read('identity').decode()
+            if expected.split() != [fingerprint, prerequisite_digest(listing)]:
+                return False
+            binary = saved.read('simulate')
+            diagnostics = saved.read('compile.log')
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+        return False
+    clear_model(directory, command)
+    (directory / 'Vmodel__ver.d').write_text(listing)
+    (directory / 'simulate').write_bytes(binary)
+    (directory / 'simulate').chmod(0o755)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_bytes(diagnostics)
+    (directory / 'inputs.sha256').write_text(expected)
+    os.utime(archive, None)
+    return True
+
+
+def save_model(archive, directory, log):
+    """Store only the compiler outputs. The CI cache compresses the archive in transit."""
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    temporary = archive.with_suffix(f'.{uuid.uuid4().hex}')
+    try:
+        with zipfile.ZipFile(temporary, 'w') as saved:
+            saved.write(directory / 'inputs.sha256', 'identity')
+            saved.write(next(directory.glob('*__ver.d')), 'dependencies')
+            saved.write(directory / 'simulate', 'simulate')
+            saved.write(log, 'compile.log')
+        temporary.replace(archive)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def compile_model(command, log, *, inputs=(), timeout=900):
     """Build the model unless an earlier build in its --Mdir has the same inputs.
 
@@ -772,8 +816,16 @@ def compile_model(command, log, *, inputs=(), timeout=900):
             and recorded[1:] == [dependency_digest(directory)]):
         return False
     identity.unlink(missing_ok=True)
-    print(f'Building model {directory}', flush=True)
     directory.mkdir(parents=True, exist_ok=True)
+    archive = None
+    if os.environ.get('PRISM_CI_MODELS') and not keep_models():
+        archive = Path(os.environ['PRISM_CI_MODELS']) / f'{fingerprint}.zip'
+        if restore_model(archive, directory, command, Path(log), fingerprint):
+            budget = store()
+            budget.deduplicate(directory / 'simulate')
+            budget.check()
+            return False
+    print(f'Building model {directory}', flush=True)
     started = build_stamp(directory)
     try:
         execute(command, log, timeout=timeout, env=verilator_environment())
@@ -782,6 +834,8 @@ def compile_model(command, log, *, inputs=(), timeout=900):
         (directory / 'build.stamp').unlink(missing_ok=True)
     if dependencies is not None:
         identity.write_text(f'{fingerprint}\n{dependencies}\n')
+        if archive is not None:
+            save_model(archive, directory, log)
     return True
 
 
