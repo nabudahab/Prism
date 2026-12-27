@@ -169,8 +169,9 @@ jobs:
               tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
           ) &
           firmware=$!
-          # When a local package also appears in the index, apt looks for it in its archive directory.
-          if ! sudo apt-get install -y --no-install-recommends -o Dir::Cache::archives="$HOME/apt" ~/apt/*.deb; then
+          # The selection job caches the full dependency set for this runner image.
+          if ! sudo dpkg --install ~/apt/*.deb &&
+              ! sudo apt-get install -y --no-install-recommends -o Dir::Cache::archives="$HOME/apt" ~/apt/*.deb; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends $APT_PACKAGES
           fi
