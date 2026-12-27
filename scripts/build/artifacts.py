@@ -36,6 +36,7 @@ LOG_LIMIT = 256 * 1024  # bytes of each command's output tail written to its log
 FILE_LIMIT = 256 * 1024 * 1024  # RLIMIT_FSIZE for every process in a session
 FILE_COUNT_LIMIT = 16384  # files and directories the store may hold
 HDL_SUFFIXES = ('.v', '.sv', '.vh', '.svh')
+SIMULATION_ERROR = re.compile(rb'\b(?:FAIL|FAILED)\b|CSR_CHECK\|FAIL\||^(?:# )?(?:Fatal:|Error:|ERROR:)', re.M)
 # Make macros that set a Verilator model's compiler, its flags or its libraries.
 COMPILER_MACROS = {'CXX', 'CFLAGS', 'CXXFLAGS', 'CPPFLAGS', 'LDFLAGS', 'LDLIBS', 'OPT_FAST', 'OPT_SLOW',
                    'OPT_GLOBAL', 'OPT', 'M32', 'USER_CPPFLAGS', 'USER_LDFLAGS', 'USER_LDLIBS'}
@@ -175,6 +176,7 @@ class TailLog:
 
     def _drain(self):
         previous = b''
+        start = 0
         read = getattr(self.pipe, 'read1', self.pipe.read)
         while data := read(8192):
             if self.live:
@@ -185,8 +187,15 @@ class TailLog:
                 else:
                     destination.write(data)
                     destination.flush()
-            self.error_seen |= bool(re.search(rb'\b(?:FAIL|FAILED)\b|CSR_CHECK\|FAIL\||^(?:# )?(?:Fatal:|Error:|ERROR:)', previous + data, re.M))
-            previous = data[-64:]
+            # A pipe read can split a marker or end halfway through a word.
+            # Wait for a following byte or EOF to confirm its right boundary.
+            window = previous + data
+            match = SIMULATION_ERROR.search(window, start)
+            self.error_seen |= match is not None and match.end() < len(window)
+            # Keep more than the longest marker. After trimming, byte zero
+            # supplies left context so the cut cannot invent a line start.
+            previous = window[-64:]
+            start = int(len(window) > len(previous))
             self.parts.append(data)
             self.length += len(data)
             while self.length > LOG_LIMIT:
@@ -197,6 +206,7 @@ class TailLog:
                     self.length -= excess
                 else:
                     self.length -= len(first)
+        self.error_seen |= SIMULATION_ERROR.search(previous, start) is not None
         self.pipe.close()
 
     def finish(self):

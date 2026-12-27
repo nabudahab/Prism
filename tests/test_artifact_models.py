@@ -442,6 +442,22 @@ for name in ('.deps', 'obj_dir'):
         self.assertEqual(records[0], records[1])
         self.assertEqual(len(set(records)), 3)
 
+    def test_failure_detection_is_independent_of_pipe_chunk_boundaries(self):
+        for chunks, failure in (
+                ([b'FA', b'I', b'L case\n'], True),
+                ([b'# Er', b'ro', b'r: case\n'], True),
+                ([b'case FA', b'IL', b'ED'], True),
+                ([b'byte count: FAIL', b'URE_COUNT=0\n'], False),
+                ([b'pre' + b'ERROR:' + b'.' * 58, b'PASS\n'], False),
+                ([b'PASS\n', b'FAIL'], True)):
+            with self.subTest(chunks=chunks):
+                parts = iter(chunks)
+                pipe = SimpleNamespace(read=lambda count: next(parts, b''), close=lambda: None)
+                tail = artifacts.TailLog(pipe, self.root / 'run.log')
+                tail.finish()
+                self.assertEqual(tail.error_seen, failure)
+                self.assertEqual(tail.path.read_bytes(), b''.join(chunks))
+
     def model_fixture(self):
         """A model directory whose fake build reads the bench and an include found by search path."""
         directory = self.root / 'models/fixture'
