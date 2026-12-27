@@ -1035,6 +1035,7 @@ covers = ["tile", "ram"]
 case = "program"
 max_cycles = 2000000
 [cases.when]
+min_ram_bytes = 65536
 max_harts = 1
 retirement_stream = true
 extensions = ["i", "zifencei"]

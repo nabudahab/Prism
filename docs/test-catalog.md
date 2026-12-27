@@ -207,6 +207,7 @@ the map's `irq` region, where the boot service's trap code finds it.
 The suite of `configs/duo.toml` leaves out cases that need one hart.
 `configs/base.toml` runs such a case when the rest of its row also holds; some
 cases need more hardware, such as a second GPIO bank, or another core.
+The `store_queue` case needs at least 64 KiB of RAM for its image and stack.
 In a name, `<1,3>` lists the values to choose from, as in `dma_workload_ram1_async0`,
 and `<program>` is a program's file name without its extension, as in `trap_ecall_lat1`.
 A `_tile_clocks` case repeats its base case with tiles on their own clocks through
