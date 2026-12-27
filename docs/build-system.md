@@ -195,8 +195,9 @@ This section and the next describe `TOOLCHAIN=vivado`; with
 another [toolchain](#fpga-toolchains), its place-and-route tool takes Vivado's
 part in each attempt.
 `route`, `gls` and `bitstream` synthesize first and reuse the netlist of an
-earlier run whose inputs, `GOAL` and, for a SoC, `THREADS` are unchanged; the
-output says `Reusing synthesis` when they do. `route` and `bitstream` then reuse
+earlier run whose inputs, `GOAL` and, for a SoC, `THREADS` are unchanged.
+The inputs include every compilation unit selected by the entry point.
+A reused netlist prints `Reusing synthesis`. `route` and `bitstream` then reuse
 the place-and-route attempt of each strategy from an earlier run at any `EFFORT`
 when its inputs are unchanged and its Vivado run ended in a timing pass or a
 timing miss. The inputs are the netlist and the synthesis inputs behind it,
@@ -211,8 +212,9 @@ attempts, it retries strategies with a saved export failure and a pruned checkpo
 `bitstream` writes `bitstream.json` in its output directory. `program` and system
 `upload` read that file for the same manifest and rehash every recorded input, so
 they reject a missing, stale or foreign build. The recorded inputs are the sources,
-manifests and generated files that the build read; an edit to Prism's Python leaves
-the bitstream current until it changes one of those files. `bitstream.json` also records the
+manifests and generated files that the build read, including original SoC and tile
+sources named only by an entry point. An edit to Prism's Python leaves the
+bitstream current until it changes one of those files. `bitstream.json` also records the
 toolchain, its version and the files that identify it, and the reports beside the image. A system
 `route` or `bitstream`, or a `synth` that rebuilds the netlist, deletes `bitstream.json`.
 

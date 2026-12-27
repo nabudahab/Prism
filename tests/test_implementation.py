@@ -8,10 +8,13 @@ import io
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from scripts.build import implementation
+from scripts.build.memory_primitives import Undeclared
+from scripts.build.toolchains import placebo, quartus
 
 
 def quiet(function, *args, **kwargs):
@@ -117,6 +120,38 @@ class SynthesisTests(unittest.TestCase):
         (self.directory / 'post_synth.dcp').unlink()
         quiet(implementation.synthesize, self.directory, ['vivado'], 'two', run=self.run_tool())
         self.assertEqual(self.runs, 3)
+
+    def test_soc_synthesis_keys_cover_sources_selected_by_the_entry_point(self):
+        entry = self.directory.parent / 'entry.sv'
+        layout = SimpleNamespace(files=[], manifests=[], include_dirs=[], peripheral_hz=100_000_000,
+                                 synthesis_sources=lambda hierarchy, architecture: [entry],
+                                 synthesis_top=lambda hierarchy: 'entry')
+        architecture = Undeclared('Fixture')
+        backends = (
+            (implementation, 'post_synth.dcp', {'cpu_mhz': 100, 'threads': 1, 'vivado': 'fixture-vivado'}),
+            (quartus, quartus.SYNTHESIS_REPORT, {'cpu_mhz': 100, 'threads': 1, 'family': 'fixture_family',
+                                                'environ': {'QUARTUS_SH': 'fixture-quartus-sh'}}),
+            (placebo, 'post_synth.v', {'environ': {'PLACEBO': 'fixture-placebo'}}),
+        )
+        for backend, checkpoint, options in backends:
+            def run(command, cwd, log):
+                (cwd / checkpoint).write_text(entry.read_text())
+                log.write_text('{"luts": 1, "ffs": 0, "carry4": 0}\n')
+                return 0, ''
+
+            with self.subTest(backend=backend.__name__):
+                output = self.directory / backend.__name__.split('.')[-1]
+                arguments = (layout, 'soc', output)
+                settings = dict(part='fixture_part', architecture=architecture, goal='fmax', run=run, **options)
+                entry.write_text("module entry; wire word = 1'b0; endmodule\n")
+                first = quiet(backend.soc_synthesis, *arguments, **settings)
+                self.assertFalse(first['reused'])
+                self.assertTrue(quiet(backend.soc_synthesis, *arguments, **settings)['reused'])
+                entry.write_text("module entry; wire word = 1'b1; endmodule\n")
+                edited = quiet(backend.soc_synthesis, *arguments, **settings)
+                self.assertFalse(edited['reused'])
+                self.assertNotEqual(first['key'], edited['key'])
+                self.assertEqual((output / checkpoint).read_text(), entry.read_text())
 
     def test_streamed_hash_matches_an_existing_build_key(self):
         self.directory.mkdir()

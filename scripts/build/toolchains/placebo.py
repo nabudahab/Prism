@@ -339,7 +339,7 @@ def soc_synthesis(layout, hierarchy, directory, *, part, architecture, goal, run
     sources = layout.synthesis_sources(hierarchy, architecture=architecture)
     write_changed(toml, design_toml(sources=sources, top=layout.synthesis_top(hierarchy),
                                     include_dirs=layout.include_dirs, defines=['SYNTHESIS'], part=part))
-    key = implementation.digest([*layout.files, *layout.manifests, *architecture.inputs(), toml],
+    key = implementation.digest([*sources, *layout.files, *layout.manifests, *architecture.inputs(), toml],
                                 {'hierarchy': hierarchy, 'options': options, 'tool': tool.synthesis_identity()})
     command = [tool.executable, 'synth', '--design', toml, '--output', directory / tool.synthesis_checkpoint,
                *tool.frontend_options(), *options]

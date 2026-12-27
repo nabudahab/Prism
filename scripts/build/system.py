@@ -402,7 +402,8 @@ endmodule
             write_changed(wrapper_path, wrapper)
             # Preprocess each layout's Prism sources separately before namespacing their private
             # design units. References to upstream units use their names in this build.
-            sources = [*layout.synthesis_sources(wrapper=False, architecture=self.architecture), wrapper_path]
+            units = layout.synthesis_sources(wrapper=False, architecture=self.architecture)
+            sources = [*units, wrapper_path]
             prism_sources = [path for path in sources if path not in layout.vendor_files]
             text = self.preprocess(prism_sources, layout.include_dirs, '-P')
             if layout.vendor_files:
@@ -464,6 +465,11 @@ endmodule
                 signal = self.connections.get((name, pin), str(port.get('idle', 0)) if port['direction'] == 'input' else '')
                 links.append(f'.{pin}({signal})')
             body.append(f"prism_instance_{name} {name}({', '.join(links)});")
+            # An entry point can name files outside the component's general list.
+            inputs = [*layout.files, *layout.manifests, *architecture_inputs, *units]
+            if layout.multitile:
+                for slot in layout.tile_records:
+                    inputs.extend(map(Path, slot['sources']))
             record['socs'].append({'name': name, 'config': soc.config, 'isa': layout.isa, 'extensions': layout.extensions,
                                   **({'tiles': layout.tile_records} if layout.multitile else {}),
                                   'clock': soc.clock, 'peripheral_clock': soc.peripheral_clock,
@@ -472,7 +478,7 @@ endmodule
                                   'software_map': software_map(layout), 'namespace': names,
                                   'boot_service': self.boot_services.get(name),
                                   'inputs': {str(p): hashlib.sha256(p.read_bytes()).hexdigest()
-                                            for p in dict.fromkeys(layout.files + layout.manifests + architecture_inputs) if Path(p).suffix != '.py'},
+                                            for p in dict.fromkeys(inputs) if p.suffix != '.py'},
                                   'generated_sha256': hashlib.sha256(translated.encode()).hexdigest(),
                                   'images': {kind: {'path': str(Path(mapping[name]).resolve()),
                                                   'sha256': hashlib.sha256(Path(mapping[name]).read_bytes()).hexdigest()}

@@ -390,6 +390,30 @@ endmodule
         expected = str(fixture_tile('coherent_pair', 'data_cache'))
         self.assertEqual([record['data_cache'] for record in record['tiles']], [expected, expected])
 
+    @unittest.skipUnless(shutil.which('verilator'), 'Verilator unavailable')
+    def test_system_tracks_sources_only_in_a_later_tile_entry_point(self):
+        from scripts import workflow
+        from scripts.build.system import Clock, SoC, System, SystemLayout
+        parent = fixture_tile('coherent_pair', 'core')
+        files = Components().load(parent)['entrypoints']['tile']['files']
+        extra = self.root / 'slot_only.sv'
+        extra.write_text('module slot_only; endmodule\n')
+        sources = [str((parent.parent / file).resolve()) for file in files] + [str(extra)]
+        core = self.root / 'core.toml'
+        core.write_text(f'extends = {json.dumps(str(parent))}\n[entrypoints.tile]\nfiles = {json.dumps(sources)}\n')
+        tile = self.root / 'tile.toml'
+        tile.write_text('name = "variant"\ncore = "core.toml"\n' +
+                        ''.join(f'{key} = {json.dumps(str(fixture_tile("coherent_pair", key)))}\n'
+                                for key in ('instruction_cache', 'data_cache')))
+        anchor = f'boot_service = {json.dumps(str(ROOT / "boot/service.toml"))}'
+        self.assertEqual(self.text.count(anchor), 1)
+        manifest = self.manifest([COHERENT_TILE, tile], text=self.text.replace(anchor, 'boot_service = false'))
+        spec = System((SoC('cluster', str(manifest), 'cpu', 'cpu'),), (Clock('cpu'),))
+        selected = SystemLayout(spec, output=self.root / 'system')
+        board = self.root / 'board.json'
+        board.write_text('{"inputs": {}}')
+        self.assertIn(str(extra), workflow.descriptor_inputs([], selected, {'manifest': board}))
+
     def test_workflow_record_and_layout_json_carry_tile_records(self):
         from scripts import workflow
         from scripts.build import layout

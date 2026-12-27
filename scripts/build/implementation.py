@@ -319,11 +319,12 @@ def soc_synthesis(layout, hierarchy, directory, *, part, architecture, cpu_mhz, 
     THREADS and the Vivado installation.
     """
     options = synth_options(goal)
-    layout.synthesis_sources(hierarchy, architecture=architecture)  # Diagnose a missing memory before invoking tools.
+    sources = layout.synthesis_sources(hierarchy, architecture=architecture)
     command = [vivado, '-mode', 'batch', '-notrace', '-log', 'vivado.log', '-journal', 'vivado.jou',
                '-source', ROOT / 'scripts/vivado/synthesize.tcl', '-tclargs', part, cpu_mhz, threads,
                directory, hierarchy, architecture.path or '-', *options, *generics]
-    key = digest([*layout.files, *layout.manifests, *architecture.inputs(), *SYNTHESIS_SCRIPTS],
+    # The component's general inventory can omit units declared only by the entry point.
+    key = digest([*sources, *layout.files, *layout.manifests, *architecture.inputs(), *SYNTHESIS_SCRIPTS],
                  {'hierarchy': hierarchy, 'part': part, 'cpu_mhz': cpu_mhz, 'options': options,
                   'generics': list(generics), 'threads': threads, 'tool': vivado_identity(vivado)})
     return synthesize(directory, command, key, run=run)
