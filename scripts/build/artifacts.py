@@ -7,9 +7,9 @@ entries in PRISM_VERIFY_ROOT (default build/verification) and writes
 usage.json when the owning session ends.
 bind(..., generated=True) also accepts a fresh external model directory; the
 budget covers its managed model while the caller retains result files separately.
-execute() runs one command with a deadline, keeps the last LOG_LIMIT bytes of
-its output and stops it when the store exceeds PRISM_VERIFY_BUDGET_MIB
-(default 2048) or FILE_COUNT_LIMIT. Unsafe bindings, tool failures and an
+execute() runs one command with a deadline and keeps the last LOG_LIMIT bytes
+of output. Periodic checks and a final session scan enforce PRISM_VERIFY_BUDGET_MIB
+(default 2048) and FILE_COUNT_LIMIT. Unsafe bindings, tool failures and an
 exhausted budget raise."""
 from contextlib import contextmanager, suppress
 from collections import deque
@@ -233,6 +233,10 @@ def output_path(path):
     return alias.resolve()
 
 
+# Commands and stream comparisons open separate handles to the same store.
+_last_check = {}
+
+
 class ArtifactStore:
     """Bounded generated-output store with active-entry protection and LRU eviction."""
 
@@ -243,7 +247,6 @@ class ArtifactStore:
         self.limit = int(os.environ.get('PRISM_VERIFY_BUDGET_MIB', '2048')) * 1024**2
         if self.limit < 16 * 1024**2:
             raise ValueError('Verification budget must be at least 16 MiB')
-        self.last_check = 0.
         self.target = self.limit - 64 * 1024  # Leave room for final diagnostics/accounting.
         self.root.mkdir(parents=True, exist_ok=True)
         for name in ('outputs', 'cache', 'tmp', 'active', 'blobs'):
@@ -253,13 +256,22 @@ class ArtifactStore:
         active = (root or self.root) / 'active'
         return {p.read_text().strip() for p in active.iterdir() if p.is_file()} if active.is_dir() else set()
 
+    def check_progress(self):
+        """Only a session guarantees a final scan after short commands."""
+        self.check(interval=.1 if os.environ.get('PRISM_VERIFY_SESSION') else 0)
+
     def check(self, *, interval=0):
-        if time.monotonic() - self.last_check < interval:
+        started = time.monotonic()
+        # Leave time for the runner between walks and cap the extra delay so checks catch growth.
+        last, duration = _last_check.get(self.root, (float('-inf'), 0.))
+        delay = max(interval, min(5, 10 * duration))
+        if interval and started - last < delay:
             return
-        self.last_check = time.monotonic()
         with (self.root / '.metadata.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             self._check()
+        finished = time.monotonic()
+        _last_check[self.root] = finished, finished - started
 
     def _check(self):
         """Evict unprotected entries, least recently used first, until the store
@@ -506,7 +518,7 @@ def execute(command, log, *, cwd=ROOT, timeout=180, env=None, live=False, check_
     try:
         if model is not None:
             clear_model(model, command)
-        budget.check()
+        budget.check_progress()
         process = subprocess.Popen(list(map(str, command)), cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         tail = None
@@ -538,7 +550,7 @@ def execute(command, log, *, cwd=ROOT, timeout=180, env=None, live=False, check_
             raise RuntimeError(f'Simulator reported a failure; see {log}')
         if model is not None:
             compact_model(model, command)
-        budget.check()
+        budget.check_progress()
         completed = True
         return tail
     finally:
@@ -864,7 +876,7 @@ def finish_case(work, *, passed, keep=16):
     for old in siblings[keep:]:
         if old != work:
             shutil.rmtree(old)
-    store().check()
+    store().check_progress()
 
 
 def reset_case(work):

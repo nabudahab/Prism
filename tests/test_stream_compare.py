@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from tests.soc_inputs import fixture_path
+from scripts.build import artifacts
 from scripts.build.artifacts import ArtifactStore, BudgetExceeded, LOG_LIMIT, ROOT, execute, session, size, reset_case, tool_identity
 from stream_compare import compare_streams, QUEUE_RECORDS
 
@@ -201,6 +202,51 @@ class StreamTests(unittest.TestCase):
     def test_logs_are_bounded_while_they_are_drained(self):
         self.compare('flood', 'flood')
         self.assertEqual((self.root / 'artifacts/tmp/case/rtl.log').stat().st_size, LOG_LIMIT)
+
+    def test_slow_budget_scan_backs_off_periodic_checks(self):
+        budget = ArtifactStore()
+        now = 100.0
+
+        def scan():
+            nonlocal now
+            now += 1
+
+        with patch('scripts.build.artifacts.time.monotonic', side_effect=lambda: now), \
+                patch.object(budget, '_check', side_effect=scan) as check:
+            budget.check(interval=.1)
+            budget.check(interval=.1)
+            check.assert_called_once()
+
+            budget.check()
+            self.assertEqual(check.call_count, 2)
+            now += 5
+            budget.check(interval=.1)
+            self.assertEqual(check.call_count, 3)
+
+    def test_periodic_checks_share_a_timer_only_within_one_store(self):
+        with patch('scripts.build.artifacts.time.monotonic', return_value=100.), \
+                patch.object(ArtifactStore, '_check') as check:
+            artifacts.store().check(interval=.1)
+            artifacts.store().check(interval=.1)
+            check.assert_called_once()
+            with patch.dict(os.environ, PRISM_VERIFY_ROOT=str(self.root / 'other')):
+                artifacts.store().check(interval=.1)
+            self.assertEqual(check.call_count, 2)
+            artifacts.store().check()
+            self.assertEqual(check.call_count, 3)
+
+    def test_session_rejects_command_growth_between_periodic_checks(self):
+        returned = False
+        with patch('scripts.build.artifacts.time.monotonic', return_value=100.):
+            with self.assertRaisesRegex(BudgetExceeded, 'disk budget'):
+                with session() as budget:
+                    work = budget.cache('active')
+                    budget.check()
+                    execute([sys.executable, '-c', 'open("large", "wb").write(bytes(20 * 1024 * 1024))'],
+                            work / 'command.log', cwd=work)
+                    returned = True
+        self.assertTrue(returned)
+        self.assertFalse(work.exists())
 
     def test_retention_across_many_sessions(self):
         # Every session shares one artifact root. Fresh output names must not let

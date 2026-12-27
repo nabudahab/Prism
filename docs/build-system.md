@@ -519,6 +519,8 @@ declare it in its native ISA. Verilator must be available when resolving a hardw
 including for SDK preparation. `SPIKE_ROOT` and `SPIKE_LIB` locate the Spike
 headers and libraries; without both, Prism treats Spike as missing.
 
+Prism checks the store periodically during verification and again before a
+session succeeds. Several short commands can run between checks.
 When the store exceeds `PRISM_VERIFY_BUDGET_MIB` or 16,384 files, Prism removes
 the least recently used entries that no running session holds. When that is not
 enough, the run stops with a message naming the limit it hit. Raise
