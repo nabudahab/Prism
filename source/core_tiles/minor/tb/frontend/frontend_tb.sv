@@ -194,6 +194,8 @@ module frontend_tb;
         int credit_pops;
         logic credit_drain;
         int credit_stored;
+        logic credit_present;
+        int credit_popped;
         // A stream change for the instruction at align_pc waits in front of
         // execute_branch until fetch2 sends a taken prediction, so both reach
         // fetch1 in the same cycle.
@@ -556,9 +558,6 @@ module frontend_tb;
 
         // Execute's input buffer in credit mode: gem5 inputBuffer.canReserve()
         // after this cycle's pops, counting the group arriving now.
-        logic credit_present;
-        int credit_popped;
-
         always_comb begin : credit_buffer
             credit_present = 1'b0;
             for (int lane = 0; lane < EXECUTE_INPUT_WIDTH; lane++) begin

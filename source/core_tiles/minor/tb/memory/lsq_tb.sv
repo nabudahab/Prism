@@ -774,6 +774,9 @@ module lsq_tb_fixture #(
         end
     end
 
+    logic loop_stop;
+    int pushed_tag; // pushed in this iteration, waiting for immediate to settle; -1 otherwise
+
     // Execute model, the only driver of the LSQ's execute-side inputs. The
     // registers the LSQ reads (stream, head, hold, clean, halt) change just
     // after each rising edge; request, commit and discard are decided at the
@@ -1046,8 +1049,6 @@ module lsq_tb_fixture #(
     int loop_iterations;
     logic loop_popped;
     logic loop_pushed;
-    logic loop_stop;
-    int pushed_tag; // pushed in this iteration, waiting for immediate to settle; -1 otherwise
 
     // Commit gate (gem5 getCommittingThread): a head that waits in the LSQ
     // without its response, and is not squashed, stops the whole loop.

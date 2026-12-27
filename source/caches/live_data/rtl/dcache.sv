@@ -180,6 +180,8 @@ module dcache #(
     logic [WAYS-1:0] hit;
     logic [WAYS-1:0] probe_hit;
     logic active;
+    logic uncached;
+    logic cache_error; // one-cycle refill error pulse, qualified by active
     logic [WAY_W-1:0] hit_way;
     logic last_beat; // the current transfer is the line's last beat
     logic [BEAT_INDEX_W-1:0] beat; // line beat of the current transfer
@@ -196,6 +198,8 @@ module dcache #(
     logic miss_write;
     logic capture_miss;
     logic capture_flush;
+    logic capture_io;
+    logic accept_io;
     logic request_update;
 
     // This registered beat is the cache/fabric timing boundary. Its Q outputs
@@ -249,13 +253,9 @@ module dcache #(
     // Uncached accesses share the registered outbound bank. io_pending holds
     // the fabric beat; accept_io captures its data/error and releases it.
     // io_complete pulses on the following cycle to complete the hart access.
-    logic uncached;
     logic io_pending;
     logic io_complete;
-    logic capture_io;
-    logic accept_io;
     logic io_error;
-    logic cache_error; // one-cycle refill error pulse, qualified by active
     logic failed_fill; // a refill beat completes with an error
     logic failed_writeback; // a write-back beat completes with an error
     assign failed_fill = is_fill && !cache_bus.data_wait && cache_bus.data_error;

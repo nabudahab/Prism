@@ -22,6 +22,8 @@
             assign masters[0].write_data = '0;
             assign masters[0].byte_enable = '0;
 
+            `include "system_tb_tile_clocks.svh"
+
             cpu #(.NUM_HARTS(NUM_HARTS), .NUM_MASTERS(0), .ASYNC_TILES(ASYNC_TILES)) cpu_dut (
                 .clk(clk), .n_rst(n_rst), .fabric_n_rst(n_rst),
                 .tile_clk(tile_clk), .tile_n_rst({NUM_HARTS{n_rst}}),
@@ -36,7 +38,6 @@
             always #5 begin
                 clk = !clk;
             end
-            `include "system_tb_tile_clocks.svh"
 
             // Both halves encode jal x0, 0, so either word parks at its own address.
             assign system_tb.directed.tile_array.target.read_data = 64'h0000006f0000006f;

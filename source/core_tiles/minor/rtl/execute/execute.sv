@@ -1297,6 +1297,9 @@ module execute
         end
     end
 
+    (* max_fanout = 24 *) logic imm_valid;
+    (* max_fanout = 24 *) logic imm_fault;
+
     // The access that can commit this cycle. memory_immediate and
     // memory_response are never valid together.
     memory_response_t access;
@@ -1457,8 +1460,6 @@ module execute
     decision_t decision_int_take;
     decision_t [OUTCOMES-1:0] decision_choices;
     decision_t decision;
-    (* max_fanout = 24 *) logic imm_valid;
-    (* max_fanout = 24 *) logic imm_fault;
     (* max_fanout = 24 *) logic [1:0] outcome_sel;
     localparam int POP_COUNT_W = $clog2(LANES + 1);
     logic [OUTCOMES-1:0][POP_COUNT_W-1:0] pop_count_choices;

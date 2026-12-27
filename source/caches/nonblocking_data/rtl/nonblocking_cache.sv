@@ -151,6 +151,8 @@ module nonblocking_cache (
     logic merged_fault;
     dcache_state_t state;
     logic filling;
+    logic fill_error;
+    logic fill_done; // the last beat of a successful fill
     logic writing_back;
     logic flushing;
     logic fill_waits; // transfer holds head's complete line
@@ -312,6 +314,8 @@ module nonblocking_cache (
     logic arrival_evicted; // it hit the line that leaves in this cycle
     logic install_conflict;
     logic open; // the port takes a request that has no conflict with the install
+    line_t installed; // the arriving line with head's store merged
+    line_t written; // and with that of a request that joins
     logic joins; // the accepted request is for the arriving line
     logic joined; // the response of such a load is due
     logic joined_id;
@@ -473,8 +477,6 @@ module nonblocking_cache (
     assign port.response_id = joined_done ? joined_id : head.access.id;
     assign port.response_fault = failed;
 
-    line_t installed; // the arriving line with head's store merged
-    line_t written; // and with that of a request that joins
     word_t response_word;
 
     assign installed = head.access.write ? merge(line_t'(transfer), head.access) : line_t'(transfer);
@@ -599,8 +601,6 @@ module nonblocking_cache (
 
     logic wb_error;
     logic wb_done;
-    logic fill_error;
-    logic fill_done; // the last beat of a successful fill
     logic tail_fills; // the line in transfer is tail's, not head's
     logic lost_store;
 

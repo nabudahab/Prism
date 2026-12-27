@@ -516,6 +516,8 @@ module execute_tb;
     end
     access_t accesses [LSQ_CAPACITY];
     int access_count;
+    int squashed_drops; // accesses that left through memory_drop
+    int bulk_drops; // cycles in which two or more did
     word_t forward_word [FORWARD_SLOTS]; // word addresses of recent stores
     int forward_until [FORWARD_SLOTS];
     logic ready_drop;
@@ -832,8 +834,6 @@ module execute_tb;
 
     // How committed loads met memory_result, since the last clear_program.
     int pops_without_result; // the value never was on memory_result
-    int squashed_drops; // accesses that left through memory_drop
-    int bulk_drops; // cycles in which two or more did
     int pops_beside_result; // delivered earlier, popped while it carried another load
     int results_after_pop; // another load's result the cycle after a pop without one
     logic [(1 << TAG_W)-1:0] delivered; // this holder of the tag has been on memory_result
