@@ -22,10 +22,11 @@
 //     half takes every message on arrival, so a snoop answer never waits
 //     behind a request. The tile half also sends ANSWER once its tile has
 //     handled SNOOP_WRITE_FAILED.
-//   D channel, fabric to tile: BEAT {error, data, shared}, UPGRADE_GRANT,
-//     LOCK_GRANT {epoch} and SNOOP {command, address}, in fabric order through
-//     a QUEUE_DEPTH queue. The tile half handles them strictly in that order,
-//     so completions of one line reach the tile before any later snoop.
+//   D channel, fabric to tile: BEAT {error, data, shared}, UPGRADE_GRANT
+//     and SNOOP {command, address} share a queue of QUEUE_DEPTH entries.
+//     They arrive in fabric order, so a line completes before a later snoop.
+//     A pending LOCK_GRANT {epoch} takes the next free launch ahead of
+//     queued messages.
 //
 // Fabric half (cache_fabric_if.vh, coherent_bus_if.vh as the requester):
 // holds each beat stable until completion. It advances through the refill
@@ -510,7 +511,7 @@ module tile_fabric_cdc #(
     logic relock; // a lock with a new epoch rises on the next edge
     word_t relock_address;
     epoch_t relock_epoch;
-    logic granted; // LOCK_GRANT for epoch has been queued
+    logic granted; // the fabric has granted the current lock
     logic grant_pending;
     epoch_t pending_epoch;
 
