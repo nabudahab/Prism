@@ -52,7 +52,12 @@
             random_state = irq_seed;
             @(posedge n_rst);
             for (int phase = 1; phase <= LAST_PHASE; phase++) begin
-                wait (gpio_out[7:1] == 7'(phase));
+                // Wait on the signal, not on the comparison: Verilator unrolls this loop
+                // and schedules each distinct wait expression separately in every case.
+                // An unknown phase keeps waiting.
+                while (gpio_out[7:1] !== 7'(phase)) begin
+                    @(gpio_out);
+                end
                 // 32-bit LCG (Numerical Recipes). Use upper bits to vary the
                 // wait over 37..485 CPU clocks, then draw again for the bank.
                 random_state = 32'd1664525 * random_state + 32'd1013904223;
