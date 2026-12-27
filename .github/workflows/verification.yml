@@ -169,8 +169,8 @@ jobs:
               tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
           ) &
           firmware=$!
-          # The copies can be missing, or not fit when this runner has another image.
-          if ! sudo apt-get install -y --no-install-recommends ~/apt/*.deb; then
+          # When a local package also appears in the index, apt looks for it in its archive directory.
+          if ! sudo apt-get install -y --no-install-recommends -o Dir::Cache::archives="$HOME/apt" ~/apt/*.deb; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends $APT_PACKAGES
           fi
@@ -622,7 +622,7 @@ jobs:
 
       - name: Install host tools
         run: |
-          if ! sudo apt-get install -y --no-install-recommends ~/apt/*.deb; then
+          if ! sudo apt-get install -y --no-install-recommends -o Dir::Cache::archives="$HOME/apt" ~/apt/*.deb; then
             sudo apt-get update
             sudo apt-get install -y --no-install-recommends $APT_PACKAGES
           fi
