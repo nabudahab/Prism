@@ -369,7 +369,7 @@ class Layout:
                 self.synthesis_top(hierarchy)  # Diagnose missing adapters before invoking tools.
             return list(dict.fromkeys(self.components.sources(self.core_path, entry) + self.vendor_files))
         from scripts.build.tiles import sources as cache_sources
-        sources = (self.tile_sources if self.multitile else
+        sources = (list(self.tile_sources) if self.multitile else
                    self.components.sources(self.core_path, 'tile') + cache_sources(self) + self.vendor_files)
         if hierarchy != 'tile':
             entry = self.components.entry(self.assembly_path, hierarchy)

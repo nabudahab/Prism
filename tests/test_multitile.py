@@ -125,6 +125,12 @@ class MultitileTests(unittest.TestCase):
                      if p.is_relative_to(selected.generated) and p.name.startswith('tile_') and p.stem != 'tile_cluster'}
         self.assertEqual(len(generated), 2)
 
+    def test_synthesis_scopes_are_independent(self):
+        selected = self.selected()
+        cpu = selected.synthesis_sources('cpu')
+        selected.synthesis_sources('soc')
+        self.assertEqual(selected.synthesis_sources('cpu'), cpu)
+
     def test_default_single_tile_stays_scalar(self):
         selected = Layout(fixture_path('scalar'), build_root=self.root / 'scalar')
         self.assertFalse(selected.multitile)
