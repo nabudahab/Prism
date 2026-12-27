@@ -67,6 +67,7 @@ the board's reset button, CPU_RESETN on a Nexys Video, before each upload. Look 
 | `ELF has no application header at RAM origin` or `Expected RISC-V executable with entry in application RAM at …` | Build with the SDK for your SoC manifest and pass the application's ELF file |
 | `Expected little-endian ELF32` or `Invalid ELF program headers` | Rebuild with the matching SDK and pass the complete ELF file |
 | `ELF load segment is outside application RAM or malformed` or `Image must contain 1..… bytes, preserving loader stack` | Check that the image is complete and built for your SoC manifest; if it exceeds available RAM, shrink it or [increase RAM](configuration.md#4-change-ram-or-rom-size) |
+| `ELF load segments disagree on overlapping bytes` | Check the load ranges in the application linker script. Each RAM address must have one initial byte value. |
 | `UART bridge timed out; command was not retried and target state may have changed` | Check the serial connection and programming, then repeat the upload |
 | `UART bridge INFO does not match the selected hardware descriptor` | Build and program the bitstream for your system manifest |
 | `Selected application is not valid; upload it before restarting` | Upload the application before requesting a restart |
@@ -157,7 +158,7 @@ Restart initializes the application as an upload does ([runtime requirements](fi
 | UART divider | 868 at 100 MHz; 100 MHz / 868 is about 115207 baud |
 | Frame duration | Ten bits at 115200 baud, about 86.8 microseconds |
 | Boot service receive deadline | One second per byte |
-| Host timeout | 15 seconds per operation; for the direct image write and the `K` after it, add (image bytes × 10 / baud) seconds each |
+| Host timeout | A positive, finite number of seconds per operation, 15 by default. For the direct image write and the `K` after it, add (image bytes × 10 / baud) seconds each. |
 
 The host and the boot service use the same baud rate throughout the transfer.
 Software must drain the UART's receive holding register before the next byte arrives.
@@ -207,8 +208,9 @@ Image/BSS bounds stay below the stacks reserved for every hart. The target and
 its memory map must agree on the hart count. Image/BSS ends are word-aligned.
 Code pointers are halfword-aligned and lie inside uploaded code after the header.
 ELF input is a little-endian RISC-V ELF32 executable with its entry matching the header.
-Load addresses locate uploaded bytes; virtual addresses locate execution and writable data.
-Both ranges stay inside application RAM.
+Load addresses locate uploaded bytes. Virtual addresses locate execution and writable data.
+Both ranges stay inside application RAM. A segment with only zero-initialized data
+needs space at its virtual address and contributes no bytes to the upload.
 The host checks these fields before opening UART; the boot service checks them
 before entering the application.
 See [runtime requirements](firmware.md#runtime-requirements) for allocation and startup.

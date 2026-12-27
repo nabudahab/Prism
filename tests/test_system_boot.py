@@ -340,6 +340,11 @@ class SystemBootArtifactTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'hart_count'):
             system_boot.upload_target(target_path)
         data = json.loads(json.dumps(original_target))
+        data['uart']['rx_shared_with'] = None
+        target_path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, 'rx_shared_with'):
+            system_boot.upload_target(target_path)
+        data = json.loads(json.dumps(original_target))
         data['runtime']['stack_bytes'] += 16
         target_path.write_text(json.dumps(data))
         with self.assertRaisesRegex(ValueError, 'does not match its immutable service'):

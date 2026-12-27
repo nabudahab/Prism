@@ -10,6 +10,7 @@ source/system/uart_bridge/rtl/uart_bridge.sv."""
 from collections import deque
 from dataclasses import dataclass
 import binascii
+import math
 import struct
 import time
 import zlib
@@ -41,6 +42,11 @@ class Frame:
     sequence: int
     mask: int
     payload: bytes
+
+
+def check_timeout(timeout):
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError('Timeout must be positive and finite')
 
 
 def crc16(data):
@@ -116,8 +122,7 @@ class BridgeSession:
         self.targets = tuple(targets)
         if not self.targets or len(self.targets) > 32 or len(set(self.targets)) != len(self.targets):
             raise ValueError('UART bridge requires 1..32 uniquely named targets')
-        if timeout <= 0:
-            raise ValueError('Timeout must be positive')
+        check_timeout(timeout)
         self.port, self.timeout = port, timeout
         self.mask = (1 << len(self.targets)) - 1
         self.sequence = 0

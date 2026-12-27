@@ -115,7 +115,13 @@ def upload_target(path):
     service outside a bridge, whose ROM image or build.json hash changed, or
     whose build.json disagrees with the target's RAM, stack, ABI, baud or clocks.
     """
-    target = json.loads(Path(path).read_text())
+    try:
+        return _validate_target(json.loads(Path(path).read_text()))
+    except (KeyError, TypeError, AttributeError) as error:
+        raise ValueError(f'Malformed system UART target descriptor: {path}') from error
+
+
+def _validate_target(target):
     if target.get('schema') != 'prism_system_uart_target_v1':
         raise ValueError('Expected a generated system UART software target')
     if target.get('runtime', {}).get('application_abi') != 'prism_ram_app_v4':
@@ -125,11 +131,16 @@ def upload_target(path):
     if loader['transport'] != 'prism_uart_loader_v3':
         raise ValueError('Unsupported UART service transport')
     bridge = target['uart'].get('bridge')
-    if bridge and (loader['transport'] != 'prism_uart_loader_v3' or
-                   bridge.get('version') != 1 or bridge.get('max_payload') != 64 or
-                   not 0 <= bridge.get('index', -1) < len(bridge.get('targets', [])) or
-                   bridge['targets'][bridge['index']] != target['instance']):
+    if 'bridge' in target['uart'] and (
+            not isinstance(bridge, dict) or
+            any(type(bridge.get(key)) is not int for key in ('index', 'version', 'max_payload')) or
+            bridge['version'] != 1 or bridge['max_payload'] != 64 or
+            not isinstance(bridge.get('targets'), list) or
+            not 0 <= bridge['index'] < len(bridge['targets']) or
+            bridge['targets'][bridge['index']] != target['instance']):
         raise ValueError('Invalid UART bridge target metadata')
+    if not isinstance(target['uart']['rx_shared_with'], list):
+        raise ValueError('UART rx_shared_with must list the other receivers')
     if target['uart']['rx_shared_with']:
         raise ValueError('UART RX is broadcast to other boot services; independent upload requires independent RX routing')
     if hashlib.sha256((directory / 'build.json').read_bytes()).hexdigest() != loader['metadata_sha256'] or \
@@ -144,6 +155,6 @@ def upload_target(path):
                 'stack_bytes': target['runtime']['stack_bytes'],
                 'application_abi': target['runtime']['application_abi'], 'baud': loader['baud'],
                 'clock_hz': loader['clock_hz'], 'peripheral_hz': loader['peripheral_hz']}
-    if any(metadata.get(key) != value for key, value in expected.items()):
+    if any(type(metadata.get(key)) is not type(value) or metadata[key] != value for key, value in expected.items()):
         raise ValueError('System target does not match its immutable service map/runtime/clocks')
     return target

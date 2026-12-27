@@ -4,6 +4,7 @@ Run: PYTHONPATH=.:verification python3 -m unittest tests.test_uart_upload"""
 
 import contextlib
 import io
+import json
 import os
 from pathlib import Path
 try:
@@ -35,17 +36,22 @@ def application(size=64, address=BASE, *, capacity=CAPACITY):
                        address + size + 4, address + capacity, *([address + 36] * 4)) + b'code' + bytes(size - 40)
 
 
-def elf(payload=None, memsize=None, address=BASE, *, capacity=CAPACITY, entry=None):
-    """Return an ELF32 RISC-V (e_machine 243) executable with one RWX PT_LOAD.
+def elf(payload=None, memsize=None, address=BASE, *, capacity=CAPACITY, entry=None, extra=()):
+    """Return an ELF32 RISC-V (e_machine 243) executable with RWX PT_LOAD segments.
 
-    The segment loads payload at address; memsize beyond the payload is BSS."""
+    Each extra segment gives its virtual and physical addresses, bytes and memory size."""
     payload = application(address=address, capacity=capacity) if payload is None else payload
     memsize = len(payload) + 4 if memsize is None else memsize
     entry = address + 36 if entry is None else entry
     ident = b'\x7fELF\x01\x01\x01' + bytes(9)
-    header = struct.pack('<16sHHIIIIIHHHHHH', ident, 2, 243, 1, entry, 52, 0, 0, 52, 32, 1, 0, 0, 0)
-    segment = struct.pack('<IIIIIIII', 1, 84, address, address, len(payload), memsize, 7, 4)
-    return header + segment + payload
+    segments = [(address, address, payload, memsize), *extra]
+    header = struct.pack('<16sHHIIIIIHHHHHH', ident, 2, 243, 1, entry, 52, 0, 0, 52, 32, len(segments), 0, 0, 0)
+    offset = len(header) + 32 * len(segments)
+    contents = b''
+    for virtual, physical, part, length in segments:
+        header += struct.pack('<IIIIIIII', 1, offset + len(contents), virtual, physical, len(part), length, 7, 4)
+        contents += part
+    return header + contents
 
 
 class ImageTests(unittest.TestCase):
@@ -59,6 +65,33 @@ class ImageTests(unittest.TestCase):
 
     def test_elf_upload_omits_bss(self):
         self.assertEqual(self.load(elf()), application())
+
+    def test_bss_uses_only_its_run_address(self):
+        self.assertEqual(self.load(elf(extra=[(BASE + 128, 0, b'', 8)])), application())
+        with self.assertRaises(ValueError):
+            self.load(elf(extra=[(BASE + CAPACITY, 0, b'', 8)]))
+
+    def test_file_backed_segment_requires_space_in_memory(self):
+        with self.assertRaises(ValueError):
+            self.load(elf(extra=[(BASE + 128, BASE + 64, b'data', 0)]))
+
+    def test_load_aliases_must_agree_on_every_shared_byte(self):
+        self.assertEqual(self.load(elf(extra=[(BASE + 128, BASE + 36, b'code', 4)])), application())
+        with self.assertRaises(ValueError):
+            self.load(elf(extra=[(BASE + 128, BASE + 36, b'data', 4)]))
+
+    def test_gaps_and_partial_overlaps_follow_load_address_order(self):
+        expected = application(80)[:60] + b'moretext' + bytes(8) + b'last'
+        extra = [(BASE + 128, BASE + 76, b'last', 4),
+                 (BASE + 144, BASE + 60, b'moretext', 8)]
+        self.assertEqual(self.load(elf(payload=expected[:64], extra=extra)), expected)
+
+    def test_invalid_elf_version_and_header_size(self):
+        for index in (6, 20, 40):
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                data = bytearray(elf())
+                data[index] = 0
+                self.load(data)
 
     def test_reject_stack_overlap_and_bad_segments(self):
         for data in (elf(memsize=CAPACITY + 1), elf(address=BASE + 4), elf(memsize=2), elf()[:-1], b'', b'x' * (CAPACITY + 1)):
@@ -194,6 +227,41 @@ class PortableTransportTests(unittest.TestCase):
                 # The loader checks the CRC after the last byte, before its K.
                 self.assertEqual([call.args[1] for call in port.read_exact.call_args_list],
                                  [15, 15, 15 + len(image) * 10 / baud])
+
+    def test_malformed_system_target_reports_a_diagnostic_before_opening_port(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'target.json'
+            command = ['uart_upload.py', '--target', str(path), '--image', 'app.elf', '--port', 'COM7']
+            for runtime in (None, {'application_abi': 'prism_ram_app_v4'}):
+                path.write_text(json.dumps({'schema': 'prism_system_uart_target_v1', 'runtime': runtime}))
+                error = io.StringIO()
+                with self.subTest(runtime=runtime), patch('sys.argv', command), \
+                        patch('scripts.uart_upload.SerialPort') as serial, \
+                        contextlib.redirect_stderr(error), self.assertRaises(SystemExit) as failure:
+                    main()
+                self.assertEqual(failure.exception.code, 1)
+                self.assertIn('target', error.getvalue())
+                serial.assert_not_called()
+
+    def test_invalid_deadline_rejected_before_upload(self):
+        for seconds in ('nan', 'inf', '0', '-1'):
+            with self.subTest(seconds=seconds):
+                port = MagicMock()
+                port.read_exact.side_effect = [b'PBL3', b'H', b'K']
+                with self.assertRaisesRegex(ValueError, 'Timeout'):
+                    upload(port, application(), timeout=float(seconds))
+                port.write.assert_not_called()
+
+    def test_invalid_timeout_precedes_target_access(self):
+        command = ['uart_upload.py', '--software-target', 'target.json', '--image', 'app.elf',
+                   '--port', 'COM7', '--timeout', 'nan']
+        error = io.StringIO()
+        with patch('sys.argv', command), contextlib.redirect_stderr(error), \
+                patch('scripts.software_target.read_target', side_effect=OSError) as read, \
+                self.assertRaises(SystemExit):
+            main()
+        read.assert_not_called()
+        self.assertIn('Timeout', error.getvalue())
 
     def test_standalone_baud_mismatch_rejected_before_opening_port(self):
         error = io.StringIO()

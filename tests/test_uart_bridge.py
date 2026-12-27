@@ -163,6 +163,11 @@ class SessionTests(unittest.TestCase):
         peer = BridgePeer()
         return peer, BridgeSession(peer, ('left', 'right'))
 
+    def test_nonfinite_deadlines_are_rejected(self):
+        for timeout in (float('nan'), float('inf'), 0, -1):
+            with self.subTest(timeout=timeout), self.assertRaisesRegex(ValueError, 'Timeout'):
+                BridgeSession(BridgePeer(), ('left',), timeout)
+
     def test_broadcast_upload_transmits_one_host_copy_and_waits_for_all(self):
         peer, session = self.session()
         image = bytes(range(256)) * 3 + b'\x7e\x7d'
@@ -404,19 +409,27 @@ class DescriptorAndCliTests(unittest.TestCase):
 
     def test_malformed_metadata_is_rejected_before_port_open(self):
         from scripts.build import system_boot
-        for mutation in ('index', 'targets', 'endpoint'):
+        for mutation in ('index', 'targets', 'version', 'max_payload', 'baud', 'width', 'endpoint'):
             target = json.loads(json.dumps(self.targets['right']))
             if mutation == 'index':
                 target['uart']['bridge']['index'] = True
             elif mutation == 'targets':
                 target['uart']['bridge']['targets'] = None
+            elif mutation == 'version':
+                target['uart']['bridge']['version'] = True
+            elif mutation == 'max_payload':
+                target['uart']['bridge']['max_payload'] = 64.0
+            elif mutation == 'baud':
+                target['loader']['baud'] = 115200.0
+            elif mutation == 'width':
+                target['uart']['rx']['width'] = True
             else:
                 target['uart']['rx'] = []
             self.paths['right'].write_text(json.dumps(target))
             command = ['uart_upload', '--port', 'unused', '--target', str(self.group), '--image', str(self.image)]
             with self.subTest(mutation=mutation), patch('sys.argv', command), \
                  patch.object(system_boot, 'upload_target', side_effect=self.reader), \
-                 patch.object(uart_upload, 'SerialPort') as serial, contextlib.redirect_stderr(io.StringIO()):
+                 patch.object(uart_upload, 'SerialPort', side_effect=OSError) as serial, contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as result:
                     uart_upload.main()
                 self.assertEqual(result.exception.code, 1)

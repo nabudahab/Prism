@@ -21,6 +21,8 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from scripts.uart_bridge import check_timeout
+
 BOOT_SERVICE_BAUD = 115200
 
 
@@ -29,7 +31,7 @@ def load_image(path, ram_base, capacity):
     data = Path(path).read_bytes()
     entry = None
     if data.startswith(b'\x7fELF'):
-        if len(data) < 52 or data[4:6] != b'\x01\x01':
+        if len(data) < 52 or data[4:7] != b'\x01\x01\x01':
             raise ValueError('Expected little-endian ELF32')
         # ELF32 file header; e_type 2 is ET_EXEC and e_machine 243 is EM_RISCV.
         header = struct.unpack_from('<16sHHIIIIIHHHHHH', data)
@@ -38,25 +40,32 @@ def load_image(path, ram_base, capacity):
         entry = header[4]
         phoff, entsize, count = header[5], header[9], header[10]
         # 32 bytes is the ELF32 program-header size; type 1 is PT_LOAD.
-        if entsize != 32 or not count or phoff + entsize * count > len(data):
+        if (header[3] != 1 or header[8] < 52 or phoff < header[8] or
+                entsize != 32 or not count or phoff + entsize * count > len(data)):
             raise ValueError('Invalid ELF program headers')
         segments = []
         for i in range(count):
             kind, off, addr, physical, size, memsize, flags, align = struct.unpack_from('<IIIIIIII', data, phoff + i * entsize)
-            if kind != 1 or not memsize:
+            if kind != 1 or not (memsize or size):
                 continue
-            if (size > memsize or off + size > len(data) or addr < ram_base or
-                    addr + memsize > ram_base + capacity or physical < ram_base or
-                    physical + size > ram_base + capacity):
+            if (size > memsize or addr < ram_base or addr + memsize > ram_base + capacity or
+                    (size and (off + size > len(data) or physical < ram_base or
+                               physical + size > ram_base + capacity))):
                 raise ValueError('ELF load segment is outside application RAM or malformed')
             if size:
                 segments.append((physical - ram_base, data[off:off + size]))
         if not segments or min(off for off, _ in segments) != 0:
             raise ValueError('ELF has no application header at RAM origin')
-        end = max(off + len(part) for off, part in segments)
-        image = bytearray(end)
-        for off, part in segments:
-            image[off:off + len(part)] = part
+        # Several run addresses may share one load range. The wire image can
+        # supply only one value for each byte in that range.
+        image = bytearray()
+        for off, part in sorted(segments, key=lambda segment: segment[0]):
+            overlap = min(len(part), max(0, len(image) - off))
+            if image[off:off + overlap] != part[:overlap]:
+                raise ValueError('ELF load segments disagree on overlapping bytes')
+            if off > len(image):
+                image.extend(bytes(off - len(image)))
+            image.extend(part[overlap:])
         data = bytes(image)
     if not 0 < len(data) <= capacity:
         raise ValueError(f'Image must contain 1..{capacity} bytes, preserving loader stack')
@@ -177,6 +186,7 @@ def upload(port, image, timeout=15, *, baud=BOOT_SERVICE_BAUD):
     payload write also allows its 8N1 transmission time, and so does the wait
     for the K, because the loader checks the CRC after the last byte.
     """
+    check_timeout(timeout)
     transfer = len(image) * 10 / baud
     port.write(b'PRSM', timeout)
     # Stray bytes can precede PBL3: output that the USB-UART adapter received
@@ -250,17 +260,19 @@ def _load_bridge_targets(path, instances=None, *, reader=None):
         raise ValueError('Expected a generated UART bridge group or per-instance target')
     if not 1 <= len(names) <= 32 or len(set(names)) != len(names) or any(not isinstance(name, str) or not name for name in names):
         raise ValueError('UART bridge descriptor requires 1..32 unique target names')
-    if not isinstance(bridge_name, str) or not bridge_name or baud != 115200:
+    if not isinstance(bridge_name, str) or not bridge_name or type(baud) is not int or baud != BOOT_SERVICE_BAUD:
         raise ValueError('Unsupported UART bridge name or baud')
     endpoints = []
     mask = 0
     for name, target in targets.items():
         bridge = target.get('uart', {}).get('bridge', {})
-        if target.get('instance') != name or name not in names or type(bridge.get('index')) is not int or bridge != {
+        if (target.get('instance') != name or name not in names or
+                any(type(bridge.get(key)) is not int for key in ('index', 'version', 'max_payload')) or bridge != {
                 'name': bridge_name, 'index': names.index(name), 'targets': list(names),
-                'max_payload': 64, 'version': 1}:
+                'max_payload': 64, 'version': 1}):
             raise ValueError(f'{name}: inconsistent UART bridge instance metadata')
-        if target.get('loader', {}).get('baud') != baud:
+        target_baud = target.get('loader', {}).get('baud')
+        if type(target_baud) is not int or target_baud != baud:
             raise ValueError(f'{name}: UART bridge and loader baud disagree')
         uart = target['uart']
         endpoint = []
@@ -268,7 +280,8 @@ def _load_bridge_targets(path, instances=None, *, reader=None):
             route = uart[pin]
             if (not isinstance(route.get('resource'), str) or not route['resource'] or
                     not isinstance(route.get('port'), str) or not route['port'] or
-                    type(route.get('bit')) is not int or route['bit'] < 0 or route.get('width') != 1):
+                    type(route.get('bit')) is not int or route['bit'] < 0 or
+                    type(route.get('width')) is not int or route['width'] != 1):
                 raise ValueError(f'{name}: malformed UART bridge physical {pin} endpoint')
             endpoint.append(tuple(route[key] for key in ('resource', 'bit', 'width', 'port')))
         endpoints.append(tuple(endpoint))
@@ -358,8 +371,7 @@ def main():
     p.add_argument('--monitor', action='store_true', help='display application UART output after upload')
     try:
         a = p.parse_args()
-        if a.timeout <= 0:
-            raise ValueError('Timeout must be positive')
+        check_timeout(a.timeout)
         if a.restart and a.image:
             raise ValueError('--restart uses the retained application; remove --image')
         if not a.restart and a.image is None:
