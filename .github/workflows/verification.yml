@@ -205,8 +205,8 @@ jobs:
             ccache-${{ matrix.group }}-
             ccache-components-
 
-      - name: Select Verilator and cache C++ objects for framework tests
-        if: matrix.group == 'python' || matrix.group == 'rtl'
+      - name: Select Verilator for framework and planning probes
+        if: matrix.group == 'python' || matrix.group == 'rtl' || startsWith(matrix.group, 'integration-') || startsWith(matrix.group, 'upstream-')
         run: |
           launcher=$(command -v verilator)
           version=$("$launcher" --version)
@@ -222,6 +222,10 @@ jobs:
           else
             echo "::warning::$frontend unavailable. Framework probes use $launcher ($version)"
           fi
+
+      - name: Cache C++ objects for framework tests
+        if: matrix.group == 'python' || matrix.group == 'rtl'
+        run: |
           python3 - <<'PYTHON' >> "$GITHUB_ENV"
           from scripts.build.artifacts import verilator_environment
           environment = verilator_environment()
@@ -458,18 +462,20 @@ jobs:
       # tests/ci.toml lists the simulated manifests. The plan runs each SoC
       # case once per covered part it has not run with, and each system case once.
       - name: Run planned SoC and system integration
-        if: startsWith(matrix.group, 'integration-')
-        env:
-          GROUP: ${{ matrix.group }}
-        run: python3 tests/ci_plan.py run --shard "${GROUP#integration-}" --jobs 4
-
-      - name: Run planned SoC integration of the upstream part
-        if: startsWith(matrix.group, 'upstream-')
+        if: startsWith(matrix.group, 'integration-') || startsWith(matrix.group, 'upstream-')
         env:
           GROUP: ${{ matrix.group }}
         run: |
-          part=${GROUP#upstream-}
-          python3 tests/ci_plan.py run --upstream "${part%-*}" --shard "${part##*-}" --jobs 4
+          if [[ -n $PRISM_TEST_VERILATOR ]] && ! ulimit -s unlimited; then
+            echo "::warning::Cannot raise stack limit for planning. Using $(command -v verilator)"
+            unset PRISM_TEST_VERILATOR
+          fi
+          args=()
+          if [[ $GROUP == upstream-* ]]; then
+            part=${GROUP#upstream-}
+            args=(--upstream "${part%-*}")
+          fi
+          python3 tests/ci_plan.py run "${args[@]}" --shard "${GROUP##*-}" --jobs 4
 
       # Generated sources change only with their component's pin and its generator
       # files. An older cache still serves a pin that did not change, because each

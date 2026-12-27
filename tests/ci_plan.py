@@ -262,8 +262,18 @@ def main():
         core = args.core.resolve()
         proof.run(core, ROOT / 'build/proofs' / core.parent.name, shard=(shard, count))
         return 0
+    # Model fingerprints include VERILATOR. Keep the direct probe executable
+    # local to planning so simulations can still restore their compiled models.
+    frontend = os.environ.get('PRISM_TEST_VERILATOR') if 'VERILATOR' not in os.environ else None
+    if frontend:
+        os.environ['VERILATOR'] = frontend
+    try:
+        runs = plan(args.upstream, (shard, count))
+    finally:
+        if frontend:
+            del os.environ['VERILATOR']
     commands = [['make', 'sim', str(manifest), f'BENCH={bench}', f'CASE={case}']
-                for manifest, bench, case in plan(args.upstream, (shard, count))]
+                for manifest, bench, case in runs]
     failed = []
     if args.action == 'list':
         for command in commands:

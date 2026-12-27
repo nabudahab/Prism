@@ -199,6 +199,27 @@ class CIPlanTests(unittest.TestCase):
                     redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 ci_plan.main()
 
+    def test_direct_frontend_is_scoped_to_planning(self):
+        def planned(*args):
+            self.assertEqual(os.environ['VERILATOR'], 'probe')
+            return [(Path('soc.toml'), 'bench', 'trial')]
+
+        def simulate(*args):
+            self.assertNotIn('VERILATOR', os.environ)
+            return []
+
+        with patch.dict(os.environ, PRISM_TEST_VERILATOR='probe'), \
+                patch('sys.argv', ['ci_plan.py', 'run']), redirect_stderr(io.StringIO()), \
+                patch.object(ci_plan, 'plan', side_effect=planned) as planner, \
+                patch.object(ci_plan, 'run_all', side_effect=simulate) as run:
+            os.environ.pop('VERILATOR', None)
+            self.assertEqual(ci_plan.main(), 0)
+            run.assert_called_once()
+            planner.side_effect = ValueError('invalid layout')
+            with self.assertRaisesRegex(ValueError, 'invalid layout'):
+                ci_plan.main()
+            self.assertNotIn('VERILATOR', os.environ)
+
     def test_a_planned_run_that_skips_fails(self):
         def result(output):
             class Process:
