@@ -83,15 +83,15 @@ def partition(runs, records, shard):
         key = manifest, bench, case.get('case', name), parameters
         groups.setdefault(key, []).append(index)
 
-    # Distribute large groups first. Break ties by the number of builds, then
-    # spread one manifest's sequential work across the available workers.
+    # Distribute large groups first. Count work for this manifest twice
+    # because it also lengthens the queue that must run on one worker.
     loads = [0] * count
     builds = [0] * count
     manifests = {}
     selected = set()
     for key, indices in sorted(groups.items(), key=lambda item: -len(item[1])):
         same = manifests.setdefault(key[0], [0] * count)
-        target = min(range(count), key=lambda i: (loads[i], builds[i], same[i]))
+        target = min(range(count), key=lambda i: (loads[i] + same[i], builds[i], same[i]))
         loads[target] += len(indices)
         builds[target] += 1
         same[target] += len(indices)

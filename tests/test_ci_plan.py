@@ -45,6 +45,16 @@ class CIPlanTests(unittest.TestCase):
                 cases = {(manifest, 'bench', f'trial{i}') for i in range(latency, 12, 4)}
                 self.assertEqual(sum(bool(cases.intersection(shard)) for shard in shards), 1)
 
+    def test_shards_balance_the_work_that_one_manifest_runs_serially(self):
+        runs = [('a', 'bench', name) for name in '12'] + [('b', 'bench', name) for name in '1234567']
+        records = {manifest: {('bench', name): {'case': 'shared'} for name in names}
+                   for manifest, names in [('a', '12'), ('b', '123')]}
+        shards = [ci_plan.partition(runs, records, (i, 2)) for i in (1, 2)]
+        self.assertCountEqual(sum(shards, []), runs)
+        for shard in shards:
+            self.assertLessEqual(len(shard), 5)
+            self.assertLessEqual(sum(manifest == 'b' for manifest, _, _ in shard), 4)
+
     def test_each_case_reruns_only_for_a_part_it_has_not_run_with(self):
         parts = {('a', 'smoke'): set(), ('a', 'core'): {'tile one'}, ('a', 'serial'): {'uart'},
                  ('b', 'smoke'): set(), ('b', 'core'): {'tile one'}, ('b', 'serial'): set(),
