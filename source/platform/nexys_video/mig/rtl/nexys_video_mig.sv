@@ -1,11 +1,11 @@
-// Serves blocking 64-bit RAM beats in mem_clk from a DDR3 BL8 transfer or
-// the spare half of its read result. Connect the 100 MHz oscillator directly
-// to ref_clk. cold_n_rst resets the PHY and its calibration. Hold request
-// fields until the mem_complete edge.
+// Serves blocking 64-bit RAM beats in mem_clk from DDR3 BL8 transfers. A
+// sequential stream can use the spare half and one read-ahead burst.
+// Connect the 100 MHz oscillator directly to ref_clk. cold_n_rst resets the
+// PHY and its calibration. Hold request fields until the mem_complete edge.
 // A mem_n_rst pulse, even one shorter than a mem_clk period, cancels the
 // reply. CONFIRM discards a beat whose cancellation reaches it. Once the
-// adapter advances to DATA or COMMAND, the native transfer drains before
-// the adapter accepts work from the restarted SoC.
+// adapter advances to DATA or COMMAND, the native transfer drains. A
+// read-ahead command already accepted by MiG also drains across warm reset.
 module nexys_video_mig (
     input wire ref_clk,
     input wire cold_n_rst,
@@ -44,7 +44,7 @@ module nexys_video_mig (
 
     // IDLE moves to CONFIRM on the edge after a capture, and CONFIRM drops a
     // beat that a reset cancelled. DATA reserves the write FIFO entry before
-    // COMMAND issues its address. READ waits for the sole outstanding return.
+    // COMMAND issues its address. READ waits for a demand read to return.
     // REPLY occupies one clock edge even when the requester holds valid for an
     // identical next beat. A reset changes request inputs asynchronously, so
     // capture loads only response_wanted and the payload registers; state
@@ -60,6 +60,13 @@ module nexys_video_mig (
     logic spare_valid;
     logic [25:0] spare_address; // 8-byte word address of the other half of a native read
     logic [63:0] spare_data;
+    logic previous_advance;
+    logic ascending;
+    logic [25:0] next_burst; // high bit marks no in-range successor
+    logic ahead_inflight; // an accepted native command still owns its return
+    logic ahead_live; // its data may serve a later demand
+    logic [24:0] ahead_address;
+    logic [127:0] ahead_data;
     logic response_wanted; // captured beat whose completion the requester still awaits
     // reset_pending latches any low mem_n_rst and releases on the first
     // mem_clk edge that samples it high; it suppresses completion at once.
@@ -69,15 +76,33 @@ module nexys_video_mig (
     (* ASYNC_REG = "TRUE" *) logic reset_active = 1'b1;
     wire capture = state == IDLE && !response_wanted && !reset_active && mem_valid && mem_ready;
     wire legal = mem_address[31:29] == 0 && mem_address[2:0] == 0;
-    wire confirmed = state == CONFIRM && response_wanted && !reset_active;
+    wire confirmed = state == CONFIRM && response_wanted && !reset_active && mem_ready;
     wire same_burst = burst_address == spare_address[25:1];
     wire spare_hit = spare_valid && same_burst && upper_half == spare_address[0];
+    wire same_ahead = burst_address == ahead_address;
+    wire matches_ahead = ahead_live && same_ahead;
+    wire ahead_hit = matches_ahead && !ahead_inflight;
+    wire wait_ahead = matches_ahead && ahead_inflight && !spare_hit;
+    wire dispatch_read = confirmed && !rejected && !is_write && !wait_ahead;
+    wire promoted = dispatch_read && !spare_hit && ahead_hit;
+    wire demand_read_return = state == READ && read_valid && response_wanted;
+    wire discard_reads = !mem_ready || reset_active || (confirmed && rejected);
+    wire advances = {1'b0, burst_address} == next_burst;
+
+    // A demand return frees the read slot on its sampling edge. A reply or
+    // spare hit also leaves the command port free. Issue depends on confirmed
+    // work and reset_active, since a reset can change the raw SoC inputs.
+    wire ahead_slot = demand_read_return ||
+        (state == REPLY && response_wanted && !is_write && !rejected) || (dispatch_read && spare_hit);
+    wire issue_ahead = !discard_reads && ascending && !next_burst[25] &&
+        !ahead_inflight && !ahead_live && ahead_slot && command_ready;
+    wire demand_command = mem_ready && state == COMMAND && (is_write || !ahead_inflight);
     wire [15:0] write_mask = upper_half ? {~lanes, 8'hff} : {8'hff, ~lanes};
     // MiG addresses count x16 memory words. BL8 selects a 16-byte boundary.
-    wire [28:0] app_addr = {1'b0, burst_address, 3'b000};
-    wire [2:0] app_cmd = is_write ? 3'b000 : 3'b001;
-    wire app_en = state == COMMAND;
-    wire app_wdf_wren = state == DATA;
+    wire [28:0] app_addr = {1'b0, (issue_ahead ? next_burst[24:0] : burst_address), 3'b000};
+    wire [2:0] app_cmd = demand_command && is_write ? 3'b000 : 3'b001;
+    wire app_en = demand_command || issue_ahead;
+    wire app_wdf_wren = mem_ready && state == DATA;
 
     assign mem_ready = calibrated && !ui_reset;
     assign mem_complete = state == REPLY && response_wanted && !reset_pending && !reset_active && mem_ready;
@@ -110,16 +135,61 @@ module nexys_video_mig (
     // The RAM port serializes every hart, write-back and DMA beat here. A
     // write to either half invalidates before native issue, including a masked
     // write or one that drains through reset. MiG strict ordering makes the
-    // next native read see those writes. Cancelled reads cannot seed the spare.
+    // next native read see those writes. Promotion moves the other half of a
+    // consumed read-ahead burst into the same spare register as a demand read.
     always_ff @(posedge mem_clk) begin
-        if (!mem_ready || reset_pending || reset_active ||
-            (confirmed && (rejected || (is_write && same_burst)))) begin
+        if (discard_reads || (confirmed && is_write && same_burst)) begin
             spare_valid <= 1'b0;
         end
-        else if (state == READ && read_valid && response_wanted) begin
+        else if (promoted || demand_read_return) begin
             spare_valid <= 1'b1;
             spare_address <= {burst_address, !upper_half};
-            spare_data <= upper_half ? read_data[63:0] : read_data[127:64];
+            if (promoted) begin
+                spare_data <= upper_half ? ahead_data[63:0] : ahead_data[127:64];
+            end
+            else begin
+                spare_data <= upper_half ? read_data[63:0] : read_data[127:64];
+            end
+        end
+    end
+
+    // Two advances establish a stream. A spare hit stays within the burst
+    // that supplied it and leaves the prediction intact.
+    always_ff @(posedge mem_clk) begin
+        if (discard_reads || (confirmed && is_write)) begin
+            previous_advance <= 1'b0;
+            ascending <= 1'b0;
+            next_burst[25] <= 1'b1;
+        end
+        else if (dispatch_read && !spare_hit) begin
+            previous_advance <= advances;
+            ascending <= previous_advance && advances;
+            next_burst <= {1'b0, burst_address} + 26'd1;
+        end
+    end
+
+    always_ff @(posedge mem_clk) begin
+        // Only a native reset flushes the accepted read. A demand miss waits
+        // for that return before issuing, so the two reads never share it.
+        if (ui_reset || (ahead_inflight && read_valid)) begin
+            ahead_inflight <= 1'b0;
+        end
+        else if (issue_ahead) begin
+            ahead_inflight <= 1'b1;
+            ahead_address <= next_burst[24:0];
+        end
+        if (ahead_inflight && read_valid) begin
+            ahead_data <= read_data;
+        end
+
+        // A write may pass an in-flight read. Invalidation wins over its
+        // return, including when the two events occur on the same edge.
+        if (discard_reads || (confirmed && is_write && same_ahead) ||
+            (dispatch_read && !spare_hit)) begin
+            ahead_live <= 1'b0;
+        end
+        else if (issue_ahead) begin
+            ahead_live <= 1'b1;
         end
     end
 
@@ -151,29 +221,35 @@ module nexys_video_mig (
                     if (!response_wanted || reset_active) begin
                         state <= IDLE;
                     end
-                    else if (rejected) begin
+                    else if (confirmed && rejected) begin
                         state <= REPLY;
                     end
-                    else if (is_write) begin
+                    else if (confirmed && is_write) begin
                         state <= DATA;
                     end
-                    else if (spare_hit) begin
-                        mem_read_data <= spare_data;
-                        state <= REPLY;
-                    end
-                    else begin
-                        state <= COMMAND;
+                    else if (dispatch_read) begin
+                        if (spare_hit) begin
+                            mem_read_data <= spare_data;
+                            state <= REPLY;
+                        end
+                        else if (ahead_hit) begin
+                            mem_read_data <= upper_half ? ahead_data[127:64] : ahead_data[63:0];
+                            state <= REPLY;
+                        end
+                        else begin
+                            state <= COMMAND;
+                        end
                     end
                 end
 
                 DATA: begin
-                    if (data_ready) begin
+                    if (app_wdf_wren && data_ready) begin
                         state <= COMMAND;
                     end
                 end
 
                 COMMAND: begin
-                    if (command_ready) begin
+                    if (demand_command && command_ready) begin
                         state <= is_write ? REPLY : READ;
                     end
                 end

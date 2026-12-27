@@ -85,10 +85,22 @@ that both controllers serve.
 Both adapters keep the unused 8 bytes of their last successful 16-byte DDR3
 read and answer a read of those bytes from them. This completes in four
 user-clock edges on MiG or two on LiteDRAM, counting the first edge with the
-request. Any other read waits for the controller, with one read outstanding.
-A write to the same burst, even a partial one, discards the kept bytes before
-it is issued. Errors and resets discard them too, and a cancelled read supplies
-no data to a later request.
+request. A write to the same burst discards the kept bytes before it is issued,
+including when it writes only some bytes. Reset and reported errors also
+discard the spare.
+
+MiG also reads one burst ahead after demands advance across three adjacent bursts.
+It issues read-ahead when the native command port is free. A matching demand
+can use either half, and the other half becomes the spare. A demand for a
+different burst waits for at most one outstanding read before it can issue.
+Writes can issue while that read is outstanding. A write to its burst discards
+its data whether the read is in flight or buffered. Read-ahead stops at the
+last installed burst.
+
+MiG reports unaligned and out-of-range beats as address errors. Reset and
+address errors discard read-ahead data. Loss of calibration discards both
+buffers. An accepted native read drains across a warm reset. The native port
+has error correction disabled.
 
 The [controller preset](mig/controller.prj) uses the pin map and 1.5 V I/O
 standards from [Digilent's Nexys Video board preset](https://github.com/Digilent/vivado-boards/blob/d8d43ed9f3f7e367ee3de82782ed601d88305677/new/board_files/nexys_video/A.0/1.2/mig.prj).

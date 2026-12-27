@@ -61,10 +61,10 @@ application against the external storage model.
 The Nexys Video controllers transfer 16 bytes per DDR3 burst. Two adjacent
 8-byte beats in that burst can share one DDR3 read. An uninterrupted 16-byte
 Base data-cache refill from RAM needs one controller read.
-A stride of 16 bytes or more touches a different burst on each beat and waits
-for each controller reply. Writes use one masked controller transfer per beat.
+MiG can overlap the read of the next burst with a sequential stream. Writes
+use one masked controller transfer per beat.
 The [board guide](../source/platform/nexys_video/README.md#ddr3-through-mig)
-gives the completion edges of each controller and the rules for the saved half.
+gives the completion edges of each controller and the rules for read reuse.
 
 ## Choose the clean-line source
 

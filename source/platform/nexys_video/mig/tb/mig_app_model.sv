@@ -42,16 +42,22 @@ module mig_app_model (
     logic write_pending;
     logic [2:0] phase;
     logic calibrated;
-    logic [3:0] read_delay;
+    logic [4:0] read_delay;
     bit random_timing;
-    logic [4:0] timing;
+    bit no_stalls;
+    bit block_commands;
+    bit calibration_lost;
+    logic [4:0] fixed_read_delay = 5'd3;
+    logic [1:0] timing;
     wire [25:0] burst = app_addr[28:3];
 
     assign ui_clk = user_clock;
     assign ui_clk_sync_rst = reset_pipe[2];
-    assign init_calib_complete = calibrated;
-    assign app_rdy = calibrated && (random_timing ? timing[0] : phase[1:0] == 0);
-    assign app_wdf_rdy = calibrated && !write_pending && (random_timing ? timing[1] : phase[1:0] == 2);
+    assign init_calib_complete = calibrated && !calibration_lost;
+    assign app_rdy = init_calib_complete && !block_commands &&
+        (no_stalls || (random_timing ? timing[0] : phase[1:0] == 0));
+    assign app_wdf_rdy = init_calib_complete && !write_pending &&
+        (no_stalls || (random_timing ? timing[1] : phase[1:0] == 2));
 
     always_ff @(posedge ui_clk) begin
         if (ui_clk_sync_rst) begin
@@ -70,7 +76,7 @@ module mig_app_model (
                 read_delay <= read_delay - 1'b1;
             end
             if (random_timing) begin
-                timing <= 5'($urandom);
+                timing <= 2'($urandom);
             end
             if (app_wdf_wren && app_wdf_rdy) begin
                 assert (app_wdf_end);
@@ -85,8 +91,12 @@ module mig_app_model (
                     write_pending <= 1'b0;
                 end
                 else begin
-                    assert (app_cmd == 1 && read_delay == 0);
-                    read_delay <= random_timing ? {1'b0, timing[4:2]} + 4'd1 : 4'd3;
+                    // A read may issue on the edge that samples its predecessor.
+                    assert (app_cmd == 1 && read_delay == 0)
+                    else begin
+                        $fatal(1, "native read issued before the outstanding return drained");
+                    end
+                    read_delay <= random_timing ? 5'($urandom_range(1, 24)) : fixed_read_delay;
                     app_rd_data <= storage.exists(burst) != 0 ? storage[burst] : '0;
                 end
             end
@@ -97,6 +107,9 @@ module mig_app_model (
     // is accepted per edge, so a write never shares an edge with a read.
     always_ff @(posedge ui_clk) begin
         if (!ui_clk_sync_rst && app_en && app_rdy && app_cmd == 0) begin
+            if (storage.exists(burst) == 0) begin
+                storage[burst] = '0;
+            end
             for (int lane = 0; lane < 16; lane++) begin
                 if (!write_mask[lane]) begin
                     storage[burst][8*lane +: 8] = write_data[8*lane +: 8];
