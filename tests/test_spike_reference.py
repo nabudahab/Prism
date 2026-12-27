@@ -409,10 +409,6 @@ peer:
         self.assertIn('Per-hart ISA list length must equal hart_count', failed.stderr)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 @SPIKE[0]
 @SPIKE[1]
 class SpikeSoftwareInterruptTests(unittest.TestCase):
@@ -562,3 +558,7 @@ handler:
         self.assertTrue(any(row['rd'] == 7 and row['rd_value'] == 7 for row in rows))
         self.assertEqual(rows[-1]['halt'], 1)
         self.assertEqual((work / 'rom.bin').stat().st_size, self.layout.memory['rom_bytes'])
+
+
+if __name__ == '__main__':
+    unittest.main()
