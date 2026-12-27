@@ -486,6 +486,7 @@ class WorkflowTests(unittest.TestCase):
         return image
 
     def test_openfpgaloader_programs_the_matching_or_explicit_bitstream(self):
+        loader = os.environ.get('OPENFPGALOADER', 'openFPGALoader')
         for schema in workflow.DESCRIPTOR_SCHEMAS:
             with self.subTest(schema=schema):
                 image = self.descriptor(schema)
@@ -494,7 +495,7 @@ class WorkflowTests(unittest.TestCase):
                     defaults = {**workflow.platform_defaults(fixture_board()), 'openfpgaloader_cable': cable}
                     with patch.object(workflow, 'platform_defaults', return_value=defaults):
                         self.make('program', self.system, 'PROGRAMMER=openfpgaloader', f'OUTPUT={self.output}')
-                    self.assertEqual(self.commands[-1][0], ['openFPGALoader', *option, str(image)])
+                    self.assertEqual(self.commands[-1][0], [loader, *option, str(image)])
         explicit = self.output / 'explicit.bit'
         explicit.write_bytes(b'other')
         with patch.dict(os.environ, {'OPENFPGALOADER': '/opt/loader'}):
@@ -507,7 +508,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(record['programmed_bitstream'], str(explicit))
         # The default programmer stays Vivado with its own target variables.
         self.make('program', self.system, f'OUTPUT={self.output}', 'HW_TARGET=probe')
-        self.assertEqual(Path(self.commands[-1][0][0]).name, os.environ.get('VIVADO', 'vivado'))
+        self.assertEqual(self.commands[-1][0][0], os.environ.get('VIVADO', 'vivado'))
         self.assertEqual(self.commands[-1][0][-4:], [str(image), 'probe', 'localhost:3121', PART])
 
     def test_programmer_variables_and_descriptor_schema_are_checked(self):

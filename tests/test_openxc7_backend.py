@@ -437,7 +437,8 @@ class WorkflowTests(unittest.TestCase):
                   'inputs': {}, 'upload_targets': {}, 'bridges': {}}
         (self.output / 'bitstream.json').write_text(json.dumps(record))
         self.make('program', self.system, 'PROGRAMMER=openfpgaloader', f'OUTPUT={self.output}')
-        self.assertEqual(self.commands[-1][0], ['openFPGALoader', *fixture_cable_options(), str(image)])
+        loader = os.environ.get('OPENFPGALOADER', 'openFPGALoader')
+        self.assertEqual(self.commands[-1][0], [loader, *fixture_cable_options(), str(image)])
 
 
 if __name__ == '__main__':

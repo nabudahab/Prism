@@ -273,7 +273,8 @@ class SystemOperationTests(unittest.TestCase):
         self.assertFalse((self.output / 'generated/synth/board/implementation').exists())
         self.commands.clear()
         self.make('program', 'PROGRAMMER=openfpgaloader')
-        self.assertEqual(self.commands, [['openFPGALoader', *fixture_cable_options(), str(image)]])
+        loader = os.environ.get('OPENFPGALOADER', 'openFPGALoader')
+        self.assertEqual(self.commands, [[loader, *fixture_cable_options(), str(image)]])
         # A rerun reuses the attempt; another toolchain's build replaces the descriptor.
         self.commands.clear()
         self.make('bitstream', 'TOOLCHAIN=placebo', 'EFFORT=high')
@@ -379,7 +380,8 @@ class SystemOperationTests(unittest.TestCase):
         self.assertEqual(attempt[attempt.index('--threads') + 1], '2')
         self.commands.clear()
         self.make('program', 'PROGRAMMER=openfpgaloader')
-        self.assertEqual(self.commands, [['openFPGALoader', *fixture_cable_options(), str(image)]])
+        loader = os.environ.get('OPENFPGALOADER', 'openFPGALoader')
+        self.assertEqual(self.commands, [[loader, *fixture_cable_options(), str(image)]])
         # A Vivado build records full setup and hold analysis.
         self.make('bitstream')
         self.assertEqual(workflow.matching_descriptor(self.system, self.output)['toolchain']['timing_check'],
