@@ -74,11 +74,19 @@ task automatic check_compressed();
         fail("c.bnez condition");
     end
     decode("c.slli x31, 31", 16'h0ffe);
-    expect_registers(31, 31, -1);
+    if (E_EXTENSION) begin
+        expect_illegal();
+        decode("c.slli x15, 31", 16'h07fe);
+    end
+    expect_registers(REGISTER_COUNT - 1, REGISTER_COUNT - 1, -1);
     expect_alu(ALU_SLL, A_RS1, 1'b1);
     decode("c.lwsp x31, 252(x2)", 16'h5ffe);
+    if (E_EXTENSION) begin
+        expect_illegal();
+        decode("c.lwsp x15, 252(x2)", 16'h57fe);
+    end
     expect_class(KIND_LOAD, FU_MEM, 1'b0, 1'b0);
-    expect_registers(31, 2, -1);
+    expect_registers(REGISTER_COUNT - 1, 2, -1);
     expect_immediate(32'd252);
     decode("c.jr x1", 16'h8082);
     expect_class(KIND_JALR, FU_INT, 1'b0, 1'b0);
@@ -107,7 +115,11 @@ task automatic check_compressed();
     expect_registers(10, 10, 11);
     expect_alu(ALU_ADD, A_RS1, 1'b0);
     decode("c.swsp x31, 252(x2)", 16'hdffe);
+    if (E_EXTENSION) begin
+        expect_illegal();
+        decode("c.swsp x15, 252(x2)", 16'hdfbe);
+    end
     expect_class(KIND_STORE, FU_MEM, 1'b0, 1'b0);
-    expect_registers(0, 2, 31);
+    expect_registers(0, 2, REGISTER_COUNT - 1);
     expect_immediate(32'd252);
 endtask

@@ -34,33 +34,48 @@ task automatic check_system();
     decode("reserved here: vsetvli x5, x10, e32, m1, ta, ma", 32'h0d0572d7);
     expect_illegal();
 
-    decode("csrrw x16, mscratch, x17", i_type('h340, 17, 3'b001, 16, 7'b1110011));
+    decode("csrrw x14, mscratch, x15", i_type('h340, 15, 3'b001, 14, 7'b1110011));
     expect_class(KIND_CSR, FU_INT, 1'b1, 1'b1);
-    expect_registers(16, 17, -1);
+    expect_registers(14, 15, -1);
     expect_csr(CSR_WRITE, 1'b0, 1'b1, 1'b1, 12'h340);
-    decode("csrrw x0, mscratch, x17", i_type('h340, 17, 3'b001, 0, 7'b1110011));
-    expect_registers(0, 17, -1);
+    decode("csrrw x0, mscratch, x15", i_type('h340, 15, 3'b001, 0, 7'b1110011));
+    expect_registers(0, 15, -1);
     expect_csr(CSR_WRITE, 1'b0, 1'b0, 1'b1, 12'h340);
-    decode("csrrs x16, mstatus, x0", i_type('h300, 0, 3'b010, 16, 7'b1110011));
-    expect_registers(16, 0, -1);
+    decode("csrrs x14, mstatus, x0", i_type('h300, 0, 3'b010, 14, 7'b1110011));
+    expect_registers(14, 0, -1);
     expect_csr(CSR_SET, 1'b0, 1'b1, 1'b0, 12'h300);
-    decode("csrrs x0, mstatus, x17", i_type('h300, 17, 3'b010, 0, 7'b1110011));
+    decode("csrrs x0, mstatus, x15", i_type('h300, 15, 3'b010, 0, 7'b1110011));
     expect_csr(CSR_SET, 1'b0, 1'b1, 1'b1, 12'h300);
-    decode("csrrc x16, mie, x17", i_type('h304, 17, 3'b011, 16, 7'b1110011));
+    decode("csrrc x14, mie, x15", i_type('h304, 15, 3'b011, 14, 7'b1110011));
     expect_csr(CSR_CLEAR, 1'b0, 1'b1, 1'b1, 12'h304);
-    decode("csrrwi x16, mtvec, 21", i_type('h305, 21, 3'b101, 16, 7'b1110011));
-    expect_registers(16, -1, -1);
+    decode("csrrwi x14, mtvec, 21", i_type('h305, 21, 3'b101, 14, 7'b1110011));
+    expect_registers(14, -1, -1);
     expect_csr(CSR_WRITE, 1'b1, 1'b1, 1'b1, 12'h305);
     expect_immediate(32'd21);
-    decode("csrrsi x16, mip, 0", i_type('h344, 0, 3'b110, 16, 7'b1110011));
+    decode("csrrsi x14, mip, 0", i_type('h344, 0, 3'b110, 14, 7'b1110011));
     expect_csr(CSR_SET, 1'b1, 1'b1, 1'b0, 12'h344);
     decode("csrrci x0, mie, 8", i_type('h304, 8, 3'b111, 0, 7'b1110011));
     expect_registers(0, -1, -1);
     expect_csr(CSR_CLEAR, 1'b1, 1'b1, 1'b1, 12'h304);
     // CSR address legality belongs to the system unit.
-    decode("csrrw x16, 0x7ff, x17", i_type('h7ff, 17, 3'b001, 16, 7'b1110011));
+    decode("csrrw x14, 0x7ff, x15", i_type('h7ff, 15, 3'b001, 14, 7'b1110011));
     expect_class(KIND_CSR, FU_INT, 1'b1, 1'b1);
-    decode("reserved: SYSTEM funct3 100", i_type(0, 1, 3'b100, 16, 7'b1110011));
+
+    if (E_EXTENSION) begin
+        // Bit 4 selects a reserved register in CSRRW and contributes to
+        // the immediate in CSRRWI.
+        decode("csrrw x0, mscratch, x21", i_type('h340, 21, 3'b001, 0, 7'b1110011));
+        expect_illegal();
+        decode("csrrs x16, mstatus, x0", i_type('h300, 0, 3'b010, 16, 7'b1110011));
+        expect_illegal();
+    end
+    else begin
+        decode("csrrw x16, mscratch, x17", i_type('h340, 17, 3'b001, 16, 7'b1110011));
+        expect_registers(16, 17, -1);
+        expect_csr(CSR_WRITE, 1'b0, 1'b1, 1'b1, 12'h340);
+    end
+
+    decode("reserved: SYSTEM funct3 100", i_type(0, 1, 3'b100, 14, 7'b1110011));
     expect_illegal();
 
     decode("reserved: opcode 0x0b (custom-0)", i_type(0, 1, 3'b000, 2, 7'b0001011));

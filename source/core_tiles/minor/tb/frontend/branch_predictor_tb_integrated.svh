@@ -43,8 +43,9 @@ task automatic case_integrated_directed(input string name);
             word_t tgt0;
             word_t tgt1;
 
-            // Space each (off, comp) trial on its own 16-byte line with
-            // halfword offset off so lane 0 and lane 1 never alias prior trials.
+            // Small tables can share counters across trials. Each pair
+            // starts with both counters at zero and an empty BTB.
+            reset_case(name);
             pc0 = 32'h200 + 32'(off * 16 + off * 2) + 32'(comp * 32'h80);
             pc1 = pc0 + (comp ? 32'd2 : 32'd4);
             tgt0 = 32'h800 + 32'(off * 16 + comp * 8);

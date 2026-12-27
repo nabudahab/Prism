@@ -835,7 +835,7 @@ module frontend_tb;
             put32(rv_addi(15, 15, 1)); // 0x01e addi x15, x15, 1 (straddles 0x018/0x020)
             put16(rvc_jump(1'b0, 32'h036 - 32'h022)); // 0x022 c.j 0x036
             org(32'h036);
-            put32(rv_addi(16, 0, 7)); // 0x036 addi x16, x0, 7 (straddles 0x030/0x038)
+            put32(rv_addi(7, 0, 7)); // 0x036 addi x7, x0, 7 (straddles 0x030/0x038)
             put16(rvc_li(8, 6)); // 0x03a c.li x8, 6
             put16(rvc_addi(0, 0)); // 0x03c c.nop
             put32(rv_addi(9, 9, 1)); // 0x03e loop: addi x9, x9, 1 (straddles 0x038/0x040)

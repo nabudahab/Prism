@@ -437,7 +437,7 @@ module csr_file_tb;
         write_csr(CSR_MINSTRET, 32'hFFFF_FFFF);
         write_op = CSR_SET;
         write_with_older(CSR_MINSTRETH, 32'h0000_0100);
-        expect_read(CSR_MINSTRETH, 32'h0000_0111, "minstreth set over older retirements");
+        expect_read(CSR_MINSTRETH, 32'h0000_0110 + 32'(OLDER != 0), "minstreth set over older retirements");
         expect_read(CSR_MINSTRET, 32'(OLDER - 1), "minstret low beside a minstreth set");
         write_with_older(CSR_MINSTRET, 32'h0000_4000);
         expect_read(CSR_MINSTRET, 32'h0000_4000 | 32'(2 * OLDER - 1), "minstret set over older retirements");
