@@ -662,8 +662,11 @@ separate SoC edit. The [application SDK](firmware.md#5-refresh-the-sdk)
 exports bindings, interrupt macros and handler names only for devices installed in your SoC.
 
 The map also holds interrupt source numbers (`[interrupts]`), DMA request numbers
-(`[dma_requests]`) and watchdog exemption bits (`[exempt]`). The
-[memory map keys](manifests.md#memory-map) describe every key.
+(`[dma_requests]`) and watchdog exemption bits (`[exempt]`). Choose names that
+give each [generated macro](peripherals.md#c-names) a distinct spelling. For
+example, region `dma_request_input` and DMA request `input_base` both produce
+`PRISM_DMA_REQUEST_INPUT_BASE`. The [memory map keys](manifests.md#memory-map)
+describe every key.
 
 ## Fabric register stages
 

@@ -242,23 +242,27 @@ def generate(root, config, output, *, rtl=True, devices=None, components=()):
         requests = {name: number for name, number in requests.items()
                     if any(name in device.get('dma_requests', {}).values() for device in devices)}
         exported_mmio = {**mmio, 'regions': regions}
+
+    def add_symbol(key, value):
+        if key in symbols:
+            raise ValueError(f'{path}: memory map symbol collision: PRISM_{key}')
+        symbols[key] = value
+
     for name, region in exported_mmio['regions'].items():
-        if devices is not None and (name.upper() + '_BASE' in symbols or name.upper() + '_BYTES' in symbols):
-            raise ValueError(f'Installed peripheral symbol collision: {name}')
-        symbols[name.upper() + '_BASE'] = region['base']
-        symbols[name.upper() + '_BYTES'] = region['bytes']
+        add_symbol(name.upper() + '_BASE', region['base'])
+        add_symbol(name.upper() + '_BYTES', region['bytes'])
     for name, bit in irqs.items():
         prefix = 'IRQ_' + name.upper()
-        symbols[prefix + '_BIT'] = bit
-        symbols[prefix + '_MASK'] = 1 << bit
-        symbols[prefix + '_CLAIM_ID'] = bit + 1
+        add_symbol(prefix + '_BIT', bit)
+        add_symbol(prefix + '_MASK', 1 << bit)
+        add_symbol(prefix + '_CLAIM_ID', bit + 1)
     for name, number in requests.items():
-        symbols['DMA_REQUEST_' + name.upper()] = number
-    symbols['WATCHDOG_EXEMPT_WORDS'] = words
+        add_symbol('DMA_REQUEST_' + name.upper(), number)
+    add_symbol('WATCHDOG_EXEMPT_WORDS', words)
     for name, block in exempt.items():
-        symbols['WATCHDOG_EXEMPT_' + name.upper()] = block['bit']
+        add_symbol('WATCHDOG_EXEMPT_' + name.upper(), block['bit'])
     validate_bindings(bindings, exported_mmio['regions'],
-                      (*symbols, 'WATCHDOG_EXEMPT_WORD', 'WATCHDOG_EXEMPT_MASK'))
+                      (*symbols, 'MEMORY_MAP_H', 'WATCHDOG_EXEMPT_WORD', 'WATCHDOG_EXEMPT_MASK'))
     sv = '// Generated from ' + label + '; do not edit.\n'
     sv += '`define PRISM_MEMORY_MAP_SOURCE ' + json.dumps(label) + '\n'
     sv += ''.join(f"`define PRISM_{key} 32'h{value:08x}\n" for key, value in symbols.items())

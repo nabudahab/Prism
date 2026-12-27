@@ -112,6 +112,24 @@ access = "ro"
             if 'registers' in region:
                 self.assertTrue((copied.parent / adapted['registers']).is_file())
 
+    def test_request_and_exempt_names_cannot_replace_region_symbols(self):
+        original = self.values
+        for region, table, name, value in (
+                ('dma_request_input', 'dma_requests', 'input_base', 1),
+                ('watchdog_exempt_output', 'exempt', 'output_bytes', {'bit': 2, 'region': 'reserved'})):
+            with self.subTest(region=region):
+                self.values = deepcopy(original)
+                self.values['mmio']['regions'][region] = {'base': 0x8280, 'bytes': 0x80}
+                self.values[table][name] = value
+                with self.assertRaisesRegex(ValueError, 'PRISM_' + region.upper()):
+                    self.generate_layout()
+
+    def test_register_pointer_cannot_redefine_the_memory_header_guard(self):
+        self.values['mmio']['regions']['memory_map_h'] = {
+            'base': 0x8280, 'bytes': 0x80, 'registers': 'registers.toml'}
+        with self.assertRaisesRegex(ValueError, 'Register pointers collide'):
+            self.generate_layout()
+
     def test_storage_errors_name_file_key_value_and_rule(self):
         for key, value, reason in (
                 ('ram_bytes', 0x81, 'must be a multiple of eight'),
