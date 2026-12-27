@@ -878,7 +878,9 @@ Prism passes `+FINISH_ON_WFI`, so a WFI with `mie = 0` ends the simulation, clea
 A store can retire while its line is dirty in a cache, so the retirement-record check and the final-RAM check establish different effects.
 Install a trap handler in RAM and set `mtvec` before taking a trap; trap entries count toward `MAX_INSTRUCTIONS`.
 
-On several harts, a racing word passes when it holds a value one of its last racing stores wrote; give every other checked word one deterministic final value.
+When several harts race to store whole words, each checked word must hold one complete result.
+Byte and halfword stores can replace individual parts of a word.
+Give every other checked word one deterministic final value.
 The C startup reserves a private 4 KiB stack for each hart in the unchecked range.
 Mark values that legitimately differ from Spike, such as a cycle count, as `.unchecked`. In C, declare the variable at file scope without an initializer:
 
@@ -919,9 +921,10 @@ A store can become visible to another hart before or after it retires, so Spike 
 
 - A load returns a value from the program image or from some store, and never a value that the loading hart knows was overwritten. A hart knows its own stores and the stores it read at that byte. After a FENCE or `.aq` that orders its earlier loads before later ones, it also knows each store that the stores it read were ordered after by the writer's FENCE or `.rl`.
 - A store that retires within 32 records per hart after a load can be the load's source, because a cache can accept a store before the stage that reports its retirement.
-- Two AMOs or successful SCs cannot both write directly after the same store. A successful SC needs this hart's LR reservation, and no newer store to the reserved bytes that the hart has seen.
+- An [aligned load](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#ldst) must see a value that whole stores can produce. Two competing word stores cannot supply half the word each.
+- An AMO writes immediately after the store it reads. A successful SC needs this hart's LR reservation. The same hart can write the reserved bytes between LR and SC. A write by another hart breaks the reservation.
 - A software interrupt entry needs another hart's store to the interrupt controller's `msip_set` before it or within the slack after it, because that store retires after its write completes.
-- In final RAM outside `.unchecked`, a byte whose stores the records order completely must match Spike. Where stores race, the byte must hold a value from a store that no other store is known to follow.
+- In final RAM outside `.unchecked`, a byte whose stores the records order completely must match Spike. Where stores race, each byte must come from a possible last store. The bytes together must be possible in one order of whole writes.
 
 The memory model rejects only what these rules prove; an outcome that only address, data or control dependencies forbid passes.
 The litmus and atomics programs also end the comparison with EBREAK when their own report is not `MH_OK`.

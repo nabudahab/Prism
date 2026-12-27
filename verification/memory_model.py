@@ -19,12 +19,14 @@ ordering that the records prove makes it impossible:
 - A store that retires up to `window` records after the load may already be
   visible to it, because a coherent cache can accept a store before the stage
   that reports retirement.
-- An AMO or successful SC writes immediately after the store it read, so no
-  two atomic writes can follow the same store, and a successful SC needs a
-  reservation whose store the hart has not since seen overwritten.
+- An aligned access observes whole stores. Narrower writes can replace part
+  of a word, but a load cannot mix two competing word stores.
+- An AMO writes immediately after the store it read. Between an LR and its
+  successful SC, only that hart can write the reserved bytes.
 - Final RAM: a byte whose stores the records order completely must match
   Spike, which applies stores in retirement order. A byte with racing stores
   must hold the value of a store that no other store is known to follow.
+  The word must be possible in one order of whole writes.
 """
 from bisect import bisect_right
 from collections import deque
@@ -52,15 +54,16 @@ class _Store:
     seq counts the writer's stores to this byte from 1. count is the writer's
     store-record number, the unit of the vector clocks. floor maps each writer
     to the highest seq of its stores to this byte known to precede this one."""
-    __slots__ = ('writer', 'seq', 'count', 'value', 'floor', 'release', 'atomic_successor')
+    __slots__ = ('writer', 'seq', 'count', 'value', 'floor', 'release', 'write', 'atomic_successor')
 
-    def __init__(self, writer, seq, count, value, floor, release):
+    def __init__(self, writer, seq, count, value, floor, release, write):
         self.writer = writer
         self.seq = seq
         self.count = count
         self.value = value
         self.floor = floor
         self.release = release
+        self.write = write  # (mask, hart, retirement order) shared by the written lanes
         self.atomic_successor = None
 
 
@@ -68,6 +71,55 @@ def _join(target, clock):
     for index, value in enumerate(clock):
         if value > target[index]:
             target[index] = value
+
+
+def _whole_stores(lanes, matches, history=()):
+    """Can whole writes in a legal order supply the observed lanes?"""
+    if not lanes or lanes in matches.values():
+        return True
+
+    # A hart's overlapping writes are ordered. Observing its byte store
+    # also makes the preceding word store visible on the other three lanes.
+    # Track just these predecessors, so disjoint stores can still reorder.
+    required = {}
+    latest = {}
+    for write in sorted(set(history).union(matches), key=lambda item: item[2]):
+        mask, writer, order = write
+        clock = [-1] * 4  # per-lane retirement order, starting at the initial image
+        touched = [lane for lane in range(4) if mask >> lane & 1]
+        for lane in touched:
+            previous = latest.get((writer, lane))
+            if previous is not None:
+                _join(clock, previous)
+        for lane in touched:
+            clock[lane] = order
+            latest[writer, lane] = clock
+        if write in matches:
+            required[write] = clock
+
+    def overwrites(write, other, used):
+        _, writer, _ = write
+        _, source, source_order = other
+        if source not in (INITIAL, writer):
+            return False
+        return any(used >> lane & 1 and order > source_order
+                   for lane, order in enumerate(required[write]))
+
+    def possible(remaining, chosen):
+        # The last write must match every remaining lane it touches. At
+        # most four writes can contribute to one RV32 word.
+        for write, supplied in matches.items():
+            overlap = write[0] & remaining
+            if not overlap or overlap & supplied != overlap:
+                continue
+            if any(overwrites(write, other, used) or overwrites(other, write, overlap)
+                   for other, used in chosen):
+                continue
+            if overlap == remaining or possible(remaining & ~overlap, chosen + [(write, overlap)]):
+                return True
+        return False
+
+    return possible(lanes, [])
 
 
 class MemoryModel:
@@ -80,6 +132,7 @@ class MemoryModel:
         self.window = WINDOW_PER_HART * harts if window is None else window
         self.pending = deque()
         self.stores = {}  # byte address -> {writer: [_Store by seq]}
+        self.last_value = {}  # byte address -> last value in cross-hart retirement order
         self.seen = [{} for _ in range(harts)]  # byte address -> {writer: seq at or before the hart's view}
         zero = [0] * harts
         self.store_count = list(zero)
@@ -87,7 +140,7 @@ class MemoryModel:
         self.read_known = [list(zero) for _ in range(harts)]  # stores visible to later loads
         self.write_known = [list(zero) for _ in range(harts)]  # stores ordered before later same-byte stores
         self.release = [list(zero) for _ in range(harts)]  # stores ordered before the hart's later stores
-        self.reservation = [None] * harts  # {byte address: unique source _Store or None}
+        self.reservation = [None] * harts  # LR sources and the hart's store count at LR
 
     def __call__(self, hart, record):
         """Take one matched record; check the one `window` records older."""
@@ -105,7 +158,8 @@ class MemoryModel:
     def _writers(self, address):
         writers = self.stores.get(address)
         if writers is None:
-            initial = _Store(INITIAL, 0, 0, self.image[address - self.base], {}, [0] * self.harts)
+            initial = _Store(INITIAL, 0, 0, self.image[address - self.base], {}, [0] * self.harts,
+                             (0xf, INITIAL, -1))
             writers = self.stores[address] = {INITIAL: [initial]}
         return writers
 
@@ -143,19 +197,28 @@ class MemoryModel:
             result.extend(store for store in stores[first:] if store.value == value)
         return result
 
-    def _future_store(self, hart, address, value):
-        """Whether a peer store still inside the window writes value to address."""
-        word, lane = address & ~3, address & 3
+    def _future_stores(self, hart, word, read, matches):
+        """Collect the lanes that a pending peer store could supply before retirement."""
+        future = 0
         for writer, record in self.pending:
-            if (writer != hart and not record[TRAP] and record[WRITE_MASK] >> lane & 1 and
-                    record[ADDRESS] & ~3 == word and (record[WRITE_VALUE] >> (8 * lane)) & 0xff == value):
-                return True
-        return False
+            if (writer == hart or not record[WRITE_MASK] or record[ADDRESS] & ~3 != word or
+                    record[TRAP] or not record[COMPLETED]):
+                continue
+            lanes = record[WRITE_MASK] & read[READ_MASK]
+            different = record[WRITE_VALUE] ^ read[READ_VALUE]
+            for lane in range(4):
+                if different >> (8 * lane) & 0xff:
+                    lanes &= ~(1 << lane)
+            matches[record[WRITE_MASK], writer, record[ORDER]] = lanes
+            future |= lanes
+        return future
 
     def _load(self, hart, record, acquire):
         """Check each loaded byte; return {address: unique source store or None}."""
         sources = {}
         word = record[ADDRESS] & ~3
+        matches = {}
+        pending = self._future_stores(hart, word, record, matches)
         for lane in range(4):
             address = word + lane
             if not record[READ_MASK] >> lane & 1 or not self._in_ram(address):
@@ -163,14 +226,16 @@ class MemoryModel:
             value = (record[READ_VALUE] >> (8 * lane)) & 0xff
             before = self._overwritten(self._known(hart, address, self.read_known[hart]))
             candidates = self._candidates(address, value, before)
-            future = self._future_store(hart, address, value)
+            future = pending & (1 << lane)
             if not candidates and not future:
-                latest = max((stores[-1] for stores in self._writers(address).values()), key=lambda s: s.count)
+                latest = self.last_value.get(address, self.image[address - self.base])
                 raise RuntimeError(
                     f'hart {hart} order {record[ORDER]} (PC 0x{record[PC]:08x}) loaded 0x{value:02x} from '
                     f'0x{address:08x}, which no store visible to it wrote; the last retired store '
-                    f'there wrote 0x{latest.value:02x}')
+                    f'there wrote 0x{latest:02x}')
             sources[address] = candidates[0] if len(candidates) == 1 and not future else None
+            for store in candidates:
+                matches[store.write] = matches.get(store.write, 0) | (1 << lane)
             if future:
                 continue
             # With several matching stores, keep only what all of them imply.
@@ -193,6 +258,12 @@ class MemoryModel:
             if acquire:
                 _join(self.read_known[hart], clock)
                 _join(self.write_known[hart], clock)
+        history = (store.write for lane in range(4) for stores in self.stores.get(word + lane, {}).values()
+                   for store in stores)
+        if not _whole_stores(record[READ_MASK], matches, history):
+            raise RuntimeError(
+                f'hart {hart} order {record[ORDER]} (PC 0x{record[PC]:08x}) loaded a torn value '
+                f'0x{record[READ_VALUE]:08x} from 0x{record[ADDRESS]:08x}')
         return sources
 
     def _store(self, hart, record, release):
@@ -204,6 +275,7 @@ class MemoryModel:
             clock[hart] = max(clock[hart], count - 1)
         written = {}
         word = record[ADDRESS] & ~3
+        write = (record[WRITE_MASK], hart, record[ORDER])
         for lane in range(4):
             address = word + lane
             if not record[WRITE_MASK] >> lane & 1 or not self._in_ram(address):
@@ -214,8 +286,10 @@ class MemoryModel:
                     floor[writer] = max(floor.get(writer, 0), seq)
                 floor[store.writer] = max(floor.get(store.writer, 0), store.seq)
             stores = self._writers(address).setdefault(hart, [])
-            store = _Store(hart, len(stores) + 1, count, (record[WRITE_VALUE] >> (8 * lane)) & 0xff, floor, clock)
+            store = _Store(hart, len(stores) + 1, count, (record[WRITE_VALUE] >> (8 * lane)) & 0xff,
+                           floor, clock, write)
             stores.append(store)
+            self.last_value[address] = store.value
             self.seen[hart].setdefault(address, {})[hart] = store.seq
             written[address] = store
         return written
@@ -223,7 +297,7 @@ class MemoryModel:
     @staticmethod
     def _follow(hart, record, address, source, store):
         """Record that an atomic write follows its source store immediately."""
-        if source.atomic_successor is not None:
+        if source.atomic_successor is not None and source.atomic_successor is not store:
             raise RuntimeError(
                 f'hart {hart} order {record[ORDER]} (PC 0x{record[PC]:08x}): two atomic writes to '
                 f'0x{address:08x} read the same store')
@@ -251,7 +325,7 @@ class MemoryModel:
             return
         sources = self._load(hart, record, acquire) if record[READ_MASK] else {}
         if atomic and funct5 == FUNCT5_LR:
-            self.reservation[hart] = sources
+            self.reservation[hart] = (sources, self.store_count[hart])
             return
         if atomic and funct5 == FUNCT5_SC:
             reservation = self.reservation[hart]
@@ -261,19 +335,26 @@ class MemoryModel:
             if reservation is None:
                 raise RuntimeError(f'hart {hart} order {record[ORDER]} (PC 0x{record[PC]:08x}): '
                                    'SC succeeded without a reservation')
+            reserved, count = reservation
             written = self._store(hart, record, release)
-            for address, store in written.items():
-                source = reservation.get(address)
-                if source is None:
+            for address in written:
+                if address not in reserved:
                     continue
-                # The hart's own stores between LR and SC leave the pair atomic.
+                source = reserved[address]
                 known = self._known(hart, address, self.read_known[hart])
                 known.pop(hart, None)
-                if source.seq <= self._overwritten(known).get(source.writer, -1):
+                if source is not None and source.seq <= self._overwritten(known).get(source.writer, -1):
                     raise RuntimeError(
                         f'hart {hart} order {record[ORDER]} (PC 0x{record[PC]:08x}): SC succeeded after '
                         f'the hart saw a newer store to 0x{address:08x} than its LR read')
-                self._follow(hart, record, address, source, store)
+                # An intervening local AMO can already link two of these
+                # stores. SC closes the chain after the last local write.
+                stores = self._writers(address)[hart]
+                first = bisect_right(stores, count, key=lambda store: store.count)
+                for store in stores[first:]:
+                    if source is not None:
+                        self._follow(hart, record, address, source, store)
+                    source = store
             return
         if record[WRITE_MASK]:
             written = self._store(hart, record, release)
@@ -289,19 +370,28 @@ class MemoryModel:
         for index, (rtl, spike, checked) in enumerate(zip(rtl_words, spike_words, mask)):
             if not checked or rtl == spike:
                 continue
+            word = self.base + 4 * index
+            matches = {}
+            written = 0
             for lane in range(4):
                 actual = (rtl >> (8 * lane)) & 0xff
                 expected = (spike >> (8 * lane)) & 0xff
-                if actual == expected:
-                    continue
-                address = self.base + 4 * index + lane
+                address = word + lane
                 last = self._unordered_last(address)
-                if len(last) > 1 and actual in {store.value for store in last}:
+                if last:
+                    written |= 1 << lane
+                for store in last:
+                    if store.value == actual:
+                        matches[store.write] = matches.get(store.write, 0) | (1 << lane)
+                if actual == expected or (len(last) > 1 and actual in {store.value for store in last}):
                     continue
                 kind = 'racing stores wrote ' + ', '.join(sorted(f'0x{s.value:02x}' for s in last)) \
                     if len(last) > 1 else f'Spike=0x{expected:02x}'
                 errors.append(f'memory 0x{address:08x}: RTL=0x{actual:02x}, {kind}')
                 break
+            else:
+                if not _whole_stores(written, matches):
+                    errors.append(f'memory 0x{word:08x}: torn RTL word 0x{rtl:08x}, Spike=0x{spike:08x}')
             if len(errors) == 8:
                 break
         return errors
