@@ -164,8 +164,8 @@ Software must drain the UART's receive holding register before the next byte arr
 
 ## Boot service protocol
 
-The host sends `PRSM` and waits for `PBL3`, skipping up to 60 bytes that arrive
-before it, such as an earlier application's last output.
+The host sends `PRSM` and waits for `PBL3` within one host timeout, skipping up
+to 60 bytes that arrive before it, such as an earlier application's last output.
 It then sends a little-endian 32-bit length and IEEE reflected CRC32.
 After `H`, it sends exactly that many payload bytes.
 After the last byte, the boot service checks the CRC and the image header, sends `K`, synchronizes

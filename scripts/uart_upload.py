@@ -183,10 +183,14 @@ def upload(port, image, timeout=15, *, baud=BOOT_SERVICE_BAUD):
     # before the boot service started, such as an earlier application's last line.
     # The boot service skips stray bytes before PRSM in the same way.
     response = b''
+    deadline = time.monotonic() + timeout
     try:
         response = port.read_exact(4, timeout)
         while not response.endswith(b'PBL3') and len(response) < 64:
-            response += port.read_exact(1, timeout)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise UARTReadTimeout(b'')
+            response += port.read_exact(1, remaining)
     except TimeoutError as error:
         raise TimeoutError(f'Synchronization failed waiting for PBL3 after PRSM: '
                            f'{received_dump(response + getattr(error, "received", b""))}; {error}') from error

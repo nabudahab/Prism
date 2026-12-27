@@ -254,10 +254,19 @@ class PortableTransportTests(unittest.TestCase):
         upload(port, b'image', 1)
         self.assertEqual(port.write.call_args_list[1].args[0], struct.pack('<II', 5, zlib.crc32(b'image')))
 
+    def test_stray_sync_bytes_share_one_reply_deadline(self):
+        port = MagicMock()
+        port.read_exact.side_effect = [b'nois', b'e', b'P', b'B', b'L', b'3', b'H', b'K']
+        with patch('scripts.uart_upload.time.monotonic', side_effect=[0, 0.5, 1.1]):
+            with self.assertRaisesRegex(TimeoutError, r'ASCII=\[noise\]'):
+                upload(port, b'image', 1)
+        self.assertEqual([call.args for call in port.read_exact.call_args_list], [(4, 1), (1, 0.5)])
+        port.write.assert_called_once_with(b'PRSM', 1)
+
     def test_first_sync_timeout_reports_response(self):
         for response, times, diagnostic in (
-                (b'PB', [0, 0, 0, 0, 2], 'received 2 bytes: hex=[50 42] ASCII=[PB]'),
-                (b'', [0, 0, 0, 2], 'received 0 bytes: hex=[] ASCII=[]')):
+                (b'PB', [0, 0, 0, 0, 0, 2], 'received 2 bytes: hex=[50 42] ASCII=[PB]'),
+                (b'', [0, 0, 0, 0, 2], 'received 0 bytes: hex=[] ASCII=[]')):
             with self.subTest(response=response):
                 port, connection, _ = self.port()
                 connection.read.return_value = response
@@ -325,7 +334,8 @@ class TransportTests(unittest.TestCase):
             except BaseException as error:
                 errors.append(error)
 
-        with contextlib.closing(SerialPort(os.ttyname(slave), 115200)) as port:
+        with contextlib.closing(SerialPort(os.ttyname(slave), 115200)) as port, \
+                patch.object(port, 'write', wraps=port.write) as write:
             worker = threading.Thread(target=device, daemon=True)
             worker.start()
             try:
@@ -335,6 +345,9 @@ class TransportTests(unittest.TestCase):
                 self.assertFalse(worker.is_alive(), 'mock device did not finish')
                 if errors:
                     raise errors[0]
+                if reject_header:
+                    header = struct.pack('<II', len(image), zlib.crc32(image))
+                    self.assertEqual([call.args[0] for call in write.call_args_list], [b'PRSM', header])
 
     def test_real_posix_transfer(self):
         """A PTY peer receives exactly the framed payload and CRC before acknowledging acceptance."""
