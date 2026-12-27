@@ -83,10 +83,10 @@ def module_sources(text, prefix, shared_types=None, boundary=BOUNDARY_INTERFACES
     # token would also rename interface members such as cif.control, whose
     # interface declaration stays shared.
     for name, renamed in names.items():
-        pattern = r'(?<![\w$.])\b(' + re.escape(name) + r')\b\s*(?:#\s*\(|[A-Za-z_][A-Za-z0-9_$]*\s*(?:\[[^\]]+\]\s*)?\()'
+        pattern = r'(?<![\w$.])\b(' + re.escape(name) + r')(?![\w$])\s*(?:#\s*\(|[A-Za-z_][A-Za-z0-9_$]*\s*(?:\[[^\]]+\]\s*)?\()'
         for match in re.finditer(pattern, clean):
             replacements[match.span(1)] = renamed
-        for match in re.finditer(r'\bendmodule\s*:\s*(' + re.escape(name) + r')\b', clean):
+        for match in re.finditer(r'\bendmodule\s*:\s*(' + re.escape(name) + r')(?![\w$])', clean):
             replacements[match.span(1)] = renamed
     for (start, end), renamed in sorted(replacements.items(), reverse=True):
         text = text[:start] + renamed + text[end:]

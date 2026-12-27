@@ -545,6 +545,19 @@ endmodule
         with self.assertRaisesRegex(ValueError, 'identical shared interface control_if'):
             module_sources(text.replace(interface, 'logic control;'), 'fourth_', shared, ('control_if',))
 
+    def test_module_prefix_respects_dollar_signs_in_names(self):
+        text = """module leaf; endmodule : leaf
+module leaf$child; leaf child(); endmodule : leaf$child
+module tail$; leaf$child nested(); endmodule : tail$
+module parent; tail$ last(); endmodule
+"""
+        result, _ = module_sources(text, 'slot_')
+        self.assertEqual(result, """module slot_leaf; endmodule : slot_leaf
+module slot_leaf$child; slot_leaf child(); endmodule : slot_leaf$child
+module slot_tail$; slot_leaf$child nested(); endmodule : slot_tail$
+module slot_parent; slot_tail$ last(); endmodule
+""")
+
     def test_explicit_lifetimes_preserve_names_and_private_package_references(self):
         for lifetime in ('automatic', 'static'):
             with self.subTest(lifetime=lifetime):
