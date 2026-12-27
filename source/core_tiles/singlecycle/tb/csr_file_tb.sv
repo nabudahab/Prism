@@ -304,7 +304,7 @@ module csr_file_tb;
         check_instret_inhibit();
         check_trap_stack();
         check_writeback_error_record();
-        $display("PASS: Singlecycle CSR legality, zero-source CSRRS/CSRRC, counter halves, MCOUNTINHIBIT.IR, MRET and MWBERR for the %s integer base",
+        $display("CSR_SUMMARY|PASS|Singlecycle CSR legality, zero-source CSRRS/CSRRC, counter halves, MCOUNTINHIBIT.IR, MRET and MWBERR for the %s integer base",
             E_EXTENSION ? "E" : "I");
         $finish;
     end
