@@ -9,6 +9,7 @@ are mocked.
 Run: PYTHONPATH=.:verification python3 -m unittest tests.test_program_records
 """
 import contextlib
+from dataclasses import replace
 import io
 from pathlib import Path
 from types import SimpleNamespace
@@ -41,6 +42,34 @@ class ExpansionTests(unittest.TestCase):
 
     def load(self, bench, *records):
         return bench_cases.load_cases(list(records), bench)
+
+    def test_case_extensions_match_hardware_and_compiler(self):
+        cases = self.load(self.native,
+                          {'name': 'standard', 'when': {'extensions': ['zifencei']}},
+                          {'name': 'custom', 'when': {'extensions': ['xexample']}},
+                          {'name': 'both', 'when': {'extensions': ['zifencei', 'xexample']}})
+        bench = replace(self.native, cases=tuple(cases))
+        layout = SimpleNamespace(config={}, peripherals=[], memory={'ram_bytes': 65536},
+                                 config_path=self.directory / 'soc.toml', assembly={'peripheral_ports': []},
+                                 core={'capabilities': {}},
+                                 cache_components={}, fabric={}, boot_service=None,
+                                 tile_clock_gaps=lambda: [])
+
+        for march, native, expected in (
+                ('rv32i_zifencei', ['i', 'zifencei', 'xexample'], ['standard', 'custom', 'both']),
+                ('rv32i', ['i', 'zifencei', 'xexample'], ['custom']),
+                ('rv32i_zifencei', ['i', 'zifencei'], ['standard']),
+                ('rv32i_zifencei', ['i'], [])):
+            with self.subTest(march=march, native=native):
+                layout.core['capabilities'] = {'native_extensions': native,
+                                               'custom_extensions': ['xexample'] if 'xexample' in native else []}
+                layout.software_target = {'compiler': {'march': march}}
+                target = bench_cases.layout_target(bench, layout)
+                self.assertEqual(list(target.cases), expected)
+
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            target.run(self.directory, None, {})
+        self.assertIn('SKIP fixture_pipeline_tb: no applicable cases', output.getvalue())
 
     def test_sources_expand_in_pattern_order_after_exclusion(self):
         cases = self.load(self.native, {'name': 'set', 'programs': [{

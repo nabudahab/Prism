@@ -177,6 +177,7 @@ devices = ["gpio_a", "uart", "watchdog", "irq"]
 max_harts = 1
 reset_source = true
 boot_service = true
+extensions = ["zicsr"]
 [[cases.programs]]
 name = "rom"
 kind = "loader"
@@ -209,6 +210,7 @@ devices = ["gpio_a", "uart", "watchdog", "irq"]
 max_harts = 1
 reset_source = true
 boot_service = true
+extensions = ["zicsr"]
 [[cases.programs]]
 name = "rom"
 kind = "loader"
@@ -239,6 +241,7 @@ devices = ["gpio_a", "uart", "watchdog", "irq", "dma"]
 max_harts = 1
 reset_source = true
 boot_service = true
+extensions = ["zicsr"]
 [[cases.programs]]
 name = "rom"
 kind = "loader"
@@ -270,6 +273,7 @@ boot_service = true
 devices = ["irq", "uart"]
 min_harts = 1
 max_harts = 4
+extensions = ["zicsr"]
 [[cases.programs]]
 name = "app"
 kind = "application"
@@ -296,6 +300,7 @@ boot_service = true
 devices = ["irq", "uart"]
 min_harts = 1
 max_harts = 4
+extensions = ["zicsr"]
 [[cases.programs]]
 name = "app"
 kind = "application"
@@ -324,6 +329,7 @@ boot_service = true
 devices = ["irq", "uart"]
 min_harts = 1
 max_harts = 4
+extensions = ["zicsr"]
 [[cases.programs]]
 name = "app"
 kind = "application"
@@ -346,7 +352,7 @@ min_ram_bytes = 65536
 coherent = true
 boot_service = true
 core_capabilities = { shared_memory_atomics = true }
-extensions = ["a"]
+extensions = ["a", "zicsr"]
 devices = ["irq", "uart"]
 min_harts = 1
 max_harts = 4
@@ -375,7 +381,7 @@ min_ram_bytes = 65536
 coherent = true
 boot_service = true
 core_capabilities = { shared_memory_atomics = true }
-extensions = ["a"]
+extensions = ["a", "zicsr"]
 devices = ["irq", "uart"]
 min_harts = 1
 max_harts = 4
@@ -403,7 +409,7 @@ min_ram_bytes = 65536
 coherent = true
 boot_service = true
 core_capabilities = { shared_memory_atomics = true }
-extensions = ["a"]
+extensions = ["a", "zicsr"]
 devices = ["irq", "uart"]
 min_harts = 1
 max_harts = 4
@@ -432,6 +438,7 @@ boot_service = true
 devices = ["irq", "uart"]
 min_harts = 2
 max_harts = 2
+extensions = ["zicsr"]
 [[cases.programs]]
 name = "app"
 kind = "application"
@@ -462,6 +469,7 @@ max_harts = 2
 devices = ["dma", "irq", "uart"]
 device_interrupts = ["dma"]
 dma_requests = ["uart_tx", "uart_rx"]
+extensions = ["zicsr"]
 [[cases.programs]]
 name = "app"
 kind = "application"
@@ -496,6 +504,7 @@ max_harts = 2
 devices = ["dma", "irq", "uart"]
 device_interrupts = ["dma"]
 dma_requests = ["uart_tx", "uart_rx"]
+extensions = ["zicsr"]
 [[cases.programs]]
 name = "app"
 kind = "application"
@@ -531,6 +540,7 @@ max_harts = 2
 devices = ["dma", "irq", "uart"]
 device_interrupts = ["dma"]
 dma_requests = ["uart_tx", "uart_rx"]
+extensions = ["zicsr"]
 [[cases.programs]]
 name = "app"
 kind = "application"
@@ -595,6 +605,7 @@ peripherals = ["uart", "irq"]
 ports = ["uart_rx", "uart_tx", "gpio_out"]
 core_capabilities = { boot_hart_probe = true }
 max_harts = 1
+extensions = ["zicsr"]
 [[cases.programs]]
 name = "rom"
 kind = "loader"
@@ -626,6 +637,7 @@ ports = ["uart_rx", "uart_tx", "gpio_in", "gpio_out", "gpio_oe", "spi_miso", "sp
 max_harts = 1
 absent_extensions = ["xh3irq"]
 interrupts = ["gpio_a", "spi", "uart", "timer"]
+extensions = ["zicsr"]
 [[cases.programs]]
 name = "rom"
 kind = "loader"
@@ -656,7 +668,7 @@ boot_service = true
 peripherals = ["uart", "irq", "spi", "gpio", "timer"]
 ports = ["uart_rx", "uart_tx", "gpio_in", "gpio_out", "gpio_oe", "spi_miso", "spi_mosi"]
 max_harts = 1
-extensions = ["xh3irq"]
+extensions = ["xh3irq", "zicsr"]
 interrupts = ["gpio_a", "spi", "uart", "timer"]
 [[cases.programs]]
 name = "rom"
@@ -684,6 +696,7 @@ peripherals = ["uart", "irq", "timer"]
 ports = ["uart_rx", "uart_tx"]
 core_capabilities = { validated_timer_wfi_resume = true }
 max_harts = 1
+extensions = ["zicsr"]
 [[cases.programs]]
 name = "rom"
 kind = "loader"
@@ -730,6 +743,7 @@ ASYNC_PERIPHERALS = 1
 boot_service = true
 peripherals = ["uart", "irq"]
 ports = ["uart_rx", "uart_tx"]
+extensions = ["zifencei"]
 [[cases.programs]]
 name = "rom"
 kind = "loader"
@@ -775,7 +789,7 @@ APP_GPIO_EXPECT = 0xa5 # rv32e_runtime.c success signature
 boot_service = true
 peripherals = ["uart", "irq", "timer", "gpio"]
 ports = ["uart_rx", "uart_tx", "gpio_out"]
-extensions = ["e"]
+extensions = ["e", "zicsr"]
 max_harts = 1
 [[cases.programs]]
 name = "rom"
@@ -897,7 +911,7 @@ case = "program"
 retirement_stream = true
 core_capabilities = { validated_trap_programs = true }
 max_harts = 1
-extensions = ["i", "zicsr"]
+extensions = ["i"]
 [[cases.programs]]
 name = "app"
 sources = [
@@ -919,7 +933,7 @@ case = "program"
 retirement_stream = true
 core_capabilities = { validated_trap_programs = true }
 max_harts = 1
-extensions = ["i", "zicsr"]
+extensions = ["i"]
 absent_extensions = ["c"]
 [[cases.programs]]
 name = "app"
@@ -936,6 +950,7 @@ min_ram_bytes = 4120
 max_harts = 1
 retirement_stream = true
 absent_extensions = ["m"]
+extensions = ["zicsr"]
 [[cases.programs]]
 name = "app"
 sources = [
@@ -985,7 +1000,7 @@ retirement_stream = true
 min_ram_bytes = 65536
 min_harts = 2
 max_harts = 4
-extensions = ["a"]
+extensions = ["a", "zicsr"]
 core_capabilities = { shared_memory_atomics = true }
 [[cases.programs]]
 name = "app"
@@ -1025,6 +1040,7 @@ case = "program"
 max_harts = 1
 min_ram_bytes = "<fixture.bytes>"
 retirement_stream = true
+extensions = ["zicsr"]
 [[cases.programs]]
 name = "app"
 sources = ["verification/programs/hart_tile/<fixture.program>.asm"]
@@ -1038,7 +1054,7 @@ max_cycles = 2000000
 min_ram_bytes = 65536
 max_harts = 1
 retirement_stream = true
-extensions = ["i", "zifencei"]
+extensions = ["i", "zicsr", "zifencei"]
 data_cache_capabilities = { store_queue = true }
 [[cases.programs]]
 name = "app"
@@ -1054,7 +1070,7 @@ max_cycles = 2000000
 max_ram_bytes = 131072
 max_harts = 1
 retirement_stream = true
-extensions = ["i", "zifencei"]
+extensions = ["i", "zicsr"]
 data_cache_capabilities = { allocates_lines = false }
 [[cases.programs]]
 name = "app"
@@ -1146,6 +1162,7 @@ plusargs = ["FINISH_ON_WFI"]
 core_capabilities = { validated_instruction_fault_isolation = true }
 max_harts = 1
 coherent = false
+extensions = ["zicsr"]
 [[cases.programs]]
 name = "rom"
 kind = "image"

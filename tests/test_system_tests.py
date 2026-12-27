@@ -161,6 +161,10 @@ class SystemTestRunnerTests(unittest.TestCase):
         self.assertIn('.experiment_dbg_data(debug_data[0])', text)
         self.assertIn('.control_dbg_data(debug_data[1])', text)
 
+        layouts['control'].software_target['compiler']['march'] = 'rv32i'
+        self.assertEqual(system_tests.cases(spec, layouts, board), ['reset'])
+        self.assertEqual(system_tests.cases(replace(spec, uart_bridges=(reversed_bridge,)), layouts, board), ['bridge'])
+
     def test_bindings_contain_only_the_manifest_port_connections(self):
         _, spec, _, _ = load_system(self.one_soc_system())
         layouts = self.layouts(spec)

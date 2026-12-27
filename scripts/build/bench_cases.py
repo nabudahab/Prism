@@ -19,7 +19,7 @@ import sys
 import subprocess
 import zlib
 
-from scripts.build import artifacts, dcache, manifests
+from scripts.build import artifacts, dcache, isa, manifests
 from scripts.build.bench_bindings import roles
 from scripts.build.isolation import TOKEN
 
@@ -431,7 +431,7 @@ def _load_case(case, bench, label):
 
 
 def applicable(case, layout):
-    """All conditions hold; core/cache/ISA conditions apply to every installed tile."""
+    """Match every condition against the selected hardware or program compiler."""
     when = case.get('when', {})
     devices = layout.peripherals
     count = layout.config.get('num_tiles', 1)
@@ -456,14 +456,22 @@ def applicable(case, layout):
     for key, installed in sets.items():
         if not set(when.get(key, [])) <= installed:
             return False
+    extensions = set(when.get('extensions', []))
+    if extensions:
+        march = layout.software_target['compiler']['march']
+        compiled = set(isa.implied_extensions(isa.parse(march)))
     for tile in tile_layouts:
         data_cache = tile.cache_components.get('data', (None, None, {}))[2]
         for key, component in (('core_capabilities', tile.core), ('data_cache_capabilities', data_cache)):
             capabilities = component.get('capabilities', {})
             if any(capabilities.get(name) is not value for name, value in when.get(key, {}).items()):
                 return False
-    if any(not set(when.get('extensions', [])) <= set(tile.core['capabilities']['native_extensions']) for tile in tile_layouts):
-        return False
+        if extensions:
+            capabilities = tile.core['capabilities']
+            native = set(capabilities['native_extensions'])
+            custom = set(capabilities.get('custom_extensions', []))
+            if not extensions <= native or not extensions <= compiled | custom:
+                return False
     if any(set(when.get('absent_extensions', [])) & set(tile.core['capabilities']['native_extensions']) for tile in tile_layouts):
         return False
     values = {
@@ -567,6 +575,9 @@ def layout_target(bench, layout, *, honor_description=True, default=run_default,
 
     def run(output, action, values, case_name=None):
         if bench.cases:
+            if not records and case_name is None:
+                print(f'SKIP {bench.top}: no applicable cases for {layout.config_path}', flush=True)
+                return
             selected = [case for case in records if case_name in (None, case['name'])]
             run_records(bench, selected, layout, output, action, values, in_process=in_process)
         else:

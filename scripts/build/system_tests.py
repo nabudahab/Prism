@@ -12,6 +12,7 @@ import zlib
 
 from scripts.build import artifacts
 from scripts.build import bench_cases
+from scripts.build import isa
 from scripts.build import vendor
 from scripts.build.component_tests import missing
 from scripts.build.layout import Layout
@@ -68,7 +69,8 @@ def cases(spec, layouts, board):
             compatible = all(all(layout.memory[key] == first.memory[key] for key in storage)
                              and first.extensions & ~layout.extensions == 0
                              and uart_ports(layout) for layout in layouts.values())
-            if compatible:
+            march = first.software_target['compiler']['march']
+            if compatible and 'zicsr' in isa.implied_extensions(isa.parse(march)):
                 result.append('bridge')
         elif not spec.uart_bridges and all(layout.boot_service for layout in layouts.values()):
             ports = {name: uart_ports(layout) for name, layout in layouts.items()}
@@ -178,7 +180,7 @@ def run(manifest, output, action):
     applicable = cases(spec, layouts, board)
     for case in CASES[:-1]:
         if case not in applicable:
-            print(f'SKIP prism_system_tb CASE={case}: selected routes, services or clock rates do not match its fixture', flush=True)
+            print(f'SKIP prism_system_tb CASE={case}: routes, services, clocks or ISA do not match its fixture', flush=True)
     run_cases(spec, layouts, board, applicable, output, action, suite=True)
 
 

@@ -48,6 +48,8 @@ these cases too. The `assembly`, `lrsc`, `amo` and `stress` names end with a pro
 | `zmmul_lat2`, `_lat7` | `verification/programs/zmmul.S` | The same, with I and Zmmul |
 | `stress_lat2`, `_lat7` | Eight 256-instruction stress programs, `seed00` to `seed07` | The core publishes retirement records |
 
+These program cases use a compiler target with Zicsr for their CSR instructions.
+
 | Bench | Checks | Run with | Guide |
 | --- | --- | --- | --- |
 | `source/core_tiles/base/tb/units/amo_alu_tb.sv` | AMO add, logic, signed and unsigned minimum and maximum | `source/core_tiles/base/core.toml` | [Base atomics](cores.md#how-base-executes-atomics) |
@@ -199,7 +201,7 @@ and leaves out the others; add `CASE=<name>` to run one. The cases live
 in [`system_tb.toml`](../testbench/soc/system_tb.toml) and
 [`soc_peripherals_tb.toml`](../testbench/soc/soc_peripherals_tb.toml), and
 [Change a case](verification.md#change-a-case) explains how a case finds its devices.
-The "Applies when" column restates each case's `when` conditions. Names such as
+The "Applies when" column summarizes each case's `when` conditions. Names such as
 `trap_state_probe` are [core capabilities](manifests.md#core-capabilities) or data-cache
 capabilities that every tile must declare.
 "Controller" means the interrupt controller; "service controller" means one at
@@ -247,10 +249,10 @@ support for those crossings, and at most four harts.
 | `multihart_memory`, `_tile_clocks` | Partial sums, completion flags and total against Spike on every hart | Two or more harts with I, M and Zicsr; `_tile_clocks` needs tile clocks and at most four harts |
 | `multihart_litmus` | [Litmus suite](verification.md#compare-several-harts-with-spike) against Spike and the memory model, 32 iterations per test | Two to four harts with I, Zicsr and retirement records; coherent fabric, at least 64 KiB of RAM |
 | `multihart_atomics` | Atomics program against Spike and the memory model | Two to four harts with A, `shared_memory_atomics` and retirement records; coherent fabric, at least 64 KiB of RAM |
-| `store_queue` | Retirement records and final RAM against Spike | One hart with I, Zifencei and retirement records; data cache with `store_queue` |
-| `store_queue_fault` | Store and load faults against Spike | One hart with I, Zifencei and retirement records; data cache with `allocates_lines = false`; at most 128 KiB of RAM |
+| `store_queue` | Retirement records and final RAM against Spike | One hart with I, Zicsr, Zifencei and retirement records. Data cache with `store_queue`. |
+| `store_queue_fault` | Store and load faults against Spike | One hart with I, Zicsr and retirement records. Data cache with `allocates_lines = false` and at most 128 KiB of RAM. |
 | `trap_<program>_lat1`, `_lat7` | [Base trap programs](../verification/programs/base/traps/README.md) at RAM latencies 1 and 7 | One hart with `trap_state_probe`, I and retirement records; `instruction_misaligned` needs no C; `c_handler` also needs the boot service |
-| `trap_stream/<program>`, `trap_stream_no_compressed` | Raw RAM-start trap programs against Spike | One hart with `validated_trap_programs`, I, Zicsr and retirement records; `trap_stream_no_compressed` needs no C |
+| `trap_stream/<program>`, `trap_stream_no_compressed` | Raw RAM-start trap programs against Spike | One hart with `validated_trap_programs`, I and retirement records. The fixture enables Zicsr in assembly. `trap_stream_no_compressed` needs no C. |
 | `program_no_multiply/<program>` | Loads and stores of every size against Spike | One hart with retirement records, without M; at least 4120 bytes of RAM |
 | `instruction_access_fault` | Fault CSRs for a peripheral PC and the first address past RAM | One hart with `validated_instruction_fault_isolation`; fabric without coherence |
 | `integration` | Each UART, GPIO, timer and controller through the production clock crossing, eight clock trials | Always |
@@ -259,9 +261,9 @@ support for those crossings, and at most four harts.
 | `dma_reset_direct`, `_crossed` | DMA master reset during reads and writes | DMA with its interrupt, watchdog, controller, reset source |
 
 The coherent workloads require a coherent fabric, the boot service, a UART, the
-service controller and at least 64 KiB of RAM. A hart with retirement records
-must also retire instructions and report its terminal WFI; the SoC's halt covers
-a hart without them.
+service controller, a Zicsr compiler target and at least 64 KiB of RAM. A hart
+with retirement records must also retire instructions and report its terminal
+WFI. The SoC's halt covers a hart without retirement records.
 
 ## System cases
 
@@ -276,6 +278,9 @@ A system that matches none, such as `configs/system.toml`, runs `reset`.
 | `uart` | Independent uploads through two boot-service UARTs | `verification/configs/system_uart.toml` |
 | `bridge` | Broadcast upload, selected restart, warm retention | `verification/configs/system_uart_bridge.toml` |
 | `reset` | Aggregate halt outputs while every domain is in reset | `configs/system.toml` |
+
+The bridge case builds its restart program with the first target's compiler
+profile, which must include Zicsr.
 
 `system_composition.toml` holds three SoCs, including a relocated Hazard3 SoC.
 The platform suite runs `prism_system_fpga_tb` on

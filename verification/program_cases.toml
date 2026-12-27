@@ -16,6 +16,7 @@ max_instructions = 10000
 [cases.when]
 max_harts = 1
 retirement_stream = true
+extensions = ["zicsr"]
 [[cases.programs]]
 name = "program"
 sources = ["verification/programs/single_core/*.asm", "verification/programs/hart_tile/*.asm"]
@@ -30,7 +31,7 @@ max_instructions = 10000
 [cases.when]
 max_harts = 1
 retirement_stream = true
-extensions = ["zalrsc"]
+extensions = ["zalrsc", "zicsr"]
 [[cases.programs]]
 name = "program"
 sources = ["verification/programs/single_core/lrsc*.asm", "verification/programs/hart_tile/test_lrsc.asm"]
@@ -44,7 +45,7 @@ max_instructions = 10000
 [cases.when]
 max_harts = 1
 retirement_stream = true
-extensions = ["zaamo"]
+extensions = ["zaamo", "zicsr"]
 [[cases.programs]]
 name = "program"
 sources = ["verification/programs/single_core/amo*.asm"]
@@ -58,7 +59,7 @@ max_instructions = 200000
 [cases.when]
 max_harts = 1
 retirement_stream = true
-extensions = ["i", "m"]
+extensions = ["i", "m", "zicsr"]
 [[cases.programs]]
 name = "program"
 source = "programs/rv32m_div.S"
@@ -72,7 +73,7 @@ max_instructions = 200000
 [cases.when]
 max_harts = 1
 retirement_stream = true
-extensions = ["i", "zmmul"]
+extensions = ["i", "zmmul", "zicsr"]
 [[cases.programs]]
 name = "program"
 source = "programs/zmmul.S"
@@ -86,6 +87,7 @@ max_instructions = 10000
 [cases.when]
 max_harts = 1
 retirement_stream = true
+extensions = ["zicsr"]
 [[cases.programs]]
 name = "program"
 stress_seeds = 8

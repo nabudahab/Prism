@@ -939,7 +939,7 @@ tables run in a SoC or tile context reject `memory`.
 | `regions`, `interrupts`, `ports` | Every listed map region, interrupt source or logical port is installed |
 | `dma_requests` | Every listed DMA request line is routed from an installed peripheral |
 | `core_capabilities`, `data_cache_capabilities` | Each tile declares every named capability with the specified boolean value on its core or data cache |
-| `extensions` | Every tile implements every listed native extension |
+| `extensions` | Every tile implements each listed extension, and the case's compiler target includes each listed extension outside the tiles' custom extensions |
 | `absent_extensions` | No tile implements a listed native extension |
 | `min_harts`, `max_harts` | Inclusive positive hart-count bounds |
 | `min_ram_bytes`, `max_ram_bytes` | Inclusive positive RAM-size bounds |
