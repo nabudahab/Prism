@@ -147,7 +147,7 @@
             held_data[1] = high;
         endtask
 
-        // Present one master beat until its completion edge, then withdraw it.
+        // Hold a master beat through completion and return after the memory model's 1 ns update.
         task automatic master_access(input int m, input bit writing, input logic [31:0] address,
             input byte_mask_t mask, input beat_t data, output beat_t result, output logic failed);
             logic [1:0] valid_next;
@@ -179,13 +179,13 @@
             result = m_read_data[m];
             failed = m_error[m];
             @(posedge clk);
-            #1;
+            #2;
             valid_next = m_valid;
             valid_next[m] = 1'b0;
             m_valid = valid_next;
         endtask
 
-        // One tile data beat qualified by request; the bench holds it until completion.
+        // Hold a tile beat through completion and return after the memory model's 1 ns update.
         task automatic tile_beat(input bit writing, input logic [31:0] address, input coherent_request_t request,
             output beat_t result);
             @(negedge clk);
@@ -202,7 +202,7 @@
             end
             result = bus.data_read_data;
             @(posedge clk);
-            #1;
+            #2;
             bus.data_read = 1'b0;
             bus.data_write = 1'b0;
         endtask
