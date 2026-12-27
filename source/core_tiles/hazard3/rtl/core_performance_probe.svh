@@ -140,9 +140,14 @@
         return NO_GAP;
     endfunction
 
+    bubble_t bubble;
+    always_comb begin
+        bubble = origin();
+    end
+
     performance_profile #(.HART(PROFILE_HART), .APPLICATION(PROFILE_APPLICATION), .TRACK_BUBBLES(1), .DIRECT_ORIGINS(1)) sampler (
         .clk(`PRISM_PROFILE_TILE.clk), .n_rst(`PRISM_PROFILE_TILE.n_rst),
-        .bubble(origin()), .retire(retires), .issue(retires), .terminal(terminal_wfi),
+        .bubble(bubble), .retire(retires), .issue(retires), .terminal(terminal_wfi),
         .retire_pc(`PRISM_PROFILE_CORE.d_pc), .issue_pc(`PRISM_PROFILE_CORE.d_pc),
         .fetch_pc(`PRISM_PROFILE_CORE.bus_haddr_i),
         .active(active), .downstream(downstream), .queue_probe(queue_probe), .queue_enabled(queue_enabled),
