@@ -8,7 +8,8 @@
 // clk, in independent trials. Each trial runs its case once per clock plan and
 // fabric stage combination, resetting both domains between runs.
 // Clock plans (tile period : fabric period, fabric period 10 ns): 1:1 with a
-// 2.3 ns tile phase offset, 2:1, 1:2, 3:2, 2:3, 5:3 and 3:5. BYPASS trials wire
+// 2.3 ns tile phase offset, 2:1, 1:2, 3:2, 2:3, 5:3 and 3:5. The locks case also tests
+// cancellations at 1:20 with a 200 ns fabric period. BYPASS trials wire
 // the tile straight to the fabric model on one clock, as cpu.sv does for a
 // tile on the fabric clock, and run the same cases as a reference.
 // Stage key: bit 0 adds a request-capture edge and bit 1 a response edge to

@@ -299,10 +299,12 @@ payload, as in the [MMIO clock bridge](#mmio-and-clock-crossing).
 | Keep the tile clock running while the SoC resets | The reset sequencer waits for an edge in every domain |
 
 The crossing reads all beats of a line refill without waiting for the tile, and
-it answers each snoop with the tile's registered answer. While the tile is held in
-reset the crossing answers `SNOOP_MISS` itself. Each crossed transaction costs
-synchronizer edges in both domains, so a tile on its own clock sees longer
-memory latency than a tile on `clk`.
+it answers each snoop with the tile's registered answer. While the tile is held
+in reset the crossing answers `SNOOP_MISS` itself. A tile can withdraw a waiting
+lock and raise another after one tile cycle low. The later lock waits for its
+own grant, however many lock requests fit in one fabric cycle. Each
+crossed transaction costs synchronizer edges in both domains, so a tile on
+its own clock sees longer memory latency than a tile on `clk`.
 
 ### Nonallocating beats
 

@@ -67,8 +67,9 @@ module tile_fabric_cdc #(
     import memory_bus_pkg::*;
     import coherence_pkg::*;
 
-    // Lock epochs distinguish successive locks of one tile; a grant applies
-    // only to the epoch it names.
+    // Epochs distinguish lock requests sent to the fabric. A pending grant
+    // expires when the fabric drops its lock. An in-flight grant takes four
+    // tile edges to consume, well before 16 more locks can cross.
     typedef logic [3:0] epoch_t;
 
     typedef enum logic [1:0] {
@@ -415,10 +416,11 @@ module tile_fabric_cdc #(
                 data_tx_toggle <= !data_tx_toggle;
             end
 
-            // Each rising lock starts a new epoch on the edge after it rises.
+            // Cancellations while TX is busy share the next unused epoch.
+            // Counting every rise could wrap back to the lock still in flight.
             lock_seen <= tile_coherent.lock;
             if (tile_coherent.lock && !lock_seen) begin
-                lock_epoch <= lock_epoch + 1'b1;
+                lock_epoch <= sent_epoch + 1'b1;
             end
             if (tx_launch && tx_next.kind == TX_LOCK) begin
                 sent_lock <= lock_live;
@@ -714,6 +716,7 @@ module tile_fabric_cdc #(
 
             if (!lock) begin
                 granted <= 1'b0;
+                grant_pending <= 1'b0;
             end
             else if (!granted && !fabric_coherent.lock_wait) begin
                 granted <= 1'b1;
