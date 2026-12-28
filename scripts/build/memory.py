@@ -262,7 +262,8 @@ def generate(root, config, output, *, rtl=True, devices=None, components=()):
     for name, block in exempt.items():
         add_symbol('WATCHDOG_EXEMPT_' + name.upper(), block['bit'])
     validate_bindings(bindings, exported_mmio['regions'],
-                      (*symbols, 'MEMORY_MAP_H', 'WATCHDOG_EXEMPT_WORD', 'WATCHDOG_EXEMPT_MASK'))
+                      (*symbols, 'MEMORY_MAP_H', 'WATCHDOG_EXEMPT_WORD', 'WATCHDOG_EXEMPT_MASK',
+                       'RUNTIME_MSIP_SET'))
     sv = '// Generated from ' + label + '; do not edit.\n'
     sv += '`define PRISM_MEMORY_MAP_SOURCE ' + json.dumps(label) + '\n'
     sv += ''.join(f"`define PRISM_{key} 32'h{value:08x}\n" for key, value in symbols.items())
@@ -278,6 +279,17 @@ def generate(root, config, output, *, rtl=True, devices=None, components=()):
     header += ('#define PRISM_WATCHDOG_EXEMPT_WORD(bit) ((bit) / 32)\n'
                '#define PRISM_WATCHDOG_EXEMPT_MASK(bit) (1u << ((bit) % 32))\n')
     header += render(bindings)
+    # A standalone map describes register banks. A selected SoC also tells
+    # us which bank drives the harts' software interrupts.
+    controllers = {name for name, (_, bank) in bindings.items()
+                   if bank['interfaces']['software'] == 'prism_irq_registers_v1'}
+    if devices is not None:
+        controllers.intersection_update(device['name'] for device in devices
+                                        if 'interrupt_controller' in device['data'])
+    if len(controllers) == 1:
+        controller = next(iter(controllers)).upper()
+        header += (f'#ifndef __ASSEMBLER__\n#define PRISM_RUNTIME_MSIP_SET (PRISM_{controller}->msip_set)\n'
+                   '#endif\n')
     header += '#endif\n'
     description = {'schema_version': 1, 'source': label,
                    'hart_count': config.get('num_tiles', 1),

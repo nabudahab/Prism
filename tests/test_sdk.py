@@ -249,6 +249,33 @@ platform = "{fixture_board()}"
         from scripts.software_target import read_target
         self.assertEqual(read_target(relocated / 'sdk/target/software-target.json'), target)
 
+    def test_wake_register_follows_the_installed_interrupt_controller(self):
+        config = self.root / 'controller.toml'
+        source = soc_text(fixture_path('scalar'))
+        anchor = '[peripherals.irq]'
+        self.assertEqual(source.count(anchor), 1)
+        config.write_text(source.replace(anchor, '[peripherals.controller]\nregion = "irq"'))
+        sdk = self.stage(config) / 'sdk/target'
+        header = (sdk / 'prism_memory_map.h').read_text().splitlines()
+        self.assertIn('#define PRISM_RUNTIME_MSIP_SET (PRISM_CONTROLLER->msip_set)', header)
+        self.assertFalse(any(line.startswith('#define PRISM_IRQ ') for line in header))
+
+    def test_an_unrelated_bank_named_irq_does_not_offer_hart_wakes(self):
+        config = self.root / 'unrelated.toml'
+        source = soc_text(fixture_path('scalar'))
+        for name in ('uart', 'spi', 'gpio_a'):
+            anchor = f'[peripherals.{name}]'
+            self.assertEqual(source.count(anchor), 1)
+            source = source.replace(anchor, anchor + '\ninterrupt = false')
+        start = source.index('[peripherals.irq]')
+        end = source.index('[peripherals.timer]', start)
+        source = source[:start] + source[end:]
+        config.write_text(source.replace('[peripherals.gpio_a]', '[peripherals.irq]\nregion = "gpio_a"'))
+        sdk = self.stage(config) / 'sdk/target'
+        header = (sdk / 'prism_memory_map.h').read_text()
+        self.assertIn('#define PRISM_IRQ ((prism_gpio_regs_t *)', header)
+        self.assertNotIn('PRISM_RUNTIME_MSIP_SET', header)
+
     def test_shared_region_exports_device_bases_and_irq_names(self):
         config = self.root / 'shared.toml'
         config.write_text(soc_text(fixture_path('scalar')) + f'''
@@ -296,9 +323,12 @@ connections = {{ gpio_in = "second_in", gpio_out = "second_out", gpio_oe = "seco
         source = soc_text(fixture_path('scalar'))
         anchor = '[peripherals.gpio_a]'
         self.assertEqual(source.count(anchor), 1)
-        config.write_text(source.replace(anchor, '[peripherals.ram]\nregion = "gpio_a"\ninterrupt = "gpio_a"'))
-        with self.assertRaisesRegex(ValueError, 'symbol collision'):
-            self.stage(config)
+        for name, error in (('ram', 'symbol collision'), ('runtime_msip_set', 'collide')):
+            with self.subTest(device=name):
+                header = f'[peripherals.{name}]\nregion = "gpio_a"\ninterrupt = "gpio_a"'
+                config.write_text(source.replace(anchor, header))
+                with self.assertRaisesRegex(ValueError, error):
+                    self.stage(config, name=name)
 
     def test_device_pointer_must_allow_the_selected_clock_names(self):
         source = soc_text(fixture_path('scalar'))

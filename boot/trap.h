@@ -35,13 +35,13 @@ void timer_irq_handler(void);
  * repeated sets while MSIP is already pending coalesce into one wake. A direct
  * software IRQ source stays asserted until the callback services that source. */
 void software_irq_handler(void);
-#ifdef PRISM_IRQ
+#ifdef PRISM_RUNTIME_MSIP_SET
 /* hart must be smaller than PRISM_HART_COUNT. The fence publishes the caller's
  * shared mailbox before the interrupt-controller write. */
 static inline void prism_wake_hart(uint32_t hart)
 {
     __asm__ volatile ("fence iorw, iorw" ::: "memory");
-    PRISM_IRQ->msip_set = UINT32_C(1) << hart;
+    PRISM_RUNTIME_MSIP_SET = UINT32_C(1) << hart;
 }
 #endif
 void external_irq_handler(void);

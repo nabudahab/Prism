@@ -413,14 +413,16 @@ the runtime profile is the per-hart size. The boot service is built into the
 bitstream, so rebuild the bitstream and the application together when that size
 or the hart count changes.
 
-`prism_wake_hart(h)` sets hart h's MSIP bit in the interrupt controller after a
-fence; h must be below `PRISM_HART_COUNT`. On the woken hart, the boot service
-clears that MSIP bit and fences before it calls `software_irq_handler`, so the
-interrupt level falls before the handler returns. It calls the handler only while
-RAM starts with the application header's magic number. Returning parks a secondary hart again. A
-wake set during the handler traps again after MRET, and several sets while a bit
-is pending run the handler once, so serialize producers when each job needs its
-own run. Hart 0 can wake itself after enabling `mie.MSIE` and `mstatus.MIE`.
+The SDK binds `prism_wake_hart(h)` to the installed interrupt controller even
+when you rename it or move its registers. Choose a hart number `h` below
+`PRISM_HART_COUNT`. The helper fences before it sets that hart's MSIP bit.
+On the woken hart, the boot service clears the bit and fences before it calls
+`software_irq_handler`, so the interrupt level falls before the handler
+returns. The boot service calls the handler only while RAM starts with the
+application header's magic number. Returning parks a secondary hart again.
+A wake set during the handler traps again after MRET. Several sets while a
+bit is pending run the handler once, so serialize producers when each job needs
+its own run. Hart 0 can wake itself after enabling `mie.MSIE` and `mstatus.MIE`.
 
 ## Clock rates
 
