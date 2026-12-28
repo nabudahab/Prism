@@ -191,6 +191,30 @@ class SystemTestRunnerTests(unittest.TestCase):
         self.assertEqual(system_tests.cases(spec, layouts, board), ['reset'])
         self.assertEqual(system_tests.cases(replace(spec, uart_bridges=(reversed_bridge,)), layouts, board), ['bridge'])
 
+    def test_broadcast_checks_each_boot_rom_in_bridge_target_order(self):
+        words = {'first': 0x12345678, 'second': 0x90abcdef}
+        services = {}
+        layouts = {}
+        for name, word in words.items():
+            directory = self.root / name
+            directory.mkdir()
+            (directory / 'program.bin').write_bytes(bytes(4) + word.to_bytes(4, 'little'))
+            services[name] = {'metadata': directory / 'build.json'}
+            layouts[name] = object()
+        bridge = SimpleNamespace(targets=('second', 'first'))
+        selected = SimpleNamespace(uart_bridges={'link': {'spec': bridge}},
+                                   boot_services=services, layouts=layouts)
+
+        def build(kind, output, source, *, defines, selected_layout):
+            self.assertIs(selected_layout, layouts[bridge.targets[0]])
+            output.mkdir()
+            (output / 'program.bin').write_bytes(bytes(32))
+
+        with patch('scripts.firmware.build', side_effect=build):
+            args = system_tests.application_images(selected, self.root, 'bridge')
+        for index, name in enumerate(bridge.targets):
+            self.assertIn(f'+ROM_WORD{index}={words[name]:08x}', args)
+
     def test_bridge_broadcast_needs_one_uart_address_for_the_shared_image(self):
         _, spec, board, _ = load_system(fixture_path("bridged_pair"))
         spec = replace(spec, socs=(spec.socs[0], replace(spec.socs[1], config=spec.socs[0].config)))

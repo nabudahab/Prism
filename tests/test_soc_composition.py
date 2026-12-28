@@ -131,8 +131,7 @@ class SocCompositionTests(unittest.TestCase):
                             peripheral_hz=50_000_000, selected_layout=selected)
             self.assertIn(f"-DPRISM_BOOT_UART_BASE=0x{destination['base']:08x}", outcome['command'])
             build('app', self.root / 'upload', ROOT / 'verification/uart_loader_app.c', selected_layout=selected)
-            build('app', self.root / 'restart', ROOT / 'testbench/system/restart.c',
-                  defines=['EXPECTED_ROM_WORD=0u'], selected_layout=selected)
+            build('app', self.root / 'restart', ROOT / 'testbench/system/restart.c', selected_layout=selected)
 
     def test_analysis_clock_respects_every_device_limit(self):
         self.assertEqual(self.select(self.original).peripheral_hz, 100_000_000)

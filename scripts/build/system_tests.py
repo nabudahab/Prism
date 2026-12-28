@@ -166,8 +166,10 @@ def application_images(selected, directory, case):
         if case == 'bridge':
             # Broadcast uses the first target's ABI and map for both applications.
             layout = selected.layouts[names[0]]
-            rom = Path(selected.boot_services[names[0]]['metadata']).parent / 'program.bin'
-            defines.append(f'EXPECTED_ROM_WORD={int.from_bytes(rom.read_bytes()[4:8], "little")}u')
+            # Each SoC keeps its own boot service across the shared restart.
+            rom = Path(selected.boot_services[name]['metadata']).parent / 'program.bin'
+            word = int.from_bytes(rom.read_bytes()[4:8], 'little')
+            args.append(f'+ROM_WORD{index}={word:08x}')
         else:
             layout = selected.layouts[name]
         build('app', output, source, defines=defines, selected_layout=layout)

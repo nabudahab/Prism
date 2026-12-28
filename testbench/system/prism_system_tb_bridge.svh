@@ -1,10 +1,11 @@
 // A host drives the packet UART bridge. Check broadcast upload, selected upload and
-// restart, and retained RAM after a warm restart.
+// restart, retained RAM and each target's boot ROM word after a warm restart.
 // Run: make sim verification/configs/system_uart_bridge.toml BENCH=prism_system_tb CASE=bridge
 
 `include "uart_bridge_driver.svh"
         byte unsigned image0[IMAGE_BYTES];
         byte unsigned image1[IMAGE_BYTES];
+        logic [31:0] rom_word[2];
         byte unsigned bytes0[$];
         byte unsigned bytes1[$];
         int sequence_counter=0;
@@ -71,6 +72,15 @@
             got=channel==0 ? bytes0.pop_front():bytes1.pop_front();
             if (got!=expected) begin
                 $fatal(1,"target %0d expected %x received %x",channel,expected,got);
+            end
+        endtask
+
+        // Each instance sends the application tag followed by its own
+        // second ROM word in little-endian order.
+        task automatic expect_application(input int channel, input byte unsigned tag);
+            expect_byte(channel, tag);
+            for (int offset = 0; offset < 32; offset += 8) begin
+                expect_byte(channel, rom_word[channel][offset+:8]);
             end
         endtask
 
@@ -158,6 +168,7 @@
             logic [31:0] first_word;
             byte unsigned empty[$];
             if (!$value$plusargs("IMAGE0=%s",path0) || !$value$plusargs("IMAGE1=%s",path1) ||
+                !$value$plusargs("ROM_WORD0=%h",rom_word[0]) || !$value$plusargs("ROM_WORD1=%h",rom_word[1]) ||
                 !$value$plusargs("SIZE0=%d",size0) || !$value$plusargs("SIZE1=%d",size1) ||
                 !$value$plusargs("CRC0=%h",crc0) || !$value$plusargs("CRC1=%h",crc1)) begin
                 $fatal(1,"image args");
@@ -178,8 +189,8 @@
             if (host_payload_bytes!=size0) begin
                 $fatal(1,"broadcast resent the payload");
             end
-            expect_byte(0,"A");
-            expect_byte(1,"A");
+            expect_application(0, "A");
+            expect_application(1, "A");
             if (debug0!==debug1) begin
                 $fatal(1,"broadcast code images differ");
             end
@@ -189,8 +200,8 @@
             // Restart entry skips the loader. Each application checks that mcycle
             // advances, BSS is clear and initialized .data holds its load value.
             shared_reset();
-            expect_byte(0,"A");
-            expect_byte(1,"A");
+            expect_application(0, "A");
+            expect_application(1, "A");
             if (debug0!==first_word || debug1!==first_word) begin
                 $fatal(1,"restart changed uploaded code");
             end
@@ -199,7 +210,7 @@
             // Replace only the second target. The first remains running with private
             // state; no reset, receive data or acknowledgement may reach it.
             upload(2,1,size1,crc1);
-            expect_byte(1,"B");
+            expect_application(1, "B");
             if (bytes0.size()!=0 || debug0!==first_word) begin
                 $fatal(1,"selected upload disturbed control");
             end
@@ -207,13 +218,13 @@
                 $fatal(1,"independent upload accounting");
             end
             command(6,1,empty);
-            expect_byte(0,"A");
+            expect_application(0, "A");
             if (bytes1.size()!=0) begin
                 $fatal(1,"selected restart disturbed experiment");
             end
             shared_reset();
-            expect_byte(0,"A");
-            expect_byte(1,"B");
+            expect_application(0, "A");
+            expect_application(1, "B");
             $display("PASS independent image/restart selection and shared restart with distinct binaries");
             $display("PASS prism_system_tb CASE=bridge");
             $finish;

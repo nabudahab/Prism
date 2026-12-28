@@ -17,14 +17,18 @@ static uint32_t cycle(void) {
     return value;
 }
 
+static void send_byte(uint8_t value) {
+    while (!(UART(8) & 1)) {
+    }
+    UART(0) = value;
+}
+
 int main(void) {
     uint32_t start = cycle();
     __asm__ volatile("nop; nop; nop; nop; nop");
     uint32_t finish = cycle();
     unsigned value;
-    // Word 1 identifies the immutable boot service image supplied by the build.
-    if (cleared == 0 && finish != start &&
-        *(volatile uint32_t *)(PRISM_BOOT_ROM_BASE + 4) == EXPECTED_ROM_WORD) {
+    if (cleared == 0 && finish != start) {
         value = initialized == APP_TAG ? APP_TAG : 'r';
     }
     else {
@@ -32,9 +36,13 @@ int main(void) {
     }
     initialized = APP_TAG + 1;
     cleared = 1;
-    while (!(UART(8) & 1)) {
+    send_byte((uint8_t)value);
+    // The broadcast application runs on both targets. The host knows
+    // which boot service supplied the second word of each target's ROM.
+    uint32_t word = *(volatile uint32_t *)(PRISM_BOOT_ROM_BASE + 4);
+    for (unsigned shift = 0; shift < 32; shift += 8) {
+        send_byte((uint8_t)(word >> shift));
     }
-    UART(0) = value;
     for (;;) {
     }
 }
