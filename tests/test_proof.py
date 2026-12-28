@@ -167,6 +167,34 @@ fi
                 proof.run(manifest, root / 'out', case='bounded', jobs=1)
                 self.assertIn('PASS prove: 1 of 2 checks', report.call_args.args[0])
 
+    def test_component_reruns_need_a_fresh_status_and_a_successful_exit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / 'component.sby'
+            config.touch()
+            check = root / 'bounded'
+            check.mkdir()
+            trace = check / 'engine_0/trace.vcd'
+            trace.parent.mkdir()
+            trace.touch()
+            sby = root / 'sby'
+            sby.write_text("""#!/bin/sh
+if [ -n "$RESULT" ]; then
+    echo "$RESULT" > "$3/status"
+fi
+exit "$CODE"
+""")
+            sby.chmod(0o755)
+            for answer, code in (('', 7), ('', 0), ('PASS', 7), ('PASS', 0)):
+                with self.subTest(answer=answer, code=code):
+                    (check / 'status').write_text('PASS 0 0\n')
+                    env = {**os.environ, 'RESULT': answer, 'CODE': str(code)}
+                    status, _, details = proof.prove(root, 'bounded', sby, env, config)
+                    self.assertEqual(status, 'PASS' if answer and not code else 'ERROR')
+                    if status == 'ERROR':
+                        self.assertIn('Log: ', ' '.join(details))
+                        self.assertNotIn('Waveform: ', ' '.join(details))
+
     def test_a_check_without_an_answer_is_an_error(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

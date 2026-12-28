@@ -220,17 +220,20 @@ def counterexample(trace, checked_lane):
 def prove(directory, name, sby, environment, config=None):
     """Run one check; return its status, its duration and the lines that explain a failure.
 
-    The .sby files expect PASS or FAIL alike, so the status file decides."""
+    A zero exit can also mean an expected FAIL. Require a fresh PASS and a clean exit."""
     started = time.monotonic()
     log = directory / f'{name}.log'
+    # A rerun can stop before SymbiYosys replaces the last run's directory.
+    file = directory / name / 'status'
+    file.unlink(missing_ok=True)
     with log.open('w') as output:
         args = ['-d', directory / name, config, name] if config else [f'{name}.sby']
-        subprocess.run([sby, '-f', *args], cwd=ROOT if config else directory, env=environment, stdout=output,
-                       stderr=subprocess.STDOUT)
-    file = directory / name / 'status'
-    # SymbiYosys creates the file last; a killed one leaves it missing or empty.
+        result = subprocess.run([sby, '-f', *args], cwd=ROOT if config else directory, env=environment,
+                                stdout=output, stderr=subprocess.STDOUT)
     words = file.read_text().split() if file.is_file() else []
     status = words[0] if words else 'ERROR'
+    if status == 'PASS' and result.returncode:
+        status = 'ERROR'
     trace = directory / name / 'engine_0/trace.vcd'
     text = log.read_text()
     if status == 'PASS':
@@ -245,9 +248,9 @@ def prove(directory, name, sby, environment, config=None):
         details = ['  The checked instruction cannot retire this soon after reset. Raise proof.cycles.']
     else:
         # The first error, with its source file and line when Yosys gives them.
-        error = re.search(r'([^\s/]+: )?ERROR: .*|failed assertion .*|Unreached cover statement .*', text)
+        error = re.search(r'([^\s/]+: )?ERROR: .*|failed assertion .*|Unreached cover statement:? .*', text)
         details = [*([f'  {error[0]}'] if error else []), f'  Log: {log}']
-        if config and trace.is_file():
+        if config and status == 'FAIL' and trace.is_file():
             details.append(f'  Waveform: {trace}')
     return status, time.monotonic() - started, details
 
