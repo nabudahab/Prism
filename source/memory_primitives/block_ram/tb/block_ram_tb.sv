@@ -7,11 +7,12 @@
 // the image fills all words of the last trial and 16 of the one before it.
 // Stimulus: port 0 reads the image words in address order before any write,
 // every word is written once in address order, then random writes, lanes and
-// reads. One random read in four uses the address presented for writing. Inputs
-// change on the falling edge. Only loaded or written words are compared.
+// reads. Each port ends with 200 pairs of a read during a write and a hold
+// during the next write. Inputs change on the falling edge. Only loaded or
+// written words are compared.
 // Each trial checks that an enabled read returns the word as of before its
 // edge, that read_data holds while read_enable is low and that unselected lanes
-// keep their bits. It must see 200 reads of a word being written and 200 holds.
+// keep their bits.
 // Run: make sim source/memory_primitives/block_ram/component.toml BENCH=block_ram_tb
 module block_ram_tb;
     localparam int TRIALS = 7;
@@ -20,7 +21,9 @@ module block_ram_tb;
     localparam int PORTS [TRIALS] = '{1, 1, 2, 2, 1, 3, 1};
     localparam int LANES [TRIALS] = '{1, 4, 8, 1, 1, 3, 1};
     localparam int IMAGE_WORDS [TRIALS] = '{0, 0, 0, 0, 0, 16, 48};
-    localparam int CYCLES = 8192 + 4000; // the deepest trial's first writes, then random ones
+    localparam int RANDOM_END = 8192 + 4000; // the deepest trial's first writes, then random ones
+    localparam int PAIRS = 200;
+    localparam int CYCLES = RANDOM_END + 2 * PAIRS;
 
     logic clk = 1'b1; // the first edge falls
     int errors = 0;
@@ -114,6 +117,18 @@ module block_ram_tb;
                 read_enable[0] = 1'b1;
                 read_address[0] = address_t'(step);
             end
+            else if (step >= RANDOM_END) begin
+                int phase;
+
+                // Invert the same word twice. Every port sees the old word
+                // on the first edge and must hold it over the second.
+                phase = step - RANDOM_END;
+                write_address = address_t'((phase / 2) % WORDS);
+                write_enable = '1;
+                write_data = ~model[write_address];
+                read_address = {READ_PORTS{write_address}};
+                read_enable = {READ_PORTS{!phase[0]}};
+            end
         end
 
         always @(posedge clk) begin
@@ -158,7 +173,7 @@ module block_ram_tb;
         for (int trial = 0; trial < TRIALS; trial++) begin
             $display("block_ram_tb: trial %0d: reads of a word being written %0d, holds %0d, image reads %0d",
                 trial, written_reads[trial], holds[trial], image_reads[trial]);
-            if (written_reads[trial] < 200 || holds[trial] < 200 || image_reads[trial] != IMAGE_WORDS[trial]) begin
+            if (written_reads[trial] < PAIRS || holds[trial] < PAIRS || image_reads[trial] != IMAGE_WORDS[trial]) begin
                 $error("block_ram_tb: trial %0d lacks coverage", trial);
                 errors++;
             end
