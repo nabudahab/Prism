@@ -19,7 +19,7 @@ import sys
 import subprocess
 import zlib
 
-from scripts.build import artifacts, dcache, isa, manifests
+from scripts.build import artifacts, dcache, isa, manifests, simulators
 from scripts.build.bench_bindings import roles
 from scripts.build.isolation import TOKEN
 
@@ -867,7 +867,7 @@ def run_program(bench, case, layout, output, *, max_cycles=None, action=None):
         try:
             artifacts.execute(command, log, cwd=work, timeout=timeout)
             text = log.read_text()
-            if not re.search(r'\bPASS\b', text):
+            if not simulators.pass_seen(text):
                 errors.append(f'no PASS marker; see {log}')
             else:
                 artifacts.emit_bench_skips(text)

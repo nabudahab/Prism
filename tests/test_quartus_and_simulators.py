@@ -86,6 +86,15 @@ class SimulatorBackendTests(unittest.TestCase):
                     self.assertEqual(result.returncode, status, result.stderr)
                     self.assertIn('LATCH' if status == 0 else 'unsupported WIDTH', result.stderr)
 
+    def test_pass_seen_requires_whole_words_in_the_selected_marker(self):
+        for line in ('# PASS probe_tb\n', '[32] PASS: completed', 'PASS'):
+            self.assertTrue(simulators.pass_seen(line))
+        self.assertTrue(simulators.pass_seen('PASS probe_tb: completed', 'probe_tb'))
+        for line in ('BYPASS probe_tb', 'PASS_COUNT=3', 'PASSED'):
+            self.assertFalse(simulators.pass_seen(line))
+        for line in ('PASS probe_tb_extra', 'BYPASS probe_tb', 'PASS another_tb'):
+            self.assertFalse(simulators.pass_seen(line, 'probe_tb'))
+
     def test_error_seen_catches_questa_xsim_and_verilator_markers(self):
         for line in ('Error: boom', 'Fatal: stop', 'ERROR: fail', '** Error: bad', '# ** Fatal: halt'):
             with self.subTest(line=line):

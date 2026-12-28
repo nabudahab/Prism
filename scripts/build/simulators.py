@@ -36,6 +36,12 @@ def error_seen(text):
     return bool(ERROR_PATTERN.search(text))
 
 
+def pass_seen(text, top=None):
+    """Match a PASS marker, optionally for one top, without counting words such as BYPASS."""
+    marker = 'PASS' if top is None else 'PASS ' + top
+    return bool(re.search(r'\b' + re.escape(marker) + r'\b', text))
+
+
 def normalize_log(simulator, text):
     """Strip simulator transcript prefixes so bench log parsers see plain lines."""
     if simulator != 'questa':

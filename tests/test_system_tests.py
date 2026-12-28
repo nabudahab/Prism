@@ -107,6 +107,32 @@ class SystemTestRunnerTests(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
         self.assertEqual(run.call_args.args[0], manifest)
 
+    def test_a_nonstandard_map_without_fixture_regions_can_run_reset(self):
+        for lookup, interface in ((system_tests.gpio_ports, 'prism_gpio_registers_v1'),
+                                  (system_tests.uart_ports, 'prism_uart_registers_v1')):
+            device = {'base': 32, 'data': {'interfaces': {'software': interface}}, 'connections': {}}
+            layout = SimpleNamespace(peripherals=[device], memory={'mmio': {'regions': {'other': {'base': 32}}}})
+            with self.subTest(interface=interface):
+                self.assertIsNone(lookup(layout))
+
+    def test_system_case_needs_a_complete_pass_marker(self):
+        from scripts.build import artifacts
+        _, spec, board, _ = load_system(self.one_soc_system())
+        selected = SimpleNamespace(clocks=[clock.name for clock in spec.clocks], sources=[],
+                                   upstream_files=[], verilator_flags=lambda: [])
+        layouts = {'soc0': SimpleNamespace(core={}, memory={'ram_bytes': 64})}
+        action = SimpleNamespace(record={'commands': []})
+
+        def execute(command, log, **options):
+            log.write_text('BYPASS=1 PASS_COUNT=0\n')
+
+        with patch.dict(os.environ, PRISM_VERIFY_ROOT=str(self.root / 'store')), \
+                patch.object(system_tests, 'SystemLayout', return_value=selected), \
+                patch.object(system_tests, 'bindings', return_value=self.root / 'bindings.svh'), \
+                patch.object(artifacts, 'compile_model'), patch.object(artifacts, 'execute', side_effect=execute), \
+                self.assertRaisesRegex(RuntimeError, 'missing PASS'):
+            system_tests.run_cases(spec, layouts, board, ['reset'], self.root / 'output', action)
+
     def test_platform_runner_accepts_named_trials_from_its_arguments(self):
         from scripts import run_board_bench
         trials = [('first', self.root / 'trial1.toml'), ('second', self.root / 'trial2.toml')]

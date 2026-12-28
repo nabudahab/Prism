@@ -277,7 +277,7 @@ def run(args, bench, top, name, overrides):
             # Textual failure markers also fail benches that exit successfully.
             failed = failed or (result is not None and result.error_seen)
             if getattr(args, 'require_pass', False):
-                failed = failed or not re.search(r"\bPASS\b", parsed)
+                failed = failed or not simulators.pass_seen(parsed)
             if 'report' in runner:
                 report = runner['report']
                 failed = failed or report['required_text'] not in parsed

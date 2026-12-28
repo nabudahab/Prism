@@ -13,6 +13,7 @@ import zlib
 from scripts.build import artifacts
 from scripts.build import bench_cases
 from scripts.build import isa
+from scripts.build import simulators
 from scripts.build import vendor
 from scripts.build.component_tests import missing
 from scripts.build.layout import Layout
@@ -29,7 +30,7 @@ def gpio_ports(layout):
     """Return the software GPIO's connected input, output and enable names."""
     devices = [device for device in layout.peripherals
                if device['data'].get('interfaces', {}).get('software') == 'prism_gpio_registers_v1'
-               and device['base'] == layout.memory['mmio']['regions']['gpio_a']['base']]
+               and device['base'] == layout.memory['mmio']['regions'].get('gpio_a', {}).get('base')]
     if len(devices) != 1:
         return None
     ports = devices[0]['connections']
@@ -39,7 +40,7 @@ def gpio_ports(layout):
 def uart_ports(layout):
     devices = [device for device in layout.peripherals
                if device['data'].get('interfaces', {}).get('software') == 'prism_uart_registers_v1'
-               and device['base'] == layout.memory['mmio']['regions']['uart']['base']]
+               and device['base'] == layout.memory['mmio']['regions'].get('uart', {}).get('base')]
     if len(devices) != 1:
         return None
     ports = devices[0]['connections']
@@ -274,7 +275,7 @@ def run_cases(spec, layouts, board, applicable, output, action, *, suite=False):
             action.record['commands'].append({'argv': simulation, 'cwd': str(directory)})
             artifacts.execute(simulation, directory / 'simulate.log', cwd=directory, timeout=900)
             text = (directory / 'simulate.log').read_text()
-            if 'PASS' not in text:
+            if not simulators.pass_seen(text):
                 raise RuntimeError(f'prism_system_tb CASE={case}: missing PASS; see {directory / "simulate.log"}')
             print(text, end='', flush=True)
     action.record['cases'] = applicable
@@ -319,7 +320,7 @@ def run_platform(output, trials):
                 (directory / f'{stage}.command.json').write_text(json.dumps(command, indent=2) + '\n')
                 artifacts.execute(command, directory / f'{stage}.log', cwd=directory, timeout=240)
             text = (directory / 'simulate.log').read_text()
-            if 'PASS prism_system_fpga_tb' not in text:
+            if not simulators.pass_seen(text, 'prism_system_fpga_tb'):
                 raise RuntimeError(f'prism_system_fpga_tb: missing PASS; see {directory / "simulate.log"}')
             artifacts.emit_bench_skips(text)
             print(f'PASS prism_system_fpga_tb trial={trial}', flush=True)

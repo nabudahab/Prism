@@ -266,7 +266,7 @@ def _run_bench(manifest, name, bench, output, action, components, *, entrypoint=
             log = output / f'{name}.log'
             artifacts.execute(command, log, cwd=model, timeout=timeout)
             text = log.read_text()
-            if 'PASS' not in text:
+            if not simulators.pass_seen(text):
                 raise RuntimeError(f'{name} failed; see {log}')
         else:
             output = Path(output).resolve()
@@ -296,7 +296,7 @@ def _run_bench(manifest, name, bench, output, action, components, *, entrypoint=
                     raise RuntimeError(f'{name} {stage} failed; see {log}')
             if not gui:
                 simulators.cleanup(simulator, output)
-                if 'PASS' not in text:
+                if not simulators.pass_seen(text):
                     raise RuntimeError(f'{name} failed; see {output / f"{name}.log"}')
     artifacts.emit_bench_skips(text)
     print(f'PASS {name}', flush=True)

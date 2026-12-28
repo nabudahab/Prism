@@ -543,6 +543,21 @@ data_cache = false
                 'PASS probe_tb: core contract',
             ])
 
+    def test_standalone_bench_needs_a_complete_pass_marker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            action = SimpleNamespace(record={'commands': []})
+
+            def execute(command, log, **options):
+                log.write_text('BYPASS=1 PASS_COUNT=0\n')
+
+            with patch.dict(os.environ, PRISM_VERIFY_ROOT=str(root / 'store')), \
+                    patch.object(component_tests, 'compile_bench', return_value=root / 'simulate'), \
+                    patch.object(artifacts, 'execute', side_effect=execute), \
+                    self.assertRaisesRegex(RuntimeError, 'probe_tb failed'):
+                component_tests._run_bench(root / 'component.toml', 'probe_tb', root / 'probe_tb.sv',
+                                           root, action, None)
+
     def test_noisy_failure_is_bounded_and_cannot_hide_behind_an_earlier_pass(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
