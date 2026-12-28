@@ -129,6 +129,40 @@ connections = {{ reset_request = "watchdog_reset_request" }}
         with self.assertRaisesRegex(ValueError, 'dma: exempt assignment targets an always-reset block'):
             self.selected(f'memory = {json.dumps(str(path))}\n')
 
+    def test_peripheral_formals_must_be_valid_and_unique(self):
+        variants = [
+            ('[bus_master]\nport = "bus"', '', 'duplicate peripheral port'),
+            ('[bus_master]\nport = "irq"', '', 'duplicate peripheral port'),
+            ('[bus_master]\nport = "requests"', '', 'duplicate peripheral port'),
+            ('[dma_requests.sample]\ninterface = "prism_dma_request_v1"\nport = "requests"',
+             '', 'duplicate peripheral port'),
+            ('[ports.irq]\ndirection = "output"\nwidth = 1', 'irq = "observe"', 'duplicate peripheral port'),
+            ('base_parameter = "REQUEST_PRESENT"', '', 'duplicate peripheral parameter'),
+            ('[bus_master]\nport = "module"', '', 'invalid peripheral port'),
+            ('[ports.bad-pin]\ndirection = "input"\nwidth = 1', 'bad-pin = "sense"', 'invalid peripheral port'),
+            ('base_parameter = "parameter"', '', 'invalid peripheral parameter'),
+        ]
+        for index, (declaration, pins, message) in enumerate(variants):
+            with self.subTest(declaration=declaration):
+                component = self.root / f'device{index}.toml'
+                component.write_text(f'extends = "{DMA_COMPONENT}"\n{declaration}\n')
+                record = (f'[peripherals.dma]\ncomponent = "{component}"\n'
+                          f'region = "dma"\nconnections = {{{pins}}}\n')
+                with self.assertRaisesRegex(ValueError, message):
+                    self.selected(record, parent=fixture_path('scalar'), name=f'case{index}')
+
+    def test_different_input_ports_can_share_one_logical_signal(self):
+        component = self.root / 'inputs.toml'
+        component.write_text(f'extends = "{DMA_COMPONENT}"\n[ports]\n'
+                             'left = { direction = "input", width = 1 }\n'
+                             'right = { direction = "input", width = 1 }\n')
+        record = (f'[peripherals.dma]\ncomponent = "{component}"\nregion = "dma"\n'
+                  'connections = { left = "sense", right = "sense" }\n')
+        selected = self.selected(record, parent=fixture_path('scalar'))
+        bank = (selected.generated / 'soc_peripherals.sv').read_text()
+        self.assertIn('.left(sense)', bank)
+        self.assertIn('.right(sense)', bank)
+
     def test_master_count_scales_with_installed_controllers(self):
         selected = self.selected('''[peripherals.dma1]
 component = "''' + str(fixture_input('dma_pair', 'peripherals', 'dma', 'component')) + '''"

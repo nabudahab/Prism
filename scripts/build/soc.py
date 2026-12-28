@@ -24,6 +24,20 @@ EXTERNAL_RAM_PORTS = {
 }
 
 
+def _peripheral_bindings(device, kind, pairs):
+    """Each RTL name can be bound once. Several inputs may share a signal."""
+    seen = set()
+    result = []
+    for name, value in pairs:
+        if not rtl_identifier(name):
+            raise ValueError(f"{device['name']}: invalid peripheral {kind} {name!r} in {device['path']}")
+        if name in seen:
+            raise ValueError(f"{device['name']}: duplicate peripheral {kind} {name!r} in {device['path']}")
+        seen.add(name)
+        result.append(f'.{name}({value})')
+    return ', '.join(result)
+
+
 def configure(layout):
     """Validate all component/device routes, then emit their decode, IRQ and pin wiring."""
     root = layout.config_root
@@ -98,7 +112,7 @@ def configure(layout):
                 'tile_clk', 'tile_n_rst', 'ASYNC_TILES', 'CPU_BLOCKS', 'hart_n_rst', 'tile_resets',
                 'private_clk', 'private_n_rst', 'ASYNC_DEVICES', 'private_input_n_rst', 'MASTER_DEVICES',
                 'tile_input_n_rst', 'hart_interrupts', 'hart_software_irq', 'hart_timer_irq',
-                'hart_external_irq', 'restart_entry_fetched', 'restart_n_rst',
+                'hart_external_irq', 'restart_entry_fetched', 'restart_response_selected', 'restart_n_rst',
                 # Locals of synthesis_top.sv, the other module that includes soc_ports.vh.
                 'soc', 'system_bus'}
     instances = layout.config.get('peripherals', {})
@@ -494,44 +508,46 @@ def configure(layout):
                   "    assign devices[0].read_data=0;"]
     # Bind each peripheral bus, logical pins and optional IRQ/controller parameters.
     for index, device in enumerate(devices):
-        params = [f".{device['data']['base_parameter']}(32'h{device['base']:08x})"] if device['data'].get('base_parameter') else []
-        extra = []
+        name = device['name']
+        params = []
+        pins = [('bus', f'{name}_bus'), *device['connections'].items()]
+        if 'base_parameter' in device['data']:
+            params.append((device['data']['base_parameter'], f"32'h{device['base']:08x}"))
         if 'reset_source' in device['data']:
             contract = device['data']['reset_source']
-            extra += [f".{contract['board_reset_port']}(board_n_rst)",
-                      f".{contract['acknowledge_port']}(reset_acknowledge)",
-                      f".{contract['exempt_port']}(watchdog_exempt)"]
-            params += [f".{contract['exempt_words_parameter']}({words})",
-                       f".{contract['exempt_mask_parameter']}({words * 32}'h{exempt_present:x})"]
+            pins += [(contract['board_reset_port'], 'board_n_rst'),
+                     (contract['acknowledge_port'], 'reset_acknowledge'),
+                     (contract['exempt_port'], 'watchdog_exempt')]
+            params += [(contract['exempt_words_parameter'], words),
+                       (contract['exempt_mask_parameter'], f"{words * 32}'h{exempt_present:x}")]
         movable = device_clock_gap(device) is None
         if 'interrupt' in device['data']:
             signal = device['name'] + '_irq' if device['interrupt'] is not None else ''
             if signal and movable:
                 signal += '_source'
-            extra.append(f".{device['data']['interrupt']['port']}({signal})")
+            pins.append((device['data']['interrupt'].get('port'), signal))
         if 'interrupt_controller' in device['data']:
             contract = device['data']['interrupt_controller']
-            params.append(f".{contract['present_parameter']}(32'h{present:08x} | (ENABLE_SERIAL ? 32'h{serial_present:08x} : 32'b0))")
-            params.append(f".{contract['hart_count_parameter']}(NUM_HARTS)")
-            extra += [f".{contract['sources_port']}(irq_sources)",
-                      f".{contract['output_port']}(machine_external_irq)",
-                      f".{contract['software_port']}(machine_software_irq)"]
+            params.append((contract['present_parameter'],
+                           f"32'h{present:08x} | (ENABLE_SERIAL ? 32'h{serial_present:08x} : 32'b0)"))
+            params.append((contract['hart_count_parameter'], 'NUM_HARTS'))
+            pins += [(contract['sources_port'], 'irq_sources'),
+                     (contract['output_port'], 'machine_external_irq'),
+                     (contract['software_port'], 'machine_software_irq')]
         for output, contract in device['data'].get('dma_requests', {}).items():
-            extra.append(f".{contract['port']}({device['name']}_{output}_request)")
+            pins.append((contract['port'], f'{name}_{output}_request'))
         if 'dma_controller' in device['data']:
             contract = device['data']['dma_controller']
-            params.append(f".{contract['present_parameter']}(32'h{request_present:08x} | "
-                          f"(ENABLE_SERIAL ? 32'h{request_serial_present:08x} : 32'b0))")
-            requests = f"{device['name']}_request_levels" if movable else 'dma_requests'
-            extra.append(f".{contract['requests_port']}({requests})")
+            params.append((contract['present_parameter'],
+                           f"32'h{request_present:08x} | (ENABLE_SERIAL ? 32'h{request_serial_present:08x} : 32'b0)"))
+            requests = f'{name}_request_levels' if movable else 'dma_requests'
+            pins.append((contract['requests_port'], requests))
         if 'bus_master' in device['data']:
-            extra.append(f".{device['data']['bus_master']['port']}(masters[{masters.index(device)}])")
-        parameters = ' #(' + ', '.join(params) + ')' if params else ''
-        connections = ', '.join(f'.{pin}({signal})' for pin, signal in device['connections'].items())
-        connections = ', '.join(filter(None, [connections, *extra]))
+            pins.append((device['data']['bus_master']['port'], f'masters[{masters.index(device)}]'))
+        parameters = ' #(' + _peripheral_bindings(device, 'parameter', params) + ')' if params else ''
+        connections = _peripheral_bindings(device, 'port', pins)
         bit = device['exempt_bit']
         exempted = f'exempt_snapshot[{bit // 32}][{bit % 32}]' if bit is not None else "1'b0"
-        name = device['name']
         lines += [f'mmio_if {name}_bus();', f'wire {name}_n_rst;', f'wire {name}_observed;']
         if movable:
             lines += private_clock_transport(device, index, exempted)
@@ -542,7 +558,7 @@ def configure(layout):
                       f'assign reset_observed[{index}] = {exempted} || {name}_observed;',
                       f'mmio_exempt_adapter {name}_transport(.host(devices[{index}]),',
                       f'.device_n_rst({name}_n_rst), .device({name}_bus));']
-        lines.append(f"{device['top']}{parameters} {name}(.bus({name}_bus)" + (', ' + connections if connections else '') + ');')
+        lines.append(f"{device['top']}{parameters} {name}({connections});")
     # Give unclaimed output ports deterministic idle levels.
     for signal, port in ports.items():
         if port['direction'] == 'output' and signal not in driven:

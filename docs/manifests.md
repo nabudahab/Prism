@@ -75,6 +75,7 @@ the file path and key. A child has its own build directory even when it changes 
 
 Install exactly the component roles required by the assembly.
 Connect every device port once. The build generates each SoC port from the component's direction and width.
+Choose SoC port names distinct from signals and instances in the SoC and its peripheral bank.
 Inputs may share a name when their width, idle value and synchronization metadata match; outputs require distinct names.
 Keep register banks disjoint and inside their regions.
 Set `region` or `interrupt` only when they differ from the device name, such as
@@ -741,6 +742,9 @@ Registers use four-byte-aligned, nonoverlapping, ascending offsets within `regis
 A component with registers sets a lowercase-identifier `name` and `interfaces.software`.
 Names use lowercase C identifiers and avoid C/C++ keywords. Fields use masks and shifts.
 Use `rw` for readable write-one-to-clear registers; describe their side effects in the device guide.
+Use an unreserved SystemVerilog identifier for each port and parameter. Bind
+each port once, including the register interface `bus`. Two input ports can
+connect to the same logical signal. Assign each parameter once.
 `[bus_master]` describes a separate host port, while `interfaces.mmio` describes
 the register device port. `[dma_controller]` receives all routed request levels;
 bit n of its present mask marks connected request n. `[dma_requests.<name>]`
