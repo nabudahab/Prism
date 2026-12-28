@@ -210,15 +210,16 @@ connections = {{}}
         case = next(case for case in table.cases if case['name'] == 'application_wfi')
         self.assertFalse(applicable(case, layout))
 
-    def test_rom_msip_records_require_the_service_irq_address(self):
-        layout = Layout(fixture_path('extended_devices'), build_root=self.root / 'layout')
-        irq = roles(layout)['irq']
-        irq['base'] += 64
+    def test_controller_placement_only_constrains_cases_requesting_the_service_address(self):
+        manifest = self.root / 'moved.toml'
+        manifest.write_text(f'extends = "{fixture_path("extended_devices")}"\n[peripherals.irq]\nregion = "sysctrl"\n')
+        layout = Layout(manifest, build_root=self.root / 'layout')
+        self.assertFalse(applicable({'when': {'service_irq': True}}, layout))
+        self.assertTrue(applicable({'when': {'service_irq': False}}, layout))
         table = bench(ROOT / 'testbench/soc/system_tb.toml', layout)
-        parallel = next(case for case in table.cases if case['name'] == 'coherent_parallel')
-        self.assertFalse(applicable(parallel, layout))
-        peripheral = next(case for case in table.cases if case['name'] == 'peripheral_dma')
-        self.assertTrue(applicable(peripheral, layout))
+        for name in ('coherent_parallel', 'peripheral_dma', 'watchdog_restart', 'dma_workload_ram1_async0'):
+            case = next(case for case in table.cases if case['name'] == name)
+            self.assertTrue(applicable(case, layout), name)
 
     def test_memory_endpoint_cases_check_the_installed_capacity(self):
         layout = Layout(fixture_path('scalar'), build_root=self.root / 'layout')

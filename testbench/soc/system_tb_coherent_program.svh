@@ -31,6 +31,7 @@
         `define BUS system_tb.coherent_program.pair.DUT.CPU.fabric
 
             localparam int DATA_OFFSET = 'h4000; // Reserved by coherent_dual.c below its private stacks.
+            localparam word_t MSIP_SET = `BENCH_IRQ_BASE + 32'h20; // Low word of controller beat 4.
             localparam int ITERATIONS = 64;
             localparam int MESSAGES = 64;
             localparam int SHARED_LINES = 4;
@@ -270,7 +271,8 @@
             always @(posedge device_clk) begin
                 if (n_rst) begin
                     if (system_tb.coherent_program.pair.DUT.peripherals.valid && system_tb.coherent_program.pair.DUT.peripherals.ready && !system_tb.coherent_program.pair.DUT.peripherals.error &&
-                            system_tb.coherent_program.pair.DUT.peripherals.write && system_tb.coherent_program.pair.DUT.peripherals.address == memory_map_pkg::IRQ_BASE + 'h20) begin
+                            system_tb.coherent_program.pair.DUT.peripherals.write &&
+                            system_tb.coherent_program.pair.DUT.peripherals.address == MSIP_SET) begin
                         for (int hart = 0; hart < 2; hart++) begin
                             if (system_tb.coherent_program.pair.DUT.peripherals.byte_enable[0] && system_tb.coherent_program.pair.DUT.peripherals.write_data[hart]) begin
                                 wake_sets[hart]++;

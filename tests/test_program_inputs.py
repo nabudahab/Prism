@@ -236,8 +236,7 @@ class ProgramInputTests(unittest.TestCase):
             self.assertEqual(replay[-4:], [entry, 1, 1, '--rtl-stdin'])
 
     def boot_layout(self, **memory):
-        """A two-hart layout whose interrupt controller, at the irq region, has a
-        software port; a copy of it at another base does not drive software interrupts."""
+        """Two harts, one interrupt controller and an unrelated bank with matching register names."""
         controller = {'interrupt_controller': {'software_port': 'msip'},
                       'registers': [{'name': 'msip_set', 'offset': 0x20}, {'name': 'msip_clear', 'offset': 0x24}]}
         return SimpleNamespace(
@@ -246,7 +245,8 @@ class ProgramInputTests(unittest.TestCase):
             memory={'ram_base': 0x80000000, 'ram_bytes': 4096, 'rom_base': 0x00010000, 'rom_bytes': 0x100,
                     'mmio': {'base': 0x40000000, 'bytes': 0x10000,
                              'regions': {'irq': {'base': 0x40002000, 'bytes': 0x1000}}}, **memory},
-            peripherals=[{'base': 0x40003000, 'data': controller}, {'base': 0x40002000, 'data': controller}])
+            peripherals=[{'base': 0x40003000, 'data': {'registers': controller['registers']}},
+                         {'base': 0x40002000, 'data': controller}])
 
     def test_restart_rom_enters_the_restart_path_from_the_rom_base(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -268,11 +268,16 @@ class ProgramInputTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, program_io.RESTART_CONTRACT):
                 program_io.restart_rom(root, root, layout=layout)
 
-    def test_software_interrupt_registers_come_from_the_irq_region_controller(self):
+    def test_software_interrupt_registers_come_from_the_installed_controller(self):
         layout = self.boot_layout()
         self.assertEqual(program_io.software_interrupt_registers(layout), (0x40002020, 0x40002024))
         layout.peripherals[1]['data'] = {'interrupt_controller': {}, 'registers': []}
         self.assertIsNone(program_io.software_interrupt_registers(layout))
+
+    def test_software_interrupt_registers_follow_a_relocated_controller(self):
+        layout = self.boot_layout()
+        layout.peripherals[1]['base'] = 0x40000000
+        self.assertEqual(program_io.software_interrupt_registers(layout), (0x40000020, 0x40000024))
 
     def test_a_booted_reference_starts_every_hart_at_the_rom_base(self):
         with tempfile.TemporaryDirectory() as directory:

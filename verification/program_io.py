@@ -243,12 +243,10 @@ def restart_rom(work, boot, *, layout):
 
 
 def software_interrupt_registers(layout):
-    """Return the msip_set and msip_clear addresses of the boot service's interrupt
-    controller, the device at the irq region that drives software interrupts, or None."""
-    base = layout.memory['mmio']['regions'].get('irq', {}).get('base')
+    """Return the installed controller's MSIP_SET and MSIP_CLEAR addresses, or None."""
     for device in layout.peripherals:
         data = device['data']
-        if device['base'] != base or 'software_port' not in data.get('interrupt_controller', {}):
+        if 'software_port' not in data.get('interrupt_controller', {}):
             continue
         offsets = {register['name']: register['offset'] for register in data.get('registers', [])}
         if {'msip_set', 'msip_clear'} <= offsets.keys():

@@ -217,8 +217,7 @@ in [`system_tb.toml`](../testbench/soc/system_tb.toml) and
 The "Applies when" column summarizes each case's `when` conditions. Names such as
 `trap_state_probe` are [core capabilities](manifests.md#core-capabilities) or data-cache
 capabilities that every tile must declare.
-"Controller" means the interrupt controller. A "service controller" also
-satisfies the [bench condition](manifests.md#bench) `service_irq = true`.
+"Controller" means the installed interrupt controller.
 The suite of `configs/duo.toml` leaves out cases that need one hart.
 `configs/base.toml` runs such a case when the rest of its row also holds; some
 cases need more hardware, such as a second GPIO bank, or another core.
@@ -240,7 +239,7 @@ support for those crossings, and at most four harts.
 | `peripheral_gpio` | Two GPIO banks through the SoC | GPIO A and GPIO B |
 | `peripheral_gpio_single` | One GPIO bank's registers and RAM routing | GPIO A |
 | `watchdog_exempt` | Retained devices across watchdog reset, 25- and 100-MHz CPU clocks | Watchdog and UART with their interrupts, GPIO A, timer, controller and a reset source; EXEMPT bits for GPIO A, UART and timer |
-| `watchdog_restart`, `_tile_clocks`, `_device_clock` | Three restarts of an uploaded application; `_tile_clocks` runs the tile at four times the fabric clock, `_device_clock` runs the DMA at 33 MHz | One hart, boot service, service controller, watchdog, GPIO A, reset source, UART with an EXEMPT bit |
+| `watchdog_restart`, `_tile_clocks`, `_device_clock` | Three restarts of an uploaded application. `_tile_clocks` runs the tile at four times the fabric clock. `_device_clock` runs the DMA at 33 MHz | One hart, boot service, controller, watchdog, GPIO A, reset source, UART with an EXEMPT bit |
 | `coherent_parallel` | Six parallel kernels in `benchmarks/parallel.c`, [booted in Spike](verification.md#compare-several-harts-with-spike) on tiles with retirement records | Coherent workload requirements below, 1–4 harts |
 | `coherent_litmus`, `_tile_clocks` | [RVWMO litmus suite](verification.md#rvwmo-litmus-suite); `coherent_litmus` boots in Spike on tiles with retirement records | Coherent workload requirements, 1–4 harts. Tests needing more harts print `SKIP` |
 | `coherent_atomics`, `_ram1_async0`, `_tile_clocks` | [Atomics across harts](verification.md#atomics-across-harts); `_ram1_async0` at RAM latency 1 with the peripherals on the CPU clock; `coherent_atomics` and `_tile_clocks` boot in Spike on tiles with retirement records | Coherent workload requirements, A and `shared_memory_atomics`, 1–4 harts |
@@ -274,7 +273,7 @@ support for those crossings, and at most four harts.
 | `dma_reset_direct`, `_crossed` | DMA master reset during reads and writes | DMA with its interrupt, watchdog, controller, reset source |
 
 The coherent workloads require a coherent fabric, the boot service, a UART, the
-service controller, a Zicsr compiler target and at least 64 KiB of RAM. A hart
+interrupt controller, a Zicsr compiler target and at least 64 KiB of RAM. A hart
 with retirement records must also retire instructions and report its terminal
 WFI. The SoC's halt covers a hart without retirement records.
 
