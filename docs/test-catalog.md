@@ -24,6 +24,18 @@ A bench with an adjacent `<bench>.toml` [case table](manifests.md#bench) runs ev
 applicable case, and `CASE` runs one case by name. A
 [bench description](verification.md#change-a-case) sets other parameter values.
 
+## Formal checks
+
+Pass the cache manifest to `make prove` for these tasks. The
+[cache proof](verification.md#prove-data-cache-snoop-responses) gives
+the command and the fixture's limits.
+
+| Task | Check |
+| --- | --- |
+| `bmc` | Snoop responses and data, invalidation, queued stores, writeback and notification in the single-cache fixture |
+| `cover` | Dirty read and invalidation, waiting refill, queued store, granted lock, queued store under a lock, lookup after invalidation, dirty writeback and clean completion |
+| `pair_cover` | Two caches on the snooping fabric reach a dirty supplier with assertions enabled along the witness |
+
 ## Core tiles
 
 Each core's `core_tile_tb.toml` runs the directed cases with terminal WFI and the

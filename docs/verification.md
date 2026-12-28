@@ -416,7 +416,7 @@ See Base timing GLS in [known issues](roadmap.md#known-issues), and the [FPGA wo
 
 ## Prove a core's instructions
 
-`make sim` runs the programs you give it. `make prove` searches for a program that your core executes wrongly.
+`make sim` runs the programs you give it. With a core manifest, `make prove` searches for a program that your core executes wrongly.
 A solver chooses every instruction word, load value, wait cycle and interrupt, and each retired instruction is compared with [riscv-formal](https://github.com/YosysHQ/riscv-formal)'s models of RV32I, M and C.
 The search covers a fixed number of cycles after reset, so run it after you change decode, the ALU, forwarding or stalls, and keep simulation for whole programs.
 
@@ -476,7 +476,7 @@ The next `make prove` with the same output directory deletes it, even for anothe
 - The address of the first instruction after reset.
 - How the core uses the bus: reads that no instruction asked for, repeated accesses, and requests that change before they complete.
 - Bus errors: every fabric beat succeeds.
-- Caches, coherence and memory ordering between harts: the supplied proofs use tiles without caches. The transports in those tiles ignore the [probe](interfaces.md#core-and-cache-channels) that a core sends before each data access, so no check compares it with the access.
+- Caches, coherence and memory ordering between harts: the supplied proofs use tiles without caches. The transports in those tiles ignore the [probe](interfaces.md#core-and-cache-channels) that a core sends before each data access, so no check compares it with the access. The [cache proof](#prove-data-cache-snoop-responses) checks a data cache's answers to other harts.
 - Multiplier and divider arithmetic. The proof replaces both units with [stand-ins](../source/core_tiles/base/checks/stand_ins) that keep their handshakes, finish every divide after one held cycle and compute simpler functions; `multiplier_tb` and `divider_tb` check the arithmetic.
 
 ### Prove your own core
@@ -507,6 +507,31 @@ Two more keys keep the proof small enough to finish:
 
 Run `make prove` with your core's manifest and expect `PASS prove:`.
 With more than one retirement lane, `bus_dmem` can fail on a correct core: the pinned riscv-formal compares lane 0's data for a load or store in any lane.
+
+## Prove data-cache snoop responses
+
+Check that a small data cache supplies current data to a peer and drops invalidated lines, including while its own refill is waiting.
+
+### Before you start
+
+- [Install the proof tools](getting-started.md#2-install-the-tools)
+- [Coherent bus](interfaces.md#coherent-bus)
+
+### Run the checks
+
+With `SBY` set to the pinned SymbiYosys executable, run:
+
+```sh
+make prove source/caches/probed_data/component.toml
+```
+
+Expect `PASS bmc`, `PASS cover` and `PASS pair_cover` in any order, then `PASS prove: 3 of 3 checks`. The command requires the proof tools. On failure, the output names the log and shows the failing assertion or unreached cover when available. An assertion counterexample also gives a waveform path.
+
+### What the checks cover
+
+The bounded check examines 14 cycles after reset with one MESI data cache, two sets, one way, eight-byte lines and one queue entry. It models two conflicting RAM lines, aligned word accesses, two varying bits per word and successful memory beats. The cover task reaches dirty snoop responses, a refill waiting for its first beat, a queued store, a granted lock and the other scenarios in the [test catalog](test-catalog.md#formal-checks).
+
+The pair task finds a run in which two small caches on the snooping fabric reach a dirty supplier and checks assertions along that run. The fixtures drive the cache interfaces directly. Reservations inside a core, error responses and memory ordering between harts need separate verification.
 
 ## Measure a benchmark
 
@@ -766,6 +791,7 @@ probe in the testbench so upstream RTL stays unmodified.
 | SoC composition, routes, UART bridges | `make sim` on your system manifest ([step 5](#5-test-your-system-manifest)), and on each of its SoC manifests for the SoC's own checks |
 | Instruction execution | `PROGRAM` on `configs/base.toml` ([step 6](#6-compare-programs-with-spike)) |
 | Decode, ALU, forwarding, stalls and next PC of a core | `make prove` on its core manifest ([prove a core's instructions](#prove-a-cores-instructions)) |
+| Cache snoop responses | `make prove` on the cache manifest ([cache proof](#prove-data-cache-snoop-responses)) |
 | Coherence and shared memory | The coherent cases ([step 7](#7-run-programs-on-several-harts)) |
 | Applications and the boot service | `make sim` with `APP` ([application simulation](firmware.md#2-simulate-an-application)) |
 | Synthesized logic | `make gls` ([step 8](#8-compare-a-netlist-with-rtl)) |

@@ -7,6 +7,7 @@
 // One real cache, an in-order hart driver and a serial, successful fabric.
 // The peer issues nonallocating reads and word writes within installed RAM.
 // The reference tracks accepted stores, their publication and the backing RAM.
+// Run: make prove source/caches/probed_data/component.toml CASE=bmc
 module probed_data_snoop #(
     parameter int DATA_BITS = 2, // Symbolic low bits per initial or written word.
     parameter bit TWO_SETS = 0 // Two conflicting lines, plus two more if set.
@@ -31,7 +32,7 @@ module probed_data_snoop #(
     import dcache_uarch_pkg::*;
 
     localparam int NUM_LINES = TWO_SETS ? 4 : 2;
-    // Command capture, lookup, one probe stealing a read-port slot, then
+    // Command capture, lookup, one probe using a read-port slot, then
     // the line beats and the final read-port return.
     localparam int ANSWER_BOUND = LINE_BEATS + 3;
     typedef logic [$clog2(NUM_LINES)-1:0] ram_index_t;
@@ -44,7 +45,7 @@ module probed_data_snoop #(
     dcache_if hart();
     coherent_bus_if coherence();
     cache_fabric_if bus();
-    dcache #(.STORE_QUEUE_SIZE(1)) dut (
+    dcache dut (
         .clk(clk), .n_rst(n_rst), .dcache(hart), .cache_bus(bus), .coherence(coherence)
     );
 

@@ -7,6 +7,10 @@ verification = "../checks/coherent_cache_boundary.toml"
 test_dirs = ["tb"]
 unit_tests = ["dcache_tb"]
 
+[proof]
+sby = "../../../verification/proof/coherence/probed_data_snoop.sby"
+soc = "../../../verification/proof/coherence/soc.toml"
+
 [interfaces]
 fabric = "prism_cache_fabric_v1"
 data = "prism_core_data_v1"

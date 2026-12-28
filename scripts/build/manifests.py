@@ -79,7 +79,7 @@ COMPONENT = fields('''name extends dependencies files include_dirs test_dirs ver
     bench_roles=[fields('name', pins=Named())],
     registers=[fields('name offset access count', fields=Named(fields('lsb width')))],
     test_runners=[fields('script arguments requires system')],
-    proof=fields('cycles tile stand_ins'),
+    proof=fields('cycles tile stand_ins sby soc'),
     benchmark=fields('profile_prefix', parameters=Named()),
     covered_by=Named(),
     protocol=fields('version baud max_targets max_payload'),
@@ -100,7 +100,7 @@ COMPONENT = fields('''name extends dependencies files include_dirs test_dirs ver
 COMPONENT_PATHS = (
     'architecture', 'dependencies', 'files', 'include_dirs', 'test_dirs', 'examples', 'verification', 'uarch',
     'entrypoints.*.files', 'entrypoints.*.dependencies', 'entrypoints.*.constraints', 'test_runners.script',
-    'test_runners.system', 'proof.tile', 'proof.stand_ins', 'test_tile', 'test_soc', 'vendor.submodule',
+    'test_runners.system', 'proof.tile', 'proof.stand_ins', 'proof.sby', 'proof.soc', 'test_tile', 'test_soc', 'vendor.submodule',
     'capabilities.evidence',
     'capabilities.private_unit_sources', 'system_clock.constraints', 'resources.*.constraints',
     'resources.*.adapter', 'synthesis_component', 'memory_controller.generate_ip', 'memory_controller.ip_inputs',

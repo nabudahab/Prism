@@ -50,6 +50,10 @@ module coherence_hart #(
     import core_memory_pkg::*;
     import coherence_fixture_pkg::*;
 
+    if (dcache_uarch_pkg::STORE_QUEUE_SIZE != 1) begin : check_queue_depth
+        $error("The coherence reference tracks one queued store per cache");
+    end
+
     typedef enum logic [2:0] {
         HART_IDLE, HART_LOCK, HART_ACCESS, HART_RELEASE, HART_CLEAN
     } hart_state_t;

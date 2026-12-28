@@ -1,9 +1,7 @@
-"""Prove a core's instructions against riscv-formal's RISC-V models with SymbiYosys.
+"""Run a component's SymbiYosys tasks or its core's riscv-formal checks.
 
-make prove calls run with a core component manifest. Its [proof] table gives how
-many cycles after reset every check covers. verification/proof converts the
-tile's retirement records to the interface that riscv-formal checks, and
-riscv-formal's genchecks.py writes one SymbiYosys file per check.
+A component can declare a SymbiYosys file and a SoC layout for its tasks.
+For a core's instruction checks, riscv-formal generates the check files.
 
 RISCV_FORMAL names a riscv-formal checkout. SBY names SymbiYosys (default sby);
 Yosys with the slang plugin and the solver come from the same directory or PATH.
@@ -37,10 +35,10 @@ RULES = {
 }
 
 
-def tools():
+def tools(*, instructions=True):
     """Return the riscv-formal checkout, SymbiYosys and an environment whose PATH finds its tools first."""
     checkout = Path(os.environ.get('RISCV_FORMAL', '')).expanduser().resolve()
-    if not os.environ.get('RISCV_FORMAL') or not (checkout / 'checks/genchecks.py').is_file():
+    if instructions and (not os.environ.get('RISCV_FORMAL') or not (checkout / 'checks/genchecks.py').is_file()):
         raise ValueError('prove: set RISCV_FORMAL to a riscv-formal checkout (docs/getting-started.md)')
     sby = shutil.which(os.path.expanduser(os.environ.get('SBY', 'sby')))
     if sby is None:
@@ -219,14 +217,15 @@ def counterexample(trace, checked_lane):
     return lines[:end] + answer
 
 
-def prove(directory, name, sby, environment):
+def prove(directory, name, sby, environment, config=None):
     """Run one check; return its status, its duration and the lines that explain a failure.
 
     The .sby files expect PASS or FAIL alike, so the status file decides."""
     started = time.monotonic()
     log = directory / f'{name}.log'
     with log.open('w') as output:
-        subprocess.run([sby, '-f', f'{name}.sby'], cwd=directory, env=environment, stdout=output,
+        args = ['-d', directory / name, config, name] if config else [f'{name}.sby']
+        subprocess.run([sby, '-f', *args], cwd=ROOT if config else directory, env=environment, stdout=output,
                        stderr=subprocess.STDOUT)
     file = directory / name / 'status'
     # SymbiYosys creates the file last; a killed one leaves it missing or empty.
@@ -236,18 +235,20 @@ def prove(directory, name, sby, environment):
     text = log.read_text()
     if status == 'PASS':
         details = []
-    elif status == 'FAIL' and trace.is_file():
+    elif status == 'FAIL' and not config and trace.is_file():
         check, lane = name.rsplit('_ch', 1)
         rule = RULES.get(check, 'the core and the model agree on this instruction')
         # liveness fails for want of a retirement, so its list holds every lane.
         lane = None if check == 'liveness' else int(lane)
         details = [f'  Rule: {rule}. This program breaks it:', *counterexample(trace, lane), f'  Waveform: {trace}']
-    elif 'Assumptions are unsatisfiable' in text:
+    elif not config and 'Assumptions are unsatisfiable' in text:
         details = ['  The checked instruction cannot retire this soon after reset. Raise proof.cycles.']
     else:
         # The first error, with its source file and line when Yosys gives them.
-        error = re.search(r'([^\s/]+: )?ERROR: .*', text)
+        error = re.search(r'([^\s/]+: )?ERROR: .*|failed assertion .*|Unreached cover statement .*', text)
         details = [*([f'  {error[0]}'] if error else []), f'  Log: {log}']
+        if config and trace.is_file():
+            details.append(f'  Waveform: {trace}')
     return status, time.monotonic() - started, details
 
 
@@ -257,28 +258,51 @@ def run(manifest, output, case=None, jobs=None, shard=(1, 1)):
     shard (n, m) runs every m-th check from the n-th, so m machines share one proof."""
     record = Components().load(manifest)
     table = record.get('proof')
-    if table is None or record.get('retirement_stream') is not True:
-        raise ValueError(f'{manifest}: make prove needs a core with a [proof] table and retirement_stream = true '
+    native = table is not None and 'sby' in table
+    if table is None or (not native and record.get('retirement_stream') is not True):
+        raise ValueError(f'{manifest}: make prove needs a [proof] table with proof.sby or retirement_stream = true '
                          '(docs/verification.md)')
-    tile = table.get('tile', record.get('test_tile'))
-    if not tile:
-        raise ValueError(f'{manifest}: make prove needs proof.tile or test_tile')
-    stand_ins = (Path(manifest).parent / table['stand_ins']).resolve() if table.get('stand_ins') else None
-    if stand_ins is not None and not stand_ins.is_dir():
-        raise ValueError(f'{manifest}: proof.stand_ins is not a directory: {stand_ins}')
-    checkout, sby, environment = tools()
     output = Path(output).resolve()
-    layout, skipped = tile_component_layout(manifest, {**record, 'test_tile': tile}, output)
-    if skipped:
-        raise ValueError('prove: ' + '; '.join(skipped))
-    directory = generate(configuration(layout, table.get('cycles'), stand_ins), checkout, output)
-    names = sorted(path.stem for path in directory.glob('*.sby'))
+    config = None
+    if native:
+        from scripts.build.layout import Layout
+        if any(not isinstance(table.get(key), str) or not table[key] for key in ('sby', 'soc')):
+            raise ValueError(f'{manifest}: proof.sby and proof.soc must name files')
+        _, sby, environment = tools(instructions=False)
+        layout = Layout(manifest.parent / table['soc'], build_root=output / 'layout')
+        fixture = layout.tiles[0] if layout.multitile else layout
+        directory = output / 'checks'
+        directory.mkdir(parents=True, exist_ok=True)
+        config = directory / 'component.sby'
+        template = (manifest.parent / table['sby']).read_text()
+        config.write_text(template.replace('{generated}', str(fixture.generated)))
+        names = subprocess.run([sby, '--dumptasks', config], cwd=ROOT, env=environment,
+                               text=True, stdout=subprocess.PIPE, check=True).stdout.split()
+        if any(not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_-]*', name) for name in names):
+            raise ValueError(f'{config}: task names must use letters, digits, underscores or hyphens')
+    else:
+        tile = table.get('tile', record.get('test_tile'))
+        if not tile:
+            raise ValueError(f'{manifest}: make prove needs proof.tile or test_tile')
+        stand_ins = (Path(manifest).parent / table['stand_ins']).resolve() if table.get('stand_ins') else None
+        if stand_ins is not None and not stand_ins.is_dir():
+            raise ValueError(f'{manifest}: proof.stand_ins is not a directory: {stand_ins}')
+        checkout, sby, environment = tools()
+        layout, skipped = tile_component_layout(manifest, {**record, 'test_tile': tile}, output)
+        if skipped:
+            raise ValueError('prove: ' + '; '.join(skipped))
+        directory = generate(configuration(layout, table.get('cycles'), stand_ins), checkout, output)
+        names = sorted(path.stem for path in directory.glob('*.sby'))
     total = len(names)
-    known = sorted({re.sub(r'_ch\d+$', '', name) for name in names})
+
+    def selection(name):
+        return name if native else re.sub(r'_ch\d+$', '', name)
+
+    known = sorted({selection(name) for name in names})
     if case is not None:
         if case not in known:
             raise ValueError(f'prove: unknown CASE {case}; use one of ' + ', '.join(known))
-        names = [name for name in names if re.sub(r'_ch\d+$', '', name) == case]
+        names = [name for name in names if selection(name) == case]
     first, step = shard
     names = names[first - 1::step]
     if not names:
@@ -288,11 +312,11 @@ def run(manifest, output, case=None, jobs=None, shard=(1, 1)):
     failed = 0
     pool = ThreadPoolExecutor(jobs or len(os.sched_getaffinity(0)))
     try:
-        pending = {pool.submit(prove, directory, name, sby, environment): name for name in names}
+        pending = {pool.submit(prove, directory, name, sby, environment, config): name for name in names}
         for future in as_completed(pending):
             status, seconds, details = future.result()
             name = pending[future]
-            if layout.core['capabilities']['retirement_lanes'] == 1:
+            if not native and layout.core['capabilities']['retirement_lanes'] == 1:
                 name = name.removesuffix('_ch0')
             print('\n'.join([f'{status} {name} ({seconds:.0f} s)', *details]), flush=True)
             failed += status != 'PASS'
@@ -300,4 +324,5 @@ def run(manifest, output, case=None, jobs=None, shard=(1, 1)):
         pool.shutdown(cancel_futures=True)  # Ctrl-C starts no further check
     if failed:
         raise RuntimeError(f'prove: {failed} of {len(names)} checks did not pass')
-    print(f'PASS prove: {len(names)} of {total} checks, {table["cycles"]} cycles after reset: {manifest}', flush=True)
+    bound = '' if native else f', {table["cycles"]} cycles after reset'
+    print(f'PASS prove: {len(names)} of {total} checks{bound}: {manifest}', flush=True)

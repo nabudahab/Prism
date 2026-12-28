@@ -114,7 +114,7 @@ that use the tool.
   `PROGRAM`, program cases and `benchmark` compare with it. Cases that compare
   with Spike print `SKIP` when it is missing.
   [Set up Spike](verification.md#set-up-spike).
-- **riscv-formal and SymbiYosys**, optional, for `make prove`. `RISCV_FORMAL`
+- **SymbiYosys**, optional, for `make prove`. For instruction checks, `RISCV_FORMAL`
   locates a [riscv-formal](https://github.com/YosysHQ/riscv-formal) checkout at
   the revision that CI pins as `RISCV_FORMAL_REVISION` in
   [its workflow](../.github/workflows/verification.yml). `SBY` names SymbiYosys.
@@ -124,7 +124,8 @@ that use the tool.
   the same workflow pins as `OSS_CAD_SUITE` contains them. Set `SBY` to its
   `bin/sby` and keep its `bin` directory off `PATH`, because it holds another
   Verilator.
-  [Prove a core's instructions](verification.md#prove-a-cores-instructions).
+  [Prove a core's instructions](verification.md#prove-a-cores-instructions) or
+  [prove data-cache snoop responses](verification.md#prove-data-cache-snoop-responses).
 
 On Ubuntu 24.04, this command installs the packages that CI installs for Make,
 the C++ compiler, ccache, Verilator and Python:

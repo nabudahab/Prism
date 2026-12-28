@@ -120,6 +120,53 @@ class ProofTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'put bitwuzla on PATH'):
                     proof.tools()
 
+    def test_component_tasks_require_proof_tools_but_not_instruction_models(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ('sby', 'yosys', 'bitwuzla'):
+                (root / name).touch(mode=0o755)
+            with mock.patch.dict(os.environ, RISCV_FORMAL='', SBY=str(root / 'sby'), PATH=''):
+                _, sby, _ = proof.tools(instructions=False)
+                self.assertEqual(sby, root / 'sby')
+                (root / 'yosys').unlink()
+                with self.assertRaisesRegex(ValueError, 'put yosys on PATH'):
+                    proof.tools(instructions=False)
+
+    def test_component_tasks_use_generated_inputs_and_fail_on_an_unreached_cover(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / 'component.toml'
+            manifest.write_text('name = "example"\n[proof]\nsby = "checks.sby"\nsoc = "fixture.toml"\n')
+            (root / 'checks.sby').write_text('[files]\n{generated}/settings.vh\n')
+            sby = root / 'sby'
+            sby.write_text("""#!/bin/sh
+if [ "$1" = --dumptasks ]; then
+    printf 'bounded\nreachability\n'
+else
+    mkdir -p "$3"
+    if [ "$5" = reachability ]; then
+        echo 'Unreached cover statement: request_completed'
+        echo 'FAIL 2 0' > "$3/status"
+        exit 2
+    fi
+    echo 'PASS 0 0' > "$3/status"
+fi
+""")
+            sby.chmod(0o755)
+            first_tile = SimpleNamespace(generated=root / 'generated')
+            layout = SimpleNamespace(multitile=True, tiles=[first_tile])
+            with mock.patch('scripts.build.layout.Layout', return_value=layout) as compose, \
+                    mock.patch.object(proof, 'tools', return_value=(None, sby, os.environ)), \
+                    mock.patch('builtins.print') as report:
+                with self.assertRaisesRegex(RuntimeError, '1 of 2 checks did not pass'):
+                    proof.run(manifest, root / 'out', jobs=1)
+                compose.assert_called_with(root / 'fixture.toml', build_root=root / 'out/layout')
+                self.assertIn(str(first_tile.generated / 'settings.vh'),
+                              (root / 'out/checks/component.sby').read_text())
+                self.assertTrue(any('Unreached cover statement' in call.args[0] for call in report.call_args_list))
+                proof.run(manifest, root / 'out', case='bounded', jobs=1)
+                self.assertIn('PASS prove: 1 of 2 checks', report.call_args.args[0])
+
     def test_a_check_without_an_answer_is_an_error(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -137,7 +184,8 @@ class ProofTests(unittest.TestCase):
 
     def test_a_manifest_that_cannot_be_proved_is_rejected(self):
         core = {'retirement_stream': True, 'test_tile': 'tile.toml', 'proof': {'cycles': 9}}
-        for change, message in (({'proof': None}, 'needs a core with a'), ({'retirement_stream': False}, 'needs a core'),
+        for change, message in (({'proof': None}, r'needs a \[proof\] table'),
+                                ({'retirement_stream': False}, r'needs a \[proof\] table'),
                                 ({'test_tile': None}, 'needs proof.tile or test_tile'),
                                 ({'proof': {'cycles': 9, 'stand_ins': 'absent'}}, 'stand_ins is not a directory')):
             with self.subTest(message=message), mock.patch.object(proof, 'Components') as components:

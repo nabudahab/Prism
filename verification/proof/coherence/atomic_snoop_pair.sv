@@ -8,6 +8,7 @@
 
 // Two allocating caches and the real fabric. In-order drivers issue overlapping
 // accesses to two conflicting lines. The RAM target always completes a beat.
+// Run: make prove source/caches/probed_data/component.toml CASE=pair_cover
 module atomic_snoop_pair #(
     parameter int DATA_BITS = 2
 ) (
@@ -60,7 +61,7 @@ module atomic_snoop_pair #(
         coherence_hart #(.DATA_BITS(DATA_BITS)) driver (
             .clk(clk), .n_rst(n_rst), .choice(choice[i]), .store_data(hart_store_data[i]), .hart(hart)
         );
-        dcache #(.STORE_QUEUE_SIZE(1)) cache (
+        dcache cache (
             .clk(clk), .n_rst(n_rst), .dcache(hart), .cache_bus(bus[i]), .coherence(coherence[i])
         );
         assign bus[i].instruction_read = 0;

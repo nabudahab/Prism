@@ -76,7 +76,7 @@ Keep each assignment in one argument, with no spaces around `=`. For example,
 | `check` | [SoC](glossary.md) or system | — | Validate and prepare build inputs |
 | `lint` | SoC or system | — | Elaborate connected RTL with Verilator |
 | `sim` | Component, SoC or system | — | Run a suite, bench, case, program or boot-service application |
-| `prove` | Core component | — | [Prove a core's instructions](verification.md#prove-a-cores-instructions) for every program within a cycle bound |
+| `prove` | Component with proof checks | — | [Prove instructions](verification.md#prove-a-cores-instructions) or [cache snoop responses](verification.md#prove-data-cache-snoop-responses) within a cycle bound |
 | `benchmark` | SoC | — | Measure C workloads on on-chip RAM |
 | `synth` | SoC or system | `PLATFORM` for a SoC | Netlist, utilization and timing estimate |
 | `route` | SoC or system | `PLATFORM` for a SoC | Place, route and report timing |

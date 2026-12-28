@@ -565,6 +565,20 @@ file set `cache_boundary = false` for a transport without a registered boundary.
 When both caches set it to `true`, the build uses the data cache's
 [registered boundary checks](#fabric-and-synthesis-checks).
 
+A component can declare [formal checks](verification.md#prove-data-cache-snoop-responses)
+for `make prove`.
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `proof.sby` | For component proof tasks | Component-relative SymbiYosys file with named tasks |
+| `proof.soc` | With `proof.sby` | Component-relative SoC manifest that supplies the fixture layout |
+
+The proof runner reads the task names from the SymbiYosys file. In that file,
+use `{generated}` to name generated inputs from the layout's first tile.
+Other paths in `[files]` are relative to the repository root.
+
+These keys describe a cache:
+
 | Key | Required | Meaning |
 | --- | --- | --- |
 | `microarchitecture.COHERENCE_PROTOCOL` | Line-allocating coherent caches | Identifier the fabric supports. Supply a value or define a component default. |

@@ -1,0 +1,9 @@
+extends = "../../../configs/duo.toml"
+name = "cache_coherence_proof"
+boot_service = false
+
+[[tiles]]
+count = 2
+core = "../../../source/core_tiles/base/core.toml"
+instruction_cache = "../../../source/caches/instruction/component.toml"
+data_cache = { component = "../../../source/caches/probed_data/component.toml", settings = { DIDX_W = 1, DWAYS = 1, DLINE_BYTES = 8, STORE_QUEUE_SIZE = 1, COHERENCE_PROTOCOL = "MESI" } }

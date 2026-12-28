@@ -147,7 +147,7 @@ VERBS = {
                  'MAX_CYCLES', 'MAX_INSTRUCTIONS', 'SIMULATOR', 'GUI', 'JOBS', 'OUTPUT', 'ARGS'),
                 'Run the manifest suite, selected benches or programs, or a ROM-loaded application'),
     'prove': Verb(('component',), ('CASE', 'JOBS', 'OUTPUT'),
-                  "Prove a core's instructions for every program within a cycle bound"),
+                  'Run the bounded proof checks declared by a component'),
     'benchmark': Verb(('soc',), ('PROGRAM', 'MAX_CYCLES', 'MAX_INSTRUCTIONS', 'JOBS', 'OUTPUT', 'ARGS',
                                    'PROFILE', 'CACHE_OPT', 'PROFILE_TRACE'),
                       'Measure C workloads'),
