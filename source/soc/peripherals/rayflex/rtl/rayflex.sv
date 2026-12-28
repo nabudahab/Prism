@@ -214,7 +214,8 @@ module rayflex (
 
     // Reserve a full 256-record box mask (16 beats) so reading the next
     // ray can overlap both result production and slow writes.
-    logic [64:0] masks[16]; // bit 64 marks the last beat of a ray
+    logic [63:0] masks[16];
+    logic [3:0] last_mask_beat;
     logic [4:0] head; // oldest queued beat; bit 4 tells full from empty
     logic [4:0] tail; // next free entry
     logic mask_full;
@@ -368,7 +369,7 @@ module rayflex (
         memory.write_data = 64'b0;
         if (batch_write) begin
             memory.address = destination + {25'b0, mask_beat, 3'b000};
-            memory.write_data = masks[head[3:0]][63:0];
+            memory.write_data = masks[head[3:0]];
         end
         else if (batch_read) begin
             memory.address = loading ? load_address : ray_address;
@@ -629,7 +630,10 @@ module rayflex (
     assign batch_write = batch_active && !batch_read && head != tail;
     assign batch_read_done = batch_read && memory.ready;
     assign batch_write_done = batch_write && memory.ready;
-    assign ray_done = batch_write_done && !memory.error && masks[head[3:0]][64];
+    // A beat holds 64 triangle hits or 16 four-box records. Derive the
+    // last beat from the fixed record count for every ray in the batch.
+    assign last_mask_beat = triangle ? {2'b0, final_index[7:6]} : final_index[7:4];
+    assign ray_done = batch_write_done && !memory.error && mask_beat == last_mask_beat;
     assign drained = batch_active && (!enable || batch_read_failed || batch_write_failed) &&
         !batch_read && !next_valid && fetch_index == 0 && !batch_valid && computing == 0 && head == tail;
 
@@ -674,7 +678,7 @@ module rayflex (
     assign mask_full = head[3:0] == tail[3:0] && head[4] != tail[4];
     always_ff @(posedge bus.clk) begin
         if (batch_active && accept && mask_complete && !batch_write_failed) begin
-            masks[tail[3:0]] <= {result_index == final_index, updated_mask};
+            masks[tail[3:0]] <= updated_mask;
         end
         if (batch_read_done && !loading && !memory.error) begin
             next_ray[ray_beat] <= memory.read_data;
