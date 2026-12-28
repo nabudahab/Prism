@@ -67,14 +67,20 @@
             foreach (memory[i]) begin
                 memory[i] = 32'h00000013; // addi x0, x0, 0
             end
-            memory[0] = {12'(-distance), 20'h00193}; // addi x3, x0, -distance
-            memory[1] = 32'hb8001073; // csrrw x0, mcycleh, x0
-            memory[2] = 32'hb0019073; // csrrw x0, mcycle, x3
-            memory[3] = instruction;
+            // CSRRS with rs1=x0 suppresses the write. Use a writable register holding zero.
+            memory[0] = 32'h00000213; // addi x4, x0, 0
+            memory[1] = {12'(-distance), 20'h00193}; // addi x3, x0, -distance
+            memory[2] = 32'hb8001073; // csrrw x0, mcycleh, x0
+            memory[3] = 32'hb0019073; // csrrw x0, mcycle, x3
+            memory[4] = instruction;
             memory[20] = 32'hb8002373; // csrrs x6, mcycleh, x0
             memory[21] = 32'hb00023f3; // csrrs x7, mcycle, x0
             n_rst = 1'b1;
             wait_record(22, entry);
+            assert (records[4].rs1_value == 0)
+            else begin
+                $fatal(1, "Counter set mask in x4: expected zero, got %08x", records[4].rs1_value);
+            end
             count = {records[20].rd_value, entry.rd_value};
             assert (count[63:32] == 32'd1 && count[31:0] < 32'd2000)
             else begin

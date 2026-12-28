@@ -220,6 +220,20 @@
                     records[14].rd_value, records[15].rd_value);
             end
 
+            // With four bits per clock, mie[16] and the unimplemented bit 19 arrive together.
+            start(12'h000, 1'b0);
+            memory[6] = 32'h000101b7; // lui x3, 0x10
+            memory[7] = 32'h30419073; // csrrw x0, mie, x3
+            memory[8] = 32'h000801b7; // lui x3, 0x80
+            memory[9] = 32'h30419273; // csrrw x4, mie, x3
+            memory[10] = 32'h304022f3; // csrrs x5, mie, x0
+            n_rst = 1'b1;
+            wait_record(11, entry);
+            assert (records[9].rd_value == 32'h00010000 && entry.rd_value == 0)
+            else begin
+                $fatal(1, "mie: expected 00010000 then zero, got %08x then %08x", records[9].rd_value, entry.rd_value);
+            end
+
             // The instruction that the interrupt follows writes a CSR in SERV's register file,
             // whose last bits arrive after the instruction ends.
             for (int target = 0; target < 2; target++) begin

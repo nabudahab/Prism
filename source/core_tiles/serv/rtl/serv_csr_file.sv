@@ -143,7 +143,8 @@ module serv_csr_file #(
     logic record_overflow;
     logic [31:2] record_line;
 
-    // CSR bit number index is in read_bits and write_bits in this clock of the pass.
+    // A bit is present when its group reaches slot. Combinational callers use
+    // always_comb so that a change of slot alone reevaluates at and place.
     function automatic logic at(input int index);
         return slot == BEAT_W'(index / W + 2);
     endfunction
@@ -316,8 +317,10 @@ module serv_csr_file #(
         minstret <= {access && instret_selected ? write_bits : minstret[W-1:0], minstret[63:2*W], minstret_sum};
     end
 
-    assign cause_bits = place(0, code[0]) | place(1, code[1]) | place(2, code[2]) | place(3, code[3]) |
-        place(4, code[4]) | place(31, interrupted);
+    always_comb begin : trap_bits
+        cause_bits = place(0, code[0]) | place(1, code[1]) | place(2, code[2]) | place(3, code[3]) |
+            place(4, code[4]) | place(31, interrupted);
+    end
 
     always_ff @(posedge clk) begin : cause_rotation
         if (trap_access || (access && mcause_selected)) begin
@@ -369,10 +372,13 @@ module serv_csr_file #(
         end
     end
 
-    assign mstatus_shift = access && mstatus_selected && (at(3) || at(7));
-    assign mie_shift = access && mie_selected && (at(3) || at(7) || at(11) || at(16));
     assign mip_hold = access && mip_selected && slot inside {[BEAT_W'(2):BEAT_W'(16 / W + 1)]};
-    assign mie_input = at(16) ? write_bits[16 % W] : write_bits[3 % W];
+
+    always_comb begin : machine_shifts
+        mstatus_shift = access && mstatus_selected && (at(3) || at(7));
+        mie_shift = access && mie_selected && (at(3) || at(7) || at(11) || at(16));
+        mie_input = at(16) ? write_bits[16 % W] : write_bits[3 % W];
+    end
 
     always_ff @(posedge clk or negedge n_rst) begin : machine_state
         if (!n_rst) begin
