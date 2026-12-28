@@ -445,7 +445,9 @@ with the SHA-256 of the new file. Review that file's ports, store the new value 
 
 Prism uses the parent Git index's submodule commit and copies the HDL tree
 unmodified to `vendor/<core name>/` in the generated directory. The host
-component `name` supplies that directory name. `vendor.include_dirs` supplies
+component `name` supplies that directory name. Simulation keeps the source order
+in `vendor.files` or `vendor.file_list` so compiler directives take effect in
+the order you specify. `vendor.include_dirs` supplies
 the compiler search paths, including when the upstream file list contains
 `include` directives. Upstream sources cannot depend on Prism macros or headers.
 

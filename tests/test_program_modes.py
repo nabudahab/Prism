@@ -78,6 +78,25 @@ class ProgramModeTests(unittest.TestCase):
         self.assertFalse(any(argument.startswith('-GPROGRAM=') for argument in command))
         self.assertFalse(any('FINISH_ON_WFI' in argument for argument in self.commands[-1]))
 
+    def test_simulation_and_source_listing_keep_compilation_order(self):
+        from scripts.build import layout
+        bench = self.root / 'fixture_tb.sv'
+        bench.touch()
+        # An upstream pair can set and restore default_nettype before the adapter.
+        units = [self.root / name for name in ('z_begin.v', 'a_end.v', 'm_adapter.sv')]
+        selected = SimpleNamespace(files=[self.root / 'params.vh', *units], test_dirs=[])
+        description = run_sv_test.Bench(bench, top=bench.stem)
+        sources, _, _ = run_sv_test.design(selected, description, system_program=False)
+        with self.subTest(consumer='simulation'):
+            self.assertEqual(sources, units)
+
+        output = io.StringIO()
+        with (patch.object(layout, 'Layout', return_value=selected),
+              patch.object(sys, 'argv', ['layout.py', '--format', 'sources']), redirect_stdout(output)):
+            layout.main()
+        with self.subTest(consumer='source list'):
+            self.assertEqual(output.getvalue().strip(), ' '.join(map(str, units)))
+
     def test_helper_selection_combines_declared_sources_and_local_includes(self):
         from scripts.build.objects import simulation_bench
         bench = self.root / 'fixture_tb.sv'
@@ -269,10 +288,12 @@ class ProgramModeTests(unittest.TestCase):
                     self.assertEqual(self.simulate('system_tb', image=True, simulator=simulator,
                                                    parameters=('CASE="coherent_program"',
                                                                f'CHECK_FIXTURE={fixture}')), 0)
-                    definition = '+define+PRISM_SYSTEM_WORKLOAD'
-                    self.assertEqual(definition in self.commands[0], fixture == 0)
+                    definition = 'PRISM_SYSTEM_WORKLOAD'
+                    self.assertEqual('+define+' + definition in self.commands[0], fixture == 0)
                     if simulator == 'xsim':
-                        self.assertEqual(definition in self.commands[1], fixture == 0)
+                        command = self.commands[1]
+                        self.assertNotIn('+define+' + definition, command)
+                        self.assertEqual(('-d', definition) in zip(command, command[1:]), fixture == 0)
 
     def test_xsim_preflight_and_case_parameter_keep_the_selected_program_mode(self):
         self.assertEqual(self.simulate('system_tb', simulator='xsim', parameters=('CASE="probe"',)), 0)

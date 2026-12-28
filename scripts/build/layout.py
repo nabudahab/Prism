@@ -449,7 +449,7 @@ def main():
     elif args.format in ("verilator", "xsim"):
         print(" ".join(layout.verilator_flags() if args.format == "verilator" else layout.xsim_flags()))
     elif args.format == "sources":
-        print(" ".join(str(p) for p in sorted(layout.files) if p.suffix in (".sv", ".v")))
+        print(" ".join(str(p) for p in layout.files if p.suffix in (".sv", ".v")))
     elif args.format == 'software':
         from scripts.build.software import target_description
         print(json.dumps(target_description(layout, march=args.march, abi=args.abi, runtime=args.runtime), indent=2))

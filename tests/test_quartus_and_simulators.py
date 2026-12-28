@@ -51,6 +51,9 @@ class SimulatorBackendTests(unittest.TestCase):
             x_stages, x_model = simulators.build_stages('xsim', **job)
             self.assertIsNone(x_model)
             self.assertEqual([name for name, _ in x_stages], ['preflight', 'compile', 'elaborate', 'simulate'])
+            self.assertIn('+define+FOO=1', x_stages[0][1])
+            command = x_stages[1][1]
+            self.assertIn(('-d', 'FOO=1'), zip(command, command[1:]))
             self.assertIn('-generic_top', x_stages[2][1])
             self.assertIn('-testplusarg', x_stages[3][1])
 

@@ -140,7 +140,7 @@ def build_stages(simulator, *, sources, include_dirs=(), search_dirs=(), defines
         compile_cmd = [
             tool('XVLOG', 'xvlog', environ=environ), '-sv',
             *[arg for directory in all_includes for arg in ('-i', directory)],
-            *[f'+define+{item}' for item in plain_defines],
+            *[arg for item in plain_defines for arg in ('-d', item)],
             *source_paths,
         ]
         elaborate_cmd = [

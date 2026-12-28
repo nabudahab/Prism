@@ -127,7 +127,8 @@ def design(layout, description, *, system_program):
     includes verification/ helpers that directed system cases leave out."""
     bench = description.source
     top = description.top
-    sources = sorted((p for p in layout.files if p.suffix in (".sv", ".v")), key=lambda p: p.name)
+    # An upstream file can restore compiler directives set by an earlier file.
+    sources = [p for p in layout.files if p.suffix in (".sv", ".v")]
     # Add the MMIO model only when the selected bench instantiates it.
     helpers = ([layout.bench("mmio_device_model.sv")]
                if bench_instantiates(bench, "mmio_device_model") else [])
