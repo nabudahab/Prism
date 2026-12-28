@@ -375,11 +375,11 @@ class ProgramRunnerTests(unittest.TestCase):
                                bench_parameters=lambda source: {}, core={'retirement_stream': streams},
                                memory={'ram_base': 0}, boot_service={'name': 'loader'})
 
-    def run_program(self, bench, record, harts, spike_dump=True, records=True, **mocks):
+    def run_program(self, bench, record, harts, spike_dump=True, records=True, image='00000000\n', **mocks):
         case = bench_cases.load_cases([record], bench)[0]
         work = self.output / 'inputs' / case['programs'][0]['name']
         work.mkdir(parents=True, exist_ok=True)
-        (work / 'image.hex').write_text('00000000\n')
+        (work / 'image.hex').write_text(image)
         (work / 'rtl.hex').write_text('0\n')
         if spike_dump:
             (work / 'spike.hex').write_text('0\n')
@@ -498,6 +498,16 @@ class ProgramRunnerTests(unittest.TestCase):
         self.assertEqual(parameters['BOOT_ROM_INIT_FILE'], f'"{self.output / "boot/boot_rom.mem"}"')
         self.assertEqual(self.mocked.streams.call_args.kwargs['harts'], 2)
 
+    def test_spike_gets_the_filled_ram_after_the_application_payload(self):
+        record = self.application_record()
+        record['programs'][0]['fill_word'] = 0x12345678
+        for harts in (1, 2):
+            with self.subTest(harts=harts):
+                self.run_program(self.system, record, harts=harts, image='00000000\n12345678\n')
+                path = self.mocked.reference.call_args.kwargs.get('ram_image')
+                self.assertIsNotNone(path)
+                self.assertEqual(path.read_bytes(), bytes(4) + bytes.fromhex('78563412'))
+
     def test_an_application_compares_only_where_every_tile_streams_and_a_boot_service_runs(self):
         case = bench_cases.load_cases([self.application_record()], self.system)[0]
         self.assertIsNotNone(bench_cases.reference_program(case, self.layout(2, streams=True)))
@@ -566,6 +576,34 @@ class ProgramMetadataTests(unittest.TestCase):
         self.assertEqual(arguments, [])
         self.assertEqual(image, self.output / 'inputs/app/image.hex')
         self.assertIs(prepare_program.call_args.kwargs['layout'], self.layout)
+
+    def test_only_one_input_can_drive_a_spike_comparison(self):
+        app = {'name': 'first', 'kind': 'application', 'reference': True,
+               'source': str(ROOT / 'benchmarks/parallel.c')}
+        case = {'name': 'conflict', 'image': '{first.image}', 'programs': [app, dict(app, name='second')]}
+        with self.assertRaisesRegex(ValueError, 'conflict.*one.*reference'):
+            bench_cases.load_cases([case], self.bench)
+
+    def test_reference_and_rtl_must_start_with_the_same_image(self):
+        def build(kind, directory, source, **options):
+            value = 1 if directory.name == 'first' else 2
+            (directory / 'program.bin').write_bytes(value.to_bytes(4, 'little'))
+
+        self.layout.boot_service = Path('service.toml')
+        self.layout.core = {'retirement_stream': True}
+        self.layout.external_memory = False
+        app = {'name': 'first', 'kind': 'application', 'reference': True,
+               'source': str(ROOT / 'benchmarks/parallel.c')}
+        other = dict(app, name='second', reference=False)
+        record = {'name': 'pair', 'image': '{second.image}', 'programs': [app, other]}
+        case = bench_cases.load_cases([record], self.bench)[0]
+        with patch('scripts.firmware.build', side_effect=build):
+            with self.assertRaisesRegex(ValueError, 'pair.*image.*first'):
+                bench_cases.prepare(self.bench, case, self.layout, self.output)
+            for path in ('{first.image}', '{output}/inputs/first/image.hex'):
+                with self.subTest(path=path):
+                    _, _, image = bench_cases.prepare(self.bench, dict(case, image=path), self.layout, self.output)
+                    self.assertEqual(image, self.output / 'inputs/first/image.hex')
 
     def test_invalid_reference_and_fill_metadata_fail_before_builds(self):
         source = str(ROOT / 'benchmarks/binary_search.c')

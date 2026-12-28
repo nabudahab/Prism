@@ -1008,7 +1008,7 @@ map's `irq` region.
 | `defines` | No | Compiler definitions for raw images, RAM assembly, file-source applications and uploads, and program-case RAM inputs; a directory build takes them in `build` |
 | `symbols` | No | ELF symbol names exported to input placeholders |
 | `fill_word` | No | Unsigned 32-bit fill for application RAM after the payload; defaults to zero |
-| `reference` | No | Compare a program case's RAM input, or a C `application` that the case passes as `image`, with Spike. Defaults to true for a program case's RAM input; other inputs reject `true`. |
+| `reference` | No | Compare a program case's RAM input or a C `application` with Spike. Defaults to true for a program case's RAM input. At most one input per case can use `true`. |
 | `clock_hz`, `peripheral_hz` | No | Boot service clocks; each defaults to 100000000 |
 | `baud`, `timeout_ms` | No | Boot service timing; defaults to 115200 and 1000 |
 | `build`, `elf` | For directory | Build argument array and resulting ELF path, relative to the directory |
@@ -1019,6 +1019,10 @@ at the RAM base, and supplies `--image`. `image` assembles a raw region image.
 RAM words and upload bytes; the bench performs restart or serial transmission.
 `loader` builds the boot service. Use `parameter` or `image` to connect an
 application or boot service input to the bench.
+
+For a Spike comparison, the bench and Spike must start from the same RAM
+image. For a C application named `app`, set `image = "{app.image}"`.
+The comparison includes `fill_word` in RAM after the application payload.
 
 Parameters, plusargs, `image`, compiler definitions and directory build arguments
 accept `{root}`, `{soc}`, `{output}` and generated memory values such as `{ram_base}`.

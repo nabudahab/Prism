@@ -289,9 +289,10 @@ def reference_adapter(spike_root, spike_lib):
 
 
 def reference_command(work, max_instructions=10000, isa=None, trace='{trace}', *,
-                      layout=None, harts=None, rtl_input=False, boot=None):
+                      layout=None, harts=None, rtl_input=False, boot=None, ram_image=None):
     """Write the final-RAM mask and return the spike_reference argv.
 
+    ram_image supplies the full initial RAM contents for a nonzero fill.
     Arguments: image, trace path ('{trace}' is filled in by stream_compare), RAM
     dump, instruction limit, RAM bytes, ISA (or comma-separated per-hart ISAs
     on heterogeneous tile arrays), entry address (ELF e_entry, or RAM base when
@@ -321,7 +322,7 @@ def reference_command(work, max_instructions=10000, isa=None, trace='{trace}', *
     spike_lib = Path(os.environ["SPIKE_LIB"]).resolve()
     reference = reference_adapter(spike_root, spike_lib)
     # The positional 1 enables terminal WFI with interrupts masked.
-    command = [reference, work / "program.bin", trace, work / "spike.hex", max_instructions,
+    command = [reference, ram_image or work / "program.bin", trace, work / "spike.hex", max_instructions,
                ram_bytes, isa, entry, 1, harts]
     if rtl_input:
         command.append('--rtl-stdin')

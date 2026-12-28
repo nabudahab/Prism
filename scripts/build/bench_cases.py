@@ -428,6 +428,8 @@ def _load_case(case, bench, label):
             raise ValueError(f'{label}: elf must be a path string')
         programs.append(program)
     case['programs'] = programs
+    if sum(program.get('reference', False) for program in programs) > 1:
+        raise ValueError(f'{label}: only one input can set reference = true')
     compared = reference_program(case) is not None
     if 'max_instructions' in case and not compared:
         raise ValueError(f'{label}: max_instructions limits a Spike-compared program')
@@ -733,6 +735,13 @@ def prepare(bench, case, layout, output):
         runtime_image = Path(_substitute(case['image'], substitutions))
         if not runtime_image.is_absolute():
             runtime_image = bench.manifest.parent / runtime_image
+        reference = reference_program(case, layout)
+        if reference is not None:
+            expected = substitutions[reference['name'] + '.image']
+            if runtime_image.resolve() != expected.resolve() and (
+                    not runtime_image.is_file() or runtime_image.read_bytes() != expected.read_bytes()):
+                raise ValueError(f'{bench.manifest}: case {case["name"]}: image {runtime_image} differs '
+                                 f'from the Spike input {reference["name"]} at {expected}')
     return parameters, plusargs, runtime_image
 
 
@@ -886,13 +895,20 @@ def run_program(bench, case, layout, output, *, max_cycles=None, action=None):
             errors.append(mismatch[0].strip() if mismatch else str(error))
     else:
         model = None
-        if harts > 1:
+        ram_image = None
+        if harts > 1 or program.get('fill_word'):
             initial = b''.join(int(word, 16).to_bytes(4, 'little')
                                for word in (work / 'image.hex').read_text().split())
-            model = MemoryModel(initial, layout.memory['ram_base'], harts)
+            if harts > 1:
+                model = MemoryModel(initial, layout.memory['ram_base'], harts)
+            if program.get('fill_word'):
+                # Spike zeroes RAM beyond its input. Keep the upload payload
+                # separate from the filled memory used by the simulator.
+                ram_image = work / 'spike-ram.bin'
+                ram_image.write_bytes(initial)
         command += ['+TRACE={trace}', f'+DUMP={work / "rtl.hex"}']
         reference = program_io.reference_command(work, instructions, layout=layout, harts=harts, rtl_input=True,
-                                                 boot=boot)
+                                                 boot=boot, ram_image=ram_image)
         _record(action, command, work)
         try:
             compare_streams(command, reference, work, timeout=timeout, max_instructions=instructions,

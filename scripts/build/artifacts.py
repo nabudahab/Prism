@@ -951,7 +951,7 @@ def tool_identity():
 def finish_case(work, *, passed, keep=16):
     """Discard successful trace/dump artifacts and retain the most recent case directories."""
     if passed:
-        for pattern in ('*.hex', 'spike.mask', '*.csv', '*.mem', '*.o'):
+        for pattern in ('*.hex', 'spike.mask', 'spike-ram.bin', '*.csv', '*.mem', '*.o'):
             for p in work.glob(pattern):
                 p.unlink()
     os.utime(work, None)
@@ -965,6 +965,6 @@ def finish_case(work, *, passed, keep=16):
 
 def reset_case(work):
     """Invalidate saved comparison and metric outputs before a new attempt."""
-    for name in ('rtl.csv', 'rtl.hex', 'spike.csv', 'spike.hex', 'spike.mask', 'caches.csv',
+    for name in ('rtl.csv', 'rtl.hex', 'spike.csv', 'spike.hex', 'spike.mask', 'spike-ram.bin', 'caches.csv',
                  'comparison.txt', 'stream.json', 'failure.json', 'metrics.json', 'sample.hex'):
         (work / name).unlink(missing_ok=True)

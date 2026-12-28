@@ -294,6 +294,11 @@ class ProgramInputTests(unittest.TestCase):
                     patch.object(program_io, 'execute'):
                 command = program_io.reference_command(work, isa='rv32ia', layout=layout, rtl_input=True,
                                                        boot=work)
+                filled = program_io.reference_command(work, isa='rv32ia', layout=layout, rtl_input=True,
+                                                      boot=work, ram_image=work / 'filled.bin')
+            self.assertEqual(command[1], work / 'program.bin')
+            self.assertEqual(filled[1], work / 'filled.bin')
+            self.assertEqual(filled[2:], command[2:])
             self.assertEqual(command[7:], [
                 0x80000000, 1, 2, '--rtl-stdin', f'--rom={work / "rom.bin"}:65536:256', '--reset-pc=65536',
                 f'--software-interrupt={0x40002020}:{0x40002024}'])

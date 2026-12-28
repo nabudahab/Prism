@@ -336,9 +336,11 @@ class StreamTests(unittest.TestCase):
         (work / 'stream.json').write_text('{"passed":true,"memory_checked":true}')
         (work / 'metrics.json').write_text('{"retired_instructions":1}')
         (work / 'program.bin').write_bytes(b'program')
+        (work / 'spike-ram.bin').write_bytes(b'filled')
         reset_case(work)
         self.assertFalse((work / 'stream.json').exists())
         self.assertFalse((work / 'metrics.json').exists())
+        self.assertFalse((work / 'spike-ram.bin').exists())
         self.assertTrue((work / 'program.bin').exists())
 
     def test_compiler_environment_invalidates_cached_identity(self):
