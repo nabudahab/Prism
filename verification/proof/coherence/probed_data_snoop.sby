@@ -1,14 +1,20 @@
 # From the repository root, generate the RAM map first.
 # make check configs/duo.toml OUTPUT=build/coherence-proof-inputs
 [tasks]
-bmc
-cover
+bmc single
+cover single
+pair_bmc pair
+pair_cover pair
 
 [options]
 bmc: mode bmc
 bmc: depth 15
 cover: mode cover
 cover: depth 28
+pair_bmc: mode bmc
+pair_bmc: depth 16
+pair_cover: mode cover
+pair_cover: depth 28
 timeout 180
 vcd_sim on
 
@@ -17,8 +23,10 @@ smtbmc bitwuzla
 
 [script]
 plugin -i slang
-read_slang --single-unit --allow-use-before-declare -D SYNTHESIS --top probed_data_snoop dcache.sv dcache_word_bank.sv store_queue.sv cache_replacement.sv lut_ram.sv block_ram.sv coherence_hart.sv probed_data_snoop.sv
-prep -top probed_data_snoop
+single: read_slang --single-unit --allow-use-before-declare -D SYNTHESIS --top probed_data_snoop dcache.sv dcache_word_bank.sv store_queue.sv cache_replacement.sv lut_ram.sv block_ram.sv coherence_hart.sv probed_data_snoop.sv
+single: prep -top probed_data_snoop
+pair: read_slang --single-unit --allow-use-before-declare -D SYNTHESIS --top atomic_snoop_pair dcache.sv dcache_word_bank.sv store_queue.sv cache_replacement.sv lut_ram.sv block_ram.sv coherence_hart.sv atomic_snoop_bus.sv atomic_snoop_pair.sv
+pair: prep -top atomic_snoop_pair
 
 [files]
 build/coherence-proof-inputs/tile-array/generated/memory_layout.vh
@@ -30,6 +38,8 @@ source/contracts/packages/core_memory_pkg.vh
 source/contracts/packages/memory_bus_pkg.vh
 source/contracts/packages/riscv_pkg.vh
 source/soc/packages/memory_map_pkg.vh
+pair: source/soc/interfaces/memory_port_if.vh
+pair: source/soc/interfaces/mmio_if.vh
 source/caches/common/rtl/coherent_dcache_types.vh
 source/caches/common/rtl/dcache_types.vh
 source/caches/probed_data/rtl/dcache_uarch_pkg.vh
@@ -43,7 +53,11 @@ source/caches/store_queue/rtl/store_queue.sv
 source/memory_primitives/block_ram/rtl/block_ram.sv
 source/memory_primitives/lut_ram/rtl/lut_ram.sv
 verification/proof/coherence/coherence_hart.sv
-verification/proof/coherence/probed_data_snoop.sv
+single: verification/proof/coherence/probed_data_snoop.sv
+pair: source/memory_fabrics/atomic_snoop/rtl/atomic_snoop_bus.sv
+pair: source/memory_fabrics/atomic_snoop/rtl/atomic_snoop_uarch_pkg.vh
+pair: source/memory_fabrics/atomic_snoop/rtl/fabric_config.vh
+pair: verification/proof/coherence/atomic_snoop_pair.sv
 
 [file coherence_config.vh]
 `define PRISM_COHERENCE_LINE_BYTES 8
