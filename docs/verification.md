@@ -385,6 +385,9 @@ make gls configs/base.toml NETLIST=routed PLATFORM=nexys_video
 Expect a `PASS` or `SKIP` line for each case of the simulation suite, then `Gate-level summary:` with the passed, failed and skipped counts.
 A case without a netlist view prints `SKIP` with the reason; [gate-level benches](test-catalog.md#gate-level-benches) lists the views.
 A heterogeneous tile array whose shared ISA excludes every suite RAM case skips all suite cases; pass `BOUNDARY=soc` or a C `PROGRAM` for an explicit SoC netlist comparison.
+With `BOUNDARY=soc`, the default program sends two bytes through the UART selected by the
+[`uart` bench role](manifests.md#bench). If that role is unbound, it uses the boot service's UART.
+For a SoC without either, select a RAM program with `PROGRAM`.
 Add `BENCH` to run one bench's cases, or `PROGRAM` for your own source: C selects `system_tb` and assembly the tile bench, and `BENCH=datapath_tb` selects the core bench. An explicit `BOUNDARY`, `BENCH`, `CASE` or `PROGRAM` that skips every selected case fails.
 `CYCLES` fixes the comparison window and `MAX_CYCLES` changes the timeout.
 

@@ -127,11 +127,15 @@ class SocCompositionTests(unittest.TestCase):
         self.assertIn(f"#define BENCH_BOOT_UART_BASE 0x{destination['base']:08x}u", header)
         if shutil.which(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'):
             from scripts.firmware import build
+            from scripts.gate_level import DEFAULT_PROGRAMS
+            from verification.program_io import prepare_program
+
             outcome = build('loader', self.root / 'loader', clock_hz=25_000_000,
                             peripheral_hz=50_000_000, selected_layout=selected)
             self.assertIn(f"-DPRISM_BOOT_UART_BASE=0x{destination['base']:08x}", outcome['command'])
             build('app', self.root / 'upload', ROOT / 'verification/uart_loader_app.c', selected_layout=selected)
             build('app', self.root / 'restart', ROOT / 'testbench/system/restart.c', selected_layout=selected)
+            prepare_program(DEFAULT_PROGRAMS['soc'], self.root / 'gate', layout=selected)
 
     def test_analysis_clock_respects_every_device_limit(self):
         self.assertEqual(self.select(self.original).peripheral_hz, 100_000_000)

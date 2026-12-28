@@ -15,7 +15,14 @@ static uint32_t values[WORDS];
 
 static volatile uint32_t *uart(uint32_t offset)
 {
+    // Register accesses also work when the boot UART has no bench pin bindings.
+#if defined(BENCH_UART_ADDRESS)
     return (volatile uint32_t *)(BENCH_UART_ADDRESS + offset);
+#elif defined(BENCH_BOOT_UART_BASE)
+    return (volatile uint32_t *)(BENCH_BOOT_UART_BASE + offset);
+#else
+#error "The default SoC gate-level program needs the uart bench role or a boot UART. Select a RAM test with PROGRAM."
+#endif
 }
 
 void benchmark_main(void)
