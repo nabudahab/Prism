@@ -598,7 +598,7 @@ def soc_targets(layout, *, context='', description=None):
                    for name in components.records[manifest].get('unit_tests', []) if name not in tile_tests]
     for manifest, name in standalone:
         target = standalone_target(manifest, name, components, description=description)
-        yield replace(target, context=context)
+        yield replace(target, context=', '.join(filter(None, (context, str(manifest)))))
     yield from integration_targets(layout, context=context, description=description)
 
 

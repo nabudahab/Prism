@@ -89,6 +89,8 @@ make sim configs/duo.toml BENCH=ram_tb
 ```
 
 Expect one `PASS ram_tb` line for each case in the bench's [case table](#change-a-case). `BENCH` also takes a bench's `.sv` path or a bench description.
+When several component manifests in your SoC share a standalone bench, `BENCH` runs it once per manifest.
+Prism prints the component manifest before each run and includes the SoC manifest when you select the bench through your system manifest.
 
 `CASE` runs one case by name:
 

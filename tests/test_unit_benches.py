@@ -438,6 +438,32 @@ class StandaloneCoreBenchTests(unittest.TestCase):
         self.assertEqual(run.call_args.args[:2], (self.core, 'fixture_adapter_tb'))
         self.assertEqual(run.call_args.kwargs['entrypoint'], 'adapter')
 
+    def test_standalone_bench_identifies_each_configured_copy(self):
+        array = self.root / 'array.toml'
+        block = (f'[[tiles]]\ncore = "{self.core}"\n'
+                 f'instruction_cache = "{fixture_tile("coherent_pair", "instruction_cache")}"\n'
+                 f'data_cache = "{fixture_tile("coherent_pair", "data_cache")}"\n')
+        array.write_text(f'extends = "{fixture_path("coherent_pair")}"\n'
+                         f'{block}isa = "rv32i_zicsr_zifencei"\n{block}')
+        with patch('scripts.build.tiles.ROOT', self.root):
+            layout = Layout(array, build_root=self.root / 'array')
+        copies = [tile.core_path for tile in layout.tiles]
+        self.assertEqual(len(set(copies)), 2)
+        for context in ('', str(array)):
+            with self.subTest(context=context):
+                targets = component_tests.soc_targets(layout, context=context)
+                target = bench_cases.find_target(targets, Path('fixture_adapter_tb'), None)
+                with patch.object(component_tests, 'missing', return_value=[]), \
+                        patch.object(component_tests, '_run_bench') as run, \
+                        contextlib.redirect_stdout(io.StringIO()) as output:
+                    target.run(self.root / 'output', None, {'SIMULATOR': 'verilator'})
+                selected = [call.args[0] for call in run.call_args_list]
+                self.assertCountEqual(selected, copies)
+                for manifest, line in zip(selected, output.getvalue().splitlines(), strict=True):
+                    self.assertIn(str(manifest), line)
+                    if context:
+                        self.assertIn(context, line)
+
     def test_inventory_counts_the_bench_without_listing_it_in_the_tile(self):
         self.assertNotIn('fixture_adapter_tb', test_inventory.tile_benches(self.layout))
         self.assertIn(self.root / 'fixture_adapter_tb.sv', test_inventory.reachable_benches(self.layout))
