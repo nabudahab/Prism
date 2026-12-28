@@ -65,6 +65,19 @@ class SystemUARTBridgeTests(unittest.TestCase):
         transmit = IO('serial_tx', 'output', clock='control_cpu')
         self.reject(replace(self.spec, io=(self.spec.io[0], transmit)), 'IO clock mismatch')
 
+    def test_bridge_protocol_fields_require_integers_before_building_the_loader(self):
+        bridge = self.spec.uart_bridges[0]
+        component = Path(bridge.component)
+        protocol = tomllib.loads(component.read_text())['protocol']
+        variant = self.output / 'bridge.toml'
+        spec = replace(self.spec, uart_bridges=(replace(bridge, component=str(variant)),))
+        variants = [(key, float(number)) for key, number in protocol.items()]
+        for field, value in [*variants, ('version', True)]:
+            with self.subTest(field=field, value=value):
+                variant.write_text(f'extends = {json.dumps(str(component))}\n[protocol]\n'
+                                   f'{field} = {json.dumps(value)}\n')
+                self.reject(spec, rf'protocol\.{field} must be an integer')
+
     def test_io_and_name_ownership_are_checked(self):
         bridge = self.spec.uart_bridges[0]
         for candidate, message in (

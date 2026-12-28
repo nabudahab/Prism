@@ -879,8 +879,8 @@ The `generate_ip` script runs in the board project before RTL synthesis;
 | Bridge `interfaces.reset` | No | Descriptive restart interface ID |
 | Bridge `entrypoints.bridge` | Yes | Sources and top matching the bridge transport ports |
 | Bridge `peripheral_clock.min_hz`, `.max_hz` | For a fixed RTL rate | Clock limits for the bridge's divider and baud |
-| Bridge `protocol.version`, `.baud` | Yes | 1 and 115200 |
-| Bridge `protocol.max_targets`, `.max_payload` | Yes | 32 and 64 |
+| Bridge `protocol.version`, `.baud` | Yes | Integers 1 and 115200 |
+| Bridge `protocol.max_targets`, `.max_payload` | Yes | Integers 32 and 64 |
 
 Runtime sources and headers have unique basenames other than `ram_start.S`,
 `linker.ld`, `riscv.h`, `unchecked.h`, `prism_memory_map.h`,

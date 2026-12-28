@@ -50,6 +50,9 @@ def validate(layout):
         # The component supplies the RTL defaults for this protocol.
         if protocol != {'version': 1, 'baud': BOOT_SERVICE_BAUD, 'max_targets': 32, 'max_payload': 64}:
             raise ValueError(f'{bridge.name}: unsupported UART bridge protocol shape')
+        for field, value in protocol.items():
+            if type(value) is not int:
+                raise ValueError(f'{path}: protocol.{field} must be an integer')
         if not bridge.targets or len(bridge.targets) > protocol['max_targets'] or len(set(bridge.targets)) != len(bridge.targets):
             raise ValueError(f'{bridge.name}: UART bridge requires 1..32 unique targets')
         for name in bridge.targets:
