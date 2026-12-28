@@ -124,14 +124,21 @@ class SystemTestRunnerTests(unittest.TestCase):
         action = SimpleNamespace(record={'commands': []})
 
         def execute(command, log, **options):
-            log.write_text('BYPASS=1 PASS_COUNT=0\n')
+            log.write_text(transcript)
 
         with patch.dict(os.environ, PRISM_VERIFY_ROOT=str(self.root / 'store')), \
                 patch.object(system_tests, 'SystemLayout', return_value=selected), \
                 patch.object(system_tests, 'bindings', return_value=self.root / 'bindings.svh'), \
+                patch.object(system_tests, 'application_images', return_value=[]), \
                 patch.object(artifacts, 'compile_model'), patch.object(artifacts, 'execute', side_effect=execute), \
-                self.assertRaisesRegex(RuntimeError, 'missing PASS'):
-            system_tests.run_cases(spec, layouts, board, ['reset'], self.root / 'output', action)
+                redirect_stdout(io.StringIO()):
+            for transcript in ('BYPASS=1 PASS_COUNT=0\n', 'PASS boot services: one host payload\n',
+                               'PASS prism_system_tb CASE=uart\n', 'PASS prism_system_tb CASE=bridge_extra\n'):
+                with self.subTest(transcript=transcript), self.assertRaisesRegex(RuntimeError, 'missing PASS'):
+                    system_tests.run_cases(spec, layouts, board, ['bridge'], self.root / 'output', action)
+            transcript = 'PASS boot services: one host payload\nPASS prism_system_tb CASE=bridge\n'
+            system_tests.run_cases(spec, layouts, board, ['bridge'], self.root / 'output', action)
+            self.assertEqual(action.record['cases'], ['bridge'])
 
     def test_platform_runner_accepts_named_trials_from_its_arguments(self):
         from scripts import run_board_bench

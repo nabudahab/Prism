@@ -294,8 +294,8 @@ def run_cases(spec, layouts, board, applicable, output, action, *, suite=False):
             action.record['commands'].append({'argv': simulation, 'cwd': str(directory)})
             artifacts.execute(simulation, directory / 'simulate.log', cwd=directory, timeout=900)
             text = (directory / 'simulate.log').read_text()
-            if not simulators.pass_seen(text):
-                raise RuntimeError(f'prism_system_tb CASE={case}: missing PASS; see {directory / "simulate.log"}')
+            if not simulators.pass_seen(text, f'{TOP} CASE={case}'):
+                raise RuntimeError(f'{TOP} CASE={case}: missing PASS for this case, see {directory / "simulate.log"}')
             print(text, end='', flush=True)
     action.record['cases'] = applicable
 

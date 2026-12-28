@@ -283,6 +283,7 @@ WFI. The SoC's halt covers a hart without retirement records.
 runs each `prism_system_tb` case that matches the system. Each SoC's own checks
 come from `make sim` on its SoC manifest.
 A system that matches none, such as `configs/system.toml`, runs `reset`.
+A case finishes with `PASS prism_system_tb CASE=<case>` after all of its checks pass.
 
 | Case | Checks | Tracked system manifest |
 | --- | --- | --- |
