@@ -325,10 +325,13 @@ def check_target_baud(requested, baud, path):
 
 
 def _target_image(path, target):
+    """Return the validated bytes and the RAM allocation used to link them."""
     from scripts.software_target import target_hart_count
     ram = target['memory_map']['storage']['ram']
-    reserved = target['runtime']['stack_bytes'] * target_hart_count(target)
-    return load_image(path, ram['base'], ram['bytes'] - reserved)
+    harts = target_hart_count(target)
+    stack = target['runtime']['stack_bytes']
+    image = load_image(path, ram['base'], ram['bytes'] - harts * stack)
+    return image, (ram['base'], ram['bytes'], harts, stack)
 
 
 def _run_bridge(args):
@@ -337,11 +340,17 @@ def _run_bridge(args):
     check_target_baud(args.baud, selected['baud'], args.target)
     image = None
     if not args.restart:
+        allocation = None
         for name, target in selected['selected'].items():
-            candidate = _target_image(args.image, target)
+            candidate, layout = _target_image(args.image, target)
+            # The image header records only the bottom of the combined stacks.
+            if allocation is not None and layout != allocation:
+                raise ValueError(f'{name}: a common image requires the same RAM range, hart count '
+                                 'and stack bytes per hart. Upload to each instance separately')
             if image is not None and candidate != image:
                 raise ValueError(f'{name}: selected targets do not accept the same image bytes')
             image = candidate
+            allocation = layout
     names = ', '.join(selected['selected'])
     with contextlib.closing(SerialPort(args.port, selected['baud'])) as port:
         session = BridgeSession(port, selected['names'], args.timeout)
@@ -401,7 +410,7 @@ def main():
             target = upload_target(a.target)
             check_target_baud(a.baud, target['loader']['baud'], a.target)
             a.baud = target['loader']['baud']
-        image = _target_image(a.image, target)
+        image, _ = _target_image(a.image, target)
         print("Press the board's reset button before upload to enter the boot service. FPGA configuration is unchanged.", flush=True)
         with contextlib.closing(SerialPort(a.port, a.baud)) as port:
             upload(port, image, a.timeout, baud=a.baud)

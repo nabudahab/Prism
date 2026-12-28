@@ -17,7 +17,7 @@ from scripts.build import simulators
 from scripts.build import vendor
 from scripts.build.component_tests import missing
 from scripts.build.layout import Layout
-from scripts.build.software import service_uart
+from scripts.build.software import runtime_profile, service_uart
 from scripts.build.system import SystemLayout, load_system, ram_debug_width
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -54,6 +54,17 @@ def uart_ports(layout):
     return ports.get('rx'), ports.get('tx')
 
 
+def broadcast_layout(layout):
+    """Return the memory and console settings embedded in the shared restart image."""
+    bank = service_uart(layout)
+    if bank is None or not all(uart_ports(layout)):
+        return None
+    runtime = layout.boot_service.parent / layout.boot_service_config['runtime']
+    stack = runtime_profile(layout, runtime)['stack_bytes']
+    storage = tuple(layout.memory[key] for key in ('rom_base', 'rom_bytes', 'ram_base', 'ram_bytes'))
+    return storage, layout.software_target['hart_count'], stack, bank['base']
+
+
 def cases(spec, layouts, board):
     """Select fixture cases from installed contracts and explicit logical routes."""
     connected = {(route.soc, route.port): route.resource for route in spec.routes}
@@ -73,16 +84,9 @@ def cases(spec, layouts, board):
     if len(spec.socs) == 2 and all(frequencies[soc.peripheral_clock] == 100 for soc in spec.socs):
         if len(spec.uart_bridges) == 1 and set(spec.uart_bridges[0].targets) == set(layouts):
             first = layouts[spec.uart_bridges[0].targets[0]]
-            storage = ('rom_base', 'rom_bytes', 'ram_base', 'ram_bytes')
-            # Both members execute the same image, including its UART address
-            # and per-hart stack reservations.
-            banks = [service_uart(layout) for layout in layouts.values()]
-            common_uart = all(banks) and len({bank['base'] for bank in banks}) == 1
-            compatible = common_uart and all(
-                all(layout.memory[key] == first.memory[key] for key in storage)
-                and layout.software_target['hart_count'] == first.software_target['hart_count']
-                and first.extensions & ~layout.extensions == 0
-                and all(uart_ports(layout)) for layout in layouts.values())
+            images = {broadcast_layout(layout) for layout in layouts.values()}
+            compatible = len(images) == 1 and None not in images and all(
+                first.extensions & ~layout.extensions == 0 for layout in layouts.values())
             march = first.software_target['compiler']['march']
             if compatible and 'zicsr' in isa.implied_extensions(isa.parse(march)):
                 result.append('bridge')

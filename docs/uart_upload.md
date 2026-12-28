@@ -85,9 +85,11 @@ pass its checks. Use application output or GPIO activity to confirm execution.
 Use [Add a second SoC](configuration.md#8-add-a-second-soc) to connect two instances
 through one UART bridge. The supplied bridge runs at 100 MHz and uses 868 peripheral
 cycles per UART bit (100 MHz / 115200 baud). Keep each application's UART divider
-at 868 when using that bridge. A common image needs the same hart count and RAM
-size in every member. When both instances use `configs/duo.toml`, the `local/blink`
-application already fits both.
+at 868 when using that bridge. A common image needs the same RAM range, hart
+count and [stack size per hart](firmware.md#multi-hart-applications) in every
+member. If they differ, upload each application separately with `INSTANCE`.
+When both instances use `configs/duo.toml`, the `local/blink` application already
+fits both.
 
 If the second instance uses the Singlecycle comparison SoC, create a separate
 application from `local/singlecycle.toml`, so that its RV32I instructions run on

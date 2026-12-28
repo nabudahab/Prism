@@ -215,6 +215,22 @@ class SystemTestRunnerTests(unittest.TestCase):
         self.assertEqual([layout.software_target['hart_count'] for layout in layouts.values()], [1, 2])
         self.assertEqual(system_tests.cases(spec, layouts, board), ['reset'])
 
+    def test_bridge_broadcast_uses_each_boot_services_stack_size(self):
+        _, spec, board, _ = load_system(fixture_path("bridged_pair"))
+        shutil.copytree(ROOT / 'boot', self.root / 'boot')
+        (self.root / 'firmware').symlink_to(ROOT / 'firmware', target_is_directory=True)
+        runtime = self.root / 'boot/runtime.toml'
+        profile = runtime.read_text()
+        size = tomllib.loads(profile)['stack_bytes']
+        anchor = f'stack_bytes = {size}'
+        self.assertEqual(profile.count(anchor), 1)
+        runtime.write_text(profile.replace(anchor, f'stack_bytes = {2 * size}'))
+        config = self.root / 'larger-stack.toml'
+        config.write_text(f'extends = "{spec.socs[0].config}"\nboot_service = "boot/service.toml"\n')
+        spec = replace(spec, socs=(spec.socs[0], replace(spec.socs[1], config=config)))
+        layouts = self.layouts(spec)
+        self.assertEqual(system_tests.cases(spec, layouts, board), ['reset'])
+
     def test_bindings_contain_only_the_manifest_port_connections(self):
         _, spec, _, _ = load_system(self.one_soc_system())
         layouts = self.layouts(spec)

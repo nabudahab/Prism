@@ -407,6 +407,39 @@ class DescriptorAndCliTests(unittest.TestCase):
         self.assertEqual(result.exception.code, 1)
         serial.assert_not_called()
 
+    def test_equal_image_limits_do_not_make_different_stack_layouts_interchangeable(self):
+        from scripts.build import system_boot
+        command = ['uart_upload', '--port', 'unused', '--target', str(self.group)]
+        left = self.targets['left']
+        size = left['memory_map']['storage']['ram']['bytes']
+        stack = left['runtime']['stack_bytes']
+        # Each target leaves the same number of bytes below its stacks.
+        for harts, ram_bytes, stack_bytes in ((2, size, stack // 2), (1, size + stack, 2 * stack)):
+            with self.subTest(harts=harts, ram_bytes=ram_bytes):
+                target = self.reader(self.paths['right'])
+                target['memory_map']['hart_count'] = harts
+                target['memory_map']['storage']['ram']['bytes'] = ram_bytes
+                target['runtime']['stack_bytes'] = stack_bytes
+                self.paths['right'].write_text(json.dumps(target))
+                peer = BridgePeer()
+                errors = io.StringIO()
+                with patch.object(system_boot, 'upload_target', side_effect=self.reader), \
+                     patch.object(uart_upload, 'SerialPort', return_value=peer) as serial, \
+                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
+                    upload = command + ['--image', str(self.image)]
+                    with patch('sys.argv', upload), self.assertRaises(SystemExit) as result:
+                        uart_upload.main()
+                    self.assertEqual(result.exception.code, 1)
+                    self.assertIn('hart count', errors.getvalue())
+                    serial.assert_not_called()
+                    for name in self.paths:
+                        with patch('sys.argv', upload + ['--instances', name]):
+                            uart_upload.main()
+                    with patch('sys.argv', command + ['--restart']):
+                        uart_upload.main()
+                self.assertEqual(peer.commands[-1].opcode, RESTART)
+                self.assertEqual(peer.commands[-1].mask, 3)
+
     def test_malformed_metadata_is_rejected_before_port_open(self):
         from scripts.build import system_boot
         for mutation in ('index', 'targets', 'version', 'max_payload', 'baud', 'width', 'endpoint'):

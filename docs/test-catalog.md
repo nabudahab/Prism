@@ -293,7 +293,7 @@ A system that matches none, such as `configs/system.toml`, runs `reset`.
 
 The bridge case builds its restart program with the first target's compiler
 profile, which must include Zicsr. Both targets run one image, so they need
-the same hart count, ROM and RAM ranges, and boot-service UART address.
+the same hart count, stack size per hart, ROM and RAM ranges, and boot-service UART address.
 Independent UART uploads build a separate image for each target.
 
 `system_composition.toml` holds three SoCs, including a relocated Hazard3 SoC.
