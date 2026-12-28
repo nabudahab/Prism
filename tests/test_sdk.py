@@ -10,16 +10,76 @@ import shutil
 import tarfile
 import tempfile
 import tomllib
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
 
 from scripts.build.layout import Layout
+from scripts.build.platforms import load_platform
+from scripts.build.system import Clock, SoC, System
+from scripts.build.system_platform import Board, ClockSource, MemoryBinding, clock_resources, domain_rates
 from scripts.firmware import build
-from scripts.sdk import create, publish, stage_project
-from tests.soc_inputs import fixture_board, fixture_input, fixture_path, soc_text
+from scripts.sdk import clocks_header, create, publish, stage_project, system_clocks
+from tests.soc_inputs import fixture_board, fixture_input, fixture_path, fixture_platform, soc_text
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class ClockHeaderTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = clock_resources(load_platform(fixture_platform())[0])
+        soc = SoC('chip', str(fixture_path('scalar')), 'cpu', 'cpu')
+        self.system = System((soc,), (Clock('cpu'),))
+
+    def test_device_limit_applies_before_rounding_to_whole_hz(self):
+        vco = self.clock['vco_hz']
+        divider = next(n for n in range(self.clock['min_divider'], self.clock['max_divider'] + 1)
+                       if vco % n and vco // n != self.clock['input_hz'])
+        board = Board(fixture_board(), (ClockSource('cpu', vco / divider / 1_000_000),))
+        limits = {'min_hz': 1, 'max_hz': vco // divider}
+        device = {'name': 'sensor', 'data': {'peripheral_clock': limits}}
+        layout = SimpleNamespace(config={}, peripherals=[device])
+        with self.assertRaisesRegex(ValueError, 'chip.sensor.*peripheral clock'):
+            system_clocks(self.system, board, 'chip', layout)
+        limits['max_hz'] += 1
+        rates = system_clocks(self.system, board, 'chip', layout)
+        self.assertEqual(rates['devices']['sensor'], vco // divider)
+
+    def test_controller_rate_must_match_the_system_and_reference(self):
+        with tempfile.TemporaryDirectory() as directory:
+            controller = Path(directory) / 'controller.toml'
+            binding = MemoryBinding('chip', str(controller))
+            reference = self.clock['input_hz']
+            for input_hz, mhz in ((reference, 81), (reference + 1, 80)):
+                controller.write_text(f'[memory_controller]\ninput_hz = {input_hz}\n'
+                                      'user_hz = 80000000\ncapacity_bytes = 65536\n')
+                board = Board(fixture_board(), (ClockSource('cpu', mhz),), memory=binding)
+                with self.subTest(input_hz=input_hz, mhz=mhz), self.assertRaisesRegex(ValueError, 'clock mismatch'):
+                    domain_rates(self.system, board)
+            board = Board(fixture_board(), (ClockSource('cpu', 80),), memory=binding)
+            controller.write_text(f'[memory_controller]\ninput_hz = {reference}\n'
+                                  'user_hz = 80000000\ncapacity_bytes = 65536\n')
+            self.assertEqual(domain_rates(self.system, board), {'cpu': 80000000})
+
+    def test_generated_domains_must_fit_the_board(self):
+        vco = self.clock['vco_hz']
+        count = self.clock['max_generated_domains'] + 1
+        dividers = [n for n in range(self.clock['min_divider'], self.clock['max_divider'] + 1)
+                    if vco / n != self.clock['input_hz']][:count]
+        self.assertEqual(len(dividers), count)
+        clocks = (*self.system.clocks, *(Clock(f'c{i}') for i in range(count - 1)))
+        board = Board(fixture_board(), tuple(ClockSource(domain.name, vco / n / 1_000_000)
+                                             for domain, n in zip(clocks, dividers)))
+        with self.assertRaisesRegex(ValueError, 'generated clock domains'):
+            domain_rates(System(self.system.socs, clocks), board)
+
+    def test_clock_names_must_be_distinct_after_uppercase_conversion(self):
+        for devices in ({'hart0': 25000000}, {'sensor': 25000000, 'SENSOR': 50000000}):
+            with self.subTest(devices=devices), self.assertRaisesRegex(ValueError, '_CLOCK_HZ'):
+                clocks_header({'harts': [100000000], 'devices': devices})
+        header = clocks_header({'harts': [100000000], 'devices': {'hart1': 25000000}})
+        self.assertIn('#define PRISM_HART1_CLOCK_HZ 25000000u', header)
 
 
 @unittest.skipUnless(shutil.which('verilator'), 'Verilator unavailable')
@@ -239,6 +299,18 @@ connections = {{ gpio_in = "second_in", gpio_out = "second_out", gpio_oe = "seco
         config.write_text(source.replace(anchor, '[peripherals.ram]\nregion = "gpio_a"\ninterrupt = "gpio_a"'))
         with self.assertRaisesRegex(ValueError, 'symbol collision'):
             self.stage(config)
+
+    def test_device_pointer_must_allow_the_selected_clock_names(self):
+        source = soc_text(fixture_path('scalar'))
+        anchor = '[peripherals.gpio_a]'
+        self.assertEqual(source.count(anchor), 1)
+        config = self.root / 'clock.toml'
+        replacement = '[peripherals.hart0_clock_hz]\nregion = "gpio_a"\ninterrupt = "gpio_a"'
+        config.write_text(source.replace(anchor, replacement))
+        layout = Layout(config, build_root=self.root / 'layout')
+        stage_project(layout, self.root / 'soc')
+        with self.assertRaisesRegex(ValueError, 'PRISM_HART0_CLOCK_HZ'):
+            stage_project(layout, self.root / 'system', {'harts': [100000000], 'devices': {}})
 
     def test_reexport_preserves_application_sources_and_rejects_edited_managed_files(self):
         staged = self.stage()

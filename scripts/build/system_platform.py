@@ -377,6 +377,20 @@ def _board_scope_names(clock, layout, board, bindings, generated, selected_resou
     return names
 
 
+def _controller_clock(path, settings, clock, board, domain):
+    """Check the controller input and output before using its clock for RTL or firmware."""
+    if any(type(settings.get(key)) is not int or settings[key] <= 0
+           for key in ('input_hz', 'user_hz', 'capacity_bytes')):
+        raise ValueError(f'{path}: controller requires positive clock rates and capacity')
+    rates = {source.domain: source.mhz * 1000000 for source in board.clocks
+             if type(source.mhz) in (int, float)}
+    # Board rates are in MHz. Allow representation error in the conversion to Hz.
+    if (clock['input_hz'] != settings['input_hz'] or domain not in rates or
+            not math.isclose(rates[domain], settings['user_hz'], rel_tol=1e-12, abs_tol=0)):
+        raise ValueError(f'{path}: controller reference or user clock mismatch')
+    return settings['user_hz']
+
+
 def memory_controller(layout, board, platform, clock):
     """Validate the physical controller against the selected SoC RAM and clock."""
     external = {name for name, soc in layout.layouts.items() if getattr(soc, 'external_memory', False)}
@@ -395,16 +409,8 @@ def memory_controller(layout, board, platform, clock):
     if (data.get('part') != platform['part'] or
             data.get('interfaces', {}).get('memory') != target.soc_components['ram'][2]['interfaces']['memory']):
         raise ValueError(f'{path}: controller part or memory interface mismatch')
-    if any(type(settings.get(key)) is not int or settings[key] <= 0
-           for key in ('input_hz', 'user_hz', 'capacity_bytes')):
-        raise ValueError(f'{path}: controller requires positive clock rates and capacity')
     domain = layout.instances[binding.soc].clock
-    rates = {source.domain: source.mhz * 1000000 for source in board.clocks
-             if type(source.mhz) in (int, float)}
-    # Board rates are in MHz; tolerate representation error in the conversion to Hz.
-    if (clock['input_hz'] != settings['input_hz'] or domain not in rates or
-            not math.isclose(rates[domain], settings['user_hz'], rel_tol=1e-12, abs_tol=0)):
-        raise ValueError(f'{path}: controller reference or user clock mismatch')
+    _controller_clock(path, settings, clock, board, domain)
     if target.memory['ram_bytes'] > settings['capacity_bytes']:
         raise ValueError(f'{path}: installed RAM exceeds controller capacity')
     pads = data.get('pads', {})
@@ -423,7 +429,7 @@ def memory_controller(layout, board, platform, clock):
     return components, data
 
 
-def bind_clocks(sources, domains, clock, controlled):
+def bind_clocks(sources, domains, clock, controlled, requirements=()):
     """Return {domain: VCO divider, None for the oscillator, or ControllerClock} for the requested rates.
 
     controlled maps a domain that a memory controller generates to its rate in Hz.
@@ -455,19 +461,27 @@ def bind_clocks(sources, domains, clock, controlled):
                              f"{clock['min_divider']}..{clock['max_divider']}; "
                              + _clock_alternatives(source.domain, source.mhz, clock))
         bindings[source.domain] = divider
+    if set(bindings) != set(domains):
+        raise ValueError('Every system clock domain requires exactly one board binding')
+    if sum(isinstance(divider, int) for divider in bindings.values()) > clock['max_generated_domains']:
+        raise ValueError(f"Platform supports at most {clock['max_generated_domains']} generated clock domains; "
+                         'SoC count is independent')
+    for domain, owner, requirement in requirements:
+        _check_peripheral_clock(owner, requirement, clock, bindings[domain])
     return bindings
 
 
-def domain_rates(system, board):
+def domain_rates(system, board, requirements=()):
     """Return {domain: integer Hz} that the board realizes for a load_system() result."""
     data, _ = load_platform(platform_path(board.platform))
     clock = clock_resources(data)
     controlled = {}
     if board.memory:
-        controller = Components().load(Path(board.memory.controller))
+        path = Path(board.memory.controller)
+        controller = Components().load(path)
         domain = next(soc.clock for soc in system.socs if soc.name == board.memory.soc)
-        controlled = {domain: controller['memory_controller']['user_hz']}
-    bindings = bind_clocks(board.clocks, {domain.name for domain in system.clocks}, clock, controlled)
+        controlled[domain] = _controller_clock(path, controller.get('memory_controller', {}), clock, board, domain)
+    bindings = bind_clocks(board.clocks, {domain.name for domain in system.clocks}, clock, controlled, requirements)
     return {domain: clock_hz(clock, divider) for domain, divider in bindings.items()}
 
 
@@ -487,16 +501,8 @@ def bind_board(layout, board):
     controlled = {}
     if controller:
         controlled = {layout.instances[board.memory.soc].clock: controller[1]['memory_controller']['user_hz']}
-    bindings = bind_clocks(board.clocks, layout.clocks, clock, controlled)
-    if set(bindings) != set(layout.clocks):
-        raise ValueError('Every system clock domain requires exactly one board binding')
+    bindings = bind_clocks(board.clocks, layout.clocks, clock, controlled, peripheral_clock_requirements(layout))
     generated = [name for name, divider in bindings.items() if isinstance(divider, int)]
-    if len(generated) > clock['max_generated_domains']:
-        raise ValueError(f"Platform supports at most {clock['max_generated_domains']} generated clock domains; "
-                         'SoC count is independent')
-    requirements = peripheral_clock_requirements(layout)
-    for domain, owner, requirement in requirements:
-        _check_peripheral_clock(owner, requirement, clock, bindings[domain])
     resources = _physical_resources(data)
     mapped_inputs, mapped_outputs, driven = set(), set(), set()
     selected_resources = {}
@@ -608,11 +614,16 @@ def bind_board(layout, board):
     return manifest, part, bindings, generated, selected_resources, links, constraints, driven
 
 
+def device_clock_requirements(instance, devices, domains):
+    """Pair each installed device's clock limits with its assigned domain."""
+    for device, domain in zip(devices, domains, strict=True):
+        yield domain, f"{instance}.{device['name']}", device['data'].get('peripheral_clock')
+
+
 def peripheral_clock_requirements(layout):
     """Yield component clock requirements paired with the domains driving them."""
     for soc in layout.instances.values():
-        for device, domain in zip(layout.layouts[soc.name].peripherals, layout.device_domains[soc.name]):
-            yield domain, f"{soc.name}.{device['name']}", device['data'].get('peripheral_clock')
+        yield from device_clock_requirements(soc.name, layout.layouts[soc.name].peripherals, layout.device_domains[soc.name])
     for name, record in getattr(layout, 'uart_bridges', {}).items():
         yield record['clock'], name, record['clock_requirement']
 

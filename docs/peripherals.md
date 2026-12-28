@@ -68,6 +68,10 @@ and `<COMPONENT>` is that name in uppercase.
 | `<name>_irq_handler` | Device name, with a routed interrupt | `gpio_a_irq_handler` |
 | `PRISM_WATCHDOG_EXEMPT_<NAME>` | Device name, with an `[exempt]` entry | `PRISM_WATCHDOG_EXEMPT_GPIO_A` |
 
+Choose device names that keep the macros in your SDK distinct. For example,
+on a system with hart 0, a device named `hart0` would give both clocks the
+name `PRISM_HART0_CLOCK_HZ`. The SDK reports the conflicting macro.
+
 [Add or remove a peripheral](configuration.md#5-add-or-remove-a-peripheral)
 explains how the device name selects the device's region and interrupt source.
 After you change your SoC or system manifest, [refresh the SDK](firmware.md#5-refresh-the-sdk)

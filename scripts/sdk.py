@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.build.layout import Layout
 from scripts.build.software import boot_service, runtime_profile
 from scripts.package_platformio import stage_platform
-from scripts.software_target import export
+from scripts.software_target import check_header_macros, export
 from scripts.uart_upload import BOOT_SERVICE_BAUD
 
 
@@ -58,23 +58,25 @@ def starter(layout):
 def system_clocks(system, board, instance, layout):
     """Return the Hz of each hart and each installed device of one SoC instance."""
     from scripts.build.system import device_clock_domains, tile_clock_domains
-    from scripts.build.system_platform import domain_rates
+    from scripts.build.system_platform import device_clock_requirements, domain_rates
     soc = next(soc for soc in system.socs if soc.name == instance)
-    rates = domain_rates(system, board)
     devices = device_clock_domains(instance, soc, layout)
+    rates = domain_rates(system, board, device_clock_requirements(instance, layout.peripherals, devices))
     return {'harts': [rates[domain] for domain in tile_clock_domains(instance, soc, layout)],
             'devices': {device['name']: rates[domain]
                         for device, domain in zip(layout.peripherals, devices, strict=True)}}
 
 
-def clocks_header(clocks):
+def clocks_header(clocks, memory_header=''):
     """Render prism_clocks.h from system_clocks()."""
     lines = ['/* Generated clock rates in Hz; regenerate them with the system. */',
              '#ifndef PRISM_CLOCKS_H', '#define PRISM_CLOCKS_H', '']
     lines += [f'#define PRISM_HART{hart}_CLOCK_HZ {hz}u' for hart, hz in enumerate(clocks['harts'])]
     lines += ['', '/* The clock that each device counts. */']
     lines += [f'#define PRISM_{name.upper()}_CLOCK_HZ {hz}u' for name, hz in clocks['devices'].items()]
-    return '\n'.join([*lines, '', '#endif']) + '\n'
+    header = '\n'.join([*lines, '', '#endif']) + '\n'
+    check_header_macros(header, memory_header)
+    return header
 
 
 def export_target(layout, target_dir, clocks=None):
@@ -97,7 +99,8 @@ def export_target(layout, target_dir, clocks=None):
     target['runtime']['sources'] = [Path(source).name for source in target['runtime']['sources']]
     target['artifacts'] = {key: Path(value).name for key, value in target['artifacts'].items()}
     if clocks is not None:
-        (target_dir / 'prism_clocks.h').write_text(clocks_header(clocks))
+        memory_header = (target_dir / target['artifacts']['header']).read_text()
+        (target_dir / 'prism_clocks.h').write_text(clocks_header(clocks, memory_header))
         target['clocks'] = clocks
         target['artifacts']['clocks_header'] = 'prism_clocks.h'
     inputs = {}

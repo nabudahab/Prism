@@ -624,8 +624,11 @@ def load_system(path):
         for device, domain in device_clocks.items():
             if not isinstance(domain, str) or domain not in clocks:
                 fail(f'socs.{instance}.device_clocks.{device} names {domain!r}, which is not a domain in [clocks]')
-        instances[instance] = SoC(instance, manifest, text(entry.get('clock'), f'socs.{instance}.clock'),
-                                  text(entry.get('peripheral_clock'), f'socs.{instance}.peripheral_clock'),
+        for key in ('clock', 'peripheral_clock'):
+            domain = text(entry.get(key), f'socs.{instance}.{key}')
+            if domain not in clocks:
+                fail(f'socs.{instance}.{key} names {domain!r}, which is not a domain in [clocks]')
+        instances[instance] = SoC(instance, manifest, entry['clock'], entry['peripheral_clock'],
                                   tuple(tile_clocks), tuple(device_clocks.items()))
     if not instances:
         fail('[socs] must declare at least one SoC instance')
@@ -730,6 +733,8 @@ def load_system(path):
         entry = board['memory']
         memory = MemoryBinding(text(entry.get('soc'), 'board.memory.soc'),
                                text(entry.get('controller'), 'board.memory.controller'))
+        if memory.soc not in instances:
+            fail(f'board.memory.soc names {memory.soc!r}, which is not an instance in [socs]')
     board = Board(text(board.get('platform'), 'board.platform'),
                   tuple(ClockSource(domain, mhz) for domain, mhz in clocks.items()), tuple(pins), tuple(spi), adc, memory)
     system, board = merge_clocks(system, board)

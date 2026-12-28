@@ -17,6 +17,7 @@ from scripts.build.components import Components
 from scripts.build.layout import Layout
 from scripts.build.memory import dma_request_lines, generate, mmio_layout
 from scripts.build.registers import copy_map
+from scripts.software_target import export
 from tests.soc_inputs import _toml, fixture_input, fixture_path, soc_text
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -129,6 +130,23 @@ access = "ro"
             'base': 0x8280, 'bytes': 0x80, 'registers': 'registers.toml'}
         with self.assertRaisesRegex(ValueError, 'Register pointers collide'):
             self.generate_layout()
+
+    def test_export_checks_device_names_against_the_selected_harts_and_headers(self):
+        self.values['ram_bytes'] = 0x4000
+        self.values['ram_reserved_bytes'] = 0x4000
+        regions = self.values['mmio']['regions']
+        for name in ('hart0_misa', 'hart0_march', 'hart0_has_zicsr', 'harts_h', 'irq_handlers_h', 'unchecked'):
+            with self.subTest(name=name):
+                regions[name] = {'base': 0x8280, 'bytes': 0x80, 'registers': 'registers.toml'}
+                self.generate_layout()
+                with self.assertRaisesRegex(ValueError, 'PRISM_' + name.upper()):
+                    export(self.map, 'rv32i_zicsr_zifencei', self.root / 'target')
+            del regions[name]
+        regions['hart1_misa'] = {'base': 0x8280, 'bytes': 0x80, 'registers': 'registers.toml'}
+        self.generate_layout()
+        export(self.map, 'rv32i_zicsr_zifencei', self.root / 'target')
+        with self.assertRaisesRegex(ValueError, 'PRISM_HART1_MISA'):
+            export(self.map, 'rv32i_zicsr_zifencei', self.root / 'target', hart_count=2)
 
     def test_storage_errors_name_file_key_value_and_rule(self):
         for key, value, reason in (

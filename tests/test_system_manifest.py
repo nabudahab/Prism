@@ -97,6 +97,8 @@ class SystemManifestTests(unittest.TestCase):
     def test_invalid_systems_fail_with_the_file_and_key(self):
         board = f'[board]\nplatform = "{fixture_board()}"\n[board.pins]\n'
         cases = ((HEADER + board + 'uart_rx = { input = "other.uart_rx" }\n', 'naming a SoC in \\[socs\\]'),
+                 (HEADER + board + '[board.memory]\nsoc = "missing"\ncontroller = "memory.toml"\n',
+                  'board.memory.soc'),
                  (HEADER + board + 'uart_rx = { output = "mcu.uart_rx" }\nuart_tx = { input = "mcu.uart_rx" }\n',
                   'mcu.uart_rx is an output'),
                  (HEADER + '[nets.x]\ndirection = "sideways"\n' + board, 'must be "input" or "output"'),
@@ -128,6 +130,14 @@ class SystemManifestTests(unittest.TestCase):
             with self.subTest(message=message):
                 with self.assertRaisesRegex(ValueError, message):
                     self.load(text)
+
+    def test_instance_clock_references_must_be_declared(self):
+        board = f'[board]\nplatform = "{fixture_board()}"\n'
+        for key, clock in (('clock', 'cpu'), ('peripheral_clock', 'peripheral')):
+            anchor = f'{key} = "{clock}"'
+            self.assertEqual(HEADER.count(anchor), 1)
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, f'socs.mcu.{key}'):
+                self.load(HEADER.replace(anchor, f'{key} = "absent"') + board)
 
     def test_tile_clocks_select_declared_domains_in_slot_order(self):
         board = f'[board]\nplatform = "{fixture_board()}"\n[board.pins]\n'

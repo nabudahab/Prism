@@ -13,6 +13,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,6 +93,16 @@ def harts_header(harts):
     return '\n'.join(lines) + '\n'
 
 
+def check_header_macros(*headers):
+    """Check the PRISM_ names emitted by the selected SDK headers, including guards."""
+    seen = set()
+    for header in headers:
+        for name in re.findall(r'^#define (PRISM_\w+)', header, re.MULTILINE):
+            if name in seen:
+                raise ValueError(f'SDK header symbol collision: {name}')
+            seen.add(name)
+
+
 def export(memory_map, march, output, *, abi=None, runtime=None, selected_layout=None, hart_count=1):
     """Write the target into output and return the software-target.json descriptor.
 
@@ -159,7 +170,11 @@ def export(memory_map, march, output, *, abi=None, runtime=None, selected_layout
     else:
         harts = [{'hart': hart, 'core': None, 'march': march, 'misa': misa_value(extensions),
                   'native_extensions': list(isa.implied_extensions(requested))} for hart in range(count)]
-    write_changed(output / 'prism_harts.h', harts_header(harts))
+    hart_text = harts_header(harts)
+    check_header_macros(hart_text, (output / 'prism_memory_map.h').read_text(),
+                        (output / 'prism_irq_handlers.h').read_text(),
+                        *(header.read_text() for header in headers))
+    write_changed(output / 'prism_harts.h', hart_text)
     write_changed(output / 'compiler.mk', compiler_makefile({'compiler': {'march': march, 'abi': abi}, 'harts': harts}))
     destination = output / 'linker.ld'
     if sources['linker'] != destination:

@@ -425,8 +425,10 @@ own run. Hart 0 can wake itself after enabling `mie.MSIE` and `mstatus.MIE`.
 ## Clock rates
 
 Devices count clock cycles, so a delay, baud rate or PWM period depends on the
-device's clock. An SDK made from a system manifest has `prism_clocks.h`, which
-gives each rate in Hz as the board generates it, rounded down:
+device's clock. For a system manifest, `make sdk` checks the board's clock
+capacity, the external memory controller's rates and the selected SoC's device
+limits. It checks the rates before rounding them down to whole Hz in
+`prism_clocks.h`.
 
 | Name | Meaning |
 | --- | --- |
