@@ -796,15 +796,17 @@ module datapath #(
         end
         else begin
             retired <= '0;
-            retired.rs1_value <= rfif.read_data[0];
-            retired.rs2_value <= rfif.read_data[1];
             if (csrfif.trap_enter) begin
                 order <= order + 64'd1;
                 retired.valid <= 1'b1;
                 retired.order <= order;
                 retired.pc <= csrfif.trap_pc;
-                retired.instruction <= interrupt_take || csrfif.trap_cause == INSTRUCTION_ACCESS_FAULT
-                    ? 32'b0 : instruction;
+                if (!(interrupt_take || csrfif.trap_cause == INSTRUCTION_ACCESS_FAULT)) begin
+                    retired.instruction <= instruction;
+                    retired.rs1_value <= rfif.read_data[0];
+                    retired.rs2_value <= rfif.read_data[1];
+                end
+
                 retired.pc_after <= trap_target;
                 retired.trap <= 1'b1;
                 retired.cause <= csrfif.trap_cause;
@@ -815,6 +817,8 @@ module datapath #(
                 retired.order <= order;
                 retired.pc <= pc;
                 retired.instruction <= instruction;
+                retired.rs1_value <= rfif.read_data[0];
+                retired.rs2_value <= rfif.read_data[1];
                 retired.pc_after <= next_pc;
                 retired.rd_write <= ctif.control.reg_write && rfif.write_address[0] != 0;
                 retired.rd <= ctif.control.reg_write && rfif.write_address[0] != 0 ? rfif.write_address[0] : 0;

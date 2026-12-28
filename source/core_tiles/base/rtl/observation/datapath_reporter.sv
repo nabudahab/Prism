@@ -132,8 +132,12 @@ module datapath_reporter (
                 entry.order = next_order;
                 entry.pc = trap_pc;
                 entry.instruction = trap_instruction;
-                entry.rs1_value = exmem.operands.rs1_data;
-                entry.rs2_value = exmem.operands.rs2_data;
+                // An entry without an instruction has no operands.
+                if (trap_instruction != '0) begin
+                    entry.rs1_value = exmem.operands.rs1_data;
+                    entry.rs2_value = exmem.operands.rs2_data;
+                end
+
                 entry.pc_after = trap_target;
                 entry.trap = 1'b1;
                 entry.cause = trap_cause;
