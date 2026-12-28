@@ -50,6 +50,10 @@
             // Drive a same-edge (0-wait) response on rom_storageif when enabled.
             bit fast_rom_mode = 1'b0;
 
+            // A force can outlive the task that supplies its value.
+            logic [HARTS-1:0] reported_harts;
+            beat_t forced_rom_data;
+
             function automatic beat_t fast_rom_word(input word_t offset);
                 case (offset)
                     32'h0000_0000: begin
@@ -90,9 +94,16 @@
             // Report the restart-entry fetch of the harts in mask for one clk cycle.
             task automatic report_entry_fetch(input logic [HARTS-1:0] mask);
                 @(negedge clk);
-                force system_tb.directed.restart_overlay.DUT.restart_entry_fetched = mask;
+                reported_harts = mask;
+                force system_tb.directed.restart_overlay.DUT.restart_entry_fetched = reported_harts;
                 @(negedge clk);
-                release system_tb.directed.restart_overlay.DUT.restart_entry_fetched;
+                // The CPU stays in reset, so it may never drive another value after release.
+                force system_tb.directed.restart_overlay.DUT.restart_entry_fetched = '0;
+                @(posedge clk);
+                assert (system_tb.directed.restart_overlay.DUT.restart_entry_fetched === '0)
+                    else begin
+                        $fatal(1, "FAIL: restart entry fetch persisted beyond one cycle for mask %h", mask);
+                    end
             endtask
 
             // Report each hart's entry fetch in turn; the overlay clears only
@@ -127,9 +138,10 @@
                 system_tb.directed.restart_overlay.test_port.write_data = '0;
                 system_tb.directed.restart_overlay.test_port.valid = 1'b1;
                 if (fast_rom_mode) begin
+                    forced_rom_data = fast_rom_word(offset);
                     force system_tb.directed.restart_overlay.DUT.rom_storageif.complete = 1'b1;
                     force system_tb.directed.restart_overlay.DUT.rom_storageif.error = 1'b0;
-                    force system_tb.directed.restart_overlay.DUT.rom_storageif.read_data = fast_rom_word(offset);
+                    force system_tb.directed.restart_overlay.DUT.rom_storageif.read_data = forced_rom_data;
                 end
                 completed = 1'b0;
                 edges = 0;
@@ -239,6 +251,7 @@
                 report_every_hart("registered restart");
                 read_rom_beat(32'h0000_0000, 64'h0000_0013_0000_006f, 3, "registered post-clear beat 0");
 
+                release system_tb.directed.restart_overlay.DUT.restart_entry_fetched;
                 release system_tb.directed.restart_overlay.DUT.cpu_n_rst;
                 $display("PASS: ROM restart overlay on same-edge and registered ROM targets");
                 case_done = 1'b1;
