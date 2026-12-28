@@ -1,0 +1,58 @@
+# From the repository root, generate the RAM map first.
+# make check configs/duo.toml OUTPUT=build/coherence-proof-inputs
+[tasks]
+bmc
+cover
+
+[options]
+bmc: mode bmc
+bmc: depth 15
+cover: mode cover
+cover: depth 28
+timeout 180
+vcd_sim on
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang --single-unit --allow-use-before-declare -D SYNTHESIS --top probed_data_snoop dcache.sv dcache_word_bank.sv store_queue.sv cache_replacement.sv lut_ram.sv block_ram.sv coherence_hart.sv probed_data_snoop.sv
+prep -top probed_data_snoop
+
+[files]
+build/coherence-proof-inputs/tile-array/generated/memory_layout.vh
+source/contracts/interfaces/cache_fabric_if.vh
+source/contracts/interfaces/coherent_bus_if.vh
+source/contracts/interfaces/dcache_if.vh
+source/contracts/packages/coherence_pkg.vh
+source/contracts/packages/core_memory_pkg.vh
+source/contracts/packages/memory_bus_pkg.vh
+source/contracts/packages/riscv_pkg.vh
+source/soc/packages/memory_map_pkg.vh
+source/caches/common/rtl/coherent_dcache_types.vh
+source/caches/common/rtl/dcache_types.vh
+source/caches/probed_data/rtl/dcache_uarch_pkg.vh
+source/caches/probed_data/rtl/dcache.sv
+source/caches/probed_data/rtl/dcache_word_bank.sv
+source/caches/replacement/rtl/cache_replacement.sv
+source/caches/replacement/rtl/cache_replacement_pkg.vh
+source/caches/replacement/rtl/random_replacement.svh
+source/caches/replacement/rtl/tree_plru.svh
+source/caches/store_queue/rtl/store_queue.sv
+source/memory_primitives/block_ram/rtl/block_ram.sv
+source/memory_primitives/lut_ram/rtl/lut_ram.sv
+verification/proof/coherence/coherence_hart.sv
+verification/proof/coherence/probed_data_snoop.sv
+
+[file coherence_config.vh]
+`define PRISM_COHERENCE_LINE_BYTES 8
+
+[file dcache_config.vh]
+`define PRISM_DCACHE_COHERENCE_PROTOCOL MESI
+`define PRISM_DCACHE_DIDX_W 1
+`define PRISM_DCACHE_DWAYS 1
+`define PRISM_DCACHE_DLINE_BYTES 8
+`define PRISM_DCACHE_STORE_QUEUE_SIZE 1
+`define PRISM_DCACHE_REPLACEMENT_POLICY TREE_PLRU
+`define PRISM_DCACHE_RANDOM_SEED 1
