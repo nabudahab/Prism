@@ -29,8 +29,9 @@ systems = [
 
 # Pinned upstream cores and generators. CI simulates one only when a path listed
 # for it changes: its directory, which holds the pin and Prism's adapter, its own
-# manifests and test programs, the contracts its adapter implements, or the
-# script that runs its generator. Documentation in those paths does not count.
+# manifests and test programs, the contracts its adapter implements, the code
+# that proves it, or the script that runs its generator. Documentation in those
+# paths does not count.
 # suites are the component manifests whose benches run; socs join the plan above.
 # jobs is the number of CI jobs that share the part's simulations, and its proof
 # if it has one. paths and suites are relative to the repository root, and socs
@@ -43,7 +44,7 @@ socs = ["../verification/configs/hazard3_base.toml", "../verification/configs/ha
 
 [upstream.serv]
 jobs = 2
-paths = ["source/core_tiles/serv", "source/caches/uncached", "source/contracts", "verification/configs/qerv", "verification/configs/qerv.toml"]
+paths = ["source/core_tiles/serv", "source/caches/uncached", "source/contracts", "verification/configs/qerv", "verification/configs/qerv.toml", "scripts/build/proof.py", "verification/proof"]
 suites = ["source/core_tiles/serv/core.toml", "verification/configs/qerv/core.toml"]
 socs = ["../verification/configs/qerv.toml"]
 
