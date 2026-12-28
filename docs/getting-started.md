@@ -121,7 +121,9 @@ that use the tool.
   Yosys with the yosys-slang plugin and the Bitwuzla solver come from the
   directory that holds SymbiYosys or from `PATH`; the
   [OSS CAD Suite](https://github.com/YosysHQ/oss-cad-suite-build) release that
-  the same workflow pins as `OSS_CAD_SUITE` contains them.
+  the same workflow pins as `OSS_CAD_SUITE` contains them. Set `SBY` to its
+  `bin/sby` and keep its `bin` directory off `PATH`, because it holds another
+  Verilator.
   [Prove a core's instructions](verification.md#prove-a-cores-instructions).
 
 On Ubuntu 24.04, this command installs the packages that CI installs for Make,

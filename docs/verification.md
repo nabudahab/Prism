@@ -488,6 +488,7 @@ If it can, slower cases of the same check stay unchecked and the check passes, s
 - the slowest operands of your slowest instruction.
 
 The smallest value at which `CASE=insn_add` does not print `ERROR` is the cycle in which your core can first retire an instruction. Add the cycles of what should fit around it.
+`liveness` needs that first retirement in the first two thirds of `cycles` and prints `ERROR` otherwise.
 A larger value takes the solver longer. Base first retires in cycle 7 and uses 14. SERV, which works on one bit per cycle, first retires in cycle 39 and uses 80.
 
 Two more keys keep the proof small enough to finish:
@@ -496,6 +497,7 @@ Two more keys keep the proof small enough to finish:
 - `stand_ins` names a directory with replacements for the core's multiplier and divider files. A core with the M extension needs it. Each replacement has the name and the ports of a file that the manifest lists or that a file in another directory includes, and returns the function that riscv-formal's models expect, as [Base's](../source/core_tiles/base/checks/stand_ins) do.
 
 Run `make prove` with your core's manifest and expect `PASS prove:`.
+With more than one retirement lane, `bus_dmem` can fail on a correct core: the pinned riscv-formal compares lane 0's data for a load or store in any lane.
 
 ## Measure a benchmark
 
