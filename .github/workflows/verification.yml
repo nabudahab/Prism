@@ -38,6 +38,7 @@ jobs:
     outputs:
       groups: ${{ steps.groups.outputs.groups }}
       proofs: ${{ steps.groups.outputs.proofs }}
+      coherence: ${{ steps.groups.outputs.coherence }}
       apt-key: ${{ steps.apt.outputs.key }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,6 +69,11 @@ jobs:
           if changed . ':!*.md' ':!docs/'; then
             groups+=" $GROUPS_CODE"
             proofs=$PROOFS
+          fi
+          if changed source/caches source/memory_fabrics/atomic_snoop source/contracts source/soc \
+              source/memory_primitives verification/proof scripts/build scripts/workflow.py configs/duo.toml \
+              .github/workflows/verification.yml ':!*.md'; then
+            echo "coherence=true" >> "$GITHUB_OUTPUT"
           fi
           listing='import tomllib
           for name, part in tomllib.load(open("tests/ci.toml", "rb"))["upstream"].items():
@@ -641,8 +647,8 @@ jobs:
           path: build/ccache
           key: ccache-${{ matrix.group }}-${{ github.sha }}-${{ github.run_attempt }}
 
-  # Each proof runs a core's riscv-formal checks. Verilator only derives the
-  # core's ISA from its manifest.
+  # The matrix runs instruction checks and shares a runner with the cache proof.
+  # Verilator derives each selected core's ISA from its manifest.
   prove:
     name: prove-${{ matrix.proof }}
     needs: select
@@ -713,6 +719,13 @@ jobs:
         with:
           path: ~/oss-cad-suite
           key: oss-cad-suite-${{ env.OSS_CAD_SUITE_SHA256 }}-1
+
+      - name: Prove data-cache snoop responses
+        if: matrix.proof == 'singlecycle-1/1' && needs.select.outputs.coherence == 'true'
+        timeout-minutes: 12
+        run: |
+          export SBY="$HOME/oss-cad-suite/bin/sby"
+          make prove source/caches/probed_data/component.toml JOBS=3
 
       - name: Fetch riscv-formal
         run: |
