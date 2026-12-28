@@ -384,6 +384,7 @@ def configure(layout):
                           for d in reversed(devices)) or "8'b0"
     metadata = ['// Installed-device arrays follow fabric order; ABI IDs are UTF-8 byte strings.',
                 f'localparam int PERIPHERAL_COUNT = {len(devices)};',
+                f'localparam int PERIPHERAL_TIMER_INDEX = {devices.index(timer_device) if timer_device else -1};',
                 f"localparam logic [31:0] PERIPHERAL_IRQ_PRESENT = 32'h{present | serial_present:08x};",
                 f"localparam logic [31:0] PERIPHERAL_GATED_IRQ_PRESENT = 32'h{present:08x};",
                 f'localparam int PERIPHERAL_ABI_BITS = {abi_bits};',

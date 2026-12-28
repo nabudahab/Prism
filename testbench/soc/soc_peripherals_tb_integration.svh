@@ -88,10 +88,10 @@ module soc_peripherals_trial #(
         logic [31:0] remaining;
         int before_stalls;
         int controller;
-        int timer_count;
+        bit timer_connected;
         int pin;
         controller = -1;
-        timer_count = 0;
+        timer_connected = 0;
         gpio_mask = 0;
         for (int region_index = 0; region_index < MMIO_REGION_COUNT; region_index++) begin
             check_hole(MMIO_REGION_BASES[region_index], MMIO_REGION_BYTES[region_index]);
@@ -102,6 +102,9 @@ module soc_peripherals_trial #(
                 expect32(base, 0, 4'hf, 1);
             end
             else begin
+                if (device == PERIPHERAL_TIMER_INDEX) begin
+                    timer_connected = 1;
+                end
                 case (abi_t'(PERIPHERAL_ABIS[device]))
                     abi_t'("prism_uart_registers_v1"): begin
                         // 64 peripheral edges per UART bit keep the second write behind a frame.
@@ -156,7 +159,14 @@ module soc_peripherals_trial #(
                     end
 
                     abi_t'("prism_timer_registers_v1"): begin
-                        timer_count++;
+                        bit drives_irq;
+                        logic previous_irq;
+                        logic expected_irq;
+
+                        // The routed timer can still be at its reset compare value
+                        // while this trial programs a different timer.
+                        drives_irq = device == PERIPHERAL_TIMER_INDEX;
+                        previous_irq = machine_timer_irq;
                         // Mask 0x81 changes only the endpoint bytes of the compare beat.
                         transfer(1, base + 8, 64'h1122334455667788, 8'hff, 0, result);
                         transfer(1, base + 8, 64'hffeeddccbbaa0099, 8'h81, 0, result);
@@ -181,14 +191,18 @@ module soc_peripherals_trial #(
                             $fatal(1, "Timer does not advance across completion");
                         end
                         transfer(1, base + 8, 0, 8'hff, 0, result);
-                        assert (machine_timer_irq)
+                        expected_irq = drives_irq || previous_irq;
+                        assert (machine_timer_irq == expected_irq)
                         else begin
-                            $fatal(1, "Timer IRQ route is missing");
+                            $fatal(1, "Timer at %h set compare to zero, machine_timer_irq=%b expected %b",
+                                base, machine_timer_irq, expected_irq);
                         end
                         transfer(1, base + 8, 64'hffffffffffffffff, 8'hff, 0, result);
-                        assert (!machine_timer_irq)
+                        expected_irq = !drives_irq && previous_irq;
+                        assert (machine_timer_irq == expected_irq)
                         else begin
-                            $fatal(1, "Timer IRQ fails to clear");
+                            $fatal(1, "Timer at %h set compare to maximum, machine_timer_irq=%b expected %b",
+                                base, machine_timer_irq, expected_irq);
                         end
                     end
 
@@ -214,16 +228,17 @@ module soc_peripherals_trial #(
                     base = PERIPHERAL_BASES[device];
                     pin = gpio_pin(base);
                     if (GPIO_ROUTES && pin >= 0 && gpio_irq(pin) >= 0 && PRESENT[gpio_irq(pin)]) begin
-                        gpio_inputs[pin] = 0;
                         write32(base + 32, 1);
                         write32(base + 24, 1);
-                        gpio_inputs[pin] = 1;
                         gpio_mask |= 32'b1 << gpio_irq(pin);
                     end
                 end
             end
             base = PERIPHERAL_BASES[controller];
             if (gpio_mask != 0) begin
+                // Arm both banks before the edge when they sample one input bus.
+                gpio_inputs[0] = 1;
+                gpio_inputs[1] = 1;
                 // Eight receiving edges cover input synchronization and edge detection.
                 repeat (8) begin
                     @(negedge peripheral_clk);
@@ -286,10 +301,10 @@ module soc_peripherals_trial #(
                 $fatal(1, "Absent controller raises IRQ");
             end
         end
-        if (timer_count == 0) begin
+        if (!timer_connected) begin
             assert (!machine_timer_irq)
             else begin
-                $fatal(1, "Absent timer raises IRQ");
+                $fatal(1, "Machine timer IRQ high without a connected timer");
             end
         end
     endtask

@@ -378,7 +378,9 @@ make sim configs/duo.toml CASE=peripheral_gpio_single
 
 Expect `PASS gpio_tb` for input sampling, output registers, byte enables, edge interrupts, errors and reset,
 then `PASS system_tb case=peripheral_gpio_single` for GPIO A's registers through your SoC.
-With GPIO B installed, `CASE=peripheral_gpio` checks both banks. The interrupt controller's
+With GPIO B installed on a separate input, `CASE=peripheral_gpio` checks both banks.
+When both banks share one input, `CASE=gpio_routes` checks both sets of outputs and
+their routed interrupts on the same edge. The interrupt controller's
 `peripheral_irq` case checks GPIO edge interrupts.
 `make sim configs/duo.toml COVERS=gpio_a` runs the GPIO component suite and every applicable SoC case tagged `gpio_a`.
 

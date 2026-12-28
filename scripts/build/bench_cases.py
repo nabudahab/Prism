@@ -20,7 +20,7 @@ import subprocess
 import zlib
 
 from scripts.build import artifacts, dcache, isa, manifests, simulators
-from scripts.build.bench_bindings import machine_timer, roles
+from scripts.build.bench_bindings import machine_timer, role_pins, roles
 from scripts.build.isolation import TOKEN
 
 
@@ -368,6 +368,10 @@ def _load_case(case, bench, label):
                 raise ValueError(f'{label}: when.{field} values must be true or false')
         else:
             _strings(value, label + '.when.' + field)
+    if 'distinct_inputs' in when:
+        inputs = when['distinct_inputs']
+        if len(inputs) < 2 or len(set(inputs)) != len(inputs):
+            raise ValueError(f'{label}: when.distinct_inputs requires at least two different bench signals')
     if when.get('min_harts', 1) > when.get('max_harts', sys.maxsize):
         raise ValueError(f'{label}: min_harts exceeds max_harts')
     runs_program = program_record(bench, case)
@@ -458,6 +462,12 @@ def applicable(case, layout):
         return False
     if any(alias not in bound or bound[alias].get('exempt_bit') is None for alias in when.get('exempt', [])):
         return False
+    if inputs := when.get('distinct_inputs'):
+        pins = dict(role_pins(bound))
+        ports = layout.assembly['peripheral_ports']
+        connected = {pins[signal] for signal in inputs if signal in pins and ports[pins[signal]]['direction'] == 'input'}
+        if len(connected) != len(inputs):
+            return False
     # A request from a different device cannot pace this program's transfers.
     # Leave unknown placeholders to the input validator.
     for program in case.get('programs', []):

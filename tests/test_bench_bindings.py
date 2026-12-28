@@ -67,6 +67,59 @@ class BenchBindingTests(unittest.TestCase):
         self.assertIn("`define BENCH_IRQ_GPIO_B_CLAIM_ID 32'd0", facts)
         self.assertIn('`define BENCH_DMA_MASTER_INDEX 0', facts)
 
+    def test_shared_input_uses_one_active_driver_or_its_idle_level(self):
+        manifest = self.root / 'shared.toml'
+        manifest.write_text(f'''extends = "{fixture_path('extended_devices')}"
+[peripherals.uart.connections]
+rx = "sample_line"
+[peripherals.i2c.connections]
+sda_in = "sample_line"
+''')
+        layout = Layout(manifest, build_root=self.root / 'layout')
+        probe = self.root / 'connections.sv'
+        probe.write_text('`include "soc_bench_connections.vh"\n')
+        for drivers, expected in (((), "1'd1"), (('uart_rx',), 'uart_rx'), (('i2c_sda_in',), 'i2c_sda_in'),
+                                  (('uart_rx', 'i2c_sda_in'), 'uart_rx')):
+            with self.subTest(drivers=drivers):
+                flags = [f'-DPRISM_CONNECT_{name}={name}' for name in drivers]
+                text = subprocess.check_output([os.environ.get('VERILATOR', 'verilator'), '-E', '-P',
+                                                f'-I{layout.generated}', *flags, str(probe)], text=True)
+                self.assertEqual(text.count('.sample_line('), 1)
+                self.assertIn(f'.sample_line({expected})', text)
+
+    def test_only_cases_that_drive_independent_inputs_need_separate_ports(self):
+        for shared in (True, False):
+            with self.subTest(shared=shared):
+                manifest = self.root / 'pads.toml'
+                manifest.write_text(f'''extends = "{fixture_path('extended_devices')}"
+[peripherals.gpio_a.connections]
+gpio_in = "pad_a"
+[peripherals.gpio_b.connections]
+gpio_in = "{'pad_a' if shared else 'pad_b'}"
+[peripherals.i2c.connections]
+scl_in = "clock_wire"
+sda_in = "{'clock_wire' if shared else 'data_wire'}"
+''')
+                layout = Layout(manifest, build_root=self.root / str(shared))
+                for top, names in (('system_tb', ('peripheral_gpio_single', 'peripheral_gpio',
+                                                  'interrupt_schedule_lat2_seed1', 'peripheral_i2c')),
+                                   ('soc_peripherals_tb', ('gpio_routes', 'peripheral_irq'))):
+                    table = bench(ROOT / f'testbench/soc/{top}.toml', layout)
+                    cases = {case['name']: case for case in table.cases}
+                    for name in names:
+                        needs_separate = name in ('peripheral_gpio', 'interrupt_schedule_lat2_seed1', 'peripheral_i2c')
+                        with self.subTest(case=name):
+                            self.assertEqual(applicable(cases[name], layout), not (shared and needs_separate))
+
+    def test_distinct_input_list_names_two_or_more_different_input_signals(self):
+        layout = Layout(fixture_path('scalar'), build_root=self.root / 'layout')
+        table = bench(ROOT / 'testbench/soc/system_tb.toml', layout)
+        for pins in ([], ['uart_rx'], ['uart_rx', 'uart_rx'], [1, 'uart_rx']):
+            with self.subTest(pins=pins), self.assertRaisesRegex(ValueError, 'distinct_inputs'):
+                load_cases([{'name': 'bad', 'when': {'distinct_inputs': pins}}], table)
+        for pin in ('uart_tx', 'no_driver'):
+            self.assertFalse(applicable({'when': {'distinct_inputs': ['uart_rx', pin]}}, layout))
+
     def test_system_bench_elaborates_when_only_the_console_has_pins(self):
         parent = Layout(fixture_path('coherent_pair'), build_root=self.root / 'parent')
         removed = [device['name'] for device in parent.peripherals
@@ -222,6 +275,8 @@ connections = {{}}
         table = bench(ROOT / 'testbench/soc/system_tb.toml', layout)
         case = next(case for case in table.cases if case['name'] == 'application_wfi')
         self.assertFalse(applicable(case, layout))
+        metadata = (layout.generated / 'soc_peripheral_layout.vh').read_text()
+        self.assertIn('PERIPHERAL_TIMER_INDEX = -1;', metadata)
 
     def test_application_and_system_benches_use_the_boot_services_serial_port(self):
         path = fixture_input('scalar', 'boot_service')
@@ -299,6 +354,8 @@ connections = {{}}
                 self.assertIn('#define BENCH_TIMER_REGS PRISM_WAKEUP\n', header)
                 facts = (layout.generated / 'soc_bench_bindings.vh').read_text()
                 self.assertIn(f"`define BENCH_TIMER_BASE 32'h{timer['base']:08x}\n", facts)
+                metadata = (layout.generated / 'soc_peripheral_layout.vh').read_text()
+                self.assertIn(f'PERIPHERAL_TIMER_INDEX = {layout.peripherals.index(timer)};', metadata)
 
     def test_controller_placement_only_constrains_cases_requesting_the_service_address(self):
         manifest = self.root / 'moved.toml'

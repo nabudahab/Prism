@@ -969,6 +969,7 @@ tables run in a SoC or tile context reject `memory`.
 | --- | --- |
 | `devices` | Every listed bench role binds an installed device |
 | `device_interrupts` | Each listed role's device has an interrupt source in the map |
+| `distinct_inputs` | At least two bench signals from role `pins` tables, each connected to a different SoC input |
 | `exempt` | Each listed role's device has a watchdog EXEMPT bit |
 | `peripherals` | Every listed component `name` is installed |
 | `regions`, `interrupts`, `ports` | Every listed map region, interrupt source or logical port is installed |
@@ -993,6 +994,12 @@ The timer wired to the harts' timer interrupt and the UART used by the boot
 service take priority for their roles.
 Otherwise, Prism prefers the device at the base of the region with the same
 name as the role, then the lowest base address.
+
+When several role pins share one SoC input, the bench uses the first bound
+signal that the case drives. With no driver it uses the input's idle value.
+Set `distinct_inputs = ["gpio_in", "gpio_b_in"]` for a case that drives the
+two GPIO banks independently. Use the bench signal names even when you
+rename the SoC ports.
 
 The boot service uses the installed interrupt controller's address. Set
 `service_irq = true` when the case requires that controller at the base of the

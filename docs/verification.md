@@ -167,7 +167,7 @@ On `configs/duo.toml`, a C `PROGRAM` runs on both harts, and Prism [compares eac
 
 ### Check scheduled machine interrupts
 
-This case needs one hart, the timer, the interrupt controller and two GPIO banks. Add a second GPIO bank to `configs/base.toml` (copy the file first to keep the original):
+This case needs one hart, the timer, the interrupt controller and two GPIO banks with separate inputs. Add a second GPIO bank to `configs/base.toml` (copy the file first to keep the original):
 
 ```toml
 [peripherals.gpio_b] # The supplied memory map reserves the gpio_b region and interrupt.

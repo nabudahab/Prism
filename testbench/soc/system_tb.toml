@@ -113,6 +113,7 @@ case = "peripheral"
 plusargs = ["+case=peripheral_gpio"]
 [cases.when]
 devices = ["gpio_a", "gpio_b"]
+distinct_inputs = ["gpio_in", "gpio_b_in"]
 
 [[cases]]
 covers = ["i2c"]
@@ -122,6 +123,7 @@ plusargs = ["+case=peripheral_i2c"]
 [cases.when]
 devices = ["i2c", "irq"]
 device_interrupts = ["i2c"]
+distinct_inputs = ["i2c_scl_in", "i2c_sda_in"]
 
 [[cases]]
 covers = ["pwm"]
@@ -844,6 +846,7 @@ extensions = ["i", "zicsr"]
 retirement_stream = true
 devices = ["gpio_a", "gpio_b", "timer", "irq"]
 device_interrupts = ["gpio_a", "gpio_b"]
+distinct_inputs = ["gpio_in", "gpio_b_in"]
 timer_irq = true
 [[cases.programs]]
 name = "app"
@@ -871,6 +874,7 @@ extensions = ["i", "zicsr"]
 retirement_stream = true
 devices = ["gpio_a", "gpio_b", "timer", "irq"]
 device_interrupts = ["gpio_a", "gpio_b"]
+distinct_inputs = ["gpio_in", "gpio_b_in"]
 timer_irq = true
 [[cases.programs]]
 name = "app"

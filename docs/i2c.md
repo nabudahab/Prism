@@ -317,6 +317,7 @@ make sim configs/duo.toml CASE=peripheral_i2c
 
 Expect the component suite to end with a `PASS sim` line, then `PASS system_tb case=peripheral_i2c`
 from the SoC case, which checks the registers, pins and interrupt inside the complete SoC.
+The case drives SCL and SDA independently, so connect them to separate SoC inputs.
 The component suite also compiles the
 [register-read helper](../source/soc/peripherals/i2c/examples/register_read.c) with the
 compiler that `CROSS_COMPILE` selects and prints `PASS example examples/register_read.c`.

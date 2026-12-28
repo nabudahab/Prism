@@ -125,18 +125,23 @@ def generate(layout):
                 firmware += [f"#define BENCH_IRQ_{role}_HANDLER {device['name']}_irq_handler",
                              f"#define BENCH_IRQ_{role}_BIT {source}",
                              f"#define BENCH_IRQ_{role}_MASK 0x{1 << source:08x}u"]
-    aliases = {port: signal for signal, port in role_pins(selected)}
-    signals = set(aliases.values())
+    aliases = {}
+    signals = set()
+    for signal, port in role_pins(selected):
+        aliases.setdefault(port, []).append(signal)
+        signals.add(signal)
     connections = []
     for name, port in layout.assembly['peripheral_ports'].items():
-        canonical = aliases.get(name, name)
         idle = f"{port['width']}'d{port['idle']}" if port['direction'] == 'input' else ''
         # A second bank can have a port named after a signal bound elsewhere.
         if name not in aliases and name in signals:
             connections.append(f'    .{name}({idle}),')
             continue
-        connections += [f'`ifdef PRISM_CONNECT_{canonical}', f'    .{name}(`PRISM_CONNECT_{canonical}),',
-                        '`else', f'    .{name}({idle}),', '`endif']
+        # Shared inputs have one DUT port. Use the first driver this fixture supplies.
+        for index, signal in enumerate(dict.fromkeys(aliases.get(name, [name]))):
+            guard = '`ifdef' if index == 0 else '`elsif'
+            connections += [f'{guard} PRISM_CONNECT_{signal}', f'    .{name}(`PRISM_CONNECT_{signal}),']
+        connections += ['`else', f'    .{name}({idle}),', '`endif']
     layout._write_generated(layout.generated / 'soc_bench_bindings.h', '\n'.join([*firmware, '#endif', '']))
     layout._write_generated(layout.generated / 'soc_bench_bindings.vh', '\n'.join(facts) + '\n')
     layout._write_generated(layout.generated / 'soc_bench_connections.vh', '\n'.join(connections) + '\n')

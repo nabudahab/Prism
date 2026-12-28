@@ -235,8 +235,8 @@ support for those crossings, and at most four harts.
 | `directed_array`, `_tile_clocks` | Fetch progress on every hart; retirement progress on each hart with retirement records | Coherent fabric |
 | `performance_profile` | [Cycle accounting](verification.md#profile-stalls-and-compare-runs) across harts during memory accesses, fences and redirects | Each core has `performance_profile`, Zicsr and Zifencei. Timer and at least 1 KiB of RAM |
 | `boot`, `fpga` | ROM-to-RAM boot images and signatures; `fpga` repeats boot after a board reset | One hart, at least 4120 bytes of RAM |
-| `peripheral_<device>` | ADC, DMA, I2C, PWM, SPI (including quad-SPI) or watchdog through the SoC | That device and the controller, with the device's interrupt |
-| `peripheral_gpio` | Two GPIO banks through the SoC | GPIO A and GPIO B |
+| `peripheral_<device>` | ADC, DMA, I2C, PWM, SPI (including quad-SPI) or watchdog through the SoC | That device and the controller, with the device's interrupt. I2C needs separate SCL and SDA inputs |
+| `peripheral_gpio` | Two GPIO banks through the SoC | GPIO A and GPIO B with separate inputs |
 | `peripheral_gpio_single` | One GPIO bank's registers and RAM routing | GPIO A |
 | `watchdog_exempt` | Retained devices across watchdog reset, 25- and 100-MHz CPU clocks | Watchdog and UART with their interrupts, GPIO A, timer, controller and a reset source; EXEMPT bits for GPIO A, UART and timer |
 | `watchdog_restart`, `_tile_clocks`, `_device_clock` | Three restarts of an uploaded application. `_tile_clocks` runs the tile at four times the fabric clock. `_device_clock` runs the DMA at 33 MHz | One hart, boot service, controller, watchdog, GPIO A, reset source, UART with an EXEMPT bit |
@@ -257,7 +257,7 @@ support for those crossings, and at most four harts.
 | `cache_fixtures/<program>` | Cacheable RAM against Spike | One hart with retirement records. Minimum RAM includes alignment padding for any supported base. `cache_smoke` needs 1032 bytes, `dirty_eviction` 1288, `final_set_flush` 1264 and `subword_eviction` 4488 |
 | `unchecked_memory` | `mcycle` replay and the final-RAM mask for `.unchecked` | One hart with Zicsr and retirement records |
 | `trap_replay` | ECALL and software-interrupt entry, cycle reads and MMIO against Spike | One hart with I, Zicsr and retirement records; controller |
-| `interrupt_schedule_lat<2,7>_seed<1,17,103>`, `interrupt_schedule_tile_clocks` | [Seeded interrupt entry and return](verification.md#check-scheduled-machine-interrupts), exactly-once service and priority | One hart with I, Zicsr and retirement records; GPIO A and B with interrupts, timer interrupt, controller, at least 2 KiB of RAM |
+| `interrupt_schedule_lat<2,7>_seed<1,17,103>`, `interrupt_schedule_tile_clocks` | [Seeded interrupt entry and return](verification.md#check-scheduled-machine-interrupts), exactly-once service and priority | One hart with I, Zicsr and retirement records, GPIO A and B with separate inputs and interrupts, timer interrupt, controller, at least 2 KiB of RAM |
 | `multihart_memory`, `_tile_clocks` | Partial sums, completion flags and total against Spike on every hart | Two or more harts with I, M and Zicsr; `_tile_clocks` needs tile clocks and at most four harts |
 | `multihart_litmus` | [Litmus suite](verification.md#compare-several-harts-with-spike) against Spike and the memory model, 32 iterations per test | Two to four harts with I, Zicsr and retirement records; coherent fabric, at least 64 KiB of RAM |
 | `multihart_atomics` | Atomics program against Spike and the memory model | Two to four harts with A, `shared_memory_atomics` and retirement records; coherent fabric, at least 64 KiB of RAM |
@@ -267,8 +267,8 @@ support for those crossings, and at most four harts.
 | `trap_stream/<program>`, `trap_stream_no_compressed` | Raw RAM-start trap programs against Spike | One hart with `validated_trap_programs`, I and retirement records. The fixture enables Zicsr in assembly. `trap_stream_no_compressed` needs no C. |
 | `program_no_multiply/<program>` | Loads and stores of every size against Spike | One hart with retirement records, without M; at least 4120 bytes of RAM |
 | `instruction_access_fault` | Fault CSRs for a peripheral PC and the first address past RAM | One hart with `validated_instruction_fault_isolation`; fabric without coherence |
-| `integration` | Each UART, GPIO, timer and controller through the production clock crossing, eight clock trials | Always |
-| `gpio_routes` | GPIO pins and interrupt claims for one or two banks | GPIO A with its interrupt, controller |
+| `integration` | Each UART, GPIO, timer and controller across eight clock trials. Only the routed timer drives the machine interrupt | Always |
+| `gpio_routes` | GPIO pins and interrupt claims for one or two banks with shared or separate inputs | GPIO A with its interrupt, controller |
 | `peripheral_irq` | GPIO, UART, SPI and timer interrupts at the peripheral bank | GPIO A, UART, SPI, timer and controller, each with its interrupt |
 | `dma_reset_direct`, `_crossed` | DMA master reset during reads and writes | DMA with its interrupt, watchdog, controller, reset source |
 
