@@ -506,7 +506,9 @@ Two more keys keep the proof small enough to finish:
 - `stand_ins` names a directory with replacements for the core's multiplier and divider files. A core with the M extension needs it. Each replacement has the name and the ports of a file that the manifest lists or that a file in another directory includes, and returns the function that riscv-formal's models expect, as [Base's](../source/core_tiles/base/checks/stand_ins) do.
 
 Run `make prove` with your core's manifest and expect `PASS prove:`.
-With more than one retirement lane, `bus_dmem` can fail on a correct core: the pinned riscv-formal compares lane 0's data for a load or store in any lane.
+With more than one retirement lane, the pinned `bus_dmem` check reads lane 0's
+data for every lane. It can reject a correct load or accept an incorrect one
+on another lane.
 
 ## Prove data-cache snoop responses
 

@@ -605,8 +605,8 @@ For a nested include such as `` `include "ports/request.svh" ``, adding
 `ports/request.svh` to an earlier include directory also triggers a rebuild.
 An unrelated file in that subdirectory leaves the model in use.
 
-With [ccache](getting-started.md) installed, a rebuild takes
-each C++ file whose text, flags and compiler are unchanged from the cache.
+With [ccache](getting-started.md) installed, a rebuild can reuse compiled C++
+files whose source text, flags and compiler match the cached version.
 `make benchmark` models are reused while the sources and parameters
 that the benchmark runner lists are unchanged. Directed bench cases
 and tile unit benches that elaborate alike share one model, kept with its
