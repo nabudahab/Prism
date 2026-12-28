@@ -7,9 +7,18 @@ ports come from component manifests and addresses come from the memory map.
 """
 
 
+def machine_timer(layout):
+    """Return the device wired to the harts' timer interrupt input, if any."""
+    return next((device for device in layout.peripherals if device.get('interrupt') == 'timer' and
+                 device['data'].get('interrupt', {}).get('kind') == 'timer'), None)
+
+
 def roles(layout):
     """Assign each bench role one installed device that exposes its required pins."""
-    components = {}
+    # One timer can drive the interrupt. Its manifest takes precedence even
+    # when another component advertises the same role at the preferred address.
+    timer = machine_timer(layout)
+    components = {timer['path']: []} if timer is not None else {}
     for device in layout.peripherals:
         components.setdefault(device['path'], []).append(device)
     result = {}
@@ -19,12 +28,10 @@ def roles(layout):
             name = role['name']
             if name in result:
                 continue
-            # Prefer the matching region and then the lowest address. A
-            # second role from this component needs a different device.
+            preferred = layout.memory['mmio']['regions'].get(name, {}).get('base')
             device = min((device for device in devices if device['name'] not in used
                           and role['pins'].keys() <= device['connections'].keys()),
-                         key=lambda device: (device['base'] != layout.memory['mmio']['regions'].get(name, {}).get('base'),
-                                             device['base']),
+                         key=lambda device: (device is not timer, device['base'] != preferred, device['base']),
                          default=None)
             if device is not None:
                 result[name] = device

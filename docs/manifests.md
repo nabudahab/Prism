@@ -984,11 +984,14 @@ tables run in a SoC or tile context reject `memory`.
 
 A bench role connects the bench's test host to one installed peripheral. Each
 component's `[[bench_roles]]` entries bind devices in the order listed. For each
-role, Prism considers the remaining devices that connect the required pins. It
-prefers the device at the base of the region with the same name as the role, then
-the lowest base address. The boot service uses the installed interrupt
-controller's address. Set `service_irq = true` when the case requires that
-controller at the base of the map's `irq` region.
+role, Prism considers the remaining devices that connect the required pins.
+The timer wired to the harts' timer interrupt takes priority for its role.
+Otherwise, Prism prefers the device at the base of the region with the same
+name as the role, then the lowest base address.
+
+The boot service uses the installed interrupt controller's address. Set
+`service_irq = true` when the case requires that controller at the base of the
+map's `irq` region.
 
 | Program key | Required | Meaning |
 | --- | --- | --- |

@@ -210,6 +210,29 @@ connections = {{}}
         case = next(case for case in table.cases if case['name'] == 'application_wfi')
         self.assertFalse(applicable(case, layout))
 
+    def test_timer_bench_programs_the_timer_that_drives_the_interrupt(self):
+        parent = fixture_input('scalar', 'peripherals', 'timer', 'component')
+        child = self.root / 'alternate.toml'
+        child.write_text(f'extends = "{parent}"\n')
+        for component in (parent, child):
+            with self.subTest(component=component):
+                manifest = self.root / 'timers.toml'
+                manifest.write_text(f'''extends = "{fixture_path('scalar')}"
+[peripherals.timer]
+interrupt = false
+[peripherals.wakeup]
+component = "{component}"
+region = "sysctrl"
+connections = {{}}
+''')
+                layout = Layout(manifest, build_root=self.root / component.stem)
+                timer = roles(layout)['timer']
+                self.assertEqual(timer['name'], 'wakeup')
+                header = (layout.generated / 'soc_bench_bindings.h').read_text()
+                self.assertIn('#define BENCH_TIMER_REGS PRISM_WAKEUP\n', header)
+                facts = (layout.generated / 'soc_bench_bindings.vh').read_text()
+                self.assertIn(f"`define BENCH_TIMER_BASE 32'h{timer['base']:08x}\n", facts)
+
     def test_controller_placement_only_constrains_cases_requesting_the_service_address(self):
         manifest = self.root / 'moved.toml'
         manifest.write_text(f'extends = "{fixture_path("extended_devices")}"\n[peripherals.irq]\nregion = "sysctrl"\n')

@@ -20,7 +20,7 @@ import subprocess
 import zlib
 
 from scripts.build import artifacts, dcache, isa, manifests, simulators
-from scripts.build.bench_bindings import roles
+from scripts.build.bench_bindings import machine_timer, roles
 from scripts.build.isolation import TOKEN
 
 
@@ -491,8 +491,7 @@ def applicable(case, layout):
         'service_irq': any('interrupt_controller' in device['data'] and
                            device['base'] == layout.memory['mmio']['regions'].get('irq', {}).get('base')
                            for device in bound.values()),
-        'timer_irq': any(device.get('interrupt') == 'timer' and
-                         device['data'].get('interrupt', {}).get('kind') == 'timer' for device in devices),
+        'timer_irq': machine_timer(layout) is not None,
         'boot_service': bool(layout.boot_service),
         'retirement_stream': streams_retirements(layout),
         'tile_clocks': not layout.tile_clock_gaps(),
