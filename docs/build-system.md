@@ -600,11 +600,14 @@ a stable build path so a change in worker order preserves model reuse. CI can
 reuse the compiled Spike adapter object across jobs. Each job links it against
 its own Spike libraries. Workers in the job share the executable when its inputs
 match. Each simulation and its comparisons run again.
+
+For a nested include such as `` `include "ports/request.svh" ``, adding
+`ports/request.svh` to an earlier include directory also triggers a rebuild.
+An unrelated file in that subdirectory leaves the model in use.
+
 With [ccache](getting-started.md) installed, a rebuild takes
-each C++ file whose text, flags and compiler are unchanged from the cache. Names in
-subdirectories of those directories do not count, so a new file that an
-`` `include "<subdirectory>/<name>" `` would find first leaves the model in
-use. `make benchmark` models are reused while the sources and parameters
+each C++ file whose text, flags and compiler are unchanged from the cache.
+`make benchmark` models are reused while the sources and parameters
 that the benchmark runner lists are unchanged. Directed bench cases
 and tile unit benches that elaborate alike share one model, kept with its
 `compile.log` in a `verify/models/` directory under the SoC's build directory.

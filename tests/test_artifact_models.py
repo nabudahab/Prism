@@ -548,6 +548,41 @@ for name in ('.deps', 'obj_dir'):
                     self.assertFalse(artifacts.compile_model(command, self.root / 'compile.log'))
         self.assertEqual(compile_command.call_count, 5)
 
+    def test_earlier_nested_include_invalidates_local_and_archived_models(self):
+        for restore in (False, True):
+            with self.subTest(restore=restore):
+                root = self.root / ('archive' if restore else 'local')
+                first = root / 'first'
+                second = root / 'second'
+                for base in (first, second):
+                    (base / 'ports').mkdir(parents=True)
+                name = 'ports/request.svh'
+                bench = root / 'fixture_tb.sv'
+                bench.write_text(f'`include "{name}"\n')
+                (second / name).write_text('from second')
+                directory = root / 'model'
+                command = ['verilator', '--binary', '-I' + str(first), '+incdir+' + str(second),
+                           '--Mdir', directory]
+                log = root / 'compile.log'
+
+                def build(command, log, **options):
+                    selected = next(base / name for base in (first, second) if (base / name).is_file())
+                    (directory / 'simulate').write_bytes(selected.read_bytes())
+                    (directory / 'Vfixture_tb__ver.d').write_text(f'output : {bench} {selected}\n')
+                    log.write_text('compiler diagnostics')
+
+                with patch.dict(os.environ, PRISM_CI_MODELS=str(root / 'cache') if restore else ''), \
+                        patch.object(artifacts, 'execute', side_effect=build):
+                    self.assertTrue(artifacts.compile_model(command, log))
+                    (first / 'ports/unrelated.svh').write_text('other model')
+                    self.assertFalse(artifacts.compile_model(command, log))
+                    if restore:
+                        shutil.rmtree(directory)
+                    (first / name).write_text('from first')
+                    self.assertTrue(artifacts.compile_model(command, log))
+                    self.assertEqual((directory / 'simulate').read_text(), 'from first')
+                    self.assertFalse(artifacts.compile_model(command, log))
+
     def same_size_replacement(self, path):
         """Rewrite path in place with other bytes of the same length and restore its mtime."""
         before = path.stat()

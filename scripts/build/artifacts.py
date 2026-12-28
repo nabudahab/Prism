@@ -665,28 +665,28 @@ def model_directory(root, top, command):
     return Path(root) / 'models' / f'{top}-{key}'
 
 
-def search_listing(words):
-    """Names of the HDL files directly in each include and library directory
-    (-I, +incdir+, -y) of a Verilator command, in command order.
-
-    A file added to an earlier directory can take the place of one the last
-    build read, so the names belong to the model fingerprint. Contents count
-    through V<top>__ver.d; other files there, such as a case's logs, do not count."""
+def search_directories(words):
+    """Verilator include and library directories in search order."""
     directories = []
     for previous, word in zip(['', *words], words):
-        if previous == '-y':
+        if previous in ('-I', '-y'):
             directories.append(word)
         elif word.startswith('-I') and len(word) > 2:
             directories.append(word[2:])
         elif word.startswith('+incdir+'):
             directories.extend(name for name in word.split('+')[2:] if name)
+    return tuple(dict.fromkeys(ROOT / name for name in directories))
+
+
+def search_listing(directories):
+    """Direct HDL names can change which file supplies an include or library unit."""
     listing = []
-    for directory in dict.fromkeys(directories):
+    for directory in directories:
         try:
-            names = sorted(entry.name for entry in os.scandir(ROOT / directory) if entry.name.endswith(HDL_SUFFIXES))
+            names = sorted(entry.name for entry in os.scandir(directory) if entry.name.endswith(HDL_SUFFIXES))
         except OSError:
             names = None
-        listing.append([directory, names])
+        listing.append([str(directory), names])
     return json.dumps(listing).encode()
 
 
@@ -698,7 +698,7 @@ def _file_digest(path, device, inode, size, modified, changed):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def dependency_digest(directory, *, unchanged_since=None):
+def dependency_digest(directory, *, unchanged_since=None, search=()):
     """Digest of every file Verilator read for the model in directory.
 
     V<top>__ver.d lists those files after ' : ', including includes found
@@ -711,15 +711,16 @@ def dependency_digest(directory, *, unchanged_since=None):
     lists = list(directory.glob('*__ver.d'))
     if len(lists) != 1:
         return None
-    return prerequisite_digest(lists[0].read_text(), unchanged_since)
+    return prerequisite_digest(lists[0].read_text(), unchanged_since, search=search)
 
 
-def prerequisite_digest(text, unchanged_since=None):
+def prerequisite_digest(text, unchanged_since=None, *, search=()):
     """Resolve the prerequisites in one Verilator dependency file against this checkout."""
     _, separator, prerequisites = text.partition(' : ')
     if not separator:
         return None
     digest = hashlib.sha256()
+    earlier = {root: search[:index] for index, root in enumerate(search) if index}
     for name in sorted(set(prerequisites.split())):
         path = ROOT / name
         try:
@@ -736,6 +737,23 @@ def prerequisite_digest(text, unchanged_since=None):
             return None
         digest.update(name.encode() + b'\0')
         digest.update(contents.encode())
+        # The dependency list names the file that won the search. Check
+        # that relative name in earlier roots without scanning entire trees.
+        for root in path.parents:
+            if root not in earlier or (root == path.parent and path.suffix in HDL_SUFFIXES):
+                continue
+            relative = path.relative_to(root)
+            for directory in earlier[root]:
+                candidate = directory / relative
+                try:
+                    if not candidate.is_file():
+                        continue
+                    if unchanged_since is not None and max(candidate.stat().st_ctime_ns,
+                                                           candidate.lstat().st_ctime_ns) >= unchanged_since:
+                        return None
+                except OSError:
+                    return None
+                digest.update(str(candidate).encode() + b'\0')
     return digest.hexdigest()
 
 
@@ -763,7 +781,8 @@ def restore_model(archive, directory, command, log, fingerprint):
         with zipfile.ZipFile(archive) as saved:
             listing = saved.read('dependencies').decode()
             expected = saved.read('identity').decode()
-            if expected.split() != [fingerprint, prerequisite_digest(listing)]:
+            search = search_directories(list(map(str, command)))
+            if expected.split() != [fingerprint, prerequisite_digest(listing, search=search)]:
                 return False
             binary = saved.read('simulate')
             diagnostics = saved.read('compile.log')
@@ -814,7 +833,8 @@ def compile_model(command, log, *, inputs=(), timeout=900):
     words = model_command(command)
     digest = hashlib.sha256('\0'.join(words).encode())
     digest.update(tool_identity())
-    digest.update(search_listing(words))
+    search = search_directories(words)
+    digest.update(search_listing(search))
     digest.update(Path(__file__).read_bytes())
     for path in sorted(set(map(Path, inputs))):
         digest.update(str(path).encode())
@@ -823,7 +843,7 @@ def compile_model(command, log, *, inputs=(), timeout=900):
     recorded = identity.read_text().split() if identity.exists() else []
     if ((directory / 'simulate').exists() and recorded[:1] == [fingerprint]
             and (not keep_models() or any(directory.glob('*.mk')))
-            and recorded[1:] == [dependency_digest(directory)]):
+            and recorded[1:] == [dependency_digest(directory, search=search)]):
         return False
     identity.unlink(missing_ok=True)
     directory.mkdir(parents=True, exist_ok=True)
@@ -839,7 +859,7 @@ def compile_model(command, log, *, inputs=(), timeout=900):
     started = build_stamp(directory)
     try:
         execute(command, log, timeout=timeout, env=verilator_environment())
-        dependencies = dependency_digest(directory, unchanged_since=started)
+        dependencies = dependency_digest(directory, unchanged_since=started, search=search)
     finally:
         (directory / 'build.stamp').unlink(missing_ok=True)
     if dependencies is not None:
