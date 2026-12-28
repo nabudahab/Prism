@@ -369,6 +369,8 @@ static int trace(const void *source, volatile void *destination, uint32_t count,
     PRISM_RAYFLEX->source = (uint32_t)(uintptr_t)source;
     PRISM_RAYFLEX->destination = (uint32_t)(uintptr_t)destination;
     PRISM_RAYFLEX->count = count;
+    // Keep the compiler's stores to the ray array before the accelerator can read it.
+    __asm__ volatile ("" ::: "memory");
     PRISM_RAYFLEX->control = operation | PRISM_RAYFLEX_CONTROL_ENABLE_MASK;
     do {
         status = PRISM_RAYFLEX->status;
