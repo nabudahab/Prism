@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "prism_memory_map.h"
+#include "soc_bench_bindings.h"
 // Uploaded application for the UART loader checks. Sends APP_TAG once if its
 // initialized data arrived intact and its BSS was cleared, otherwise 'X'.
 // On a tile array, hart 1 executes uploaded code and publishes its result
@@ -13,7 +14,7 @@
 #endif
 static volatile uint32_t initialized = INITIAL_VALUE;
 static volatile uint32_t cleared;
-#define UART(offset) (*(volatile uint32_t *)(PRISM_UART_BASE + (offset)))
+#define UART(offset) (*(volatile uint32_t *)(BENCH_UART_ADDRESS + (offset)))
 
 #if PRISM_HART_COUNT > 1
 #include "trap.h"

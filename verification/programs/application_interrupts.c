@@ -1,4 +1,5 @@
 #include "prism_memory_map.h"
+#include "soc_bench_bindings.h"
 #include "riscv.h"
 #include "trap.h"
 #include "prism_irq_handlers.h"
@@ -10,6 +11,10 @@
 #define IRQ_TIMER_TICKS 1000000u
 #endif
 
+// Expand the routed source number before joining it to the register field name.
+#define PRIORITY_FIELD(bit) priority_##bit
+#define IRQ_PRIORITY(bit) BENCH_IRQ_REGS->PRIORITY_FIELD(bit)
+
 volatile uint32_t timer_hits;
 volatile uint32_t gpio_hits;
 volatile uint32_t uart_hits;
@@ -20,9 +25,9 @@ volatile uint32_t result;
 
 static void put_char(char value)
 {
-    while (!(PRISM_UART->status & PRISM_UART_STATUS_TX_READY_MASK)) {
+    while (!(BENCH_UART_REGS->status & PRISM_UART_STATUS_TX_READY_MASK)) {
     }
-    PRISM_UART->tx = (uint8_t)value;
+    BENCH_UART_REGS->tx = (uint8_t)value;
 }
 static void put_text(const char *text)
 {
@@ -43,18 +48,18 @@ static uint64_t time_now(void)
     uint32_t low;
     uint32_t check;
     do {
-        high = PRISM_TIMER->mtime_high;
-        low = PRISM_TIMER->mtime_low;
-        check = PRISM_TIMER->mtime_high;
+        high = BENCH_TIMER_REGS->mtime_high;
+        low = BENCH_TIMER_REGS->mtime_low;
+        check = BENCH_TIMER_REGS->mtime_high;
     } while (high != check);
     return ((uint64_t)high << 32) | low;
 }
 static void arm_timer(uint64_t deadline)
 {
     // Keep the split compare update from transiently installing an early time.
-    PRISM_TIMER->mtimecmp_low = UINT32_MAX;
-    PRISM_TIMER->mtimecmp_high = (uint32_t)(deadline >> 32);
-    PRISM_TIMER->mtimecmp_low = (uint32_t)deadline;
+    BENCH_TIMER_REGS->mtimecmp_low = UINT32_MAX;
+    BENCH_TIMER_REGS->mtimecmp_high = (uint32_t)(deadline >> 32);
+    BENCH_TIMER_REGS->mtimecmp_low = (uint32_t)deadline;
 }
 
 /* The SDK declares the external callbacks for this SoC in prism_irq_handlers.h.
@@ -69,30 +74,30 @@ void timer_irq_handler(void)
     // acknowledge this one-shot event. It bypasses the external IRQ controller.
     arm_timer(UINT64_MAX);
 }
-void spi_irq_handler(void)
+void BENCH_IRQ_SPI_HANDLER(void)
 {
     // W1C COMPLETE consumes the receive-valid flag and drops the SPI IRQ level.
-    PRISM_SPI->irq_pending = PRISM_SPI_IRQ_PENDING_COMPLETE_MASK;
+    BENCH_SPI_REGS->irq_pending = PRISM_SPI_IRQ_PENDING_COMPLETE_MASK;
     ++spi_hits;
 }
-void gpio_a_irq_handler(void)
+void BENCH_IRQ_GPIO_A_HANDLER(void)
 {
     if (spi_hits != 1) {
         ++failures; // SPI has higher priority.
     }
     // W1C the observed edge flags; the output latch may remain high afterward.
-    PRISM_GPIO_A->irq_pending = PRISM_GPIO_A->irq_pending;
+    BENCH_GPIO_A_REGS->irq_pending = BENCH_GPIO_A_REGS->irq_pending;
     ++gpio_hits;
 }
-void uart_irq_handler(void)
+void BENCH_IRQ_UART_HANDLER(void)
 {
-    uint32_t pending = PRISM_UART->irq_pending;
+    uint32_t pending = BENCH_UART_REGS->irq_pending;
     // RX_VALID clears by consuming RX. The IRQ_PENDING W1C below clears the
     // sampled TX_COMPLETE/error flags; writing its RX_VALID bit has no effect.
     if (pending & PRISM_UART_IRQ_PENDING_RX_VALID_MASK) {
-        received_byte = PRISM_UART->rx;
+        received_byte = BENCH_UART_REGS->rx;
     }
-    PRISM_UART->irq_pending = pending;
+    BENCH_UART_REGS->irq_pending = pending;
     ++uart_hits;
 }
 
@@ -101,27 +106,28 @@ int main(void)
     csr_write(mcountinhibit, 0);
     // Divider is peripheral clocks per bit: 100 MHz / 115200 rounds to 868.
     // This clock assumption also applies when main is reached by a boot-service restart.
-    PRISM_UART->divider = 868;
+    BENCH_UART_REGS->divider = 868;
     // Set safe output values before enabling pads, then select/clear GPIO edges.
-    PRISM_GPIO_A->output = 0;
-    PRISM_GPIO_A->output_enable = 0xff;
-    PRISM_GPIO_A->irq_rise = 1;
-    PRISM_GPIO_A->irq_pending = 0xff;
+    BENCH_GPIO_A_REGS->output = 0;
+    BENCH_GPIO_A_REGS->output_enable = 0xff;
+    BENCH_GPIO_A_REGS->irq_rise = 1;
+    BENCH_GPIO_A_REGS->irq_pending = 0xff;
     // Enable level 1: each device's IRQ_ENABLE gates its own pending events.
     // GPIO/SPI events accumulate here while controller/CPU entry stays masked.
-    PRISM_GPIO_A->irq_enable = 1;
-    PRISM_SPI->irq_enable = 1;
-    PRISM_SPI->data = 0xa5;
-    while (!(PRISM_SPI->status & PRISM_SPI_STATUS_RX_VALID_MASK)) {
+    BENCH_GPIO_A_REGS->irq_enable = 1;
+    BENCH_SPI_REGS->irq_enable = 1;
+    BENCH_SPI_REGS->data = 0xa5;
+    while (!(BENCH_SPI_REGS->status & PRISM_SPI_STATUS_RX_VALID_MASK)) {
     }
-    PRISM_GPIO_A->set = 1; // board pad/simulation loopback generates the input edge
-    while (!(PRISM_GPIO_A->irq_pending & 1)) {
+    BENCH_GPIO_A_REGS->set = 1; // board pad/simulation loopback generates the input edge
+    while (!(BENCH_GPIO_A_REGS->irq_pending & 1)) {
     }
-    PRISM_IRQ->priority_0 = 1;
-    PRISM_IRQ->priority_3 = 12;
+    // Give SPI higher priority so its callback runs before the GPIO callback.
+    IRQ_PRIORITY(BENCH_IRQ_GPIO_A_BIT) = 1;
+    IRQ_PRIORITY(BENCH_IRQ_SPI_BIT) = 12;
     // Enable level 2: ENABLE_SET sets the controller's ENABLE source masks.
     // The pending SPI source wins over GPIO because its priority is greater.
-    PRISM_IRQ->enable_set = PRISM_IRQ_GPIO_A_MASK | PRISM_IRQ_SPI_MASK | PRISM_IRQ_UART_MASK;
+    BENCH_IRQ_REGS->enable_set = BENCH_IRQ_GPIO_A_MASK | BENCH_IRQ_SPI_MASK | BENCH_IRQ_UART_MASK;
 #ifdef IRQ_HAZARD3
     // Hazard3 XH3IRQ profile: enable its native external input zero. 0xbe0 is
     // MEIEA; index field [4:0] = 0 selects IRQs 0-15 and bit 16 enables IRQ 0.
@@ -133,7 +139,7 @@ int main(void)
     csr_set(mstatus, 8);
     while (!gpio_hits || !spi_hits) {
     }
-    if (PRISM_IRQ->pending & PRISM_IRQ_SPI_MASK) {
+    if (BENCH_IRQ_REGS->pending & BENCH_IRQ_SPI_MASK) {
         ++failures;
     }
     // Timer has its own machine cause: program mtimecmp, then enable mie.MTIE.
@@ -143,13 +149,13 @@ int main(void)
     }
     // Clear old TX/error flags before enabling TX_COMPLETE for this byte.
     // 14 = TX_COMPLETE | OVERRUN | FRAME_ERROR (IRQ_PENDING bits 1-3).
-    PRISM_UART->irq_pending = 14;
-    PRISM_UART->irq_enable = PRISM_UART_IRQ_ENABLE_TX_COMPLETE_MASK;
+    BENCH_UART_REGS->irq_pending = 14;
+    BENCH_UART_REGS->irq_enable = PRISM_UART_IRQ_ENABLE_TX_COMPLETE_MASK;
     put_char('U');
     while (!uart_hits) {
     }
     // Keep the controller/CPU enables, switching the UART device mask to RX.
-    PRISM_UART->irq_enable = PRISM_UART_IRQ_ENABLE_RX_VALID_MASK;
+    BENCH_UART_REGS->irq_enable = PRISM_UART_IRQ_ENABLE_RX_VALID_MASK;
     put_text("\r\nREADY_RX send R\r\n");
     while (!received_byte) {
     }
@@ -160,7 +166,7 @@ int main(void)
     if (last_fault.mcause != ENVIRONMENT_CALL) {
         ++failures;
     }
-    PRISM_UART->irq_enable = 0;
+    BENCH_UART_REGS->irq_enable = 0;
     put_text(failures ? "IRQ FAIL " : "IRQ PASS ");
     put_text("timer=");
     put_hex(timer_hits);
@@ -175,7 +181,7 @@ int main(void)
     put_text("\r\n");
     result = failures ? 0xbad : 0x600d600d;
     // The application harness requires GPIO A 0x80 together with the UART PASS text.
-    PRISM_GPIO_A->output = failures ? 0xee : 0x80;
+    BENCH_GPIO_A_REGS->output = failures ? 0xee : 0x80;
     for (;;) {
         wfi();
     }

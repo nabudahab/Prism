@@ -6,6 +6,7 @@
 // Fences run only between trials, so a cached producer's line stays dirty across each handoff.
 // Run: make sim configs/duo.toml BENCH=system_tb CASE=coherent_handoff
 #include "multihart.h"
+#include "soc_bench_bindings.h"
 
 enum {
     ITERATIONS = 32,
@@ -66,17 +67,17 @@ static void run(uint32_t hart)
                     for (uint32_t word = 0; word < LINE_BYTES / sizeof(uint32_t); word++) {
                         payload[word] = pattern(sequence, word);
                     }
-                    (void)PRISM_IRQ->present;
+                    (void)BENCH_IRQ_REGS->present;
                     ready.value = sequence;
                     while (done.value != sequence) {
                     }
-                    (void)PRISM_IRQ->present;
+                    (void)BENCH_IRQ_REGS->present;
                     errors[hart].value += check_line(sequence, operation);
                 }
                 else {
                     while (ready.value != sequence) {
                     }
-                    (void)PRISM_IRQ->present;
+                    (void)BENCH_IRQ_REGS->present;
                     if (operation == PATCH_LINE) {
                         // Patch before reading either beat so preserved bytes can
                         // come from memory or a dirty peer line.
@@ -84,7 +85,7 @@ static void run(uint32_t hart)
                         ((volatile uint16_t *)payload)[PATCH_HALF_OFFSET / sizeof(uint16_t)] = PATCH_HALF;
                     }
                     errors[hart].value += check_line(sequence, operation);
-                    (void)PRISM_IRQ->present;
+                    (void)BENCH_IRQ_REGS->present;
                     done.value = sequence;
                 }
             }

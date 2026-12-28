@@ -1,6 +1,7 @@
 // ROM restart initializes data/BSS; ECALL and a timer callback exercise the
 // selected ABI's trap frame. GPIO publishes success after caller state survives.
 #include "prism_memory_map.h"
+#include "soc_bench_bindings.h"
 #include "riscv.h"
 #include "trap.h"
 
@@ -8,8 +9,8 @@ volatile unsigned initialized = 0x12345678;
 volatile unsigned callbacks;
 
 void timer_irq_handler(void) {
-    PRISM_TIMER->mtimecmp_high = UINT32_MAX;
-    PRISM_TIMER->mtimecmp_low = UINT32_MAX;
+    BENCH_TIMER_REGS->mtimecmp_high = UINT32_MAX;
+    BENCH_TIMER_REGS->mtimecmp_low = UINT32_MAX;
     callbacks++;
 }
 
@@ -21,8 +22,8 @@ int main(void) {
         return 1;
     }
 
-    PRISM_TIMER->mtimecmp_high = 0;
-    PRISM_TIMER->mtimecmp_low = 0;
+    BENCH_TIMER_REGS->mtimecmp_high = 0;
+    BENCH_TIMER_REGS->mtimecmp_low = 0;
     csr_write(mie, UINT32_C(1) << IRQ_TIMER);
     csr_set(mstatus, 8u); // MSTATUS.MIE is bit 3.
     while (callbacks == 0) {
@@ -34,6 +35,6 @@ int main(void) {
         return 2;
     }
 
-    PRISM_GPIO_A->output = 0xa5;
+    BENCH_GPIO_A_REGS->output = 0xa5;
     return 0;
 }

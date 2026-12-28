@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "prism_memory_map.h"
+#include "soc_bench_bindings.h"
 
 // ROM-loaded RAM application for every supplied core/cache combination. Rewrites
 // a function after executing it, then checks that FENCE/FENCE.I publish each
@@ -19,9 +20,9 @@ int main(void) {
     }
     const char *message = ok ? "VISIBILITY PASS\n" : "VISIBILITY FAIL\n";
     for (const char *cursor = message; *cursor; ++cursor) {
-        while (!(PRISM_UART->status & PRISM_UART_STATUS_TX_READY_MASK)) {
+        while (!(BENCH_UART_REGS->status & PRISM_UART_STATUS_TX_READY_MASK)) {
         }
-        PRISM_UART->tx = *cursor;
+        BENCH_UART_REGS->tx = *cursor;
     }
     for (;;) {
     }

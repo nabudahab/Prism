@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "prism_memory_map.h"
+#include "soc_bench_bindings.h"
 
 // ROM-loaded RAM application for system_tb's dma_application case. The boot
 // hart's data cache holds the buffers while the fabric snoops it for DMA beats.
@@ -29,9 +30,9 @@ static uint32_t finish_channel0(void)
 {
     uint32_t status;
     do {
-        status = PRISM_DMA->channel0_status;
+        status = BENCH_DMA_REGS->channel0_status;
     } while (status & PRISM_DMA_CHANNEL0_STATUS_BUSY_MASK);
-    PRISM_DMA->channel0_status = status;
+    BENCH_DMA_REGS->channel0_status = status;
     return status;
 }
 
@@ -39,10 +40,10 @@ static uint32_t finish_channel0(void)
 // no MODIFIED line for the snoops to find.
 static void start_channel0(const volatile void *from, volatile void *to, uint32_t units, uint32_t control)
 {
-    PRISM_DMA->channel0_source = (uint32_t)(uintptr_t)from;
-    PRISM_DMA->channel0_destination = (uint32_t)(uintptr_t)to;
-    PRISM_DMA->channel0_count = units;
-    PRISM_DMA->channel0_control = PRISM_DMA_CHANNEL0_CONTROL_ENABLE_MASK | control;
+    BENCH_DMA_REGS->channel0_source = (uint32_t)(uintptr_t)from;
+    BENCH_DMA_REGS->channel0_destination = (uint32_t)(uintptr_t)to;
+    BENCH_DMA_REGS->channel0_count = units;
+    BENCH_DMA_REGS->channel0_control = PRISM_DMA_CHANNEL0_CONTROL_ENABLE_MASK | control;
 }
 
 // The CPU reads the copy through its own cached destination lines, so the
@@ -96,15 +97,15 @@ static uint32_t repeat_pass(void)
     }
     start_channel0(source, destination, PASS_UNITS, (2u << PRISM_DMA_CHANNEL0_CONTROL_SIZE_SHIFT) |
         BOTH_INCREMENT | PRISM_DMA_CHANNEL0_CONTROL_REPEAT_MASK);
-    while (!(PRISM_DMA->channel0_status & PRISM_DMA_CHANNEL0_STATUS_DONE_MASK)) {
+    while (!(BENCH_DMA_REGS->channel0_status & PRISM_DMA_CHANNEL0_STATUS_DONE_MASK)) {
     }
-    errors += !(PRISM_DMA->channel0_status & PRISM_DMA_CHANNEL0_STATUS_BUSY_MASK);
-    PRISM_DMA->channel0_control = 0;
+    errors += !(BENCH_DMA_REGS->channel0_status & PRISM_DMA_CHANNEL0_STATUS_BUSY_MASK);
+    BENCH_DMA_REGS->channel0_control = 0;
     errors += finish_channel0() != PRISM_DMA_CHANNEL0_STATUS_DONE_MASK;
-    moved = PASS_UNITS - PRISM_DMA->channel0_count;
+    moved = PASS_UNITS - BENCH_DMA_REGS->channel0_count;
     errors += moved >= PASS_UNITS;
-    errors += PRISM_DMA->channel0_source != (uint32_t)(uintptr_t)&source[moved];
-    errors += PRISM_DMA->channel0_destination != (uint32_t)(uintptr_t)&destination[moved];
+    errors += BENCH_DMA_REGS->channel0_source != (uint32_t)(uintptr_t)&source[moved];
+    errors += BENCH_DMA_REGS->channel0_destination != (uint32_t)(uintptr_t)&destination[moved];
     for (uint32_t i = 0; i < WORDS; i++) {
         errors += destination[i] != (i < PASS_UNITS ? 0xc0000000u + i : 0u);
     }
@@ -116,13 +117,13 @@ int main(void)
     uint32_t errors = 0;
     const char *message;
 
-    PRISM_DMA->irq_enable = 0;
+    BENCH_DMA_REGS->irq_enable = 0;
     errors += dirty_source();
     errors += partial_line();
     errors += repeat_pass();
 
     message = errors ? failure : success;
-    start_channel0(message, &PRISM_UART->tx, sizeof success - 1u,
+    start_channel0(message, &BENCH_UART_REGS->tx, sizeof success - 1u,
         PRISM_DMA_CHANNEL0_CONTROL_SOURCE_INCREMENT_MASK |
         (PRISM_DMA_REQUEST_UART_TX << PRISM_DMA_CHANNEL0_CONTROL_REQUEST_SHIFT));
     finish_channel0();

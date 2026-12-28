@@ -6,6 +6,7 @@
    backpressure. The results stay in benchmark_status and benchmark_checksum. */
 #include <stdint.h>
 #include "prism_memory_map.h"
+#include "soc_bench_bindings.h"
 #include "../../benchmarks/common.h"
 
 #define WORDS 48
@@ -14,7 +15,7 @@ static uint32_t values[WORDS];
 
 static volatile uint32_t *uart(uint32_t offset)
 {
-    return (volatile uint32_t *)(PRISM_UART_BASE + offset);
+    return (volatile uint32_t *)(BENCH_UART_ADDRESS + offset);
 }
 
 void benchmark_main(void)

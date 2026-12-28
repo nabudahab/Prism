@@ -10,6 +10,7 @@
 // the other rows also run on one hart. system_tb decodes every transmitted byte.
 // Run: make sim verification/configs/base_peripherals.toml BENCH=system_tb CASE=dma_workload_ram1_async0
 #include "multihart.h"
+#include "soc_bench_bindings.h"
 #include "prism_irq_handlers.h"
 
 #ifndef BENCH_DMA_BASE
@@ -151,7 +152,7 @@ static void helper(void)
         handled = value;
         // A completed uncached read drains the private queue without cleaning
         // resident buffers (dcache_if.vh); the acknowledgment follows that edge.
-        (void)PRISM_IRQ->present;
+        (void)BENCH_IRQ_REGS->present;
         acknowledged.value = value;
         if ((value & 0xffu) == COMMAND_EXIT) {
             return;
@@ -238,22 +239,22 @@ static uint32_t uart_paced(void)
         text[i] = (uint8_t)('a' + i);
         received[i] = 0;
     }
-    PRISM_UART->divider = UART_DIVIDER;
-    start(1, (uintptr_t)&PRISM_UART->rx, (uintptr_t)received, TEXT_BYTES,
+    BENCH_UART_REGS->divider = UART_DIVIDER;
+    start(1, (uintptr_t)&BENCH_UART_REGS->rx, (uintptr_t)received, TEXT_BYTES,
         CONTROL(0, BENCH_UART_RX_REQUEST) | PRISM_DMA_CHANNEL0_CONTROL_DESTINATION_INCREMENT_MASK);
     begin = cycles();
-    start(0, (uintptr_t)text, (uintptr_t)&PRISM_UART->tx, TEXT_BYTES,
+    start(0, (uintptr_t)text, (uintptr_t)&BENCH_UART_REGS->tx, TEXT_BYTES,
         CONTROL(0, BENCH_UART_TX_REQUEST) | PRISM_DMA_CHANNEL0_CONTROL_SOURCE_INCREMENT_MASK);
     errors += finish(0) != STATUS_DONE;
     errors += cycles() - begin < (TEXT_BYTES - 1u) * 10u * UART_DIVIDER;
     errors += finish(1) != STATUS_DONE;
-    while (!(PRISM_UART->status & PRISM_UART_STATUS_TX_READY_MASK)) {
+    while (!(BENCH_UART_REGS->status & PRISM_UART_STATUS_TX_READY_MASK)) {
     }
-    errors += channel(0)->destination != (uint32_t)(uintptr_t)&PRISM_UART->tx;
-    errors += channel(1)->source != (uint32_t)(uintptr_t)&PRISM_UART->rx;
+    errors += channel(0)->destination != (uint32_t)(uintptr_t)&BENCH_UART_REGS->tx;
+    errors += channel(1)->source != (uint32_t)(uintptr_t)&BENCH_UART_REGS->rx;
     errors += channel(1)->destination != (uint32_t)(uintptr_t)received + TEXT_BYTES;
     errors += channel(0)->count != 0 || channel(1)->count != 0;
-    errors += PRISM_UART->status != PRISM_UART_STATUS_TX_READY_MASK;
+    errors += BENCH_UART_REGS->status != PRISM_UART_STATUS_TX_READY_MASK;
     for (uint32_t i = 0; i < TEXT_BYTES; i++) {
         errors += received[i] != (uint8_t)('a' + i);
     }
@@ -280,7 +281,7 @@ static uint32_t interrupt_completion(void)
     interrupt_count = 0;
     interrupt_errors = 0;
     BENCH_DMA->irq_enable = 1u;
-    PRISM_IRQ->enable = BENCH_DMA_IRQ_MASK;
+    BENCH_IRQ_REGS->enable = BENCH_DMA_IRQ_MASK;
     csr_write(mie, UINT32_C(1) << IRQ_EXTERNAL);
     csr_set(mstatus, 8u); // mstatus.MIE enables trap delivery on hart 0.
     for (uint32_t i = 0; i < WORDS; i++) {
@@ -299,9 +300,9 @@ static uint32_t interrupt_completion(void)
     errors += channel(0)->status != 0;
     errors += channel(0)->count != 0;
     errors += BENCH_DMA->irq_pending != 0;
-    errors += PRISM_IRQ->pending != 0 || PRISM_IRQ->active != 0;
+    errors += BENCH_IRQ_REGS->pending != 0 || BENCH_IRQ_REGS->active != 0;
     BENCH_DMA->irq_enable = 0;
-    PRISM_IRQ->enable = 0;
+    BENCH_IRQ_REGS->enable = 0;
     for (uint32_t i = 0; i < WORDS; i++) {
         errors += destination[i] != pattern(31, i);
     }

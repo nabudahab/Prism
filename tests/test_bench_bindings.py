@@ -48,6 +48,10 @@ class BenchBindingTests(unittest.TestCase):
         self.assertIn("`define BENCH_GPIO_A_BASE 32'h40100040", facts)
         self.assertIn("`define BENCH_IRQ_GPIO_A_BIT 32'd16", facts)
         self.assertIn("`define BENCH_IRQ_GPIO_A_CLAIM_ID 32'd17", facts)
+        header = (layout.generated / 'soc_bench_bindings.h').read_text().splitlines()
+        self.assertIn('#define BENCH_GPIO_A_ADDRESS 0x40100040u', header)
+        self.assertIn('#define BENCH_IRQ_GPIO_A_BIT 16', header)
+        self.assertIn('#define BENCH_IRQ_GPIO_A_MASK 0x00010000u', header)
         connections = (layout.generated / 'soc_bench_connections.vh').read_text()
         self.assertIn('.pads_gpio_out(`PRISM_CONNECT_gpio_out)', connections)
         for table_name, name in (('system_tb', 'peripheral_gpio_single'), ('soc_peripherals_tb', 'peripheral_irq')):
@@ -129,6 +133,34 @@ connections = {{}}
 
     @unittest.skipUnless(shutil.which(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'),
                          'RISC-V GCC unavailable')
+    def test_application_inputs_follow_the_installed_devices(self):
+        from scripts.build.bench_cases import prepare
+        text = soc_text(fixture_path('extended_devices'))
+        for role, name in (('uart', 'console'), ('gpio_a', 'panel'), ('spi', 'serial'),
+                           ('dma', 'copier'), ('irq', 'controller'), ('timer', 'ticks')):
+            anchor = f'[peripherals.{role}]'
+            self.assertEqual(text.count(anchor), 1)
+            header = f'[peripherals.{name}]\nregion = "{role}"'
+            if role not in ('irq', 'timer'):
+                header += f'\ninterrupt = "{role}"'
+            text = text.replace(anchor, header)
+        manifest = self.root / 'renamed.toml'
+        manifest.write_text(text)
+        layout = Layout(manifest, build_root=self.root / 'layout')
+        table = bench(ROOT / 'testbench/soc/system_tb.toml', layout)
+        cases = {case['name']: case for case in table.cases}
+        for name in ('application_interrupts', 'application_wfi', 'boot_hart', 'code_visibility',
+                     'coherent_parallel', 'dma_application', 'dma_workload_ram1_async0',
+                     'uart_loader_25', 'watchdog_restart'):
+            with self.subTest(case=name):
+                self.assertTrue(applicable(cases[name], layout))
+                output = self.root / name
+                prepare(table, cases[name], layout, output)
+                for program in cases[name]['programs']:
+                    self.assertTrue((output / 'inputs' / program['name'] / 'program.elf').is_file())
+
+    @unittest.skipUnless(shutil.which(os.environ.get('CROSS_COMPILE', 'riscv-none-elf-') + 'gcc'),
+                         'RISC-V GCC unavailable')
     def test_dma_input_compiles_with_the_installed_bank_and_interrupt_identity(self):
         manifest = self.root / 'soc.toml'
         component = fixture_input('extended_devices', 'peripherals', 'dma', 'component')
@@ -148,6 +180,35 @@ connections = {{}}
             'BENCH_DMA_BASE=1074790400', 'BENCH_DMA_IRQ_MASK=65536',
             'BENCH_DMA_IRQ_HANDLER=copy_engine_irq_handler', 'BENCH_UART_TX_REQUEST=1', 'BENCH_UART_RX_REQUEST=2'])
         self.assertTrue((self.root / 'inputs/inputs/app/program.elf').is_file())
+
+    def test_interrupt_programs_require_their_own_routed_devices(self):
+        source = soc_text(fixture_path('extended_devices'))
+        for name, route in (('gpio_a', 'false'), ('gpio_b', '"gpio_a"')):
+            anchor = f'[peripherals.{name}]'
+            self.assertEqual(source.count(anchor), 1)
+            source = source.replace(anchor, anchor + f'\ninterrupt = {route}')
+        manifest = self.root / 'routed.toml'
+        manifest.write_text(source)
+        layout = Layout(manifest, build_root=self.root / 'layout')
+        table = bench(ROOT / 'testbench/soc/system_tb.toml', layout)
+        case = next(case for case in table.cases if case['name'] == 'application_interrupts')
+        self.assertFalse(applicable(case, layout))
+        anchor = '[peripherals.gpio_a]\ninterrupt = false'
+        self.assertEqual(source.count(anchor), 1)
+        source = source.replace(anchor, '[peripherals.gpio_a]\ninterrupt = "gpio_b"')
+        anchor = '[peripherals.spi]'
+        self.assertEqual(source.count(anchor), 1)
+        manifest.write_text(source.replace(anchor, anchor + '\ninterrupt = "accelerator_0"'))
+        connected = Layout(manifest, build_root=self.root / 'connected')
+        self.assertTrue(applicable(case, connected))
+
+    def test_timer_application_requires_a_connected_timer(self):
+        manifest = self.root / 'disconnected.toml'
+        manifest.write_text(f'extends = "{fixture_path("scalar")}"\n[peripherals.timer]\ninterrupt = false\n')
+        layout = Layout(manifest, build_root=self.root / 'layout')
+        table = bench(ROOT / 'testbench/soc/system_tb.toml', layout)
+        case = next(case for case in table.cases if case['name'] == 'application_wfi')
+        self.assertFalse(applicable(case, layout))
 
     def test_rom_msip_records_require_the_service_irq_address(self):
         layout = Layout(fixture_path('extended_devices'), build_root=self.root / 'layout')

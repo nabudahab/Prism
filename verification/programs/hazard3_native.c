@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "prism_memory_map.h"
+#include "soc_bench_bindings.h"
 #include "riscv.h"
 
 // ROM-loaded Hazard3 application: the MISA bits for I, M, A and C, A
@@ -88,13 +89,13 @@ int main(void) {
         reserved == 48 && success == 0 && failure != 0 && cell == 99 &&
         pipelined &&
         outside_ram_causes(PRISM_RAM_BASE + PRISM_RAM_BYTES, &reservation_cell) == 0x7571 &&
-        outside_ram_causes(PRISM_UART_BASE, &reservation_cell) == 0x7571 &&
+        outside_ram_causes(BENCH_UART_ADDRESS, &reservation_cell) == 0x7571 &&
         outside_ram_causes(PRISM_BOOT_ROM_BASE, &reservation_cell) == 0x7571;
     const char *message = ok ? "NATIVE PASS\n" : "NATIVE FAIL\n";
     for (const char *cursor = message; *cursor; ++cursor) {
-        while (!(PRISM_UART->status & PRISM_UART_STATUS_TX_READY_MASK)) {
+        while (!(BENCH_UART_REGS->status & PRISM_UART_STATUS_TX_READY_MASK)) {
         }
-        PRISM_UART->tx = *cursor;
+        BENCH_UART_REGS->tx = *cursor;
     }
     for (;;) {
     }

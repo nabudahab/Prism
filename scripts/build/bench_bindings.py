@@ -1,6 +1,6 @@
 """Bind tracked SoC fixtures to installed peripheral roles.
 
-SoC assembly calls generate to write fixture wiring and presence macros.
+SoC assembly calls generate to write fixture wiring and C and SystemVerilog bindings.
 The case runner uses the same role bindings for input substitutions, and
 covered_parts resolves covers tags for make sim COVERS and CI planning. Device
 ports come from component manifests and addresses come from the memory map.
@@ -76,6 +76,7 @@ def generate(layout):
                 names.update(case.get('when', {}).get(key, []))
     masters = {name: index for index, name in enumerate(layout.bus_masters)}
     facts = []
+    firmware = ['#ifndef SOC_BENCH_BINDINGS_H', '#define SOC_BENCH_BINDINGS_H']
     aliases = {}
     for alias in sorted(names):
         device = selected.get(alias)
@@ -93,6 +94,16 @@ def generate(layout):
             master = masters[device['name']] if device else 0
             facts.append(f'`define BENCH_{alias.upper()}_MASTER_INDEX {master}')
         if device is not None:
+            # Boot applications use the installed SDK names. Raw RAM programs
+            # see the reservation map, so give them the bank address directly.
+            role = alias.upper()
+            firmware.append(f"#define BENCH_{role}_ADDRESS 0x{device['base']:08x}u")
+            if device['data'].get('registers'):
+                firmware.append(f"#define BENCH_{role}_REGS PRISM_{device['name'].upper()}")
+            if source is not None:
+                firmware += [f"#define BENCH_IRQ_{role}_HANDLER {device['name']}_irq_handler",
+                             f"#define BENCH_IRQ_{role}_BIT {source}",
+                             f"#define BENCH_IRQ_{role}_MASK 0x{1 << source:08x}u"]
             pins = next(role['pins'] for role in device['data']['bench_roles'] if role['name'] == alias)
             for pin, canonical in pins.items():
                 aliases[device['connections'][pin]] = canonical
@@ -102,5 +113,6 @@ def generate(layout):
         idle = f"{port['width']}'d{port['idle']}" if port['direction'] == 'input' else ''
         connections += [f'`ifdef PRISM_CONNECT_{canonical}', f'    .{name}(`PRISM_CONNECT_{canonical}),',
                         '`else', f'    .{name}({idle}),', '`endif']
+    layout._write_generated(layout.generated / 'soc_bench_bindings.h', '\n'.join([*firmware, '#endif', '']))
     layout._write_generated(layout.generated / 'soc_bench_bindings.vh', '\n'.join(facts) + '\n')
     layout._write_generated(layout.generated / 'soc_bench_connections.vh', '\n'.join(connections) + '\n')

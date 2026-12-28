@@ -6,6 +6,7 @@
 // Run: make sim configs/duo.toml BENCH=local/bench.toml PROGRAM=verification/programs/coherent_dual.c
 #include <stdint.h>
 #include "prism_memory_map.h"
+#include "soc_bench_bindings.h"
 #include "riscv.h"
 #include "trap.h"
 
@@ -148,7 +149,7 @@ void software_irq_handler(void)
     // Handler entry/return counters occupy 0x340/0x344 with a 16-byte hart stride.
     WORD(0x340u + 16u * hart)++;
     // Offset 0x398 latches an entry with MSTATUS.MIE (bit 3) or this hart's MSIP set.
-    if ((csr_read(mstatus) & 8u) || (PRISM_IRQ->msip & (1u << hart))) {
+    if ((csr_read(mstatus) & 8u) || (BENCH_IRQ_REGS->msip & (1u << hart))) {
         WORD(0x398) = 1;
     }
     MAILBOX[hart].worker(MAILBOX[hart].arg);

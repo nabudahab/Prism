@@ -217,8 +217,8 @@ in [`system_tb.toml`](../testbench/soc/system_tb.toml) and
 The "Applies when" column summarizes each case's `when` conditions. Names such as
 `trap_state_probe` are [core capabilities](manifests.md#core-capabilities) or data-cache
 capabilities that every tile must declare.
-"Controller" means the interrupt controller; "service controller" means one at
-the map's `irq` region, where the boot service's trap code finds it.
+"Controller" means the interrupt controller. A "service controller" also
+satisfies the [bench condition](manifests.md#bench) `service_irq = true`.
 The suite of `configs/duo.toml` leaves out cases that need one hart.
 `configs/base.toml` runs such a case when the rest of its row also holds; some
 cases need more hardware, such as a second GPIO bank, or another core.
@@ -251,10 +251,10 @@ support for those crossings, and at most four harts.
 | `application_interrupts` | Timer, GPIO A, UART and SPI handlers called through the boot service | One hart without Xh3irq; boot service, timer, GPIO A, UART, SPI and controller, with their interrupts |
 | `application_interrupts_hazard3` | The same handlers with Xh3irq | One hart with Xh3irq; the same devices |
 | `hazard3_native` | MISA, AMOs and reservations in a ROM-loaded application; atomic faults outside installed RAM | No retirement records; I, M, A, C and Zicsr; boot service, UART, controller |
-| `application_wfi` | Timer wake from WFI | One hart with `validated_timer_wfi_resume`, boot service, timer, UART, controller |
+| `application_wfi` | Timer wake from WFI | One hart with `validated_timer_wfi_resume`, boot service, timer interrupt, UART, controller |
 | `dma_application` | [DMA](dma.md#test-it) over dirty and cached lines, a REPEAT pass and UART-paced output | Boot service, UART, controller, DMA, UART TX request route |
 | `code_visibility` | Uploaded code visible to fetch | Boot service, UART, controller |
-| `rv32e_runtime` | E runtime startup and interrupts | One hart with E; boot service, timer, GPIO, UART, controller |
+| `rv32e_runtime` | E runtime startup and interrupts | One hart with E, boot service, timer interrupt, GPIO A, UART, controller |
 | `cache_fixtures/<program>` | Cacheable RAM against Spike | One hart with retirement records. Minimum RAM includes alignment padding for any supported base. `cache_smoke` needs 1032 bytes, `dirty_eviction` 1288, `final_set_flush` 1264 and `subword_eviction` 4488 |
 | `unchecked_memory` | `mcycle` replay and the final-RAM mask for `.unchecked` | One hart with Zicsr and retirement records |
 | `trap_replay` | ECALL and software-interrupt entry, cycle reads and MMIO against Spike | One hart with I, Zicsr and retirement records; controller |

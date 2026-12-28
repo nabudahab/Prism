@@ -632,11 +632,12 @@ RX_TRIGGER = "\"READY_RX\""
 RX_BYTE = 82 # ASCII R answers READY_RX
 [cases.when]
 boot_service = true
-peripherals = ["uart", "irq", "spi", "gpio", "timer"]
+devices = ["uart", "irq", "spi", "gpio_a", "timer"]
 ports = ["uart_rx", "uart_tx", "gpio_in", "gpio_out", "gpio_oe", "spi_miso", "spi_mosi"]
 max_harts = 1
 absent_extensions = ["xh3irq"]
-interrupts = ["gpio_a", "spi", "uart", "timer"]
+device_interrupts = ["gpio_a", "spi", "uart"]
+timer_irq = true
 extensions = ["zicsr"]
 [[cases.programs]]
 name = "rom"
@@ -665,11 +666,12 @@ RX_TRIGGER = "\"READY_RX\""
 RX_BYTE = 82 # ASCII R answers READY_RX
 [cases.when]
 boot_service = true
-peripherals = ["uart", "irq", "spi", "gpio", "timer"]
+devices = ["uart", "irq", "spi", "gpio_a", "timer"]
 ports = ["uart_rx", "uart_tx", "gpio_in", "gpio_out", "gpio_oe", "spi_miso", "spi_mosi"]
 max_harts = 1
 extensions = ["xh3irq", "zicsr"]
-interrupts = ["gpio_a", "spi", "uart", "timer"]
+device_interrupts = ["gpio_a", "spi", "uart"]
+timer_irq = true
 [[cases.programs]]
 name = "rom"
 kind = "loader"
@@ -692,7 +694,8 @@ CLOCK_HZ = 25000000
 ASYNC_PERIPHERALS = 1
 [cases.when]
 boot_service = true
-peripherals = ["uart", "irq", "timer"]
+devices = ["uart", "irq", "timer"]
+timer_irq = true
 ports = ["uart_rx", "uart_tx"]
 core_capabilities = { validated_timer_wfi_resume = true }
 max_harts = 1
@@ -787,7 +790,8 @@ ASYNC_PERIPHERALS = 1
 APP_GPIO_EXPECT = 0xa5 # rv32e_runtime.c success signature
 [cases.when]
 boot_service = true
-peripherals = ["uart", "irq", "timer", "gpio"]
+devices = ["uart", "irq", "timer", "gpio_a"]
+timer_irq = true
 ports = ["uart_rx", "uart_tx", "gpio_out"]
 extensions = ["e", "zicsr"]
 max_harts = 1

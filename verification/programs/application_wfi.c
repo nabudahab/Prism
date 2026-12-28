@@ -1,4 +1,5 @@
 #include "prism_memory_map.h"
+#include "soc_bench_bindings.h"
 #include "riscv.h"
 #include "trap.h"
 
@@ -28,18 +29,18 @@ static uint64_t time_now(void)
     uint32_t lo;
     uint32_t check;
     do {
-        hi = PRISM_TIMER->mtime_high;
-        lo = PRISM_TIMER->mtime_low;
-        check = PRISM_TIMER->mtime_high;
+        hi = BENCH_TIMER_REGS->mtime_high;
+        lo = BENCH_TIMER_REGS->mtime_low;
+        check = BENCH_TIMER_REGS->mtime_high;
     } while (hi != check);
     return ((uint64_t)hi << 32) | lo;
 }
 static void arm_timer(uint64_t deadline)
 {
     // Avoid an early deadline between the two RV32 compare-word stores.
-    PRISM_TIMER->mtimecmp_low = UINT32_MAX;
-    PRISM_TIMER->mtimecmp_high = (uint32_t)(deadline >> 32);
-    PRISM_TIMER->mtimecmp_low = (uint32_t)deadline;
+    BENCH_TIMER_REGS->mtimecmp_low = UINT32_MAX;
+    BENCH_TIMER_REGS->mtimecmp_high = (uint32_t)(deadline >> 32);
+    BENCH_TIMER_REGS->mtimecmp_low = (uint32_t)deadline;
 }
 void timer_irq_handler(void)
 {
@@ -54,15 +55,15 @@ void timer_irq_handler(void)
 static void put_text(const char *text)
 {
     while (*text) {
-        while (!(PRISM_UART->status & PRISM_UART_STATUS_TX_READY_MASK)) {
+        while (!(BENCH_UART_REGS->status & PRISM_UART_STATUS_TX_READY_MASK)) {
         }
-        PRISM_UART->tx = (uint8_t)*text++;
+        BENCH_UART_REGS->tx = (uint8_t)*text++;
     }
 }
 int main(void)
 {
     csr_write(mcountinhibit, 0);
-    PRISM_UART->divider = 868; // 100 MHz peripheral clock / 115200 baud, rounded
+    BENCH_UART_REGS->divider = 868; // 100 MHz peripheral clock / 115200 baud, rounded
     put_text("WFI TEST: four timer wakes, alternating global MIE\r\n");
     phase = 1;
     // The timer uses the machine timer cause, bypassing device/controller enables.

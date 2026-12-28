@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "prism_memory_map.h"
+#include "soc_bench_bindings.h"
 
 #ifndef APP_TAG
 #define APP_TAG 65 // ASCII A
@@ -8,7 +9,7 @@
 static volatile uint32_t initialized = APP_TAG;
 static volatile uint32_t cleared;
 // UART offsets: 8 STATUS (bit 0 TX_READY), 0 TX.
-#define UART(offset) (*(volatile uint32_t *)(PRISM_UART_BASE + (offset)))
+#define UART(offset) (*(volatile uint32_t *)(BENCH_UART_ADDRESS + (offset)))
 
 static uint32_t cycle(void) {
     uint32_t value;

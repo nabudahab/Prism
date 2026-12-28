@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "prism_memory_map.h"
+#include "soc_bench_bindings.h"
 #include "riscv.h"
 
 #define BENCH_GPIO ((prism_gpio_regs_t *)(uintptr_t)BENCH_GPIO_BASE)
@@ -23,9 +24,9 @@ int main(void)
     volatile uint32_t *entries = (void *)(PRISM_RAM_BASE + PRISM_RAM_BYTES - 4096);
     uint32_t cause = BENCH_WATCHDOG->reset_cause;
     if (initialized != UINT32_C(0x12345678) || cleared != 0 ||
-            PRISM_UART->divider != (*entries == 2 ? 640u : 868u) || csr_read(mie) != 0 ||
+            BENCH_UART_REGS->divider != (*entries == 2 ? 640u : 868u) || csr_read(mie) != 0 ||
             (csr_read(mstatus) & 8) != 0 || BENCH_WATCHDOG->control != 0 ||
-            PRISM_IRQ->enable != 0) {
+            BENCH_IRQ_REGS->enable != 0) {
         fail();
     }
     if ((*entries == 0 && cause != 0) || (*entries != 0 && cause != 1)) {
@@ -44,12 +45,12 @@ int main(void)
     if (*entries == 2) {
         BENCH_WATCHDOG->exempt[PRISM_WATCHDOG_EXEMPT_WORD(BENCH_UART_EXEMPT)] =
             PRISM_WATCHDOG_EXEMPT_MASK(BENCH_UART_EXEMPT);
-        PRISM_UART->divider = 640; // 6.4 us per bit at 100 MHz
-        PRISM_UART->tx = 0xa5;
+        BENCH_UART_REGS->divider = 640; // 6.4 us per bit at 100 MHz
+        BENCH_UART_REGS->tx = 0xa5;
     }
     // A third expiry checks invalid-header fallback after the frame finishes.
     if (*entries == 3) {
-        while (!(PRISM_UART->status & PRISM_UART_STATUS_TX_READY_MASK)) {
+        while (!(BENCH_UART_REGS->status & PRISM_UART_STATUS_TX_READY_MASK)) {
         }
         BENCH_WATCHDOG->exempt[PRISM_WATCHDOG_EXEMPT_WORD(BENCH_UART_EXEMPT)] = 0;
         *(volatile uint32_t *)(uintptr_t)PRISM_RAM_BASE = 0;
