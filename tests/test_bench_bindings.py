@@ -7,17 +7,21 @@ import tempfile
 import os
 import shutil
 import subprocess
+import tomllib
 from types import SimpleNamespace
 from unittest.mock import patch
 import unittest
 
+from scripts import sim_app
 from scripts.build.bench_bindings import roles
 from scripts.build.bench_cases import applicable, load_cases
 from scripts.build.layout import Layout
 from scripts.build.objects import bench
+from scripts.build.software import boot_service
+from scripts.build.system_tests import uart_ports
 from scripts.build.test_inventory import soc_case_warnings
 from tests import ci_plan
-from tests.soc_inputs import fixture_input, fixture_path, soc_text
+from tests.soc_inputs import _toml, fixture_input, fixture_path, soc_text
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -135,7 +139,12 @@ connections = {{}}
                          'RISC-V GCC unavailable')
     def test_application_inputs_follow_the_installed_devices(self):
         from scripts.build.bench_cases import prepare
+        from scripts.firmware import build
+
         text = soc_text(fixture_path('extended_devices'))
+        route = 'dma_requests = { tx = "uart_tx", rx = "uart_rx" }'
+        self.assertEqual(text.count(route), 1)
+        text = text.replace(route, 'dma_requests = { tx = "spi_tx", rx = "spi_rx" }')
         for role, name in (('uart', 'console'), ('gpio_a', 'panel'), ('spi', 'serial'),
                            ('dma', 'copier'), ('irq', 'controller'), ('timer', 'ticks')):
             anchor = f'[peripherals.{role}]'
@@ -155,7 +164,11 @@ connections = {{}}
             with self.subTest(case=name):
                 self.assertTrue(applicable(cases[name], layout))
                 output = self.root / name
-                prepare(table, cases[name], layout, output)
+                with patch('scripts.firmware.build', wraps=build) as compiler:
+                    prepare(table, cases[name], layout, output)
+                if name == 'dma_application':
+                    line = layout.memory['dma_requests']['spi_tx']
+                    self.assertIn(f'BENCH_UART_TX_REQUEST={line}', compiler.call_args.kwargs['defines'])
                 for program in cases[name]['programs']:
                     self.assertTrue((output / 'inputs' / program['name'] / 'program.elf').is_file())
 
@@ -209,6 +222,60 @@ connections = {{}}
         table = bench(ROOT / 'testbench/soc/system_tb.toml', layout)
         case = next(case for case in table.cases if case['name'] == 'application_wfi')
         self.assertFalse(applicable(case, layout))
+
+    def test_application_and_system_benches_use_the_boot_services_serial_port(self):
+        path = fixture_input('scalar', 'boot_service')
+        service = tomllib.loads(path.read_text())
+        for key in ('startup', 'source', 'linker', 'runtime'):
+            service[key] = str(path.parent / service[key])
+        for key in ('sources', 'headers'):
+            service[key] = [str(path.parent / name) for name in service[key]]
+        service['uart']['region'] = 'sysctrl'
+        alternate = self.root / 'service.toml'
+        alternate.write_text(''.join(f'{key} = {_toml(value)}\n' for key, value in service.items()))
+        manifest = self.root / 'serial.toml'
+        manifest.write_text(f'''extends = "{fixture_path('scalar')}"
+boot_service = "service.toml"
+[peripherals.upload]
+component = "{fixture_input('scalar', 'peripherals', 'uart', 'component')}"
+region = "sysctrl"
+interrupt = false
+connections = {{ rx = "upload_rx", tx = "upload_tx" }}
+''')
+        layout = Layout(manifest, build_root=self.root / 'layout')
+        selected = boot_service(layout)
+        self.assertEqual(selected['logical_ports'], {'rx': 'upload_rx', 'tx': 'upload_tx'})
+        self.assertEqual(roles(layout)['uart']['base'], selected['uart_base'])
+        self.assertEqual(uart_ports(layout), ('upload_rx', 'upload_tx'))
+        header = (layout.generated / 'soc_bench_bindings.h').read_text()
+        self.assertIn('#define BENCH_UART_REGS PRISM_UPLOAD\n', header)
+        self.assertIn(f"#define BENCH_UART_ADDRESS 0x{selected['uart_base']:08x}u\n", header)
+        connections = (layout.generated / 'soc_bench_connections.vh').read_text()
+        self.assertIn('.upload_tx(`PRISM_CONNECT_uart_tx)', connections)
+        self.assertNotIn('.uart_tx(`PRISM_CONNECT_uart_tx)', connections)
+
+    def test_application_loopbacks_and_cases_follow_renamed_logical_ports(self):
+        source = soc_text(fixture_path('extended_devices'))
+        for pin in ('uart_rx', 'uart_tx', 'gpio_in', 'gpio_out', 'gpio_oe', 'spi_miso', 'spi_mosi'):
+            anchor = f'= "{pin}"'
+            self.assertIn(anchor, source)
+            source = source.replace(anchor, f'= "pad_{pin}"', 1)
+        manifest = self.root / 'pins.toml'
+        manifest.write_text(source)
+        layout = Layout(manifest, build_root=self.root / 'layout')
+        table = bench(ROOT / 'testbench/soc/system_tb.toml', layout)
+        cases = {case['name']: case for case in table.cases}
+        for name in ('application_interrupts', 'application_wfi', 'boot_hart', 'code_visibility',
+                     'uart_loader_25', 'dma_application'):
+            with self.subTest(case=name):
+                self.assertTrue(applicable(cases[name], layout))
+        self.assertFalse(applicable({'when': {'ports': ['uart_tx']}}, layout))
+        sim_app.prepare_instance(layout, self.root, loopbacks=sim_app.application_loopbacks(layout))
+        bindings = (self.root / 'app_soc_instance.vh').read_text()
+        self.assertIn('.pad_gpio_in(pin_pad_gpio_out & pin_pad_gpio_oe)', bindings)
+        self.assertIn('.pad_spi_miso(pin_pad_spi_mosi)', bindings)
+        self.assertIn('assign application_gpio_out = pin_pad_gpio_out;', bindings.splitlines())
+        self.assertIn('.pad_uart_tx(uart_tx)', bindings)
 
     def test_timer_bench_programs_the_timer_that_drives_the_interrupt(self):
         parent = fixture_input('scalar', 'peripherals', 'timer', 'component')
@@ -273,6 +340,37 @@ connections = {{}}
             self.assertTrue(applicable(register_case, selected))
             with self.assertRaisesRegex(ValueError, 'dma_requests'):
                 load_cases([{'name': 'bad', 'when': {'dma_requests': [1]}}], description)
+
+    def test_paced_dma_requires_the_selected_serial_ports_request_outputs(self):
+        manifest = self.root / 'requests.toml'
+        manifest.write_text(f'''extends = "{fixture_path('dma_pair')}"
+[peripherals]
+watchdog = false
+[peripherals.uart]
+dma_requests = {{ tx = "spi_tx", rx = "spi_rx" }}
+[peripherals.monitor]
+component = "{fixture_input('dma_pair', 'peripherals', 'uart', 'component')}"
+region = "sysctrl"
+connections = {{ rx = "monitor_rx", tx = "monitor_tx" }}
+interrupt = false
+dma_requests = {{ tx = "uart_tx", rx = "uart_rx" }}
+''')
+        layout = Layout(manifest, build_root=self.root / 'layout')
+        table = bench(ROOT / 'testbench/soc/system_tb.toml', layout)
+        cases = {case['name']: case for case in table.cases}
+        requests = roles(layout)['uart']['dma_requests']
+        monitor = next(d for d in layout.peripherals if d['name'] == 'monitor')
+        backup = monitor['dma_requests']
+        monitor['dma_requests'] = {}
+        for name in ('dma_application', 'dma_workload_ram1_async0'):
+            self.assertTrue(applicable(cases[name], layout), name)
+        monitor['dma_requests'] = backup
+        requests.pop('rx')
+        self.assertTrue(applicable(cases['dma_application'], layout))
+        self.assertFalse(applicable(cases['dma_workload_ram1_async0'], layout))
+        requests.pop('tx')
+        self.assertFalse(applicable(cases['dma_application'], layout))
+        self.assertTrue(applicable({'when': {'dma_requests': ['uart_tx', 'uart_rx']}}, layout))
 
 
 if __name__ == '__main__':

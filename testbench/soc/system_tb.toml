@@ -457,7 +457,6 @@ min_harts = 1
 max_harts = 2
 devices = ["dma", "irq", "uart"]
 device_interrupts = ["dma"]
-dma_requests = ["uart_tx", "uart_rx"]
 extensions = ["zicsr"]
 [[cases.programs]]
 name = "app"
@@ -491,7 +490,6 @@ min_harts = 1
 max_harts = 2
 devices = ["dma", "irq", "uart"]
 device_interrupts = ["dma"]
-dma_requests = ["uart_tx", "uart_rx"]
 extensions = ["zicsr"]
 [[cases.programs]]
 name = "app"
@@ -526,7 +524,6 @@ min_harts = 1
 max_harts = 2
 devices = ["dma", "irq", "uart"]
 device_interrupts = ["dma"]
-dma_requests = ["uart_tx", "uart_rx"]
 extensions = ["zicsr"]
 [[cases.programs]]
 name = "app"
@@ -560,8 +557,7 @@ CLOCK_HZ = "<cpu.hz>"
 ASYNC_PERIPHERALS = 1
 [cases.when]
 boot_service = true
-peripherals = ["uart", "irq"]
-ports = ["uart_rx", "uart_tx"]
+devices = ["uart", "irq"]
 [[cases.programs]]
 name = "rom"
 kind = "loader"
@@ -588,8 +584,7 @@ plusargs = []
 ASYNC_PERIPHERALS = 0
 [cases.when]
 boot_service = true
-peripherals = ["uart", "irq"]
-ports = ["uart_rx", "uart_tx", "gpio_out"]
+devices = ["uart", "irq", "gpio_a"]
 core_capabilities = { boot_hart_probe = true }
 max_harts = 1
 extensions = ["zicsr"]
@@ -620,7 +615,6 @@ RX_BYTE = 82 # ASCII R answers READY_RX
 [cases.when]
 boot_service = true
 devices = ["uart", "irq", "spi", "gpio_a", "timer"]
-ports = ["uart_rx", "uart_tx", "gpio_in", "gpio_out", "gpio_oe", "spi_miso", "spi_mosi"]
 max_harts = 1
 absent_extensions = ["xh3irq"]
 device_interrupts = ["gpio_a", "spi", "uart"]
@@ -654,7 +648,6 @@ RX_BYTE = 82 # ASCII R answers READY_RX
 [cases.when]
 boot_service = true
 devices = ["uart", "irq", "spi", "gpio_a", "timer"]
-ports = ["uart_rx", "uart_tx", "gpio_in", "gpio_out", "gpio_oe", "spi_miso", "spi_mosi"]
 max_harts = 1
 extensions = ["xh3irq", "zicsr"]
 device_interrupts = ["gpio_a", "spi", "uart"]
@@ -683,7 +676,6 @@ ASYNC_PERIPHERALS = 1
 boot_service = true
 devices = ["uart", "irq", "timer"]
 timer_irq = true
-ports = ["uart_rx", "uart_tx"]
 core_capabilities = { validated_timer_wfi_resume = true }
 max_harts = 1
 extensions = ["zicsr"]
@@ -708,10 +700,7 @@ plusargs = ["EXPECT=DMA PASS", "TIMEOUT_MS=30"]
 ASYNC_PERIPHERALS = 1
 [cases.when]
 boot_service = true
-peripherals = ["uart", "irq"]
-ports = ["uart_rx", "uart_tx"]
-devices = ["dma"]
-dma_requests = ["uart_tx"]
+devices = ["uart", "irq", "dma"]
 [[cases.programs]]
 name = "rom"
 kind = "loader"
@@ -720,6 +709,7 @@ parameter = "ROM_IMAGE"
 name = "app"
 kind = "application"
 source = "../../verification/programs/dma_application.c"
+defines = ["BENCH_UART_TX_REQUEST={uart.request.tx}"]
 parameter = "RAM_IMAGE"
 
 [[cases]]
@@ -731,8 +721,7 @@ plusargs = ["EXPECT=VISIBILITY PASS", "TIMEOUT_MS=30"]
 ASYNC_PERIPHERALS = 1
 [cases.when]
 boot_service = true
-peripherals = ["uart", "irq"]
-ports = ["uart_rx", "uart_tx"]
+devices = ["uart", "irq"]
 extensions = ["zifencei"]
 [[cases.programs]]
 name = "rom"
@@ -753,8 +742,7 @@ plusargs = ["EXPECT=NATIVE PASS", "TIMEOUT_MS=30"]
 ASYNC_PERIPHERALS = 1
 [cases.when]
 boot_service = true
-peripherals = ["uart", "irq"]
-ports = ["uart_rx", "uart_tx"]
+devices = ["uart", "irq"]
 extensions = ["i", "m", "a", "c", "zicsr"]
 retirement_stream = false
 [[cases.programs]]
@@ -779,7 +767,6 @@ APP_GPIO_EXPECT = 0xa5 # rv32e_runtime.c success signature
 boot_service = true
 devices = ["uart", "irq", "timer", "gpio_a"]
 timer_irq = true
-ports = ["uart_rx", "uart_tx", "gpio_out"]
 extensions = ["e", "zicsr"]
 max_harts = 1
 [[cases.programs]]

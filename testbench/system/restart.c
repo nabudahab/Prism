@@ -9,7 +9,7 @@
 static volatile uint32_t initialized = APP_TAG;
 static volatile uint32_t cleared;
 // UART offsets: 8 STATUS (bit 0 TX_READY), 0 TX.
-#define UART(offset) (*(volatile uint32_t *)(BENCH_UART_ADDRESS + (offset)))
+#define UART(offset) (*(volatile uint32_t *)(BENCH_BOOT_UART_BASE + (offset)))
 
 static uint32_t cycle(void) {
     uint32_t value;

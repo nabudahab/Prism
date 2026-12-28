@@ -985,7 +985,8 @@ tables run in a SoC or tile context reject `memory`.
 A bench role connects the bench's test host to one installed peripheral. Each
 component's `[[bench_roles]]` entries bind devices in the order listed. For each
 role, Prism considers the remaining devices that connect the required pins.
-The timer wired to the harts' timer interrupt takes priority for its role.
+The timer wired to the harts' timer interrupt and the UART used by the boot
+service take priority for their roles.
 Otherwise, Prism prefers the device at the base of the region with the same
 name as the role, then the lowest base address.
 
@@ -1034,6 +1035,9 @@ For each bound bench role they also accept:
 | `{role.request.<output>}` | DMA request number of a request output, such as `{uart.request.tx}` |
 
 The three interrupt placeholders are 0 when the role's device has no routed interrupt.
+A program that uses `{role.request.<output>}` in `defines` or `build` requires
+that output to be routed on the device bound to the role. Use `when.dma_requests`
+to require specific line names in the memory map.
 Each named input exports `{name.image}`. Applications
 also export `{name.elf}`, `{name.payload}`, `{name.bytes}` and `{name.crc}`;
 the payload contains one hex byte per line and CRC is eight hex digits.

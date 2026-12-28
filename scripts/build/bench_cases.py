@@ -30,6 +30,7 @@ RUNNER_PLUSARGS = ('IMAGE', 'TRACE', 'DUMP', 'LATENCY', 'MAX_CYCLES', 'CACHE_DUM
                    'EXPECTED', 'EXPECTED_MASK', 'FINISH_ON_WFI')
 ASSEMBLY = ('.s', '.asm')
 SV_OPTIONS = {'SIMULATOR', 'GUI', 'ARGS', 'MAX_CYCLES', 'MAX_INSTRUCTIONS'}
+INPUT_KEY = re.compile(r'\{([A-Za-z_][A-Za-z0-9_.]*)\}')
 
 
 @dataclass(frozen=True)
@@ -455,6 +456,16 @@ def applicable(case, layout):
         return False
     if any(alias not in bound or bound[alias].get('exempt_bit') is None for alias in when.get('exempt', [])):
         return False
+    # A request from a different device cannot pace this program's transfers.
+    # Leave unknown placeholders to the input validator.
+    for program in case.get('programs', []):
+        for argument in (*program.get('defines', []), *program.get('build', [])):
+            for key in INPUT_KEY.findall(argument):
+                alias, separator, output = key.partition('.request.')
+                device = bound.get(alias)
+                if (separator and device and output in device['data'].get('dma_requests', {}) and
+                        output not in device.get('dma_requests', {})):
+                    return False
     if not when.get('min_ram_bytes', 1) <= layout.memory['ram_bytes'] <= when.get('max_ram_bytes', sys.maxsize):
         return False
     sets = {
@@ -617,7 +628,7 @@ def _substitute(value, substitutions):
         if key not in substitutions:
             raise ValueError(f'Unknown bench input {{{key}}}')
         return str(substitutions[key])
-    return re.sub(r'\{([A-Za-z_][A-Za-z0-9_.]*)\}', substitute, value)
+    return INPUT_KEY.sub(substitute, value)
 
 
 def prepare(bench, case, layout, output):

@@ -246,7 +246,7 @@ support for those crossings, and at most four harts.
 | `coherent_handoff` | [Shared reads and partial writes](verification.md#uncached-tiles) | Coherent workload requirements, 2 harts |
 | `dma_workload_ram<1,3>_async<0,1>`, `dma_workload_device_clock_<15015,3700>_async<0,1>`, `dma_workload_tile_clocks` | [DMA program](dma.md#test-it) at two RAM latencies and two clock modes; `_device_clock` runs the DMA alone at 33 or 135 MHz | Coherent workload requirements, 1–2 harts, DMA with its interrupt, UART RX and TX request routes |
 | `uart_loader_25`, `_50` | Serial upload with 25- and 50-MHz CPU clocks | Boot service, UART, controller |
-| `boot_hart` | Hart 0 handoff and secondary parking | One hart with `boot_hart_probe`, boot service, UART, GPIO output, controller |
+| `boot_hart` | Hart 0 handoff and secondary parking | One hart with `boot_hart_probe`, boot service, UART, GPIO A output, controller |
 | `application_interrupts` | Timer, GPIO A, UART and SPI handlers called through the boot service | One hart without Xh3irq; boot service, timer, GPIO A, UART, SPI and controller, with their interrupts |
 | `application_interrupts_hazard3` | The same handlers with Xh3irq | One hart with Xh3irq; the same devices |
 | `hazard3_native` | MISA, AMOs and reservations in a ROM-loaded application; atomic faults outside installed RAM | No retirement records; I, M, A, C and Zicsr; boot service, UART, controller |
@@ -292,7 +292,9 @@ A system that matches none, such as `configs/system.toml`, runs `reset`.
 | `reset` | Aggregate halt outputs while every domain is in reset | `configs/system.toml` |
 
 The bridge case builds its restart program with the first target's compiler
-profile, which must include Zicsr.
+profile, which must include Zicsr. Both targets run one image, so they need
+the same hart count, ROM and RAM ranges, and boot-service UART address.
+Independent UART uploads build a separate image for each target.
 
 `system_composition.toml` holds three SoCs, including a relocated Hazard3 SoC.
 The platform suite runs `prism_system_fpga_tb` on

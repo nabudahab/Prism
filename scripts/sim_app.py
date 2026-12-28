@@ -16,6 +16,7 @@ import subprocess
 import sys
 
 from scripts.build import cache_analysis, performance
+from scripts.build.bench_bindings import role_pins, roles
 from scripts.build.software import boot_service, runtime_profile
 from scripts.firmware import build, word_image
 from scripts.uart_upload import load_image
@@ -65,6 +66,14 @@ def output_parameters(ports, expectations):
             'APP_OUTPUT_VALUE': f"{bits}'h{value:x}"}
 
 
+def application_loopbacks(layout):
+    """Resolve the interrupt application's loopbacks through the selected bench roles."""
+    names = dict(role_pins(roles(layout)))
+    pairs = {'gpio_in': ('gpio_out', 'gpio_oe'), 'spi_miso': ('spi_mosi',)}
+    return {names.get(pin, pin): tuple(names.get(source, source) for source in outputs)
+            for pin, outputs in pairs.items()}
+
+
 def prepare_instance(layout, output, *, loopbacks=None, pin_expectations=None):
     """Bind a SoC with optional input loopbacks and expected output levels.
 
@@ -99,8 +108,9 @@ def prepare_instance(layout, output, *, loopbacks=None, pin_expectations=None):
             declarations.append(f"wire [{port['width'] - 1}:0] pin_{name};")
     declarations.append(f"assign pin_{uart['tx']} = uart_tx;")
     declarations.append(f"localparam logic [31:0] BOOT_UART_BASE = 32'h{service['uart_base']:08x};")
-    declarations.append('assign application_gpio_out = ' +
-                        ('pin_gpio_out' if 'gpio_out' in ports else "8'b0") + ';')
+    gpio = dict(role_pins(roles(layout))).get('gpio_out', 'gpio_out')
+    gpio_value = f'pin_{gpio}' if ports.get(gpio, {}).get('direction') == 'output' else "8'b0"
+    declarations.append(f'assign application_gpio_out = {gpio_value};')
     outputs = [f'pin_{name}' for name, port in ports.items() if port['direction'] == 'output']
     declarations.append('assign application_outputs = ' +
                         ('{' + ', '.join(reversed(outputs)) + '}' if outputs else "1'b0") + ';')
@@ -126,7 +136,7 @@ def prepare_instance(layout, output, *, loopbacks=None, pin_expectations=None):
         connections.append(f'.{name}({value})')
     top = layout.components.entry(layout.assembly_path, 'soc')['top']
     (Path(output) / 'app_soc_instance.vh').write_text(
-        '// Generated from the selected SoC entry point and peripheral ports.\n'
+        '// Generated from the selected SoC entry point and peripheral ports.\n' +
         '\n'.join(declarations) + '\n' +
         f'{top} #(.ENABLE_APP_RESTART(1), .ASYNC_PERIPHERALS(ASYNC_PERIPHERALS),\n'
         '    .MEM_INIT_FILE(RAM_IMAGE), .BOOT_ROM_INIT_FILE(ROM_IMAGE)) dut (\n'

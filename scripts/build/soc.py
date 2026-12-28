@@ -390,16 +390,18 @@ def configure(layout):
     layout._write_generated(layout.generated / 'soc_peripheral_layout.vh', '\n'.join(metadata) + '\n')
     layout.assembly['peripheral_ports'] = ports
     emit_ports(layout, ports)
-    from scripts.build.bench_bindings import generate as bench_bindings
-    bench_bindings(layout)
     # Export the installed UART ABI for assemblies that leave it to the device.
+    layout.boot_service_config = {}
     if layout.boot_service is not None:
         service = manifests.load(layout.boot_service, manifests.SERVICE)
         layout.manifests.append(layout.boot_service)
+        layout.boot_service_config = service
         contract = service.get('required_interfaces', {}).get('uart_registers')
         interfaces = layout.assembly['interfaces']
         if contract and any(d['data'].get('interfaces', {}).get('software') == contract for d in devices):
             interfaces.setdefault('uart_registers', contract)
+    from scripts.build.bench_bindings import generate as bench_bindings
+    bench_bindings(layout)
     # The assembly boundary carries the shared MMIO request and all declared logical pins.
     count = len(devices)
     lines = ['`include "mmio_if.vh"',

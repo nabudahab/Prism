@@ -840,8 +840,7 @@ plusargs = ["EXPECT=VISIBILITY PASS", "TIMEOUT_MS=30"]
 ASYNC_PERIPHERALS = 0 # 1 in the supplied entry; 0 runs the peripherals on the CPU clock.
 [cases.when]
 boot_service = true
-peripherals = ["uart", "irq"]
-ports = ["uart_rx", "uart_tx"]
+devices = ["uart", "irq"]
 [[cases.programs]]
 name = "rom"
 kind = "loader" # Builds the boot service.
@@ -863,6 +862,8 @@ Expect `PASS system_tb case=code_visibility`. The application rewrites a functio
 
 A case that tests a device names a [bench role](manifests.md#bench), such as `uart` or `gpio_a`, in `when.devices`.
 Prism binds each role to one installed device and passes the case that device's base address, interrupt bit and EXEMPT bit, so the case runs wherever your memory map places the device.
+Application cases use the boot service's UART. The GPIO and SPI loopbacks
+follow the logical port names in your SoC manifest.
 
 In a bench application, include `prism_memory_map.h` and `soc_bench_bindings.h`.
 For example, `BENCH_GPIO_A_REGS` points to the GPIO bank that the bench drives,

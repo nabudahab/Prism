@@ -125,7 +125,7 @@ int main(void)
     message = errors ? failure : success;
     start_channel0(message, &BENCH_UART_REGS->tx, sizeof success - 1u,
         PRISM_DMA_CHANNEL0_CONTROL_SOURCE_INCREMENT_MASK |
-        (PRISM_DMA_REQUEST_UART_TX << PRISM_DMA_CHANNEL0_CONTROL_REQUEST_SHIFT));
+        ((uint32_t)BENCH_UART_TX_REQUEST << PRISM_DMA_CHANNEL0_CONTROL_REQUEST_SHIFT));
     finish_channel0();
     for (;;) {
     }

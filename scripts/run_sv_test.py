@@ -216,9 +216,8 @@ def run(args, bench, top, name, overrides):
     system_program = top == "system_tb" and args.image is not None and system_case in ("", "program")
     application = top == "system_tb" and system_case in ("application", "uart_loader", "boot_hart")
     if application:
-        from scripts.sim_app import prepare_instance
-        loops = ({'gpio_in': ('gpio_out', 'gpio_oe'), 'spi_miso': ('spi_mosi',)}
-                 if parameters.get('APP_LOOPBACK', '0') == '1' else None)
+        from scripts.sim_app import application_loopbacks, prepare_instance
+        loops = application_loopbacks(layout) if parameters.get('APP_LOOPBACK', '0') == '1' else None
         parameters.update(prepare_instance(layout, out, loopbacks=loops))
         workload_define += ['+define+PRISM_SYSTEM_APP']
     sources, helpers, verification_includes = design(layout, description, system_program=system_program)

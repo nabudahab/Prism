@@ -40,6 +40,19 @@ def runtime_profile(layout, path=None):
     return {**profile, 'profile': str(path)}
 
 
+def service_uart(layout, service=None):
+    """Find the installed register bank the boot service addresses."""
+    if service is None:
+        service = getattr(layout, 'boot_service_config', {})
+    contract = service.get('required_interfaces', {}).get('uart_registers')
+    region = service.get('uart', {}).get('region')
+    if not contract or not isinstance(region, str):
+        return None
+    base = layout.memory['mmio']['regions'].get(region, {}).get('base')
+    return next((device for device in layout.peripherals if device['base'] == base and
+                 device['data'].get('interfaces', {}).get('software') == contract), None)
+
+
 def boot_service(layout, path=None):
     """Require the UART ABI and validated RAM execution contract for every hart.
 
@@ -84,20 +97,19 @@ def boot_service(layout, path=None):
         raise ValueError(f'{path}: boot service requires UART region, RX and TX ports, '
                          'register_bytes and required_interfaces.uart_registers')
     contract = interfaces['uart_registers']
-    candidates = [d for d in layout.peripherals if d['data'].get('interfaces', {}).get('software') == contract]
-    if not candidates:
+    device = service_uart(layout, service)
+    if device is None and not any(d['data'].get('interfaces', {}).get('software') == contract
+                                  for d in layout.peripherals):
         raise ValueError(f'Boot service requires interface uart_registers={contract}')
-    reservation = layout.memory['mmio']['regions'].get(region, {})
-    candidates = [d for d in candidates if d['base'] == reservation.get('base') and d['bytes'] >= size]
     pins = {'rx': ('input', uart['rx']), 'tx': ('output', uart['tx'])}
-    if len(candidates) != 1 or any(
-            direction != candidates[0]['data'].get('ports', {}).get(pin, {}).get('direction') or
-            candidates[0]['data']['ports'][pin].get('width') != 1 or pin not in candidates[0]['connections']
+    if device is None or device['bytes'] < size or any(
+            direction != device['data'].get('ports', {}).get(pin, {}).get('direction') or
+            device['data']['ports'][pin].get('width') != 1 or pin not in device['connections']
             for direction, pin in pins.values()):
         raise ValueError(f'{path}: boot service requires a {contract} register bank with one-bit RX and TX '
                          f'at the {region} reservation base')
-    service['logical_ports'] = {role: candidates[0]['connections'][pin] for role, (_, pin) in pins.items()}
-    service['uart_base'] = reservation['base']
+    service['logical_ports'] = {role: device['connections'][pin] for role, (_, pin) in pins.items()}
+    service['uart_base'] = device['base']
     for key in ('startup', 'source', 'linker', 'runtime'):
         source = (path.parent / service[key]).resolve()
         if not source.is_file():

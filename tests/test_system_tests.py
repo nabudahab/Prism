@@ -191,6 +191,30 @@ class SystemTestRunnerTests(unittest.TestCase):
         self.assertEqual(system_tests.cases(spec, layouts, board), ['reset'])
         self.assertEqual(system_tests.cases(replace(spec, uart_bridges=(reversed_bridge,)), layouts, board), ['bridge'])
 
+    def test_bridge_broadcast_needs_one_uart_address_for_the_shared_image(self):
+        _, spec, board, _ = load_system(fixture_path("bridged_pair"))
+        spec = replace(spec, socs=(spec.socs[0], replace(spec.socs[1], config=spec.socs[0].config)))
+        layouts = self.layouts(spec)
+        target = spec.uart_bridges[0].targets[1]
+        other = layouts[target]
+        region = other.memory['mmio']['regions']['uart']
+        memory = self.root / 'map.toml'
+        memory.write_text(f'extends = "{other.memory_path}"\n[mmio.regions.uart]\n'
+                          f'base = {region["base"] + region["bytes"]}\n')
+        config = self.root / 'relocated.toml'
+        config.write_text(f'extends = "{other.config_path}"\nmemory = "{memory}"\n')
+        layouts[target] = Layout(config, build_root=self.root / 'relocated')
+        self.assertTrue(system_tests.uart_ports(layouts[target]))
+        self.assertEqual(system_tests.cases(spec, layouts, board), ['reset'])
+
+    def test_bridge_broadcast_needs_one_hart_count_for_the_shared_image(self):
+        _, spec, board, _ = load_system(fixture_path("bridged_pair"))
+        second = replace(spec.socs[1], config=fixture_path("coherent_pair"))
+        spec = replace(spec, socs=(spec.socs[0], second))
+        layouts = self.layouts(spec)
+        self.assertEqual([layout.software_target['hart_count'] for layout in layouts.values()], [1, 2])
+        self.assertEqual(system_tests.cases(spec, layouts, board), ['reset'])
+
     def test_bindings_contain_only_the_manifest_port_connections(self):
         _, spec, _, _ = load_system(self.one_soc_system())
         layouts = self.layouts(spec)

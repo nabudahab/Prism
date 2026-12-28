@@ -5,6 +5,7 @@ The case runner uses the same role bindings for input substitutions, and
 covered_parts resolves covers tags for make sim COVERS and CI planning. Device
 ports come from component manifests and addresses come from the memory map.
 """
+from scripts.build.software import service_uart
 
 
 def machine_timer(layout):
@@ -15,10 +16,11 @@ def machine_timer(layout):
 
 def roles(layout):
     """Assign each bench role one installed device that exposes its required pins."""
-    # One timer can drive the interrupt. Its manifest takes precedence even
-    # when another component advertises the same role at the preferred address.
-    timer = machine_timer(layout)
-    components = {timer['path']: []} if timer is not None else {}
+    # The harts and boot service use specific devices even if another bank
+    # advertises the same role at the preferred address.
+    wired = [d for d in (machine_timer(layout), service_uart(layout)) if d is not None]
+    priority = {d['name'] for d in wired}
+    components = {d['path']: [] for d in wired}
     for device in layout.peripherals:
         components.setdefault(device['path'], []).append(device)
     result = {}
@@ -31,12 +33,20 @@ def roles(layout):
             preferred = layout.memory['mmio']['regions'].get(name, {}).get('base')
             device = min((device for device in devices if device['name'] not in used
                           and role['pins'].keys() <= device['connections'].keys()),
-                         key=lambda device: (device is not timer, device['base'] != preferred, device['base']),
+                         key=lambda device: (device['name'] not in priority, device['base'] != preferred, device['base']),
                          default=None)
             if device is not None:
                 result[name] = device
                 used.add(device['name'])
     return result
+
+
+def role_pins(selected):
+    """Yield each fixture signal and the corresponding logical SoC port."""
+    for alias, device in selected.items():
+        pins = next(role['pins'] for role in device['data']['bench_roles'] if role['name'] == alias)
+        for pin, signal in pins.items():
+            yield signal, device['connections'][pin]
 
 
 def covered_parts(layout, tag):
@@ -84,7 +94,11 @@ def generate(layout):
     masters = {name: index for index, name in enumerate(layout.bus_masters)}
     facts = []
     firmware = ['#ifndef SOC_BENCH_BINDINGS_H', '#define SOC_BENCH_BINDINGS_H']
-    aliases = {}
+    # The upload and restart programs reply on the service port even when
+    # its device has no role in the peripheral tests.
+    console = service_uart(layout)
+    if console is not None:
+        firmware.append(f"#define BENCH_BOOT_UART_BASE 0x{console['base']:08x}u")
     for alias in sorted(names):
         device = selected.get(alias)
         facts.append(f'`define BENCH_HAS_{alias.upper()} {int(device is not None)}')
@@ -111,13 +125,16 @@ def generate(layout):
                 firmware += [f"#define BENCH_IRQ_{role}_HANDLER {device['name']}_irq_handler",
                              f"#define BENCH_IRQ_{role}_BIT {source}",
                              f"#define BENCH_IRQ_{role}_MASK 0x{1 << source:08x}u"]
-            pins = next(role['pins'] for role in device['data']['bench_roles'] if role['name'] == alias)
-            for pin, canonical in pins.items():
-                aliases[device['connections'][pin]] = canonical
+    aliases = {port: signal for signal, port in role_pins(selected)}
+    signals = set(aliases.values())
     connections = []
     for name, port in layout.assembly['peripheral_ports'].items():
         canonical = aliases.get(name, name)
         idle = f"{port['width']}'d{port['idle']}" if port['direction'] == 'input' else ''
+        # A second bank can have a port named after a signal bound elsewhere.
+        if name not in aliases and name in signals:
+            connections.append(f'    .{name}({idle}),')
+            continue
         connections += [f'`ifdef PRISM_CONNECT_{canonical}', f'    .{name}(`PRISM_CONNECT_{canonical}),',
                         '`else', f'    .{name}({idle}),', '`endif']
     layout._write_generated(layout.generated / 'soc_bench_bindings.h', '\n'.join([*firmware, '#endif', '']))

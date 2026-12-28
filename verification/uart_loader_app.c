@@ -14,7 +14,7 @@
 #endif
 static volatile uint32_t initialized = INITIAL_VALUE;
 static volatile uint32_t cleared;
-#define UART(offset) (*(volatile uint32_t *)(BENCH_UART_ADDRESS + (offset)))
+#define UART(offset) (*(volatile uint32_t *)(BENCH_BOOT_UART_BASE + (offset)))
 
 #if PRISM_HART_COUNT > 1
 #include "trap.h"
