@@ -502,10 +502,10 @@ def run_component(manifest, output, action):
     action.record['skipped'] = skipped
 
 
-def run_tile_default(bench, layout, output, action, values):
+def run_tile_default(bench, layout, output, action, values, *, in_process=True):
     """Build or reuse the bench's model in the layout's verify/models; write test.log to output."""
     if values.keys() & bench_cases.SV_OPTIONS or bench.parameters:
-        bench_cases.run_default(bench, layout, output, action, values)
+        bench_cases.run_default(bench, layout, output, action, values, in_process=in_process)
         return
     top = bench.top
     private_sources = bench_cases.private_unit_sources(layout, bench.source)

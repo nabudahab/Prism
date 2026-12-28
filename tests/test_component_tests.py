@@ -454,6 +454,45 @@ data_cache = false
             self.assertTrue(models[0].is_relative_to(layout.verify_dir / 'models'))
             self.assertIn('-GLAT=2', command)
 
+    def test_tile_options_and_parameters_keep_the_selected_slot(self):
+        from unittest.mock import Mock
+        from scripts import run_sv_test
+        from scripts.build.objects import Bench
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'probe_tb.sv'
+            source.write_text('module probe_tb #(parameter int DEPTH = 1); endmodule\n')
+            slots = [SimpleNamespace(config_path=root / 'soc.toml', config={},
+                                     component_unit_tests=['probe_tb'], bench=lambda name: root / name,
+                                     resolve=lambda path: path) for _ in range(2)]
+            for parameters, values in (({}, {'MAX_CYCLES': 713}), ({'DEPTH': 4}, {}),
+                                       ({}, {'SIMULATOR': 'verilator', 'ARGS': ['--timeout', '37']})):
+                bench = Bench(source, top='probe_tb', parameters=parameters)
+                with self.subTest(parameters=parameters, values=values), \
+                        patch.object(run_sv_test, 'run', return_value=0) as run:
+                    for index, slot in enumerate(slots):
+                        target, = component_tests.tile_targets(slot, description=bench)
+                        target.run(root / str(index), Mock(), values)
+                    self.assertEqual(run.call_count, len(slots))
+                    for slot, call in zip(slots, run.call_args_list, strict=True):
+                        args, _, _, _, overrides = call.args
+                        self.assertIs(args.layout, slot)
+                        self.assertEqual(overrides, {key: str(value) for key, value in parameters.items()})
+                        if 'MAX_CYCLES' in values:
+                            self.assertEqual(args.max_cycles, values['MAX_CYCLES'])
+                        if 'ARGS' in values:
+                            self.assertEqual(args.timeout, 37)
+
+    def test_parameterized_tile_in_component_suite_propagates_failure(self):
+        from scripts import run_sv_test
+        from scripts.build.objects import Bench
+
+        bench = Bench(Path('probe_tb.sv'), top='probe_tb', parameters={'DEPTH': 4})
+        layout = SimpleNamespace(config={}, config_path=Path('soc.toml'), resolve=lambda path: path)
+        with patch.object(run_sv_test, 'run', return_value=1), self.assertRaisesRegex(RuntimeError, 'probe_tb'):
+            component_tests.run_tile_default(bench, layout, Path('result'), None, {})
+
     def test_benches_surface_in_bench_skip_lines_from_logs(self):
         self.assertEqual(artifacts.skip_line('SKIP: trial 0: window too small'), 'SKIP trial 0: window too small')
         self.assertEqual(artifacts.skip_line('SKIP trial 1: needs 2 harts'), 'SKIP trial 1: needs 2 harts')

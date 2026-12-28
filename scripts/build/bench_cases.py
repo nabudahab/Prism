@@ -547,7 +547,19 @@ def run_records(bench, records, layout, output, action, values, *, in_process=Fa
                  in_process=in_process)
 
 
-def run_default(bench, layout, output, action, values):
+def _run_sv_test(arguments, layout, output, action, *, in_process, label):
+    if action is not None and not in_process:
+        action.python('scripts/run_sv_test.py', *arguments, config=layout.config_path)
+        return
+
+    from scripts import run_sv_test
+    # Several tile slots share a SoC path but have different sources and ISA settings.
+    selection = run_sv_test.arguments(list(map(str, arguments)), layout=layout)
+    if run_sv_test.run(*selection):
+        raise RuntimeError(f'{label} failed; see {output}')
+
+
+def run_default(bench, layout, output, action, values, *, in_process=False):
     reject_options(values, {'MAX_INSTRUCTIONS'}, 'a bench without a Spike-compared case',
                    'Use PROGRAM or choose a Spike-compared CASE')
     image = values.get('IMAGE')
@@ -567,7 +579,8 @@ def run_default(bench, layout, output, action, values):
         arguments.append('--gui')
     for name, value in bench.parameters.items():
         arguments += ['--parameter', f'{name}={value}']
-    action.python('scripts/run_sv_test.py', *arguments, *values.get('ARGS', []), config=layout.config_path)
+    arguments.extend(values.get('ARGS', []))
+    _run_sv_test(arguments, layout, output, action, in_process=in_process, label=bench.top)
 
 
 def layout_target(bench, layout, *, honor_description=True, default=run_default, context='', in_process=False):
@@ -581,7 +594,7 @@ def layout_target(bench, layout, *, honor_description=True, default=run_default,
             selected = [case for case in records if case_name in (None, case['name'])]
             run_records(bench, selected, layout, output, action, values, in_process=in_process)
         else:
-            default(bench, layout, output, action, values)
+            default(bench, layout, output, action, values, in_process=in_process)
 
     return BenchTarget(bench.top, bench.source, tuple(case['name'] for case in records), run, context)
 
@@ -746,15 +759,9 @@ def run_case(bench, case, layout, output, *, simulator='verilator', max_cycles=N
     for value in plusargs:
         arguments += ['--plusarg', value]
     arguments += list(extra_args)
-    if action is not None and not in_process:
-        action.python('scripts/run_sv_test.py', *arguments, config=layout.config_path)
-    else:
-        from scripts import run_sv_test
-        # A tile-array slot has its own source and ISA context under the same SoC path.
-        selection = run_sv_test.arguments(list(map(str, arguments)), layout=layout)
-        if run_sv_test.run(*selection):
-            raise RuntimeError(f'{bench.top} case={case["name"]} failed; see {output}')
-    print(f'PASS {bench.top} case={case["name"]}', flush=True)
+    label = f'{bench.top} case={case["name"]}'
+    _run_sv_test(arguments, layout, output, action, in_process=in_process, label=label)
+    print(f'PASS {label}', flush=True)
 
 
 def model_parameters(bench, case, layout, parameters):
