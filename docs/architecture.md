@@ -28,9 +28,9 @@ Board pins and clocks            configs/system.toml
 Each tile runs one [hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts); slot n is hart n.
 Each SoC keeps its own RAM and peripheral state, even when SoCs share clocks or inputs.
 The interactive datapath pages show the inside of each core:
-[Base](https://nabudahab.github.io/Prism-Docs/#/architecture/datapath/base),
-[Singlecycle](https://nabudahab.github.io/Prism-Docs/#/architecture/datapath/singlecycle) and
-[Hazard3](https://nabudahab.github.io/Prism-Docs/#/architecture/datapath/hazard3).
+[Base](https://prism.nabudahab.com/#/architecture/datapath/base),
+[Singlecycle](https://prism.nabudahab.com/#/architecture/datapath/singlecycle) and
+[Hazard3](https://prism.nabudahab.com/#/architecture/datapath/hazard3).
 
 Run:
 

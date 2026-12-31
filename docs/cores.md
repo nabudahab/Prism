@@ -24,7 +24,7 @@ slot implements ([Configuration](configuration.md#3-change-the-tile-count-or-fab
 
 Each tile runs one [hart](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#risc-v-software-execution-environments-and-harts); slot n is hart n.
 The interactive datapath pages show each core's structure:
-[Base](https://nabudahab.github.io/Prism-Docs/#/architecture/datapath/base), [Singlecycle](https://nabudahab.github.io/Prism-Docs/#/architecture/datapath/singlecycle) and [Hazard3](https://nabudahab.github.io/Prism-Docs/#/architecture/datapath/hazard3).
+[Base](https://prism.nabudahab.com/#/architecture/datapath/base), [Singlecycle](https://prism.nabudahab.com/#/architecture/datapath/singlecycle) and [Hazard3](https://prism.nabudahab.com/#/architecture/datapath/hazard3).
 
 To switch cores, change the `[[tiles]]` block of your SoC manifest;
 [Change the core](configuration.md#2-change-the-core) gives the recipe.
@@ -247,7 +247,7 @@ and `local/custom_nor.toml` stay until you delete them.
 ## How Base executes an instruction
 
 Base holds instructions between IF, ID, EX, MEM and WB. The
-[interactive Base datapath](https://nabudahab.github.io/Prism-Docs/#/architecture/datapath/base) shows the stages and the signals between them.
+[interactive Base datapath](https://prism.nabudahab.com/#/architecture/datapath/base) shows the stages and the signals between them.
 
 | Stage | Work |
 | --- | --- |
